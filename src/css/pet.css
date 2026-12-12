@@ -49,6 +49,17 @@ canvas#pet:active {
   touch-action: auto;
 }
 
+/* 安卓：面板打开时把桌宠浮到面板右下角，换装/调大小能实时看到效果。
+   尺寸由 JS 按屏幕比例用 transform 缩放，避免比例被拉伸；触摸放行给面板 */
+body.panel-open #pet {
+  position: fixed;
+  right: 10px;
+  bottom: 10px;
+  z-index: 200;
+  pointer-events: none;
+  transform-origin: bottom right;
+}
+
 #panel-root .content {
   touch-action: pan-y;
   -webkit-overflow-scrolling: touch;

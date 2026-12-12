@@ -96,6 +96,9 @@ export class Engine {
     this.H = 500;
     this.petH = 207;
     this.headroom = 190;
+    // 安卓悬浮窗无法做像素级穿透，头顶留白会挡住下方应用的点击，
+    // 因此安卓端把头顶留白压成 0，窗口只包住人物本身
+    this.headroomFlat = false;
     this.stage = null;
     this.stageCtx = null;
     this.scratch = null;
@@ -233,7 +236,8 @@ export class Engine {
     const dpr = this.dpr = clamp(window.devicePixelRatio || 1, 1, 2);
     const Wc = Math.max(1, Math.round(this.CW * this.scale));
     const petHc = Math.max(1, Math.round(this.CH * this.scale));
-    const headroomC = Math.round(clamp(120 + 120 * this.scale, 120, 260));
+    const headroomC = this.headroomFlat ? 0
+      : Math.round(clamp(120 + 120 * this.scale, 120, 260));
     const W = Math.max(1, Math.round(Wc * dpr));
     const petH = Math.max(1, Math.round(petHc * dpr));
     const headroom = Math.round(headroomC * dpr);
@@ -450,19 +454,17 @@ export class Engine {
     const box = this.legBox(key);
     if (!box || box.heff <= 4 || box.x1 - box.x0 <= 2) return;
     const bx0 = box.x0, bx1 = box.x1, heff = box.heff;
+    const bw = bx1 - bx0;
     const ph = (now / LEG_PERIOD) * Math.PI * 2;
     const half = 0.5 + 0.5 * Math.sin(ph);
     const kL = 1 - LEG_SWING * half;
     const kR = 1 - LEG_SWING * (1 - half);
-    const cx = this.W * 0.5;
     const band = Math.max(2, this.W * 0.09);
-    const bw = bx1 - bx0;
+    const cx = this.W * 0.5;
     const ctx = this.stageCtx;
     const src = ctx.getImageData(bx0, y0, bw, heff).data;
     const out = new Uint8ClampedArray(bw * heff * 4);
     const tmp = new Float32Array(4), tmp2 = new Float32Array(4);
-
-    // 单像素纵向双线性重采样 + 轮廓锐化（与原版逐像素一致）。
     // 输出预乘 RGB：半透明边缘的颜色随 alpha 一起衰减，混合时不会把 RGB 泄漏成灰色拖影（阴影）。
     const sample = (cy, x, k, dst) => {
       const sy = cy / k;
@@ -482,50 +484,44 @@ export class Engine {
       dst[3] = al2 * 255;
     };
 
-    // 左右腿采样偏移的切换点必须落在两腿之间的透明缝里：
-    // 之前是在中心 18% 宽度内按比例混合两种偏移，两个偏移差着几像素叠在一起，
-    // 袜口/脚尖边缘就会拖出一条半透明的浅灰重影（残影）。
-    const cxc = clamp(Math.round(cx - bx0), 1, bw - 2);
+    // 分割逻辑完全对齐原版 Python：固定 band 过渡带，不搜索透明缝
+    // xl = max(bx0, round(cx - band)); xr = min(bx1, round(cx + band));
+    // 转换到腿框局部坐标：cxc = cx - bx0, halfBand = round(band)
+    const cxc = Math.round(cx - bx0);
     const halfBand = Math.max(2, Math.round(band));
-    const lo = Math.max(1, cxc - halfBand), hi = Math.min(bw - 2, cxc + halfBand);
-    let split = cxc, bestAlpha = Infinity;
-    for (let x = lo; x <= hi; x++) {
-      let sum = 0;
-      for (let cy = 0; cy < heff; cy++) sum += src[(cy * bw + x) * 4 + 3];
-      if (sum <= bestAlpha) { bestAlpha = sum; split = x; }
-    }
-    // 有些动作（蹲姿/刺眼）两腿并拢、中心没有透明缝，硬切会切在脚上，
-    // 左右脚各用不同偏移，接缝处纵向错位，视觉上就是"袜底/脚尖被截断一截"。
-    // 这时回退到原版的线性混合，牺牲一点点残影，换回脚底完整。
-    const hasGap = bestAlpha < 255 * 2;
-    const feather = 1;
-    for (let cy = 0; cy < heff; cy++) {
-      for (let x = 0; x < bw; x++) {
-        const idx = (cy * bw + x) * 4;
-        if (hasGap) {
-          const d = x - split;
-          if (d <= -feather) {
+    const xl = Math.max(0, cxc - halfBand);
+    const xr = Math.min(bw, cxc + halfBand);
+    if (xr > xl) {
+      for (let cy = 0; cy < heff; cy++) {
+        for (let x = 0; x < bw; x++) {
+          const idx = (cy * bw + x) * 4;
+          if (x < xl) {
             sample(cy, x, kL, tmp);
             out[idx] = tmp[0]; out[idx + 1] = tmp[1];
             out[idx + 2] = tmp[2]; out[idx + 3] = tmp[3];
-          } else if (d >= feather) {
+          } else if (x >= xr) {
             sample(cy, x, kR, tmp);
             out[idx] = tmp[0]; out[idx + 1] = tmp[1];
             out[idx + 2] = tmp[2]; out[idx + 3] = tmp[3];
           } else {
-            const v = clamp((d + feather) / (2 * feather), 0, 1);
+            // 过渡带线性混合：w = (x - (cxc - halfBand)) / (2*halfBand)
+            const w = clamp((x - (cxc - halfBand)) / (halfBand * 2), 0, 1);
             sample(cy, x, kL, tmp);
             sample(cy, x, kR, tmp2);
-            out[idx] = tmp[0] * (1 - v) + tmp2[0] * v;
-            out[idx + 1] = tmp[1] * (1 - v) + tmp2[1] * v;
-            out[idx + 2] = tmp[2] * (1 - v) + tmp2[2] * v;
-            out[idx + 3] = tmp[3] * (1 - v) + tmp2[3] * v;
+            out[idx] = tmp[0] * (1 - w) + tmp2[0] * w;
+            out[idx + 1] = tmp[1] * (1 - w) + tmp2[1] * w;
+            out[idx + 2] = tmp[2] * (1 - w) + tmp2[2] * w;
+            out[idx + 3] = tmp[3] * (1 - w) + tmp2[3] * w;
           }
-        } else {
-          // 无缝：两腿并拢/脚重叠，做左右分离只会切在脚上或混出残影。
-          // 与原版 xr<=xl 分支一致：整条腿用单一 k 同步缩放，不做交替摆动。
-          const k = (kL + kR) * 0.5;
+        }
+      }
+    } else {
+      // xr <= xl：两腿在中心带重叠，整条腿用同一 k 同步缩放
+      const k = (kL + kR) * 0.5;
+      for (let cy = 0; cy < heff; cy++) {
+        for (let x = 0; x < bw; x++) {
           sample(cy, x, k, tmp);
+          const idx = (cy * bw + x) * 4;
           out[idx] = tmp[0]; out[idx + 1] = tmp[1];
           out[idx + 2] = tmp[2]; out[idx + 3] = tmp[3];
         }
@@ -888,7 +884,9 @@ export class Engine {
     const px = Math.round(clamp(34 * this.ps, 13, 26));
     ctx.save();
     ctx.font = `600 ${px}px ${FONT_STACK}`;
-    const maxLines = Math.max(1, Math.floor((this.headroom - 24) / (px * 1.55)));
+    // 安卓端头顶留白为 0，按人物高度算行数，提醒文字不会被裁成一行
+    const boardH = Math.max(this.headroom, Math.round(this.petH * 0.42));
+    const maxLines = Math.max(1, Math.floor((boardH - 24) / (px * 1.55)));
     let lines = this._wrapText(ctx, b.text, 260);
     if (lines.length > maxLines) {
       lines = lines.slice(0, maxLines);

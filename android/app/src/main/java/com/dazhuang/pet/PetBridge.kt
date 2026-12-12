@@ -12,7 +12,7 @@ import java.security.MessageDigest
 class PetBridge(private val service: PetOverlayService, private val web: WebView) {
 
     companion object {
-        const val VERSION = "2.0.5"
+        const val VERSION = "2.0.6"
 
         fun emit(web: WebView, event: String, payload: String) {
             val msg = JSONObject()

@@ -57,6 +57,9 @@ async function boot() {
   let text = info && info.config !== undefined ? info.config : await bridge.loadConfig();
   S.cfg = loadConfig(text, availableKeys());
   if (bridge.isAndroid()) {
+    // 安卓悬浮窗不能做像素级穿透：去掉头顶留白，窗口紧贴人物，
+    // 否则人物头部以上的透明区域会挡住下面应用的点击
+    engine.headroomFlat = true;
     // 安卓端限制最大缩放：小屏上放大过头会顶出屏幕，压住别的应用
     const sw = (window.screen && window.screen.width) || 360;
     const sh = (window.screen && window.screen.height) || 640;
@@ -158,6 +161,8 @@ async function applyConfig(cfg, initial) {
       showFatal(err);
     }
   }
+  // 面板开着时改了大大小/皮肤，右下角预览要跟着刷新
+  if (bridge.isAndroid() && S.panelOpen) dockPetForPanel(true);
 }
 
 function showFatal(err) {
@@ -210,10 +215,14 @@ function bindEvents() {
   bridge.on('panel-open', p => {
     S.panelOpen = true;
     S.followPausedUntil = 1e18;
+    // 安卓面板是全屏窗口，把桌宠画布浮到面板右下角，
+    // 这样换装、调大小时能实时看到人物变化
+    if (bridge.isAndroid()) dockPetForPanel(true);
   });
   bridge.on('panel-close', () => {
     S.panelOpen = false;
     S.followPausedUntil = 0;
+    if (bridge.isAndroid()) dockPetForPanel(false);
     // 面板期间（安卓是整屏窗口）尺寸被面板占用，关闭后要把桌宠窗口尺寸还回来
     const lay = layoutNow();
     bridge.setWindowRect(S.x, S.y, lay.W, lay.H);
@@ -225,6 +234,21 @@ function bindEvents() {
 function setHidden(hidden) {
   S.hidden = hidden;
   bridge.showPet(!hidden);
+}
+
+// 面板打开时把桌宠缩放到面板右下角，保证换装/调大小能实时看到
+function dockPetForPanel(on) {
+  if (!on) {
+    document.body.classList.remove('panel-open');
+    canvas.style.transform = '';
+    return;
+  }
+  document.body.classList.add('panel-open');
+  const lay = engine.layout();
+  const vw = window.innerWidth || 360, vh = window.innerHeight || 640;
+  const k = Math.min(1, (vw * 0.42) / Math.max(1, lay.W),
+    (vh * 0.38) / Math.max(1, lay.H));
+  canvas.style.transform = `scale(${k.toFixed(4)})`;
 }
 
 // ---------- 窗口位置 ----------

@@ -8,12 +8,14 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -23,12 +25,32 @@ class PetOverlayService : Service() {
     private lateinit var wm: WindowManager
     private lateinit var web: WebView
     private lateinit var params: WindowManager.LayoutParams
+    private lateinit var audio: AudioManager
     private var fullscreenPanel = false
     private var petHidden = false
+    // 输入法（软键盘）当前高度；桌宠或面板据此避让
+    private var imePx = 0
+    private var imeAutoHidden = false
     private val main = Handler(Looper.getMainLooper())
 
     // 面板打开前的桌宠窗口尺寸与位置（单位：WebView 逻辑像素，和前端 layout.W/H 一致）
     private val lastPetRect = IntArray(4)
+
+    // 安卓没有系统级的“扬声器采样”接口，用 AudioManager.isMusicActive 判断
+    // 当前是否有媒体在出声，等价于原版“有声音就戴耳机”的判定
+    private val audioTick = object : Runnable {
+        override fun run() {
+            if (!running) return
+            val playing = try {
+                audio.isMusicActive
+            } catch (e: Exception) {
+                false
+            }
+            val peak = if (playing) 0.06 else 0.0
+            PetBridge.emit(web, "audio", "{\"peak\":$peak}")
+            main.postDelayed(this, AUDIO_POLL_MS)
+        }
+    }
 
     private fun ui(block: () -> Unit) {
         main.post(block)
@@ -96,8 +118,61 @@ class PetOverlayService : Service() {
             }
         }
         web.addJavascriptInterface(PetBridge(this, web), "PetBridge")
+        installImeWatcher()
         web.loadUrl("https://appassets.androidplatform.net/assets/pet/pet.html")
         wm.addView(web, params)
+        audio = getSystemService(AUDIO_SERVICE) as AudioManager
+        main.postDelayed(audioTick, AUDIO_POLL_MS)
+    }
+
+    /** 监听软键盘：键盘弹出时面板上移、桌宠自动让开，不会被输入法压住 */
+    private fun installImeWatcher() {
+        web.setOnApplyWindowInsetsListener { _, insets ->
+            val ime = if (Build.VERSION.SDK_INT >= 30) {
+                insets.getInsets(WindowInsets.Type.ime()).bottom
+            } else {
+                @Suppress("DEPRECATION")
+                insets.systemWindowInsetBottom
+            }
+            onImeChanged(ime)
+            insets
+        }
+    }
+
+    private fun onImeChanged(ime: Int) {
+        if (ime == imePx) return
+        imePx = ime
+        ui { applyImeState() }
+    }
+
+    private fun applyImeState() {
+        val dm = resources.displayMetrics
+        if (fullscreenPanel) {
+            // 面板是全屏窗口，键盘弹出时把窗口底部收上去，输入框才不会被挡住
+            val target = if (imePx > 0) {
+                (dm.heightPixels - imePx).coerceAtLeast(dm.heightPixels / 3)
+            } else {
+                WindowManager.LayoutParams.MATCH_PARENT
+            }
+            if (params.height != target) {
+                params.height = target
+                try {
+                    wm.updateViewLayout(web, params)
+                } catch (e: Exception) {
+                    // 忽略
+                }
+            }
+            return
+        }
+        // 桌宠模式下：人物被键盘盖住时先收起来，键盘收起再放出来
+        val covered = imePx > 0 && (params.y + params.height) > dm.heightPixels - imePx
+        if (covered && !imeAutoHidden) {
+            imeAutoHidden = true
+            if (!petHidden) web.visibility = View.GONE
+        } else if (!covered && imeAutoHidden) {
+            imeAutoHidden = false
+            if (!petHidden) web.visibility = View.VISIBLE
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -139,6 +214,7 @@ class PetOverlayService : Service() {
 
     override fun onDestroy() {
         running = false
+        main.removeCallbacks(audioTick)
         super.onDestroy()
         try {
             wm.removeView(web)
@@ -176,7 +252,8 @@ class PetOverlayService : Service() {
             else petFlags() or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         }
         ui {
-            web.visibility = if (show) View.VISIBLE else View.GONE
+            val visible = show && !imeAutoHidden
+            web.visibility = if (visible) View.VISIBLE else View.GONE
             if (!fullscreenPanel) {
                 try {
                     wm.updateViewLayout(web, params)
@@ -200,8 +277,9 @@ class PetOverlayService : Service() {
             params.height = WindowManager.LayoutParams.MATCH_PARENT
             params.x = 0
             params.y = 0
-            // 面板需要可触摸、可聚焦（输入框、滚动），去掉 NOT_FOCUSABLE / NOT_TOUCH_MODAL
-            params.flags = WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            // 面板需要可触摸、可聚焦（输入框、滚动），去掉 NOT_FOCUSABLE / NOT_TOUCH_MODAL；
+            // 同时去掉 LAYOUT_NO_LIMITS，让整页落在状态栏以下，标题栏不会被状态栏压住
+            params.flags = 0
         } else {
             // 关键修复：面板关闭必须还原成桌宠尺寸和常规标志，
             // 否则整屏的不可见窗口会把所有触摸事件吃掉，导致无法滑动、无法切换应用
@@ -215,6 +293,8 @@ class PetOverlayService : Service() {
         ui {
             try {
                 wm.updateViewLayout(web, params)
+                web.requestApplyInsets()
+                applyImeState()
             } catch (e: Exception) {
                 // 忽略
             }
@@ -245,6 +325,9 @@ class PetOverlayService : Service() {
         const val ACTION_OPEN_PANEL = "com.dazhuang.pet.OPEN_PANEL"
         const val ACTION_SHOW_PET = "com.dazhuang.pet.SHOW_PET"
         const val ACTION_QUIT = "com.dazhuang.pet.QUIT"
+
+        /** 听歌检测的轮询间隔（毫秒） */
+        const val AUDIO_POLL_MS = 500L
 
         @Volatile
         var running = false
