@@ -1,0 +1,2 @@
+-keep class com.dazhuang.pet.** { *; }
+-keepattributes JavascriptInterface

@@ -1,0 +1,241 @@
+// 闭眼帧合成：由睁眼素材自动生成对应闭眼帧（移植自桌面版算法）
+import { EYE_COARSE, EYE_FIXED } from './config.js';
+
+function comps(mask, w, h) {
+  // 8 邻域连通域，返回 [x0, y0, x1, y1, area]
+  const seen = new Uint8Array(w * h);
+  const out = [];
+  for (let sy = 0; sy < h; sy++) {
+    for (let sx = 0; sx < w; sx++) {
+      if (!mask[sy * w + sx] || seen[sy * w + sx]) continue;
+      const stack = [sy * w + sx];
+      seen[sy * w + sx] = 1;
+      let minX = sx, maxX = sx, minY = sy, maxY = sy, area = 0;
+      while (stack.length) {
+        const idx = stack.pop();
+        const y = (idx / w) | 0, x = idx % w;
+        area++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const ny = y + dy, nx = x + dx;
+            if (ny < 0 || ny >= h || nx < 0 || nx >= w) continue;
+            const ni = ny * w + nx;
+            if (mask[ni] && !seen[ni]) { seen[ni] = 1; stack.push(ni); }
+          }
+        }
+      }
+      out.push([minX, minY, maxX, maxY, area]);
+    }
+  }
+  return out;
+}
+
+function refineEye(a, W, H, coarse) {
+  const [cx0, cy0, cx1, cy1] = coarse;
+  const x0 = Math.max(0, cx0), y0 = Math.max(0, cy0);
+  const x1 = Math.min(W, cx1), y1 = Math.min(H, cy1);
+  const rw = x1 - x0, rh = y1 - y0;
+  if (rw < 6 || rh < 6) return null;
+  const dark = new Uint8Array(rw * rh);
+  const white = new Uint8Array(rw * rh);
+  for (let y = 0; y < rh; y++) {
+    for (let x = 0; x < rw; x++) {
+      const i = ((y + y0) * W + x + x0) * 4;
+      const r = a[i], g = a[i + 1], b = a[i + 2], al = a[i + 3];
+      const idx = y * rw + x;
+      if (al > 200 && r + g + b < 330) dark[idx] = 1;
+      if (al > 200 && Math.min(r, g, b) > 85 && r - b < 32) white[idx] = 1;
+    }
+  }
+  let ws = comps(white, rw, rh).filter(c => c[4] >= 25);
+  if (!ws.some(c => c[4] >= 60)) {
+    // 阴影里的眼白更暖，重新用宽松阈值
+    for (let y = 0; y < rh; y++) {
+      for (let x = 0; x < rw; x++) {
+        const i = ((y + y0) * W + x + x0) * 4;
+        const al = a[i + 3];
+        const idx = y * rw + x;
+        white[idx] = (al > 200 && Math.min(a[i], a[i + 1], a[i + 2]) > 85 &&
+          a[i] - a[i + 2] < 46) ? 1 : 0;
+      }
+    }
+    ws = comps(white, rw, rh).filter(c => c[4] >= 25);
+  }
+  if (!ws.length) return null;
+  ws.sort((p, q) => q[4] - p[4]);
+  const [wx0, wy0, wx1, wy1] = ws[0];
+  const wcY = (wy0 + wy1) / 2;
+  const ww = wx1 - wx0 + 1;
+  let best = null;
+  for (const c of comps(dark, rw, rh)) {
+    if (c[4] < 60) continue;
+    const [dx0, dy0, dx1, dy1] = c;
+    const ox = Math.min(wx1, dx1) - Math.max(wx0, dx0);
+    const cy = (dy0 + dy1) / 2;
+    if (ox < 0 || Math.abs(cy - wcY) > Math.max(10, ww * 0.55)) continue;
+    const score = c[4] + ox * 20 - Math.abs(cy - wcY) * 12;
+    if (!best || score > best[0]) best = [score, c];
+  }
+  let bx0 = wx0, by0 = wy0, bx1 = wx1, by1 = wy1;
+  if (best) {
+    const [dx0, dy0, dx1, dy1] = best[1];
+    bx0 = Math.min(wx0, dx0); by0 = Math.min(wy0, dy0);
+    bx1 = Math.max(wx1, dx1); by1 = Math.max(wy1, dy1);
+  }
+  const bw = bx1 - bx0 + 1, bh = by1 - by0 + 1;
+  const px = Math.floor(bw * 0.14) + 1;
+  return [
+    Math.max(0, x0 + bx0 - px),
+    Math.max(0, y0 + by0 - Math.floor(bh * 0.10) - 1),
+    x0 + bx1 + px,
+    y0 + by1 + Math.floor(bh * 0.34) + 1
+  ];
+}
+
+function skinAt(a, W, H, y, x, step) {
+  for (let k = 1; k < 18; k++) {
+    const xx = x + step * k;
+    if (xx < 0 || xx >= W) break;
+    const i = (y * W + xx) * 4;
+    const r = a[i], g = a[i + 1], b = a[i + 2];
+    if (a[i + 3] > 200 && Math.min(r, g, b) > 90 && r >= g - 5 && g - 5 >= b - 12) {
+      return [r, g, b];
+    }
+  }
+  return null;
+}
+
+function medianRing(a, W, H, x0, y0, x1, y1) {
+  const ring = [[], [], []];
+  for (let y = Math.max(0, y0 - 8); y < Math.min(H, y1 + 9); y++) {
+    for (let x = Math.max(0, x0 - 8); x < Math.min(W, x1 + 9); x++) {
+      if (x >= x0 && x <= x1 && y >= y0 && y <= y1) continue;
+      const i = (y * W + x) * 4;
+      if (a[i + 3] <= 200) continue;
+      const r = a[i], g = a[i + 1], b = a[i + 2];
+      if (Math.min(r, g, b) > 90 && r >= g - 5 && g - 5 >= b - 12) {
+        ring[0].push(r); ring[1].push(g); ring[2].push(b);
+      }
+    }
+  }
+  if (!ring[0].length) return [235, 190, 165];
+  return ring.map(arr => {
+    arr.sort((p, q) => p - q);
+    return arr[Math.floor(arr.length / 2)];
+  });
+}
+
+export function synthClosed(sourceCanvas, coarseList, fixed = false) {
+  const W = sourceCanvas.width, H = sourceCanvas.height;
+  const ctx = sourceCanvas.getContext('2d', { willReadFrequently: true });
+  const img = ctx.getImageData(0, 0, W, H);
+  const a = img.data;
+  let rects;
+  if (fixed) rects = coarseList.map(r => r.slice());
+  else rects = coarseList.map(c => refineEye(a, W, H, c)).filter(Boolean);
+  if (rects.length < 2) return null;
+
+  const lashes = [];
+  for (const rect of rects) {
+    let [x0, y0, x1, y1] = rect;
+    x0 = Math.max(0, x0); y0 = Math.max(0, y0);
+    x1 = Math.min(W - 1, x1); y1 = Math.min(H - 1, y1);
+    const w = x1 - x0 + 1, h = y1 - y0 + 1;
+    if (w < 3 || h < 3) continue;
+    // 虹膜颜色：眼框内最暗像素
+    let iris = [40, 40, 40], minSum = 1e9;
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const i = (y * W + x) * 4;
+        const s = a[i] + a[i + 1] + a[i + 2];
+        if (s < minSum) { minSum = s; iris = [a[i], a[i + 1], a[i + 2]]; }
+      }
+    }
+    const ref = medianRing(a, W, H, x0, y0, x1, y1);
+    let prev = null;
+    for (let y = y0; y <= y1; y++) {
+      let lcol = skinAt(a, W, H, y, x0, -1);
+      let rcol = skinAt(a, W, H, y, x1, 1);
+      if (!lcol && !rcol) {
+        const c = prev || ref;
+        for (let x = x0; x <= x1; x++) {
+          const i = (y * W + x) * 4;
+          a[i] = c[0]; a[i + 1] = c[1]; a[i + 2] = c[2];
+        }
+        continue;
+      }
+      if (!lcol) lcol = rcol.slice();
+      if (!rcol) rcol = lcol.slice();
+      lcol = lcol.map((v, k) => Math.min(ref[k] + 22, Math.max(ref[k] - 22, v)));
+      rcol = rcol.map((v, k) => Math.min(ref[k] + 22, Math.max(ref[k] - 22, v)));
+      prev = [(lcol[0] + rcol[0]) / 2, (lcol[1] + rcol[1]) / 2, (lcol[2] + rcol[2]) / 2];
+      for (let x = 0; x < w; x++) {
+        const t = w > 1 ? x / (w - 1) : 0;
+        const i = (y * W + x0 + x) * 4;
+        const fx = Math.max(1, w * 0.08), fy = Math.max(1, h * 0.08);
+        const ex = Math.min(x, w - 1 - x) / fx;
+        const ey = Math.min(y - y0, y1 - y) / fy;
+        const m = Math.min(1, Math.max(0, Math.min(ex, ey)));
+        if (m <= 0) continue;
+        a[i] = a[i] * (1 - m) + (lcol[0] * (1 - t) + rcol[0] * t) * m;
+        a[i + 1] = a[i + 1] * (1 - m) + (lcol[1] * (1 - t) + rcol[1] * t) * m;
+        a[i + 2] = a[i + 2] * (1 - m) + (lcol[2] * (1 - t) + rcol[2] * t) * m;
+      }
+    }
+    lashes.push({ x0, y0, x1, y1, w, h, iris });
+  }
+  if (!lashes.length) return null;
+  ctx.putImageData(img, 0, 0);
+  for (const l of lashes) {
+    ctx.save();
+    ctx.strokeStyle = `rgb(${l.iris[0]},${l.iris[1]},${l.iris[2]})`;
+    ctx.lineWidth = Math.max(2, l.h * 0.15);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    for (let k = 0; k <= 40; k++) {
+      const t = k / 40;
+      const x = l.x0 + (0.08 + 0.84 * t) * l.w;
+      const y = l.y0 + l.h * 0.52 + l.h * 0.20 * Math.sin(Math.PI * t);
+      if (k === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+  return sourceCanvas;
+}
+
+function cloneCanvas(src) {
+  const c = document.createElement('canvas');
+  c.width = src.width;
+  c.height = src.height;
+  c.getContext('2d').drawImage(src, 0, 0);
+  return c;
+}
+
+export function buildClosedMap(sprites) {
+  // sprites: Map key -> canvas（原尺寸）；合成时在副本上操作，绝不改睁眼素材
+  const map = new Map();
+  for (const key of Object.keys(EYE_COARSE)) {
+    const src = sprites.get(key);
+    if (!src) continue;
+    try {
+      const out = synthClosed(cloneCanvas(src), EYE_COARSE[key], false);
+      if (out) map.set(key, out);
+    } catch (e) { /* 忽略单帧失败 */ }
+  }
+  for (const key of Object.keys(EYE_FIXED)) {
+    const src = sprites.get(key);
+    if (!src) continue;
+    try {
+      const out = synthClosed(cloneCanvas(src), EYE_FIXED[key], true);
+      if (out) map.set(key, out);
+    } catch (e) { /* 忽略单帧失败 */ }
+  }
+  return map;
+}
