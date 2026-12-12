@@ -56,8 +56,8 @@ export const DEFAULTS = {
     follow: 1, pin: 0, seq: 0,
     loop: DEFAULT_LOOP.slice(),
     action_order: DEFAULT_LOOP.slice(),
-    hide_key: 'Ctrl+Alt+H', clip: 1, music: 1, remember: 1,
-    music_peak: 0.003, skin: 'base', sock_black: 1, underwear_white: 0,
+    hide_key: 'Ctrl+Alt+H', clip: 1, music: 1, remember: 1, right_click: 1,
+    music_peak: 0.003, skin: 'base', sock_black: 1,
     action: 'glance', backlight: 30,
     update_url: '', autostart: 0
   },
@@ -65,7 +65,7 @@ export const DEFAULTS = {
 };
 
 const BOOL_KEYS = new Set(['follow', 'pin', 'seq', 'clip', 'music', 'remember',
-  'sock_black', 'underwear_white', 'autostart']);
+  'sock_black', 'autostart', 'right_click']);
 const NUM_KEYS = new Set(['ver', 'x', 'y', 'scale', 'hip', 'music_peak',
   'backlight']);
 const LIST_KEYS = new Set(['loop', 'action_order']);
@@ -168,10 +168,10 @@ export function serializeConfig(cfg) {
   push('clip', p.clip ? '1' : '0');
   push('music', p.music ? '1' : '0');
   push('remember', p.remember ? '1' : '0');
+  push('right_click', p.right_click ? '1' : '0');
   push('music_peak', Number(p.music_peak || 0.003).toFixed(5));
   push('skin', p.skin);
   push('sock_black', p.sock_black ? '1' : '0');
-  push('underwear_white', p.underwear_white ? '1' : '0');
   push('backlight', p.backlight || 0);
   push('action', p.action || 'glance');
   push('update_url', p.update_url || '');

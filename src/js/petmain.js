@@ -10,12 +10,13 @@ const engine = new Engine(canvas);
 
 const THROW_MIN = 620, THROW_MAX = 3200, GRAVITY = 2600;
 const BOUNCE_K = 0.42, THROW_FRICTION = 0.72, TUMBLE_HOLD = 0.75;
-const KEY_COOLDOWN = 0.035, TYPING_HOLD = 1.6;
-const HOVER_DELAY = 2.0, HOVER_KEEP = 2.6, SHY_HOLD = 4.5;
-const REMIND_SHOW = 10.0;
+const KEY_COOLDOWN = 0.035, TYPING_HOLD = 1.2;
+const HOVER_DELAY = 2.0, HOVER_KEEP = 2.6, SHY_HOLD = 3.0;
+const REMIND_SHOW = 6.0;
 const SOCK_STEPS = [['sock1', 0.46], ['sock2', 0.46], ['sock3', 0.42],
   ['sock4', 0.52], ['sock5', 0.62]];
-const MUSIC_START = 0.8, MUSIC_STOP = 2.0, NOTE_GAP = [0.34, 0.62];
+const MUSIC_START = 0.8, MUSIC_STOP = 1.5, NOTE_GAP = [0.34, 0.62];
+const AUDIO_LOST = 2.5;
 const SLIDE_DUR = 0.34;
 
 const S = {
@@ -23,7 +24,7 @@ const S = {
   x: 0, y: 0, slide: null, dragging: false, dragPrev: 'glance',
   dragSamples: [], phys: null, drop: null,
   hoverInside: false, hoverT0: 0, shyUntil: 0, typingUntil: 0,
-  musicOn: false, musicLoudT0: 0, musicLoudLast: 0, noteAt: 0,
+  musicOn: false, musicLoudT0: 0, musicLoudLast: 0, noteAt: 0, audioAt: 0,
   remind: null, lastKey: 0, hidden: false, autoHidden: false,
   clipText: '', clipAt: 0, followPausedUntil: 0,
   seat: null, statSaveAt: 0, maskAt: 0, saveAt: 0, dirty: false,
@@ -55,6 +56,14 @@ async function boot() {
   log('boot: env ' + JSON.stringify(info && { version: info.version, platform: info.platform }));
   let text = info && info.config !== undefined ? info.config : await bridge.loadConfig();
   S.cfg = loadConfig(text, availableKeys());
+  if (bridge.isAndroid()) {
+    // 安卓端限制最大缩放：小屏上放大过头会顶出屏幕，压住别的应用
+    const sw = (window.screen && window.screen.width) || 360;
+    const sh = (window.screen && window.screen.height) || 640;
+    engine.maxScale = Math.max(0.15,
+      Math.min((sw * 0.92) / engine.CW, (sh * 0.86) / engine.CH));
+    if (S.cfg.pet.scale > engine.maxScale) S.cfg.pet.scale = engine.maxScale;
+  }
   await applyConfig(S.cfg, true);
   log('boot: config applied, scale=' + engine.scale);
   let lay = null;
@@ -122,22 +131,32 @@ async function applyConfig(cfg, initial) {
   }
   engine.setLoop(pet.loop, pet.action_order, pet.seq);
   if (!engine.sprites.size || engine.skin !== pet.skin ||
-    engine.sockBlack !== !!pet.sock_black ||
-    engine.underwearWhite !== !!pet.underwear_white) {
+    engine.sockBlack !== !!pet.sock_black) {
     const prev = engine.act;
     const oldAnchor = engine.layout().anchorY;
     const oldY = S.y;
-    await engine.reload(pet.skin, !!pet.sock_black, !!pet.underwear_white)
-      .then(() => {
-        if (!engine.sprites.has(prev)) engine.act = 'glance';
-        else engine.act = prev;
-        engine.dwellUntil = now() + 6;
+    try {
+      const applied = await engine.reload(pet.skin, !!pet.sock_black);
+      // 换肤只重建素材与派生数据：动作、节奏、气泡、音符全部保留，
+      // 与原版一致——淡化结束时若已到点，下一帧立刻切动作，而不是重新等一轮
+      if (applied !== false) {
+        if (engine.sprites.has(prev)) {
+          engine.act = prev;
+          engine.prevAct = prev;
+        } else {
+          // 只有当前动作在新皮肤里缺失时才回退，并给它一个完整的停留时间
+          engine.act = 'glance';
+          engine.prevAct = 'glance';
+          engine.dwellUntil = now() + 2.5;
+        }
         const lay = engine.layout();
         S.y = Math.round(oldY + oldAnchor - lay.anchorY);
         bridge.setWindowRect(S.x, S.y, lay.W, lay.H);
         S.H = lay.H;
-      })
-      .catch(err => showFatal(err));
+      }
+    } catch (err) {
+      showFatal(err);
+    }
   }
 }
 
@@ -158,6 +177,7 @@ function bindEvents() {
   canvas.addEventListener('pointercancel', onPointerUp);
   canvas.addEventListener('contextmenu', e => {
     e.preventDefault();
+    if (!S.cfg || !S.cfg.pet.right_click) return;
     bridge.openPanel('home');
   });
   canvas.addEventListener('dblclick', e => {
@@ -194,6 +214,9 @@ function bindEvents() {
   bridge.on('panel-close', () => {
     S.panelOpen = false;
     S.followPausedUntil = 0;
+    // 面板期间（安卓是整屏窗口）尺寸被面板占用，关闭后要把桌宠窗口尺寸还回来
+    const lay = layoutNow();
+    bridge.setWindowRect(S.x, S.y, lay.W, lay.H);
   });
   bridge.on('panel-cmd', onPanelCmd);
   bridge.on('hotkey', () => setHidden(!S.hidden));
@@ -232,15 +255,19 @@ function onSeat(rect) {
   if (now() < S.followPausedUntil) return;
   const lay = layoutNow();
   const work = S.cfg._work || { x: 0, y: 0, w: 1920, h: 1080 };
+  const bottom = Math.round(work.y + work.h - lay.H);
+  const y0 = Math.round(rect.y - lay.anchorY);
+  // 目标窗口顶边太高（典型是最大化窗口）：坐上去会把身子整个挡在屏幕外，
+  // 只剩一条窄边可点，表现就是“拖不动”。按原版逻辑改为坐到底部（任务栏）。
+  if (y0 < Math.round(work.y)) {
+    const x = clamp(S.x, work.x, Math.max(work.x, work.x + work.w - lay.W));
+    glideTo(Math.round(x), bottom);
+    return;
+  }
   const xmin = rect.x + 8, xmax = rect.x + rect.w - lay.W - 8;
   const x = xmax < xmin ? rect.x + Math.round((rect.w - lay.W) / 2)
     : clamp(S.x, xmin, xmax);
-  let y = Math.round(rect.y - lay.anchorY);
-  const top = Math.round(work.y - 0.35 * lay.H);
-  const bottom = Math.round(work.y + work.h - lay.H);
-  if (y < top) y = top;
-  if (y > bottom) y = bottom;
-  glideTo(x, y);
+  glideTo(x, Math.min(y0, bottom));
 }
 
 function onHover(p) {
@@ -259,7 +286,7 @@ function onHover(p) {
 function onPointerDown(e) {
   if (e.button === 2) {
     e.preventDefault();
-    bridge.openPanel('home');
+    if (S.cfg && S.cfg.pet.right_click) bridge.openPanel('home');
     return;
   }
   if (e.button !== 0) return;
@@ -279,7 +306,7 @@ function onPointerDown(e) {
   S.dragPrev = NO_LOOP.includes(engine.act) ? 'glance' : engine.act;
   engine.dragging = true;
   bridge.setDragging(true);
-  if (engine.sprites.has('struggle')) engine.setAction('struggle', now(), { dwell: 1e9, dur: 0.18 });
+  if (engine.sprites.has('struggle')) engine.setAction('struggle', now(), { dwell: 1e9 });
   canvas.setPointerCapture(e.pointerId);
 }
 
@@ -290,7 +317,15 @@ function onPointerMove(e) {
   const last = S.dragSamples[S.dragSamples.length - 1];
   const dx = last ? e.screenX - last.x : 0;
   const dy = last ? e.screenY - last.y : 0;
-  if (dx || dy) moveWindow(S.x + dx, S.y + dy);
+  if (dx || dy) {
+    // 拖动时不限方向，但要保证至少有 1/4 身位留在屏幕内，
+    // 否则拖出屏幕就再也抓不回来了（最大化窗口下尤其容易发生）
+    const lay = layoutNow();
+    const work = (S.cfg && S.cfg._work) || { x: 0, y: 0, w: 1920, h: 1080 };
+    const x = clamp(S.x + dx, work.x - lay.W * 0.75, work.x + work.w - lay.W * 0.25);
+    const y = clamp(S.y + dy, work.y - lay.H * 0.75, work.y + work.h - lay.H * 0.25);
+    moveWindow(x, y);
+  }
   S.dragSamples.push({ t, x: e.screenX, y: e.screenY });
   S.dragSamples = S.dragSamples.filter(s => t - s.t < 0.25);
 }
@@ -306,7 +341,7 @@ function onPointerUp(e) {
   if (engine.sprites.has('fall') && speed > THROW_MIN) {
     startThrow(vx, vy);
   } else {
-    engine.setAction(S.dragPrev, now(), { dwell: 4 });
+    engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
     S.followPausedUntil = now() + 1.2;
     S.cfg.pet.x = S.x; S.cfg.pet.y = S.y; S.dirty = true;
     if (S.seat && S.cfg.pet.follow && !S.cfg.pet.pin) onSeat(S.seat);
@@ -336,7 +371,7 @@ function startThrow(vx, vy) {
     last: t, t0: t, touch: t
   };
   engine.phys = true;
-  engine.setAction('fall', t, { dwell: 1e9, dur: 0.15 });
+  engine.setAction('fall', t, { dwell: 1e9 });
 }
 
 function updatePhysics(t, work) {
@@ -365,9 +400,10 @@ function updatePhysics(t, work) {
         p.vy = -Math.min(imp, 700) * 0.55;
         p.vx *= 0.62;
         p.touch = t;
-        engine.addFx('dust', S.x + lay.W / 2, S.y + lay.H * 0.96);
+        const [fx, fy] = engine.feetPoint();
+        engine.addFx('dust', fx, fy);
         if (engine.sprites.has('tumble')) {
-          engine.setAction('tumble', t, { dwell: 1e9, dur: 0.12 });
+          engine.setAction('tumble', t, { dwell: 1e9 });
         }
       } else {
         p.vy = -p.vy * BOUNCE_K;
@@ -395,7 +431,7 @@ function finishThrow() {
   engine.phys = false;
   engine.squashK = 1;
   const prev = NO_LOOP.includes(S.dragPrev) ? engine.pickNext() : S.dragPrev;
-  engine.setAction(prev, now(), { dwell: 4 });
+  engine.setAction(prev, now(), { dwell: 2.5 });
   S.cfg.pet.x = S.x; S.cfg.pet.y = S.y; S.dirty = true;
   S.followPausedUntil = now() + 1.2;
   S.hoverInside = false;
@@ -412,13 +448,12 @@ function onKey(p) {
   S.cfg.stat.keys = (S.cfg.stat.keys || 0) + 1;
   S.dirty = true;
   engine.addBubble(p.ch, t);
-  engine.blinkT0 = t;
-  engine.blinkDur = 0.15;
-  engine.nextBlink = t + 2.5 + Math.random() * 3.5;
+  // 眨眼交给引擎统一调度：不打断正在眨的眼睛，且两次之间留出真人级别的间隔
+  engine.tryBlink(t);
   S.typingUntil = t + TYPING_HOLD;
   if (engine.act !== 'typing' && engine.sprites.has('typing') &&
     !engine.blend && !S.phys && !S.remind && !S.dragging) {
-    engine.setAction('typing', t, { dwell: 1e9, dur: 0.2 });
+    engine.setAction('typing', t, { dwell: 1e9 });
   }
 }
 
@@ -430,29 +465,35 @@ function onVolume(p) {
   const t = now();
   if (t - S.volAt < 0.35) return;
   S.volAt = t;
-  engine.setOSD('vol', `音量 ${pct}%`, pct, 1.8);
+  engine.setOSD('vol', `音量 ${pct}%`, pct, 1.4);
 }
 
 function onAudio(p) {
-  if (!S.cfg || !S.cfg.pet.music || S.hidden || S.dragging || S.remind) return;
   const t = now();
+  S.audioAt = t;
+  if (!S.cfg || !S.cfg.pet.music || S.hidden || S.dragging || S.remind) return;
   const peak = p && p.peak ? p.peak : 0;
   if (peak > (S.cfg.pet.music_peak || 0.003)) {
     if (!S.musicLoudT0) S.musicLoudT0 = t;
     S.musicLoudLast = t;
     if (!S.musicOn && t - S.musicLoudT0 >= MUSIC_START && engine.sprites.has('music')) {
       S.musicOn = true;
-      engine.setAction('music', t, { dwell: 1e9, dur: 0.25 });
+      engine.setAction('music', t, { dwell: 1e9 });
       S.noteAt = 0;
     }
   } else if (S.musicOn && t - S.musicLoudLast >= MUSIC_STOP) {
-    S.musicOn = false;
-    S.musicLoudT0 = 0;
-    if (engine.act === 'music') {
-      engine.setAction(engine.pickNext(), t, { dwell: 5 });
-    }
+    stopMusic(t);
   }
   if (!S.musicOn && peak <= (S.cfg.pet.music_peak || 0.003)) S.musicLoudT0 = 0;
+}
+
+// 收起耳机：声音停了、或者监听线程断流时都走这里，避免一直挂着听歌动作
+function stopMusic(t) {
+  S.musicOn = false;
+  S.musicLoudT0 = 0;
+  if (engine.act === 'music') {
+    engine.setAction(engine.pickNext(), t, { dwell: 3 });
+  }
 }
 
 function onClip(p) {
@@ -460,7 +501,7 @@ function onClip(p) {
   if (!p || !p.text) return;
   S.clipText = String(p.text).slice(0, 2000);
   S.clipAt = now();
-  engine.setOSD('clip', '已复制，点我加提醒', 0, 2.6);
+  engine.setOSD('clip', '已复制，点我加提醒', 0, 2.0);
 }
 
 function openReminderWithClip() {
@@ -478,7 +519,7 @@ function startRemind(r) {
   engine.remind = true;
   engine.setBoard(r.text, REMIND_SHOW);
   engine.setAction(engine.sprites.has('sign') ? 'sign' : engine.act, now(),
-    { dwell: 1e9, dur: 0.25 });
+    { dwell: 1e9 });
   markReminderShown(r);
 }
 
@@ -504,7 +545,7 @@ function endRemind(cancelled) {
   engine.remind = false;
   engine.clearBoard();
   engine.squashK = 1;
-  engine.setAction(engine.pickNext(), now(), { dwell: 4 });
+  engine.setAction(engine.pickNext(), now(), { dwell: 2.5 });
   if (cancelled) bridge.sockHide();
 }
 
@@ -541,7 +582,7 @@ function updateRemind(t) {
     r.step = 0;
     r.stepT = t;
     if (engine.sprites.has(SOCK_STEPS[0][0])) {
-      engine.setAction(SOCK_STEPS[0][0], t, { dwell: 1e9, dur: 0.1 });
+      engine.setAction(SOCK_STEPS[0][0], t, { dwell: 1e9 });
     }
     return;
   }
@@ -554,7 +595,7 @@ function updateRemind(t) {
   r.step++;
   r.stepT = t;
   const key = SOCK_STEPS[r.step][0];
-  if (engine.sprites.has(key)) engine.setAction(key, t, { dwell: 1e9, dur: 0.1 });
+  if (engine.sprites.has(key)) engine.setAction(key, t, { dwell: 1e9 });
   if (key === 'sock5') launchSock();
 }
 
@@ -569,7 +610,7 @@ async function onPanelCmd(p) {
     }
     case 'preview':
       if (p.action && engine.sprites.has(p.action)) {
-        engine.setAction(p.action, now(), { dwell: 6, dur: 0.25 });
+        engine.setAction(p.action, now(), { dwell: 4 });
       }
       break;
     case 'scale':
@@ -678,17 +719,24 @@ function tickInner() {
     t >= S.typingUntil && !S.remind && !S.dragging) {
     S.shyUntil = t + HOVER_KEEP;
     if (engine.act !== 'shy' && !busy && engine.sprites.has('shy')) {
-      engine.setAction('shy', t, { dwell: 1e9, dur: 0.3 });
+      engine.setAction('shy', t, { dwell: 1e9 });
     }
     S.hoverT0 = t;
   }
 
   // 打字姿态维持
   if (engine.act === 'typing' && t >= S.typingUntil && !busy) {
-    engine.setAction(engine.pickNext(), t, { dwell: 4 });
+    engine.setAction(engine.pickNext(), t, { dwell: 2.5 });
   }
   if (engine.act === 'shy' && t >= S.shyUntil && !busy && !S.hoverInside) {
-    engine.setAction(engine.pickNext(), t, { dwell: 4 });
+    // 听歌时悬停触发害羞，移开后应恢复听歌姿态（原版 _tick_music 里 shy 阻塞解除后回切 music），
+    // 而不是挑一个普通动作把耳机摘了
+    if (S.musicOn && engine.sprites.has('music')) {
+      engine.setAction('music', t, { dwell: 1e9 });
+      S.noteAt = 0;
+    } else {
+      engine.setAction(engine.pickNext(), t, { dwell: 2.5 });
+    }
   }
 
   // 听歌音符
@@ -700,6 +748,9 @@ function tickInner() {
   }
 
   updateRemind(t);
+  // 音频监听看门狗：原生监听线程万一断流（切设备、音频服务重启），
+  // 不能一直挂着耳机动作，超时按静音处理并等下一帧事件恢复
+  if (S.musicOn && t - S.audioAt > AUDIO_LOST) stopMusic(t);
   engine.render(t);
 
   // 陪伴统计

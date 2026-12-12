@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -23,19 +24,42 @@ class PetOverlayService : Service() {
     private lateinit var web: WebView
     private lateinit var params: WindowManager.LayoutParams
     private var fullscreenPanel = false
+    private var petHidden = false
     private val main = Handler(Looper.getMainLooper())
+
+    // 面板打开前的桌宠窗口尺寸与位置（单位：WebView 逻辑像素，和前端 layout.W/H 一致）
+    private val lastPetRect = IntArray(4)
 
     private fun ui(block: () -> Unit) {
         main.post(block)
     }
 
+    /** 面板是整屏悬浮窗，用返回键兜底关闭，避免页面卡住时退不出来 */
+    private inner class PetWebView(ctx: android.content.Context) : WebView(ctx) {
+        override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+            if (fullscreenPanel &&
+                event.keyCode == android.view.KeyEvent.KEYCODE_BACK &&
+                event.action == android.view.KeyEvent.ACTION_UP) {
+                setPanel(false, "home")
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
+
+    /** 桌宠常规窗口标志：不抢焦点、可超出屏幕边界、触摸不阻塞窗口外的应用 */
+    private fun petFlags(): Int = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
 
     override fun onCreate() {
         super.onCreate()
+        running = true
         startForegroundNotification()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        web = WebView(this)
+        web = PetWebView(this)
         web.setBackgroundColor(Color.TRANSPARENT)
         web.settings.apply {
             javaScriptEnabled = true
@@ -46,12 +70,14 @@ class PetOverlayService : Service() {
         val density = resources.displayMetrics.density
         val width = (220 * density).toInt()
         val height = (520 * density).toInt()
+        lastPetRect[0] = 40
+        lastPetRect[1] = 160
+        lastPetRect[2] = 220
+        lastPetRect[3] = 520
         params = WindowManager.LayoutParams(
             width, height,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            petFlags(),
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -72,6 +98,20 @@ class PetOverlayService : Service() {
         web.addJavascriptInterface(PetBridge(this, web), "PetBridge")
         web.loadUrl("https://appassets.androidplatform.net/assets/pet/pet.html")
         wm.addView(web, params)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_RELOAD -> PetBridge.emit(web, "panel-cmd", "{\"cmd\":\"reload\"}")
+            ACTION_OPEN_PANEL -> setPanel(true, intent.getStringExtra("page") ?: "home")
+            ACTION_SHOW_PET -> {
+                // 桌宠被隐藏后，从首页把它找回来（隐藏状态下窗口不可触摸，点不到）
+                showPet(true)
+                PetBridge.emit(web, "panel-cmd", "{\"cmd\":\"set-hidden\",\"hidden\":false}")
+            }
+            ACTION_QUIT -> stopSelf()
+        }
+        return START_STICKY
     }
 
     private fun startForegroundNotification() {
@@ -98,6 +138,7 @@ class PetOverlayService : Service() {
     }
 
     override fun onDestroy() {
+        running = false
         super.onDestroy()
         try {
             wm.removeView(web)
@@ -108,13 +149,17 @@ class PetOverlayService : Service() {
     }
 
     fun setWindowRect(x: Int, y: Int, w: Int, h: Int) {
+        // 面板打开期间前端算出来的仍是桌宠尺寸，先记下来，等面板关闭时按它还原
+        lastPetRect[0] = x
+        lastPetRect[1] = y
+        lastPetRect[2] = w
+        lastPetRect[3] = h
+        if (fullscreenPanel) return
         val d = resources.displayMetrics.density
         params.x = (x * d).toInt()
         params.y = (y * d).toInt()
-        if (!fullscreenPanel) {
-            params.width = (w * d).toInt()
-            params.height = (h * d).toInt()
-        }
+        params.width = (w * d).toInt()
+        params.height = (h * d).toInt()
         ui {
             try {
                 wm.updateViewLayout(web, params)
@@ -125,21 +170,47 @@ class PetOverlayService : Service() {
     }
 
     fun showPet(show: Boolean) {
-        ui { web.visibility = if (show) View.VISIBLE else View.GONE }
+        petHidden = !show
+        if (!fullscreenPanel) {
+            params.flags = if (show) petFlags()
+            else petFlags() or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        ui {
+            web.visibility = if (show) View.VISIBLE else View.GONE
+            if (!fullscreenPanel) {
+                try {
+                    wm.updateViewLayout(web, params)
+                } catch (e: Exception) {
+                    // 忽略
+                }
+            }
+        }
     }
 
     fun setPanel(open: Boolean, page: String) {
+        if (open == fullscreenPanel) {
+            // 状态没变化时只把页面发过去，避免重复改窗口尺寸
+            if (open) PetBridge.emit(web, "panel-open", "{\"page\":\"$page\"}")
+            return
+        }
         fullscreenPanel = open
+        val d = resources.displayMetrics.density
         if (open) {
             params.width = WindowManager.LayoutParams.MATCH_PARENT
             params.height = WindowManager.LayoutParams.MATCH_PARENT
             params.x = 0
             params.y = 0
+            // 面板需要可触摸、可聚焦（输入框、滚动），去掉 NOT_FOCUSABLE / NOT_TOUCH_MODAL
             params.flags = WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         } else {
-            params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+            // 关键修复：面板关闭必须还原成桌宠尺寸和常规标志，
+            // 否则整屏的不可见窗口会把所有触摸事件吃掉，导致无法滑动、无法切换应用
+            params.width = (lastPetRect[2] * d).toInt()
+            params.height = (lastPetRect[3] * d).toInt()
+            params.x = (lastPetRect[0] * d).toInt()
+            params.y = (lastPetRect[1] * d).toInt()
+            params.flags = if (petHidden) petFlags() or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            else petFlags()
         }
         ui {
             try {
@@ -167,5 +238,38 @@ class PetOverlayService : Service() {
 
     fun quit() {
         stopSelf()
+    }
+
+    companion object {
+        const val ACTION_RELOAD = "com.dazhuang.pet.RELOAD"
+        const val ACTION_OPEN_PANEL = "com.dazhuang.pet.OPEN_PANEL"
+        const val ACTION_SHOW_PET = "com.dazhuang.pet.SHOW_PET"
+        const val ACTION_QUIT = "com.dazhuang.pet.QUIT"
+
+        @Volatile
+        var running = false
+            private set
+
+        /** 配置被首页改动后通知悬浮窗重新读取（服务没跑就不打扰） */
+        fun requestReload(ctx: Context) {
+            if (!running) return
+            try {
+                ctx.startService(Intent(ctx, PetOverlayService::class.java)
+                    .setAction(ACTION_RELOAD))
+            } catch (e: Exception) {
+                // 忽略
+            }
+        }
+
+        fun requestOpenPanel(ctx: Context, page: String) {
+            if (!running) return
+            try {
+                ctx.startService(Intent(ctx, PetOverlayService::class.java)
+                    .setAction(ACTION_OPEN_PANEL)
+                    .putExtra("page", page))
+            } catch (e: Exception) {
+                // 忽略
+            }
+        }
     }
 }

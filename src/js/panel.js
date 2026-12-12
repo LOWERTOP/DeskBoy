@@ -109,6 +109,12 @@ function scheduleSave() {
   saveTimer = setTimeout(save, 350);
 }
 
+// 换肤/换袜子这类“原版点了就立刻变”的操作跳过防抖，立即下发
+function saveNow() {
+  clearTimeout(saveTimer);
+  save();
+}
+
 function waitApplied(timeout = 2500) {
   return new Promise(resolve => {
     appliedWaiters.push(resolve);
@@ -119,8 +125,8 @@ function waitApplied(timeout = 2500) {
 async function save() {
   try {
     const keep = ['scale', 'loop', 'action_order', 'seq', 'follow', 'pin', 'clip',
-      'music', 'remember', 'skin', 'sock_black', 'underwear_white', 'hide_key',
-      'update_url', 'autostart', 'backlight', 'music_peak'];
+      'music', 'remember', 'skin', 'sock_black', 'hide_key',
+      'update_url', 'autostart', 'backlight', 'music_peak', 'right_click'];
     const pet = {};
     for (const k of keep) pet[k] = cfg.pet[k];
     const wait = waitApplied();
@@ -164,10 +170,9 @@ async function render() {
     btn.addEventListener('click', () => switchPage(btn.dataset.page));
   });
   rootEl.querySelector('#btn-close').addEventListener('click', () => {
-    if (embedded) {
-      rootEl.hidden = true;
-      bridge.emit('panel-close', {});
-    } else bridge.closePanel();
+    // 安卓悬浮窗是整屏窗口，必须走原生关闭，否则窗口不会还原成桌宠尺寸，
+    // 整块屏幕都会卡住（不能滑动、不能切换应用）
+    bridge.closePanel();
   });
 
   const content = rootEl.querySelector('#content');
@@ -195,11 +200,61 @@ function bindSwitches(scope, onChange) {
 }
 
 // ---------------- 首页 ----------------
+function scaleRow(id) {
+  const p = cfg.pet;
+  return `
+    <div class="row"><div class="grow">
+      <div class="label">桌宠大小</div>
+      <div class="slider-row">
+        <input type="range" id="${id}" min="15" max="400" value="${Math.round(p.scale * 100)}">
+        <span class="chip" id="${id}-label">${Math.round(p.scale * 100)}%</span>
+      </div>
+    </div></div>`;
+}
+
+function bindScaleRow(scope, id) {
+  const range = scope.querySelector('#' + id);
+  const label = scope.querySelector('#' + id + '-label');
+  if (!range) return;
+  range.addEventListener('input', () => {
+    label.textContent = range.value + '%';
+    cfg.pet.scale = Number(range.value) / 100;
+  });
+  range.addEventListener('change', () => save());
+}
+
 function renderHome() {
+  const mobile = bridge.isAndroid();
   return {
     html() {
       const p = cfg.pet, st = cfg.stat;
+      // 安卓：配置项固定在首页最上方，打开面板就能看到，不需要长按；
+      // 采用紧凑两列布局，小屏、横屏都不会撑出屏幕
+      const mobileCfg = mobile ? `
+      <div class="section">
+        <div class="section-title">桌宠设置</div>
+        ${scaleRow('mob-scale')}
+        <div class="grid2">
+          <div class="row"><div class="grow"><div class="label">顺序播放</div></div>${switchHtml(!!p.seq, 'seq')}</div>
+          <div class="row"><div class="grow"><div class="label">长按面板</div></div>${switchHtml(p.right_click !== 0, 'right_click')}</div>
+          <div class="row"><div class="grow"><div class="label">剪贴板</div></div>${switchHtml(!!p.clip, 'clip')}</div>
+          <div class="row"><div class="grow"><div class="label">听歌检测</div></div>${switchHtml(!!p.music, 'music')}</div>
+          <div class="row"><div class="grow"><div class="label">记住位置</div></div>${switchHtml(!!p.remember, 'remember')}</div>
+        </div>
+        <div class="hint">拖动滑杆调整桌宠大小，松手后窗口会按新尺寸贴回原位。</div>
+      </div>` : '';
+      const deskCfg = mobile ? '' : `
+      <div class="section">
+        <div class="section-title">桌面端</div>
+        <div class="row"><div class="grow"><div class="label">右键菜单</div><div class="desc">右键角色打开这个设置面板</div></div>${switchHtml(p.right_click !== 0, 'right_click')}</div>
+        <div class="row"><div class="grow"><div class="label">跟随窗口</div><div class="desc">自动坐到前台窗口上边缘</div></div>${switchHtml(!!p.follow, 'follow')}</div>
+        <div class="row"><div class="grow"><div class="label">固定到窗体</div><div class="desc">固定后不再跟随窗口移动</div></div>${switchHtml(!!p.pin, 'pin')}</div>
+        <div class="row"><div class="grow"><div class="label">剪贴板提醒</div><div class="desc">复制内容后点角色即可加提醒</div></div>${switchHtml(!!p.clip, 'clip')}</div>
+        <div class="row"><div class="grow"><div class="label">听歌检测</div><div class="desc">扬声器出声时自动戴耳机（仅 Windows）</div></div>${switchHtml(!!p.music, 'music')}</div>
+        <div class="row"><div class="grow"><div class="label">开机自启</div><div class="desc">登录系统后自动启动桌宠</div></div>${switchHtml(!!p.autostart, 'autostart')}</div>
+      </div>`;
       return `
+      ${mobileCfg}
       <div class="section">
         <div class="kv">
           <div class="box"><div class="k">当前动作</div><div class="v">${esc(actionLabel(p.action || 'glance'))}</div></div>
@@ -208,28 +263,18 @@ function renderHome() {
           <div class="box"><div class="k">敲键次数</div><div class="v">${st.keys | 0}</div></div>
         </div>
       </div>
-      <div class="section">
-        <div class="section-title">行为</div>
-        <div class="row"><div class="grow"><div class="label">跟随窗口</div><div class="desc">自动坐到前台窗口上边缘</div></div>${switchHtml(!!p.follow, 'follow')}</div>
-        <div class="row"><div class="grow"><div class="label">固定到窗体</div><div class="desc">固定后不再跟随窗口移动</div></div>${switchHtml(!!p.pin, 'pin')}</div>
+      ${mobile ? '' : `<div class="section">
+        <div class="section-title">通用</div>
         <div class="row"><div class="grow"><div class="label">顺序播放</div><div class="desc">按动作列表顺序循环，关闭则随机</div></div>${switchHtml(!!p.seq, 'seq')}</div>
-        <div class="row"><div class="grow"><div class="label">剪贴板提醒</div><div class="desc">复制内容后点角色即可加提醒</div></div>${switchHtml(!!p.clip, 'clip')}</div>
-        <div class="row"><div class="grow"><div class="label">听歌检测</div><div class="desc">扬声器出声时自动戴耳机（仅 Windows）</div></div>${switchHtml(!!p.music, 'music')}</div>
-        <div class="row"><div class="grow"><div class="label">开机自启</div><div class="desc">登录系统后自动启动桌宠</div></div>${switchHtml(!!p.autostart, 'autostart')}</div>
-      </div>
+      </div>`}
+      ${deskCfg}
       <div class="section">
-        <div class="section-title">大小</div>
-        <div class="row"><div class="grow">
-          <div class="slider-row">
-            <input type="range" id="home-scale" min="15" max="400" value="${Math.round(p.scale * 100)}">
-            <span class="chip" id="home-scale-label">${Math.round(p.scale * 100)}%</span>
-          </div>
-        </div></div>
-      </div>
-      <div class="section" style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn" id="btn-hide">隐藏桌宠</button>
-        <button class="btn" id="btn-update">检查更新</button>
-        <button class="btn danger" id="btn-quit">退出程序</button>
+        <div class="section-title">快捷操作</div>
+        <div class="btn-row">
+          <button class="btn" id="btn-hide">隐藏桌宠</button>
+          <button class="btn" id="btn-update">检查更新</button>
+          <button class="btn danger" id="btn-quit">退出程序</button>
+        </div>
       </div>`;
     },
     bind(scope) {
@@ -242,16 +287,10 @@ function renderHome() {
         }
         scheduleSave();
       });
-      const range = scope.querySelector('#home-scale');
-      const label = scope.querySelector('#home-scale-label');
-      range.addEventListener('input', () => {
-        label.textContent = range.value + '%';
-        cfg.pet.scale = Number(range.value) / 100;
-      });
-      range.addEventListener('change', () => save('scale'));
+      bindScaleRow(scope, 'mob-scale');
       scope.querySelector('#btn-hide').addEventListener('click', async () => {
         await bridge.emit('panel-cmd', { cmd: 'set-hidden', hidden: true });
-        toast('已隐藏，按快捷键 Ctrl+Alt+H 唤回');
+        toast(embedded ? '已隐藏，可在 APP 首页重新显示' : '已隐藏，按快捷键 Ctrl+Alt+H 唤回');
         setTimeout(() => bridge.closePanel(), 250);
       });
       scope.querySelector('#btn-update').addEventListener('click', () => switchPage('setup'));
@@ -352,55 +391,30 @@ function renderLook() {
         </div>
       </div>
       <div class="section">
-        <div class="section-title">内裤颜色（清凉版）</div>
-        <div class="row"><div class="grow"><div class="label">颜色</div>
-          <div class="desc">${p.skin === 'summer' ? '仅清凉版可调' : '切换到清凉版后可调'}</div></div>
-          <div class="seg" id="uw-seg" ${p.skin === 'summer' ? '' : 'style="opacity:.45;pointer-events:none"'}>
-            <button data-v="0" class="${p.underwear_white ? '' : 'active'}">黑色</button>
-            <button data-v="1" class="${p.underwear_white ? 'active' : ''}">白色</button>
-          </div>
-        </div>
-      </div>
-      <div class="section">
         <div class="section-title">大小</div>
-        <div class="row"><div class="grow">
-          <div class="slider-row">
-            <input type="range" id="look-scale" min="15" max="400" value="${Math.round(p.scale * 100)}">
-            <span class="chip" id="look-scale-label">${Math.round(p.scale * 100)}%</span>
-          </div>
-          <div class="hint">也可以在桌宠上按住 Ctrl 滚动鼠标滚轮缩放。</div>
-        </div></div>
+        ${bridge.isAndroid() ? '<div class="hint">安卓端的缩放统一在「首页 → 移动端」里调整。</div>'
+          : scaleRow('look-scale') + '<div class="hint">也可以在桌宠上按住 Ctrl 滚动鼠标滚轮缩放。</div>'}
       </div>`;
     },
     bind(scope) {
       scope.querySelectorAll('[data-skin]').forEach(el => {
         el.addEventListener('click', () => {
+          if (cfg.pet.skin === el.dataset.skin) return;   // 同皮肤直接忽略，与原版一致
           cfg.pet.skin = el.dataset.skin;
-          save();
+          saveNow();
           render();
         });
       });
       scope.querySelectorAll('#sock-seg button').forEach(el => {
         el.addEventListener('click', () => {
-          cfg.pet.sock_black = Number(el.dataset.v);
-          save();
+          const v = Number(el.dataset.v);
+          if (!!cfg.pet.sock_black === !!v) return;
+          cfg.pet.sock_black = v;
+          saveNow();
           render();
         });
       });
-      scope.querySelectorAll('#uw-seg button').forEach(el => {
-        el.addEventListener('click', () => {
-          cfg.pet.underwear_white = Number(el.dataset.v);
-          save();
-          render();
-        });
-      });
-      const range = scope.querySelector('#look-scale');
-      const label = scope.querySelector('#look-scale-label');
-      range.addEventListener('input', () => {
-        label.textContent = range.value + '%';
-        cfg.pet.scale = Number(range.value) / 100;
-      });
-      range.addEventListener('change', () => save('scale'));
+      bindScaleRow(scope, 'look-scale');
     }
   };
 }
@@ -557,6 +571,7 @@ function renderSetup() {
         <input class="input left" id="up-url" placeholder="https://your-server.com/dazhuang/latest.json"
           value="${esc(p.update_url || '')}">
       </div>
+      ${bridge.isAndroid() ? '' : `
       <div class="section">
         <div class="section-title">快捷键</div>
         <div class="row"><div class="grow"><div class="label">显示 / 隐藏桌宠</div>
@@ -564,10 +579,10 @@ function renderSetup() {
           <input class="input" id="hotkey" readonly value="${esc(p.hide_key)}" style="width:130px">
           <button class="btn" id="hotkey-cap">${captureHotkey ? '请按组合键' : '修改'}</button>
         </div>
-      </div>
+      </div>`}
       <div class="section">
         <div class="section-title">系统</div>
-        <div class="row"><div class="grow"><div class="label">开机自启</div></div>${switchHtml(!!p.autostart, 'autostart')}</div>
+        ${bridge.isAndroid() ? '' : `<div class="row"><div class="grow"><div class="label">开机自启</div></div>${switchHtml(!!p.autostart, 'autostart')}</div>`}
         <div class="row"><div class="grow"><div class="label">退出程序</div>
           <div class="desc">关闭后会保存所有设置与提醒</div></div>
           <button class="btn danger" id="btn-quit">退出</button></div>
@@ -638,7 +653,7 @@ function renderSetup() {
       });
       const hk = scope.querySelector('#hotkey');
       const cap = scope.querySelector('#hotkey-cap');
-      cap.addEventListener('click', () => {
+      if (hk && cap) cap.addEventListener('click', () => {
         captureHotkey = true;
         cap.textContent = '请按组合键…';
         const onKey = e => {

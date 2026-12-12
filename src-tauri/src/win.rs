@@ -279,7 +279,10 @@ pub fn volume_pct() -> Option<f64> {
     }
 }
 
-pub fn audio_peak() -> Option<f64> {
+// 扬声器峰值监听：COM 对象按线程缓存，接口失效（换耳机/音频服务重启）时重建，
+// 不再每 300ms 重新 CoCreateInstance 一遍 —— 那样在切设备时会连续失败、听歌动画卡死
+mod audio {
+    use std::cell::RefCell;
     use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
     use windows::Win32::Media::Audio::{
         eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
@@ -287,13 +290,80 @@ pub fn audio_peak() -> Option<f64> {
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
     };
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let en: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        let dev = en.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
-        let meter: IAudioMeterInformation = dev.Activate(CLSCTX_ALL, None).ok()?;
-        let peak = meter.GetPeakValue().ok()?;
-        Some(peak as f64)
+
+    struct Meter {
+        en: IMMDeviceEnumerator,
+        meter: Option<IAudioMeterInformation>,
     }
+
+    thread_local! {
+        static COM_READY: RefCell<bool> = RefCell::new(false);
+        static METER: RefCell<Option<Meter>> = RefCell::new(None);
+    }
+
+    fn com_init() {
+        COM_READY.with(|c| {
+            let mut c = c.borrow_mut();
+            if !*c {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+                *c = true;
+            }
+        });
+    }
+
+    /// 丢掉缓存的设备与接口，下次调用重新获取默认设备
+    pub fn reset() {
+        METER.with(|m| {
+            *m.borrow_mut() = None;
+        });
+    }
+
+    pub fn peak() -> Option<f64> {
+        com_init();
+        METER.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.is_none() {
+                let en: IMMDeviceEnumerator =
+                    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok()?;
+                *slot = Some(Meter { en, meter: None });
+            }
+            let m = slot.as_mut()?;
+            if m.meter.is_none() {
+                let dev = match unsafe { m.en.GetDefaultAudioEndpoint(eRender, eMultimedia) } {
+                    Ok(d) => d,
+                    Err(_) => {
+                        // 默认设备暂时不可用（切设备/独占模式）：整块重建，下一轮再来
+                        *slot = None;
+                        return None;
+                    }
+                };
+                match unsafe { dev.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None) } {
+                    Ok(mm) => m.meter = Some(mm),
+                    Err(_) => {
+                        *slot = None;
+                        return None;
+                    }
+                }
+            }
+            let meter = m.meter.as_ref()?;
+            match unsafe { meter.GetPeakValue() } {
+                Ok(p) => Some(p as f64),
+                Err(_) => {
+                    // 接口失效：只清掉 meter，保留枚举器，下一轮重新 Activate
+                    m.meter = None;
+                    None
+                }
+            }
+        })
+    }
+}
+
+pub fn audio_peak() -> Option<f64> {
+    audio::peak()
+}
+
+pub fn audio_reset() {
+    audio::reset();
 }

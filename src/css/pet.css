@@ -38,3 +38,18 @@ canvas#pet:active {
   inset: 0;
   z-index: 100;
 }
+
+/* hidden 属性默认会被 display:flex 覆盖，这里显式兜住 */
+#panel-root[hidden] { display: none !important; }
+
+/* 整页禁用了触摸手势（防止拖动桌宠时页面跟着滚动），
+   但内嵌设置面板必须能拖动滑杆、能上下滚动，否则配置项会“超出屏幕且拖不动” */
+#panel-root,
+#panel-root * {
+  touch-action: auto;
+}
+
+#panel-root .content {
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+}

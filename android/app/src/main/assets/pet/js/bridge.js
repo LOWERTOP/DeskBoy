@@ -94,6 +94,17 @@ export const bridge = {
 
   async getLayout() {
     if (hasTauri) return await TAURI.core.invoke('get_layout');
+    if (hasAndroid && window.PetBridge.getScreen) {
+      // 悬浮窗自身只有桌宠那么大，不能用窗口尺寸当屏幕尺寸，
+      // 否则拖拽范围会被压在一个小格子里
+      try {
+        const s = JSON.parse(window.PetBridge.getScreen());
+        if (s && s.w > 0 && s.h > 0) {
+          return { x: 0, y: 0, w: s.w, h: s.h,
+            work: { x: 0, y: 0, w: s.w, h: s.h } };
+        }
+      } catch (e) { /* 忽略，退回窗口尺寸 */ }
+    }
     return { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight,
       work: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight } };
   },
@@ -185,6 +196,7 @@ export const bridge = {
 
   async quit() {
     if (hasTauri) return await TAURI.core.invoke('quit_app');
+    if (hasAndroid && window.PetBridge.quit) return window.PetBridge.quit();
   },
 
   version() {

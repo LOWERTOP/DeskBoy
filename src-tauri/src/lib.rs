@@ -16,6 +16,7 @@ mod platform {
     pub fn taskbar_rect(_scale: f64) -> Option<(f64, f64, f64, f64)> { None }
     pub fn volume_pct() -> Option<f64> { None }
     pub fn audio_peak() -> Option<f64> { None }
+    pub fn audio_reset() {}
 }
 
 use serde::Serialize;
@@ -87,6 +88,11 @@ fn save_config(state: State<AppState>, text: String) {
 
 #[tauri::command]
 fn set_window_rect(window: WebviewWindow, x: f64, y: f64, w: f64, h: f64) {
+    // 无边框窗口理论上不会被最大化，但抢焦点/系统手势偶尔会把它置成最大化，
+    // 最大化状态下 set_position 无效，表现为“拖不动”，这里先还原再移动
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    }
     let _ = window.set_size(LogicalSize::new(w.max(1.0), h.max(1.0)));
     let _ = window.set_position(LogicalPosition::new(x, y));
 }
@@ -449,11 +455,21 @@ fn spawn_volume(app: AppHandle) {
 #[cfg(windows)]
 fn spawn_audio(app: AppHandle) {
     std::thread::spawn(move || {
+        // 始终按 300ms 心跳上报，取不到就报 0（当作静音）：
+        // 前端靠这个心跳判断监听是否还活着，断流时才会自动收起耳机
+        let mut fails = 0u32;
         loop {
             std::thread::sleep(Duration::from_millis(300));
-            if let Some(peak) = platform::audio_peak() {
-                let _ = app.emit("audio", serde_json::json!({ "peak": peak }));
+            let peak = platform::audio_peak();
+            if peak.is_none() {
+                fails += 1;
+                if fails % 3 == 0 {
+                    platform::audio_reset();
+                }
+            } else {
+                fails = 0;
             }
+            let _ = app.emit("audio", serde_json::json!({ "peak": peak.unwrap_or(0.0) }));
         }
     });
 }

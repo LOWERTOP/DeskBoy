@@ -12,7 +12,7 @@ import java.security.MessageDigest
 class PetBridge(private val service: PetOverlayService, private val web: WebView) {
 
     companion object {
-        const val VERSION = "2.0.0"
+        const val VERSION = "2.0.5"
 
         fun emit(web: WebView, event: String, payload: String) {
             val msg = JSONObject()
@@ -44,6 +44,17 @@ class PetBridge(private val service: PetOverlayService, private val web: WebView
     @JavascriptInterface
     fun setWindowRect(x: Int, y: Int, w: Int, h: Int) {
         service.setWindowRect(x, y, w, h)
+    }
+
+    /** 屏幕可用尺寸（换算成 WebView 的 CSS 像素），前端据此把桌宠限制在屏幕内 */
+    @JavascriptInterface
+    fun getScreen(): String {
+        val dm = service.resources.displayMetrics
+        val d = if (dm.density > 0f) dm.density else 1f
+        return JSONObject()
+            .put("w", (dm.widthPixels / d).toInt())
+            .put("h", (dm.heightPixels / d).toInt())
+            .toString()
     }
 
     @JavascriptInterface

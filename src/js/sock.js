@@ -1,6 +1,4 @@
 // 飞向鼠标的袜子：独立小窗自己沿抛物线飞行，命中后炸星星
-import { recolorCanvas } from './color.js';
-
 const TAURI = window.__TAURI__;
 const invoke = (cmd, args = {}) => TAURI.core.invoke(cmd, args);
 
@@ -10,10 +8,19 @@ const FX_DUR = 0.55;
 
 const canvas = document.getElementById('sock');
 const ctx = canvas.getContext('2d');
-const dpr = window.devicePixelRatio || 1;
-canvas.width = Math.round(BOX * dpr);
-canvas.height = Math.round(BOX * dpr);
-ctx.scale(dpr, dpr);
+let dpr = window.devicePixelRatio || 1;
+
+function setupCanvas() {
+  dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(BOX * dpr);
+  canvas.height = Math.round(BOX * dpr);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.scale(dpr, dpr);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+}
+
+setupCanvas();
 
 let sprite = null;
 let spriteKey = '';
@@ -41,19 +48,19 @@ function loadImage(urls) {
 async function getSprite(skin, sockBlack) {
   const key = skin + '|' + (sockBlack ? 1 : 0);
   if (sprite && spriteKey === key) return sprite;
+  const sub = skin && skin !== 'base' ? skin : '';
   const urls = [];
-  if (skin && skin !== 'base') urls.push(`assets/${skin}/sockfly.png`);
+  if (sub && sockBlack) urls.push(`assets/${sub}/black_socks/sockfly.png`);
+  if (sockBlack) urls.push('assets/black_socks/sockfly.png');
+  if (sub) urls.push(`assets/${sub}/sockfly.png`);
   urls.push('assets/sockfly.png');
   const img = await loadImage(urls);
   if (!img) return null;
   const c = document.createElement('canvas');
   c.width = img.width;
   c.height = img.height;
-  const cx = c.getContext('2d', { willReadFrequently: true });
+  const cx = c.getContext('2d');
   cx.drawImage(img, 0, 0);
-  if (sockBlack) {
-    try { recolorCanvas(c, 'sockfly', true, false, skin); } catch (e) { /* 忽略 */ }
-  }
   sprite = c;
   spriteKey = key;
   return c;
@@ -127,6 +134,8 @@ function frame() {
 }
 
 async function onFly(p) {
+  // 袜子窗口可能在另一块缩放比例不同的屏幕上，每次飞行前对齐一次 DPR
+  if (Math.abs((window.devicePixelRatio || 1) - dpr) > 0.01) setupCanvas();
   const sp = await getSprite(p.skin || 'base', !!p.sock_black);
   if (!sp) return;
   const y0 = p.y0, ty = p.ty;
