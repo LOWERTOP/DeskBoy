@@ -71,39 +71,39 @@
 
 <table>
   <tr>
-    <td align="center" width="20%"><img src="src/assets/e444b9ae.png" width="115" alt="张望" /><br /><strong>张望</strong><br /><sub>东张西望日常待机</sub></td>
-    <td align="center" width="20%"><img src="src/assets/e1abd8e0.png" width="115" alt="犯困托腮" /><br /><strong>犯困托腮</strong><br /><sub>熬夜陪伴困倦神态</sub></td>
-    <td align="center" width="20%"><img src="src/assets/090bc39e.png" width="115" alt="睡着" /><br /><strong>睡着</strong><br /><sub>放松直接打瞌睡</sub></td>
-    <td align="center" width="20%"><img src="src/assets/37f477e0.png" width="115" alt="玩手机" /><br /><strong>玩手机</strong><br /><sub>摸鱼低头滑手机</sub></td>
-    <td align="center" width="20%"><img src="src/assets/1664efa8.png" width="115" alt="刺眼" /><br /><strong>刺眼</strong><br /><sub>被亮光晃到抬手遮挡</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/e444b9ae.png" width="115" alt="张望" /><br /><strong>张望</strong><br /><sub>东张西望日常待机</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/e1abd8e0.png" width="115" alt="犯困托腮" /><br /><strong>犯困托腮</strong><br /><sub>熬夜陪伴困倦神态</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/090bc39e.png" width="115" alt="睡着" /><br /><strong>睡着</strong><br /><sub>放松直接打瞌睡</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/37f477e0.png" width="115" alt="玩手机" /><br /><strong>玩手机</strong><br /><sub>摸鱼低头滑手机</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/1664efa8.png" width="115" alt="刺眼" /><br /><strong>刺眼</strong><br /><sub>被亮光晃到抬手遮挡</sub></td>
   </tr>
   <tr>
-    <td align="center" width="20%"><img src="src/assets/e5af3c2c.png" width="115" alt="发呆" /><br /><strong>发呆</strong><br /><sub>放空脑袋呆滞表情</sub></td>
-    <td align="center" width="20%"><img src="src/assets/09f322d8.png" width="115" alt="惊讶" /><br /><strong>惊讶</strong><br /><sub>突然被吓到一脸惊愕</sub></td>
-    <td align="center" width="20%"><img src="src/assets/c0613087.png" width="115" alt="伸懒腰" /><br /><strong>伸懒腰</strong><br /><sub>等比还原体型，舒展拉伸</sub></td>
-    <td align="center" width="20%"><img src="src/assets/260bbadc.png" width="115" alt="打哈欠" /><br /><strong>打哈欠</strong><br /><sub>困意上来张大嘴</sub></td>
-    <td align="center" width="20%"><img src="src/assets/51eae148.png" width="115" alt="开心大笑 A" /><br /><strong>开心大笑 A</strong><br /><sub>心情超好放松姿态</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/e5af3c2c.png" width="115" alt="发呆" /><br /><strong>发呆</strong><br /><sub>放空脑袋呆滞表情</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/09f322d8.png" width="115" alt="惊讶" /><br /><strong>惊讶</strong><br /><sub>突然被吓到一脸惊愕</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/c0613087.png" width="115" alt="伸懒腰" /><br /><strong>伸懒腰</strong><br /><sub>等比还原体型，舒展拉伸</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/260bbadc.png" width="115" alt="打哈欠" /><br /><strong>打哈欠</strong><br /><sub>困意上来张大嘴</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/51eae148.png" width="115" alt="开心大笑 A" /><br /><strong>开心大笑 A</strong><br /><sub>心情超好放松姿态</sub></td>
   </tr>
   <tr>
-    <td align="center" width="20%"><img src="src/assets/d92d4e0e.png" width="115" alt="开心大笑 B" /><br /><strong>开心大笑 B</strong><br /><sub>另一版大笑姿态</sub></td>
-    <td align="center" width="20%"><img src="src/assets/typing.png" width="115" alt="敲键盘" /><br /><strong>敲键盘互动</strong><br /><sub>随按键敲击冒泡与流汗</sub></td>
-    <td align="center" width="20%"><img src="src/assets/shy.png" width="115" alt="害羞挠头" /><br /><strong>害羞挠头</strong><br /><sub>悬停 2 秒泛红挠头</sub></td>
-    <td align="center" width="20%"><img src="src/assets/struggle.png" width="115" alt="被拎起挣扎" /><br /><strong>被拎起挣扎</strong><br /><sub>抓点紧贴光标 + 头晕星星</sub></td>
-    <td align="center" width="20%"><img src="src/assets/fall.png" width="115" alt="松手飞出" /><br /><strong>松手飞出</strong><br /><sub>脱手进入抛飞物理状态</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/d92d4e0e.png" width="115" alt="开心大笑 B" /><br /><strong>开心大笑 B</strong><br /><sub>另一版大笑姿态</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/typing.png" width="115" alt="敲键盘" /><br /><strong>敲键盘互动</strong><br /><sub>随按键敲击冒泡与流汗</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/shy.png" width="115" alt="害羞挠头" /><br /><strong>害羞挠头</strong><br /><sub>悬停 2 秒泛红挠头</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/struggle.png" width="115" alt="被拎起挣扎" /><br /><strong>被拎起挣扎</strong><br /><sub>抓点紧贴光标 + 头晕星星</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/fall.png" width="115" alt="松手飞出" /><br /><strong>松手飞出</strong><br /><sub>脱手进入抛飞物理状态</sub></td>
   </tr>
   <tr>
-    <td align="center" width="20%"><img src="src/assets/tumble.png" width="115" alt="落地翻滚" /><br /><strong>落地翻滚</strong><br /><sub>锚点贴齐任务栏并扬尘</sub></td>
-    <td align="center" width="20%"><img src="src/assets/sign.png" width="115" alt="举牌提醒" /><br /><strong>举牌提醒</strong><br /><sub>定时提醒与每日闹钟</sub></td>
-    <td align="center" width="20%"><img src="src/assets/hp1.png" width="115" alt="戴耳机听歌 1" /><br /><strong>戴耳机听歌 ①</strong><br /><sub>系统音频触发自动戴耳机</sub></td>
-    <td align="center" width="20%"><img src="src/assets/hp2.png" width="115" alt="戴耳机听歌 2" /><br /><strong>戴耳机听歌 ②</strong><br /><sub>摇头晃脑循环帧</sub></td>
-    <td align="center" width="20%"><img src="src/assets/hp3.png" width="115" alt="戴耳机听歌 3" /><br /><strong>戴耳机听歌 ③</strong><br /><sub>周围飘动音符粒子</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/tumble.png" width="115" alt="落地翻滚" /><br /><strong>落地翻滚</strong><br /><sub>锚点贴齐任务栏并扬尘</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/sign.png" width="115" alt="举牌提醒" /><br /><strong>举牌提醒</strong><br /><sub>定时提醒与每日闹钟</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/hp1.png" width="115" alt="戴耳机听歌 1" /><br /><strong>戴耳机听歌 ①</strong><br /><sub>系统音频触发自动戴耳机</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/hp2.png" width="115" alt="戴耳机听歌 2" /><br /><strong>戴耳机听歌 ②</strong><br /><sub>摇头晃脑循环帧</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/hp3.png" width="115" alt="戴耳机听歌 3" /><br /><strong>戴耳机听歌 ③</strong><br /><sub>周围飘动音符粒子</sub></td>
   </tr>
   <tr>
-    <td align="center" width="20%"><img src="src/assets/sock1.png" width="115" alt="扔袜子 1" /><br /><strong>扔袜子 ①</strong><br /><sub>提醒超时抬手脱袜</sub></td>
-    <td align="center" width="20%"><img src="src/assets/sock2.png" width="115" alt="扔袜子 2" /><br /><strong>扔袜子 ②</strong><br /><sub>蓄力后摆姿势</sub></td>
-    <td align="center" width="20%"><img src="src/assets/sock3.png" width="115" alt="扔袜子 3" /><br /><strong>扔袜子 ③</strong><br /><sub>袜子脱手瞬间</sub></td>
-    <td align="center" width="20%"><img src="src/assets/sock4.png" width="115" alt="扔袜子 4" /><br /><strong>扔袜子 ④</strong><br /><sub>朝鼠标光标飞出</sub></td>
-    <td align="center" width="20%"><img src="src/assets/sock5.png" width="115" alt="扔袜子 5" /><br /><strong>扔袜子 ⑤</strong><br /><sub>命中后显示星光反馈</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/sock1.png" width="115" alt="扔袜子 1" /><br /><strong>扔袜子 ①</strong><br /><sub>提醒超时抬手脱袜</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/sock2.png" width="115" alt="扔袜子 2" /><br /><strong>扔袜子 ②</strong><br /><sub>蓄力后摆姿势</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/sock3.png" width="115" alt="扔袜子 3" /><br /><strong>扔袜子 ③</strong><br /><sub>袜子脱手瞬间</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/sock4.png" width="115" alt="扔袜子 4" /><br /><strong>扔袜子 ④</strong><br /><sub>朝鼠标光标飞出</sub></td>
+    <td align="center" width="20%"><img src="src/assets/white/sock5.png" width="115" alt="扔袜子 5" /><br /><strong>扔袜子 ⑤</strong><br /><sub>命中后显示星光反馈</sub></td>
   </tr>
 </table>
 
