@@ -3,9 +3,7 @@
   <h1>大壮桌宠 · DaZhuang DesktopPet</h1>
   <p><strong>坐在任务栏与窗口边缘的跨平台透明桌面伙伴（Windows / macOS / Android）</strong></p>
   <p>
-    <a href="release/2.1.7">
-      <img src="https://img.shields.io/badge/Version-v2.1.7-2563eb?style=flat-square" alt="Version v2.1.7" />
-    </a>
+    <a href="release/2.1.7"><img src="https://img.shields.io/badge/Version-v2.1.7-2563eb?style=flat-square" alt="Version v2.1.7" /></a>
     <img src="https://img.shields.io/badge/Framework-Tauri%202%20%2B%20Rust-f59e0b?style=flat-square" alt="Tauri 2 + Rust" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Android-10b981?style=flat-square" alt="Platforms" />
     <img src="https://img.shields.io/badge/Config-pet.ini-64748b?style=flat-square" alt="单文件配置" />
@@ -40,36 +38,12 @@
 程序内置 **2 套皮肤 × 2 种袜子配色**，可在「设置面板 → 外观」实时热切换（600ms 交叉淡化，无闪烁）：
 
 <table>
-  <tr>
-    <td align="center" width="25%">
-      <img src="src/assets/e444b9ae.png" width="140" alt="原版 · 白色袜子" />
-
-      <strong>原版 · 白色袜子</strong>
-
-      <sub>白背心 + 黑色短裤 + 白袜</sub>
-    </td>
-    <td align="center" width="25%">
-      <img src="src/assets/black_socks/e444b9ae.png" width="140" alt="原版 · 黑色袜子" />
-
-      <strong>原版 · 黑色袜子</strong>
-
-      <sub>白背心 + 黑色短裤 + 黑袜</sub>
-    </td>
-    <td align="center" width="25%">
-      <img src="src/assets/summer/e444b9ae.png" width="140" alt="清凉版 · 白色服装" />
-
-      <strong>清凉版 · 白色</strong>
-
-      <sub>清爽短裤 + 白袜</sub>
-    </td>
-    <td align="center" width="25%">
-      <img src="src/assets/summer/black_socks/e444b9ae.png" width="140" alt="清凉版 · 黑色服装" />
-
-      <strong>清凉版 · 黑色</strong>
-
-      <sub>清爽短裤 + 黑袜</sub>
-    </td>
-  </tr>
+<tr>
+<td align="center" width="25%"><img src="src/assets/e444b9ae.png" width="140" alt="原版 · 白色袜子"><br><strong>原版 · 白色袜子</strong><br><sub>白背心 + 黑色短裤 + 白袜</sub></td>
+<td align="center" width="25%"><img src="src/assets/black_socks/e444b9ae.png" width="140" alt="原版 · 黑色袜子"><br><strong>原版 · 黑色袜子</strong><br><sub>白背心 + 黑色短裤 + 黑袜</sub></td>
+<td align="center" width="25%"><img src="src/assets/summer/e444b9ae.png" width="140" alt="清凉版 · 白色服装"><br><strong>清凉版 · 白色</strong><br><sub>清爽短裤 + 白袜</sub></td>
+<td align="center" width="25%"><img src="src/assets/summer/black_socks/e444b9ae.png" width="140" alt="清凉版 · 黑色服装"><br><strong>清凉版 · 黑色</strong><br><sub>清爽短裤 + 黑袜</sub></td>
+</tr>
 </table>
 
 > 配色切换采用运行时像素处理，无需重新加载素材；素材缺失时自动回退默认皮肤，避免花屏。
@@ -77,191 +51,41 @@
 ### 动作与互动图鉴（17 类动作 / 25 帧精调姿态，全部展示）
 
 <table>
-  <tr>
-    <td align="center" width="20%">
-      <img src="src/assets/e444b9ae.png" width="115" alt="张望" />
-
-      <strong>张望</strong>
-
-      <sub>东张西望的日常待机</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/e1abd8e0.png" width="115" alt="犯困托腮" />
-
-      <strong>犯困托腮</strong>
-
-      <sub>陪你熬夜时的困倦神态</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/090bc39e.png" width="115" alt="睡着" />
-
-      <strong>睡着</strong>
-
-      <sub>放松下来直接打瞌睡</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/37f477e0.png" width="115" alt="玩手机" />
-
-      <strong>玩手机</strong>
-
-      <sub>摸鱼时低头滑手机</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/1664efa8.png" width="115" alt="刺眼" />
-
-      <strong>刺眼</strong>
-
-      <sub>被亮光晃到抬手遮挡</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="20%">
-      <img src="src/assets/e5af3c2c.png" width="115" alt="发呆" />
-
-      <strong>发呆</strong>
-
-      <sub>放空脑袋的呆滞表情</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/09f322d8.png" width="115" alt="惊讶" />
-
-      <strong>惊讶</strong>
-
-      <sub>突然被吓到的一脸惊愕</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/c0613087.png" width="115" alt="伸懒腰" />
-
-      <strong>伸懒腰</strong>
-
-      <sub>舒展全身的拉伸动作</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/260bbadc.png" width="115" alt="打哈欠" />
-
-      <strong>打哈欠</strong>
-
-      <sub>困意上来张大嘴</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/51eae148.png" width="115" alt="开心大笑" />
-
-      <strong>开心大笑 A</strong>
-
-      <sub>心情超好的放松姿态</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="20%">
-      <img src="src/assets/d92d4e0e.png" width="115" alt="开心大笑 B" />
-
-      <strong>开心大笑 B</strong>
-
-      <sub>另一版大笑姿态</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/typing.png" width="115" alt="敲键盘" />
-
-      <strong>敲键盘互动</strong>
-
-      <sub>跟随每一次按键敲击冒泡</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/shy.png" width="115" alt="害羞挠头" />
-
-      <strong>害羞挠头</strong>
-
-      <sub>鼠标悬停 2 秒触发腮红害羞</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/struggle.png" width="115" alt="被拎起挣扎" />
-
-      <strong>被拎起挣扎</strong>
-
-      <sub>拎起后小幅摆动挣扎</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/fall.png" width="115" alt="松手飞出" />
-
-      <strong>松手飞出</strong>
-
-      <sub>脱手瞬间进入抛飞状态</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="20%">
-      <img src="src/assets/tumble.png" width="115" alt="抛飞落地翻滚" />
-
-      <strong>落地翻滚</strong>
-
-      <sub>甩出弹跳翻滚后稳稳落坐</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/sign.png" width="115" alt="举牌提醒" />
-
-      <strong>举牌提醒</strong>
-
-      <sub>定时提醒 / 每日闹钟举牌展示</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/hp1.png" width="115" alt="戴耳机听歌 1" />
-
-      <strong>戴耳机听歌 ①</strong>
-
-      <sub>检测到扬声器出声自动戴耳机</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/hp2.png" width="115" alt="戴耳机听歌 2" />
-
-      <strong>戴耳机听歌 ②</strong>
-
-      <sub>摇头晃脑循环帧</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/hp3.png" width="115" alt="戴耳机听歌 3" />
-
-      <strong>戴耳机听歌 ③</strong>
-
-      <sub>循环帧，周围飘音符粒子</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="20%">
-      <img src="src/assets/sock1.png" width="115" alt="扔袜子 1" />
-
-      <strong>扔袜子 ①</strong>
-
-      <sub>提醒超时，抬手准备脱袜</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/sock2.png" width="115" alt="扔袜子 2" />
-
-      <strong>扔袜子 ②</strong>
-
-      <sub>蓄力后摆姿势</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/sock3.png" width="115" alt="扔袜子 3" />
-
-      <strong>扔袜子 ③</strong>
-
-      <sub>袜子脱手的瞬间</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/sock4.png" width="115" alt="扔袜子 4" />
-
-      <strong>扔袜子 ④</strong>
-
-      <sub>袜子飞向鼠标光标</sub>
-    </td>
-    <td align="center" width="20%">
-      <img src="src/assets/sock5.png" width="115" alt="扔袜子 5" />
-
-      <strong>扔袜子 ⑤</strong>
-
-      <sub>命中光标后显示星光反馈</sub>
-    </td>
-  </tr>
+<tr>
+<td align="center" width="20%"><img src="src/assets/e444b9ae.png" width="115" alt="张望"><br><strong>张望</strong><br><sub>东张西望的日常待机</sub></td>
+<td align="center" width="20%"><img src="src/assets/e1abd8e0.png" width="115" alt="犯困托腮"><br><strong>犯困托腮</strong><br><sub>陪你熬夜时的困倦神态</sub></td>
+<td align="center" width="20%"><img src="src/assets/090bc39e.png" width="115" alt="睡着"><br><strong>睡着</strong><br><sub>放松下来直接打瞌睡</sub></td>
+<td align="center" width="20%"><img src="src/assets/37f477e0.png" width="115" alt="玩手机"><br><strong>玩手机</strong><br><sub>摸鱼时低头滑手机</sub></td>
+<td align="center" width="20%"><img src="src/assets/1664efa8.png" width="115" alt="刺眼"><br><strong>刺眼</strong><br><sub>被亮光晃到抬手遮挡</sub></td>
+</tr>
+<tr>
+<td align="center" width="20%"><img src="src/assets/e5af3c2c.png" width="115" alt="发呆"><br><strong>发呆</strong><br><sub>放空脑袋的呆滞表情</sub></td>
+<td align="center" width="20%"><img src="src/assets/09f322d8.png" width="115" alt="惊讶"><br><strong>惊讶</strong><br><sub>突然被吓到的一脸惊愕</sub></td>
+<td align="center" width="20%"><img src="src/assets/c0613087.png" width="115" alt="伸懒腰"><br><strong>伸懒腰</strong><br><sub>舒展全身的拉伸动作</sub></td>
+<td align="center" width="20%"><img src="src/assets/260bbadc.png" width="115" alt="打哈欠"><br><strong>打哈欠</strong><br><sub>困意上来张大嘴</sub></td>
+<td align="center" width="20%"><img src="src/assets/51eae148.png" width="115" alt="开心大笑"><br><strong>开心大笑 A</strong><br><sub>心情超好的放松姿态</sub></td>
+</tr>
+<tr>
+<td align="center" width="20%"><img src="src/assets/d92d4e0e.png" width="115" alt="开心大笑 B"><br><strong>开心大笑 B</strong><br><sub>另一版大笑姿态</sub></td>
+<td align="center" width="20%"><img src="src/assets/typing.png" width="115" alt="敲键盘"><br><strong>敲键盘互动</strong><br><sub>跟随每一次按键敲击冒泡</sub></td>
+<td align="center" width="20%"><img src="src/assets/shy.png" width="115" alt="害羞挠头"><br><strong>害羞挠头</strong><br><sub>鼠标悬停 2 秒触发腮红害羞</sub></td>
+<td align="center" width="20%"><img src="src/assets/struggle.png" width="115" alt="被拎起挣扎"><br><strong>被拎起挣扎</strong><br><sub>拎起后小幅摆动挣扎</sub></td>
+<td align="center" width="20%"><img src="src/assets/fall.png" width="115" alt="松手飞出"><br><strong>松手飞出</strong><br><sub>脱手瞬间进入抛飞状态</sub></td>
+</tr>
+<tr>
+<td align="center" width="20%"><img src="src/assets/tumble.png" width="115" alt="抛飞落地翻滚"><br><strong>落地翻滚</strong><br><sub>甩出弹跳翻滚后稳稳落坐</sub></td>
+<td align="center" width="20%"><img src="src/assets/sign.png" width="115" alt="举牌提醒"><br><strong>举牌提醒</strong><br><sub>定时提醒 / 每日闹钟举牌展示</sub></td>
+<td align="center" width="20%"><img src="src/assets/hp1.png" width="115" alt="戴耳机听歌 1"><br><strong>戴耳机听歌 ①</strong><br><sub>检测到扬声器出声自动戴耳机</sub></td>
+<td align="center" width="20%"><img src="src/assets/hp2.png" width="115" alt="戴耳机听歌 2"><br><strong>戴耳机听歌 ②</strong><br><sub>摇头晃脑循环帧</sub></td>
+<td align="center" width="20%"><img src="src/assets/hp3.png" width="115" alt="戴耳机听歌 3"><br><strong>戴耳机听歌 ③</strong><br><sub>循环帧，周围飘音符粒子</sub></td>
+</tr>
+<tr>
+<td align="center" width="20%"><img src="src/assets/sock1.png" width="115" alt="扔袜子 1"><br><strong>扔袜子 ①</strong><br><sub>提醒超时，抬手准备脱袜</sub></td>
+<td align="center" width="20%"><img src="src/assets/sock2.png" width="115" alt="扔袜子 2"><br><strong>扔袜子 ②</strong><br><sub>蓄力后摆姿势</sub></td>
+<td align="center" width="20%"><img src="src/assets/sock3.png" width="115" alt="扔袜子 3"><br><strong>扔袜子 ③</strong><br><sub>袜子脱手的瞬间</sub></td>
+<td align="center" width="20%"><img src="src/assets/sock4.png" width="115" alt="扔袜子 4"><br><strong>扔袜子 ④</strong><br><sub>袜子飞向鼠标光标</sub></td>
+<td align="center" width="20%"><img src="src/assets/sock5.png" width="115" alt="扔袜子 5"><br><strong>扔袜子 ⑤</strong><br><sub>命中光标后显示星光反馈</sub></td>
+</tr>
 </table>
 
 > 以上为全部 25 帧：17 类主动作 + 3 帧听歌循环 + 5 帧扔袜子序列。所有动作支持自动眨眼、腿部微动与面部微表情补帧，切换采用预乘 Alpha 插值与缓入缓出过渡。
