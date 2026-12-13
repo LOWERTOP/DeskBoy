@@ -29,7 +29,9 @@ const S = {
   clipText: '', clipAt: 0, followPausedUntil: 0,
   seat: null, statSaveAt: 0, maskAt: 0, saveAt: 0, dirty: false,
   panelOpen: false, volAt: 0, lastVolume: null,
-  fullscreen: false
+  fullscreen: false,
+  // 长按倒计时状态
+  holdStartAt: 0, holdX: 0, holdY: 0, holdRing: null
 };
 
 const wall = () => Date.now() / 1000;
@@ -90,7 +92,9 @@ async function boot() {
   }
   await bridge.showPet(true);
   log('boot: shown');
+  S.holdRing = document.getElementById('hold-ring');
   bindEvents();
+  watchViewport();
   await bridge.registerHotkey(S.cfg.pet.hide_key).catch(() => false);
   if (bridge.isAndroid()) {
     try {
@@ -108,7 +112,7 @@ async function boot() {
       const l = await bridge.getLayout();
       if (l && l.work) S.cfg._work = l.work;
     } catch (e) { /* ignore */ }
-  }, 3000);
+  }, 1200);
   requestAnimationFrame(tick);
 }
 
@@ -163,6 +167,11 @@ async function applyConfig(cfg, initial) {
   }
   // 面板开着时改了大大小/皮肤，右下角预览要跟着刷新
   if (bridge.isAndroid() && S.panelOpen) dockPetForPanel(true);
+  // 刚打开「全屏置顶」而桌宠此前被全屏逻辑自动藏起来了：立刻恢复
+  if (S.fullscreen && pet.pin_topmost && S.autoHidden) {
+    S.autoHidden = false;
+    setHidden(false);
+  }
 }
 
 function showFatal(err) {
@@ -180,6 +189,12 @@ function bindEvents() {
   canvas.addEventListener('pointermove', onPointerMove);
   canvas.addEventListener('pointerup', onPointerUp);
   canvas.addEventListener('pointercancel', onPointerUp);
+  // 安卓悬浮窗移动/尺寸变化时 WebView 可能直接把触摸序列掐断，
+  // pointerup/cancel 都收不到 —— 拖拽状态会永远停在“拖拽中”，
+  // 表现就是松开手后人物不动、腿也不摆。这里兜底复位。
+  canvas.addEventListener('lostpointercapture', abortDrag);
+  window.addEventListener('blur', abortDrag);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) abortDrag(); });
   canvas.addEventListener('contextmenu', e => {
     e.preventDefault();
     if (!S.cfg || !S.cfg.pet.right_click) return;
@@ -204,10 +219,17 @@ function bindEvents() {
   bridge.on('clip', onClip);
   bridge.on('fullscreen', p => {
     S.fullscreen = !!p.on;
-    if (S.fullscreen && !S.hidden && !S.panelOpen && !S.dragging) {
+    // 开了「全屏置顶」就说明用户希望全屏（含网页 F11 全屏）时也看得见桌宠，
+    // 此时不再自动隐藏
+    const pinTop = !!(S.cfg && S.cfg.pet && S.cfg.pet.pin_topmost);
+    if (S.fullscreen && !pinTop && !S.hidden && !S.panelOpen && !S.dragging) {
       S.autoHidden = true;
       setHidden(true);
     } else if (!S.fullscreen && S.autoHidden) {
+      S.autoHidden = false;
+      setHidden(false);
+    } else if (S.fullscreen && pinTop && S.autoHidden) {
+      // 全屏过程中把开关打开了，或被之前版本藏起来了：恢复显示
       S.autoHidden = false;
       setHidden(false);
     }
@@ -229,6 +251,9 @@ function bindEvents() {
   });
   bridge.on('panel-cmd', onPanelCmd);
   bridge.on('hotkey', () => setHidden(!S.hidden));
+  bridge.on('tray-open-panel', () => {
+    bridge.openPanel('home');
+  });
 }
 
 function setHidden(hidden) {
@@ -254,6 +279,63 @@ function dockPetForPanel(on) {
 // ---------- 窗口位置 ----------
 function layoutNow() { return engine.layout(); }
 
+// ---------- 屏幕旋转 / 视口变化 ----------
+// 安卓竖屏切横屏后，工作区尺寸变了但人物坐标还是旧的，
+// 窗口就会被推到屏幕外（表现：卡在角落或直接看不见）。
+// 这里在视口变化时重新取布局，把坐标夹回可视区域并重新下发窗口矩形。
+let viewW = 0, viewH = 0;
+async function relayoutViewport() {
+  let lay = null;
+  try { lay = await bridge.getLayout(); } catch (e) { lay = null; }
+  if (lay && lay.work) S.cfg._work = lay.work;
+  const l = layoutNow();
+  const work = (S.cfg && S.cfg._work) ||
+    { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
+  const sin = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  S.x = Math.round(sin(S.x, work.x, Math.max(work.x, work.x + work.w - l.W)));
+  S.y = Math.round(sin(S.y, work.y, Math.max(work.y, work.y + work.h - l.H)));
+  // 旧的抛飞/坐边状态基于旋转前的边界，清掉避免算出屏幕外位置
+  S.phys = null;
+  S.slide = null;
+  S.seat = null;
+  S.dragging = false;
+  await bridge.setWindowRect(S.x, S.y, l.W, l.H);
+  persist();
+  log('viewport: ' + window.innerWidth + 'x' + window.innerHeight +
+      ' -> rect ' + S.x + ',' + S.y + ',' + l.W + ',' + l.H);
+}
+function watchViewport() {
+  viewW = window.innerWidth;
+  viewH = window.innerHeight;
+  const onChange = () => {
+    if (window.innerWidth === viewW && window.innerHeight === viewH) return;
+    viewW = window.innerWidth;
+    viewH = window.innerHeight;
+    relayoutViewport();
+  };
+  window.addEventListener('resize', onChange);
+  // 部分安卓 WebView 旋转后 resize 触发较晚，补一次延迟重算
+  window.addEventListener('orientationchange', () => setTimeout(onChange, 280));
+  // 悬浮窗尺寸固定为人物大小，旋转时 WebView 的 innerWidth 根本不变，
+  // resize 事件不会来。由原生 onConfigurationChanged 主动调用这个入口。
+  window.__petViewportChanged = () => {
+    viewW = window.innerWidth;
+    viewH = window.innerHeight;
+    relayoutViewport();
+  };
+  // 兜底：每秒比对一次物理屏幕尺寸（悬浮窗场景只靠 screen 能感知旋转）
+  let sw = (window.screen && window.screen.width) || 0;
+  let sh = (window.screen && window.screen.height) || 0;
+  setInterval(() => {
+    const w = (window.screen && window.screen.width) || 0;
+    const h = (window.screen && window.screen.height) || 0;
+    if (w !== sw || h !== sh) {
+      sw = w; sh = h;
+      relayoutViewport();
+    }
+  }, 1000);
+}
+
 async function moveWindow(x, y) {
   const lay = layoutNow();
   x = Math.round(x); y = Math.round(y);
@@ -274,6 +356,9 @@ function glideTo(tx, ty) {
 
 function onSeat(rect) {
   S.seat = rect;
+  // 原生随吸附点一起返回了“桌宠所在显示器”的工作区，先同步过来，
+  // 否则多显示器下还会按旧屏幕边界计算，人物会被拉到主屏角落
+  if (rect && rect.work) S.cfg._work = rect.work;
   if (!S.ready || !rect || S.dragging || S.phys || S.remind || S.panelOpen) return;
   if (!S.cfg.pet.follow || S.cfg.pet.pin) return;
   if (now() < S.followPausedUntil) return;
@@ -320,6 +405,10 @@ function onPointerDown(e) {
     openReminderWithClip();
     return;
   }
+  // 启动长按倒计时圆环（3秒封闭触发设置），同时进入拖拽采样；
+  // 移动超过 10px 视为拖拽意图，自动取消 hold；
+  // hold 到 3 秒则取消拖拽，触发设置
+  startHold(e.clientX, e.clientY);
   S.cfg.stat.touch = (S.cfg.stat.touch || 0) + 1;
   S.dirty = true;
   S.phys = null;
@@ -327,21 +416,34 @@ function onPointerDown(e) {
   S.slide = null;
   S.dragging = true;
   S.dragSamples = [{ t: now(), x: e.screenX, y: e.screenY }];
+  S.lastPtrAt = now();
   S.dragPrev = NO_LOOP.includes(engine.act) ? 'glance' : engine.act;
   engine.dragging = true;
+  engine.dragShake = 0;
   bridge.setDragging(true);
   if (engine.sprites.has('struggle')) engine.setAction('struggle', now(), { dwell: 1e9 });
-  canvas.setPointerCapture(e.pointerId);
+  try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* 安卓偶发失败，忽略 */ }
 }
 
 function onPointerMove(e) {
+  // 长按 vs 拖拽：移动超过 10px 视为拖拽意图，放弃长按
+  if (S.holdStartAt) {
+    const dx = e.clientX - S.holdX;
+    const dy = e.clientY - S.holdY;
+    if (Math.hypot(dx, dy) > 10) cancelHold();
+  }
   if (!S.dragging) return;
   e.preventDefault();
   const t = now();
+  S.lastPtrAt = t;
   const last = S.dragSamples[S.dragSamples.length - 1];
   const dx = last ? e.screenX - last.x : 0;
   const dy = last ? e.screenY - last.y : 0;
   if (dx || dy) {
+    // 指针速度 → 拖拽晃动强度：甩得越快，人物挣扎摆动越剧烈（并触发头晕星星）
+    const dtp = last ? Math.max(0.008, t - last.t) : 0.016;
+    const speed = Math.hypot(dx, dy) / dtp;
+    engine.dragShake = Math.min(1, Math.max(engine.dragShake * 0.72, speed / 2400));
     // 拖动时不限方向，但要保证至少有 1/4 身位留在屏幕内，
     // 否则拖出屏幕就再也抓不回来了（最大化窗口下尤其容易发生）
     const lay = layoutNow();
@@ -355,6 +457,7 @@ function onPointerMove(e) {
 }
 
 function onPointerUp(e) {
+  cancelHold();
   if (!S.dragging) return;
   S.dragging = false;
   engine.dragging = false;
@@ -368,8 +471,46 @@ function onPointerUp(e) {
     engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
     S.followPausedUntil = now() + 1.2;
     S.cfg.pet.x = S.x; S.cfg.pet.y = S.y; S.dirty = true;
-    if (S.seat && S.cfg.pet.follow && !S.cfg.pet.pin) onSeat(S.seat);
+    if (S.cfg.pet.follow && !S.cfg.pet.pin) bridge.requestSeat();
   }
+}
+
+// 拖拽事件流被系统打断时的兜底收尾：不复位就会一直卡在“拖拽中”，
+// 人物不动、腿不摆、动作也不切换
+function abortDrag() {
+  cancelHold();
+  if (!S.dragging) return;
+  S.dragging = false;
+  engine.dragging = false;
+  bridge.setDragging(false);
+  S.dragSamples = [];
+  if (S.dragPrev && engine.sprites.has(S.dragPrev)) {
+    engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
+  }
+  S.followPausedUntil = now() + 1.2;
+  S.cfg.pet.x = S.x; S.cfg.pet.y = S.y; S.dirty = true;
+  if (S.cfg.pet.follow && !S.cfg.pet.pin) bridge.requestSeat();
+  log('drag aborted');
+}
+
+// ---------- 长按倒计时圆环（3秒封闭触发设置） ----------
+const HOLD_DUR = 3.0, HOLD_RING_LEN = 138.23;
+
+function startHold(x, y) {
+  S.holdStartAt = now();
+  S.holdX = x; S.holdY = y;
+  if (S.holdRing) {
+    S.holdRing.hidden = false;
+    // 圆环中心对准手指/鼠标位置
+    S.holdRing.style.left = (x - 28) + 'px';
+    S.holdRing.style.top = (y - 28) + 'px';
+    const fg = S.holdRing.querySelector('.fg');
+    if (fg) fg.style.strokeDashoffset = HOLD_RING_LEN;
+  }
+}
+function cancelHold() {
+  S.holdStartAt = 0;
+  if (S.holdRing) S.holdRing.hidden = true;
 }
 
 function dragVelocity() {
@@ -464,6 +605,8 @@ function finishThrow() {
 // ---------- 键盘 / 音量 / 听歌 / 剪贴板 ----------
 function onKey(p) {
   if (!p || !p.ch || S.hidden) return;
+  // 用户关掉键盘监听开关时，打字态、流汗、拖拽挣扎这些都不走
+  if (S.cfg && S.cfg.pet && S.cfg.pet.key_log === 0) return;
   if (S.panelOpen) return;
   log('key ' + p.ch);
   const t = now();
@@ -713,6 +856,10 @@ function tickInner() {
   const t = now();
   const layout = layoutNow();
 
+  // 拖拽事件彻底断流（窗口移动把触摸序列掐掉）时的最后兜底：
+  // 8 秒没有收到任何指针事件就认为拖拽已结束
+  if (S.dragging && t - (S.lastPtrAt || 0) > 8) abortDrag();
+
   // 位置滑动
   if (S.slide && !S.dragging) {
     const p = (t - S.slide.t0) / S.slide.dur;
@@ -772,6 +919,20 @@ function tickInner() {
   }
 
   updateRemind(t);
+  // 长按倒计时圆环更新（3秒封闭触发设置）
+  if (S.holdStartAt) {
+    const p = Math.min(1, (t - S.holdStartAt) / HOLD_DUR);
+    if (S.holdRing) {
+      const fg = S.holdRing.querySelector('.fg');
+      if (fg) fg.style.strokeDashoffset = String(HOLD_RING_LEN * (1 - p));
+    }
+    if (p >= 1) {
+      // 长按完成：打开设置，取消拖拽和圆环
+      cancelHold();
+      abortDrag();
+      bridge.openPanel('home');
+    }
+  }
   // 音频监听看门狗：原生监听线程万一断流（切设备、音频服务重启），
   // 不能一直挂着耳机动作，超时按静音处理并等下一帧事件恢复
   if (S.musicOn && t - S.audioAt > AUDIO_LOST) stopMusic(t);

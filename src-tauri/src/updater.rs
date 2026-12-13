@@ -150,6 +150,9 @@ pub fn download(app: &AppHandle, info: &UpdateInfo) -> Result<PathBuf, String> {
         let _ = std::fs::remove_file(&path);
         return Err("安装包校验失败（SHA256 不匹配）".into());
     }
+    // 与 Android 协程版对齐：下载完成后发 download-done，前端统一走事件驱动
+    let p = path.to_string_lossy().to_string();
+    let _ = app.emit("download-done", serde_json::json!({ "path": p }));
     Ok(path)
 }
 

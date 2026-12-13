@@ -76,12 +76,12 @@ body.panel-page {
 }
 
 .header .avatar {
-  width: 38px;
-  height: 38px;
-  border-radius: 12px;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
   object-fit: cover;
   background: #fff;
-  box-shadow: 0 2px 8px rgba(58, 132, 255, 0.25);
+  box-shadow: 0 3px 10px rgba(58, 132, 255, 0.3);
 }
 
 .header .title {
@@ -374,9 +374,14 @@ textarea.input {
 .list-item .grip {
   color: rgba(100, 116, 139, 0.7);
   cursor: grab;
-  font-size: 13px;
+  font-size: 15px;
+  padding: 2px 6px;
+  border-radius: 6px;
   user-select: none;
+  /* 触屏拖动排序时不要触发页面滚动 */
+  touch-action: none;
 }
+.list-item .grip:active { cursor: grabbing; background: rgba(58, 132, 255, 0.12); }
 
 .list-item .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -464,8 +469,15 @@ textarea.input {
 /* ---------- 移动端 / 小窗口自适应 ---------- */
 /* 目标：不同屏宽、不同 DPR、横屏都不出现挤压、错位、横向溢出 */
 @media (max-width: 460px) {
-  #panel-root { padding: 6px; }
+  /* 安卓设置页现在是整屏 Activity（非 embedded），去掉外边距和圆角，贴满屏幕 */
+  #panel-root { padding: 0; }
   #panel-root.embedded { padding: 0; }
+
+  #panel-root:not(.embedded) .card {
+    border-radius: 0;
+    border: none;
+    box-shadow: none;
+  }
 
   #panel-root.embedded .card {
     width: 100%;
@@ -475,9 +487,15 @@ textarea.input {
     border: none;
   }
 
-  .header { padding: 10px 12px 8px; gap: 8px; }
-  .header .avatar { width: 32px; height: 32px; border-radius: 10px; }
-  .header .title { font-size: 15px; }
+  .header {
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 8px;
+    padding-left: calc(12px + env(safe-area-inset-left, 0px));
+    padding-right: calc(12px + env(safe-area-inset-right, 0px));
+    gap: 8px;
+  }
+  /* 头像始终是正圆，不要被小屏样式改成圆角方块 */
+  .header .avatar { width: 34px; height: 34px; border-radius: 50%; }
+  .header .title { font-size: 16px; }
 
   .nav {
     padding: 4px 6px 6px;
@@ -485,30 +503,34 @@ textarea.input {
   }
 
   .nav button {
-    font-size: 11.5px;
-    padding: 6px 2px;
+    font-size: 12.5px;
+    padding: 7px 2px;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .content { padding: 10px 12px 14px; }
+  .content {
+    padding: 10px 12px 14px;
+    padding-left: calc(12px + env(safe-area-inset-left, 0px));
+    padding-right: calc(12px + env(safe-area-inset-right, 0px));
+  }
 
   .kv { gap: 6px; }
   .kv .box { padding: 8px 10px; }
-  .kv .box .v { font-size: 13.5px; }
+  .kv .box .v { font-size: 14px; }
 
   .row {
-    padding: 8px 10px;
+    padding: 10px 12px;
     gap: 8px;
     flex-wrap: wrap;
   }
 
-  .row .label { font-size: 12.5px; }
-  .row .desc { font-size: 10.5px; }
+  .row .label { font-size: 13.5px; }
+  .row .desc { font-size: 11.5px; }
 
-  .input, .select, textarea.input { font-size: 12px; padding: 7px 9px; }
+  .input, .select, textarea.input { font-size: 14px; padding: 8px 10px; }
 
   .seg { flex: 1 1 auto; justify-content: space-between; }
   .seg button { padding: 5px 8px; flex: 1; }

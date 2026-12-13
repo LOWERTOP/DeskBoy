@@ -62,6 +62,10 @@ extern "system" {
     fn DispatchMessageW(msg: *const Msg) -> isize;
     fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
     fn SetForegroundWindow(hwnd: isize) -> i32;
+    fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32,
+                    cx: i32, cy: i32, flags: u32) -> i32;
+    fn GetWindow(hwnd: isize, cmd: u32) -> isize;
+    fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
 }
 
 #[link(name = "kernel32")]
@@ -233,6 +237,70 @@ unsafe extern "system" fn hook_proc(code: i32, wp: usize, lp: isize) -> isize {
 
 pub fn foreground() -> isize {
     unsafe { GetForegroundWindow() }
+}
+
+/// 把窗口重新提到 TOPMOST 队列最前。
+/// Windows 的任务栏自己也是 topmost，点过任务栏后它会把桌宠压到下面，
+/// 表现就是“坐在任务栏上腿被挡住”“置顶失效”，所以需要周期性重刷。
+///
+/// 但无条件 SetWindowPos 会不断触发重绘（表现为闪屏）：
+/// - 右键菜单覆盖桌宠时，菜单本身是 topmost，我们再去顶它就会来回抢 z 序 → 闪
+///   （Win10 经典菜单类名是 "#32768"，Win11 新菜单是 XAML 窗口，类名并不固定）
+/// - 别的应用自己的置顶窗口也不该被我们顶掉
+/// 因此只有“压在上面的是任务栏”时才重刷，其余情况一律不动。
+pub fn keep_topmost(hwnd: isize) {
+    const HWND_TOPMOST: isize = -1;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_NOOWNERZORDER: u32 = 0x0200;
+    if hwnd == 0 {
+        return;
+    }
+    match topmost_above(hwnd) {
+        // 没有别的 topmost 窗口压着（任务栏也没盖住），什么都不做
+        None => return,
+        // 只有任务栏需要抢回来；右键菜单（任何类名）、其它应用置顶窗口都不抢
+        Some(cls) if is_taskbar(&cls) => {}
+        Some(_) => return,
+    }
+    unsafe {
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+}
+
+/// 任务栏（主屏 / 副屏）的窗口类名
+fn is_taskbar(class: &str) -> bool {
+    matches!(class, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
+/// 返回 z 序中位于 hwnd 之上、且可见的第一个 topmost 窗口类名。
+/// 普通（非 topmost）窗口永远在 topmost 之下，不会盖住桌宠，跳过即可。
+fn topmost_above(hwnd: isize) -> Option<String> {
+    const GW_HWNDPREV: u32 = 3;
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_TOPMOST: isize = 0x0000_0008;
+    unsafe {
+        let mut cur = GetWindow(hwnd, GW_HWNDPREV);
+        // 限制遍历次数，避免异常 z 序下长时间空转
+        for _ in 0..40 {
+            if cur == 0 {
+                return None;
+            }
+            if IsWindowVisible(cur) != 0
+                && (GetWindowLongPtrW(cur, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0 {
+                return Some(class_of(cur));
+            }
+            cur = GetWindow(cur, GW_HWNDPREV);
+        }
+    }
+    None
+}
+
+/// 鼠标左键当前是否按下（用来判断用户是不是在拖桌面图标/文件）
+pub fn lbutton_down() -> bool {
+    unsafe { (GetAsyncKeyState(0x01) as i16) < 0 }
 }
 
 pub fn restore_foreground(prev: isize) {

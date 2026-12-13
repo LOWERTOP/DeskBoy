@@ -24,8 +24,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, State,
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Monitor, PhysicalPosition, State,
     WebviewWindow,
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::TrayIconBuilder,
 };
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
@@ -93,7 +95,15 @@ fn set_window_rect(window: WebviewWindow, x: f64, y: f64, w: f64, h: f64) {
     if window.is_maximized().unwrap_or(false) {
         let _ = window.unmaximize();
     }
-    let _ = window.set_size(LogicalSize::new(w.max(1.0), h.max(1.0)));
+    // 拖拽时每一帧都会调用本接口：尺寸没变就只移动，避免反复 resize
+    // （WebView 每次 resize 都可能中断正在进行的触摸序列，导致拖拽卡住）
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let cur = window.outer_size().unwrap_or_default();
+    let nw = (w.max(1.0) * scale).round() as u32;
+    let nh = (h.max(1.0) * scale).round() as u32;
+    if cur.width != nw || cur.height != nh {
+        let _ = window.set_size(LogicalSize::new(w.max(1.0), h.max(1.0)));
+    }
     let _ = window.set_position(LogicalPosition::new(x, y));
 }
 
@@ -327,6 +337,9 @@ fn debug_log(state: State<AppState>, msg: String) {
 fn spawn_poller(app: AppHandle) {
     std::thread::spawn(move || {
         let mut last: Option<bool> = None;
+        // 左键是否在上一次采样时按下；以及“这次按下是不是发生在宠物身上”
+        let mut lbtn_prev = false;
+        let mut press_inside = false;
         loop {
             std::thread::sleep(Duration::from_millis(33));
             let Some(win) = app.get_webview_window("pet") else { continue };
@@ -335,9 +348,9 @@ fn spawn_poller(app: AppHandle) {
             }
             let state = app.state::<AppState>();
             if state.dragging.load(Ordering::Relaxed) {
-                if last != Some(true) {
+                if last != Some(false) {
                     let _ = win.set_ignore_cursor_events(false);
-                    last = Some(true);
+                    last = Some(false);
                 }
                 continue;
             }
@@ -368,13 +381,120 @@ fn spawn_poller(app: AppHandle) {
                     }
                 }
             }
-            if last != Some(opaque) {
-                let _ = win.set_ignore_cursor_events(!opaque);
-                let _ = app.emit("hover", serde_json::json!({ "inside": opaque }));
-                last = Some(opaque);
+            // 用户在别处按下左键（拖桌面图标/文件/选框）后经过宠物时保持穿透，
+            // 否则置顶窗口会把鼠标抢走，表现为“桌面文件夹偶尔拖不动”
+            #[cfg(windows)]
+            let lbtn = platform::lbutton_down();
+            #[cfg(not(windows))]
+            let lbtn = false;
+            if lbtn && !lbtn_prev {
+                press_inside = opaque;
+            }
+            lbtn_prev = lbtn;
+            let ignore = (lbtn && !press_inside) || !opaque;
+            if last != Some(ignore) {
+                let _ = win.set_ignore_cursor_events(ignore);
+                let _ = app.emit("hover", serde_json::json!({ "inside": !ignore }));
+                last = Some(ignore);
             }
         }
     });
+}
+
+/// 周期性把桌宠/袜子/面板重新压回 TOPMOST 最前。
+/// 任务栏被点击后会把置顶窗口压到下面（腿被任务栏挡住），这里每秒兜一次。
+/// 用户打开「全屏置顶」开关后，重刷频率升到 200ms，避免被其它全屏窗口压下。
+#[cfg(windows)]
+fn spawn_topmost(app: AppHandle) {
+    let mut fast_mode = false;
+    let mut last_check = 0i64;
+    std::thread::spawn(move || loop {
+        // 每 2 秒重读一次配置，看 pin_topmost 开关有没有变
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
+        if now - last_check > 2000 {
+            last_check = now;
+            // 从 AppState 里拿 config_path（命令保存配置时就是写到这个路径）
+            let cfg_path = app.try_state::<AppState>()
+                .map(|s| s.config_path.clone())
+                .unwrap_or_default();
+            if let Ok(txt) = std::fs::read_to_string(&cfg_path) {
+                fast_mode = txt.lines().any(|l| {
+                    let s = l.trim().to_ascii_lowercase();
+                    s.starts_with("pin_topmost") && s.contains('=') && {
+                        let v = s.split('=').last().unwrap_or("0").trim();
+                        matches!(v, "1" | "true" | "on")
+                    }
+                });
+            }
+        }
+        let interval = if fast_mode { 200 } else { 1000 };
+        std::thread::sleep(Duration::from_millis(interval));
+        for label in ["pet", "sock", "panel"] {
+            let Some(w) = app.get_webview_window(label) else { continue };
+            if !w.is_visible().unwrap_or(false) {
+                continue;
+            }
+            if let Ok(h) = w.hwnd() {
+                platform::keep_topmost(h.0 as isize);
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn spawn_topmost(_app: AppHandle) {}
+
+/// 判断矩形中心是否落在指定显示器内。
+/// 多显示器下用来过滤“别的屏幕上的窗口”，避免桌宠被吸附到主屏（瞬移到主屏右下角）。
+fn rect_on_monitor(r: (f64, f64, f64, f64), m: &Monitor, scale: f64) -> bool {
+    let p = m.position();
+    let s = m.size();
+    let mx = p.x as f64 / scale;
+    let my = p.y as f64 / scale;
+    let mw = s.width as f64 / scale;
+    let mh = s.height as f64 / scale;
+    let cx = r.0 + r.2 / 2.0;
+    let cy = r.1 + r.3 / 2.0;
+    cx >= mx && cx <= mx + mw && cy >= my && cy <= my + mh
+}
+
+/// 拖拽结束后由前端主动请求一次吸附位置。
+/// 只认桌宠所在显示器上的窗口/任务栏，跨屏时视为不可吸附（桌宠留在原地），
+/// 并把该显示器的工作区一起返回，避免前端按旧屏幕工作区算“坐到底部”导致瞬移。
+#[tauri::command]
+fn request_seat(app: AppHandle, window: WebviewWindow) -> Option<serde_json::Value> {
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let pet_mon = window.current_monitor().ok().flatten();
+    let mut rect = platform::foreground_rect(scale);
+    if let (Some(r), Some(m)) = (rect, pet_mon.as_ref()) {
+        if !rect_on_monitor(r, m, scale) {
+            rect = None;
+        }
+    }
+    let rect = match rect {
+        Some(r) => Some(r),
+        None => platform::taskbar_rect(scale).filter(|r| {
+            pet_mon.as_ref().map_or(true, |m| rect_on_monitor(*r, m, scale))
+        }),
+    };
+    let (x, y, w, h) = rect?;
+    let work = pet_mon.as_ref().map(|m| {
+        let p = m.position();
+        let sz = m.size();
+        serde_json::json!({
+            "x": p.x as f64 / scale,
+            "y": p.y as f64 / scale,
+            "w": sz.width as f64 / scale,
+            "h": sz.height as f64 / scale,
+        })
+    });
+    let payload = serde_json::json!({
+        "x": x.round(), "y": y.round(), "w": w.round(), "h": h.round(),
+        "work": work,
+    });
+    let _ = app.emit("seat", payload.clone());
+    Some(payload)
 }
 
 fn spawn_follow(app: AppHandle) {
@@ -385,11 +505,21 @@ fn spawn_follow(app: AppHandle) {
             std::thread::sleep(Duration::from_millis(350));
             let Some(win) = app.get_webview_window("pet") else { continue };
             let scale = win.scale_factor().unwrap_or(1.0);
+            let pet_mon = win.current_monitor().ok().flatten();
             let mut rect = platform::foreground_rect(scale);
-            if let (Some(r), Ok(Some(m))) = (rect, win.current_monitor()) {
-                let s = m.scale_factor();
-                let mw = m.size().width as f64 / s;
-                let mh = m.size().height as f64 / s;
+            // 多显示器：前台窗口不在桌宠所在显示器时直接忽略。
+            // 否则鼠标回到主屏点一下（前台变成主屏的桌面/资源管理器），
+            // seat 事件会把桌宠吸附过去，表现就是“瞬移到主显示器右下角”。
+            if let (Some(r), Some(m)) = (rect, pet_mon.as_ref()) {
+                if !rect_on_monitor(r, m, scale) {
+                    rect = None;
+                    last = None;
+                    continue;
+                }
+            }
+            if let (Some(r), Some(m)) = (rect, pet_mon.as_ref()) {
+                let mw = m.size().width as f64 / scale;
+                let mh = m.size().height as f64 / scale;
                 let is_fs = (r.2 - mw).abs() <= 2.0 && (r.3 - mh).abs() <= 2.0
                     && r.0 <= 1.0 && r.1 <= 1.0;
                 if is_fs != fullscreen {
@@ -401,7 +531,13 @@ fn spawn_follow(app: AppHandle) {
                     last = None;
                 }
             }
-            let rect = rect.or_else(|| platform::taskbar_rect(scale));
+            // 任务栏兜底也只认桌宠所在显示器的那块，避免跨屏吸附
+            let rect = match rect {
+                Some(r) => Some(r),
+                None => platform::taskbar_rect(scale).filter(|r| {
+                    pet_mon.as_ref().map_or(true, |m| rect_on_monitor(*r, m, scale))
+                }),
+            };
             let Some((x, y, w, h)) = rect else {
                 last = None;
                 continue;
@@ -515,6 +651,7 @@ pub fn run() {
             open_panel,
             close_panel,
             register_hotkey,
+            request_seat,
             set_autostart,
             check_update,
             download_update,
@@ -538,12 +675,38 @@ pub fn run() {
                 .unwrap_or_else(|| "Ctrl+Alt+H".to_string());
             register_hotkey_impl(&handle, &accel);
             spawn_poller(handle.clone());
+            spawn_topmost(handle.clone());
             spawn_follow(handle.clone());
             spawn_clipboard(handle.clone());
             spawn_volume(handle.clone());
             spawn_audio(handle.clone());
             #[cfg(windows)]
             platform::start_keyboard_hook(handle.clone());
+            // 系统托盘（桌面版）
+            {
+                let open_settings = MenuItem::with_id(app, "open-panel-home", "设置", true, None::<&str>)?;
+                let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+                let separator = PredefinedMenuItem::separator(app)?;
+                let menu = Menu::with_items(app, &[&open_settings, &separator, &quit_item])?;
+                let mut tray_builder = TrayIconBuilder::with_id("main");
+                if let Some(icon) = app.default_window_icon().cloned() {
+                    tray_builder = tray_builder.icon(icon);
+                }
+                let _tray = tray_builder
+                    .menu(&menu)
+                    .show_menu_on_left_click(true)
+                    .tooltip("大壮桌宠")
+                    .on_menu_event(|app, event| {
+                        match event.id.as_ref() {
+                            "open-panel-home" => {
+                                let _ = app.emit("tray-open-panel", serde_json::json!({}));
+                            }
+                            "quit" => { app.exit(0); }
+                            _ => {}
+                        }
+                    })
+                    .build(app)?;
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
