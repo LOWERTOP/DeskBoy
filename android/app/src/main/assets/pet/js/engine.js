@@ -10,6 +10,8 @@ import { buildClosedMap } from './eyes.js';
 const SWITCH_FADE = 0;
 const MUSIC_FRAMES = ['music', 'music2', 'music3', 'music2'];
 const MUSIC_FRAME_DUR = 0.24;
+const SOCK_FRAMES = ['sock1', 'sock2', 'sock3', 'sock4', 'sock5'];
+const SOCK_FRAME_DUR = 0.45;
 const LEG_PERIOD = 3.4;
 const LEG_SWING = 0.06;
 const FX_DUR = 0.55;
@@ -137,6 +139,7 @@ export class Engine {
     this._lastFrameNow = 0;
     this.act = 'glance';
     this.prevAct = 'glance';
+    this.actT0 = 0;
     this.dwellUntil = 0;
     this.blinkT0 = 0;
     this.blinkDur = 0.2;
@@ -423,12 +426,23 @@ export class Engine {
   }
 
   // ---------- 动作 ----------
+  hasAction(key) {
+    if (key === 'sock') return this.sprites.has('sock1');
+    return this.sprites.has(key);
+  }
+
   currentKey(now) {
     if (this.act === 'music') {
       const idx = Math.floor(now / MUSIC_FRAME_DUR) % MUSIC_FRAMES.length;
       const key = MUSIC_FRAMES[idx];
       if (this.sprites.has(key)) return key;
       return 'music';
+    }
+    if (this.act === 'sock') {
+      const idx = Math.floor(Math.max(0, now - (this.actT0 || 0)) / SOCK_FRAME_DUR) % SOCK_FRAMES.length;
+      const key = SOCK_FRAMES[idx];
+      if (this.sprites.has(key)) return key;
+      return 'sock1';
     }
     return this.act;
   }
@@ -445,14 +459,16 @@ export class Engine {
   }
 
   setAction(key, now = nowSec(), opts = {}) {
-    if (!this.sprites.has(key)) return false;
+    if (!this.hasAction(key)) return false;
     if (key === this.act) {
       // 与原版一致：目标仍是当前动作时只重置停留计时，避免下一帧反复重选
-      this.dwellUntil = now + rand(DWELL[0], DWELL[1]);
+      this.actT0 = now;
+      this.dwellUntil = now + (opts.dwell !== undefined ? opts.dwell : rand(DWELL[0], DWELL[1]));
       return false;
     }
     this.prevAct = this.act;
     this.act = key;
+    this.actT0 = now;
     this.history.push(key);
     if (this.history.length > 8) this.history = this.history.slice(-8);
     // 默认硬切（与旧版一致）；只有显式传 dur 的场景（换肤、拖拽抛飞）才做淡化
@@ -471,7 +487,9 @@ export class Engine {
   }
 
   poseDiff(a, b) {
-    const sa = this.sig.get(a), sb = this.sig.get(b);
+    const na = a === 'sock' ? 'sock1' : a;
+    const nb = b === 'sock' ? 'sock1' : b;
+    const sa = this.sig.get(na), sb = this.sig.get(nb);
     if (!sa || !sb) return 0.5;
     let s = 0;
     for (let i = 0; i < sa.length; i++) s += Math.abs(sa[i] - sb[i]);
@@ -479,8 +497,8 @@ export class Engine {
   }
 
   pickNext() {
-    const avail = this.actionOrder.filter(k => this.sprites.has(k) && !NO_LOOP.includes(k));
-    const enabled = this.loopOrder.filter(k => this.sprites.has(k) && !NO_LOOP.includes(k));
+    const avail = this.actionOrder.filter(k => this.hasAction(k));
+    const enabled = this.loopOrder.filter(k => this.hasAction(k));
     const poolAll = enabled.length ? enabled : avail;
     if (!poolAll.length) return this.act;
     if (poolAll.length === 1) return poolAll[0];
@@ -546,7 +564,7 @@ export class Engine {
 
   // ---------- 微动 ----------
   _legSwing(now) {
-    const key = this.act;
+    const key = this.currentKey(now);
     const y0 = Math.min(this.petH, Math.round(this.hip * this.petH));
     if (this.petH - y0 <= 4) return;
     const box = this.legBox(key);
@@ -885,7 +903,7 @@ export class Engine {
       if (t >= 1) this.blend = null;
     }
 
-    if (!this.dragging && !this.phys && !this.remind && !this.blend) this._legSwing(now);
+    if (!this.dragging && !this.phys && !this.remind && !this.blend && this.act !== 'tumble') this._legSwing(now);
     if (this.act === 'typing') this._handTap(now);
     if (this.act === 'shy') this._shyExtras(now);
     if (this.act === 'shy') this._blush(now);

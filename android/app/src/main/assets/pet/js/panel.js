@@ -32,7 +32,7 @@ function cancelHotkeyCapture() {
   captureHotkey = false;
 }
 
-const availKeys = () => ACTIONS.map(a => a[0]).filter(k => !NO_LOOP.includes(k));
+const availKeys = () => ACTIONS.map(a => a[0]);
 const esc = s => String(s == null ? '' : s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;');
@@ -349,7 +349,7 @@ function renderActions() {
         ${order.map(k => `
           <div class="list-item" data-key="${k}">
             <span class="grip">≡</span>
-            <label class="grow"><input type="checkbox" ${loop.has(k) ? 'checked' : ''} data-loop="${k}"> ${esc(actionLabel(k))}</label>
+            <label class="grow"><input type="checkbox" ${loop.has(k) ? 'checked' : ''} data-loop="${k}"> ${esc(actionLabel(k))}${NO_LOOP.includes(k) ? ' <span class="chip">触发</span>' : ''}</label>
             <button class="btn ghost" data-preview="${k}" style="padding:4px 10px">预览</button>
           </div>`).join('')}
       </div>`;
@@ -362,7 +362,10 @@ function renderActions() {
           const set = new Set(cfg.pet.loop);
           if (el.checked) set.add(key); else set.delete(key);
           cfg.pet.loop = cfg.pet.action_order.filter(k => set.has(k));
-          if (!cfg.pet.loop.length) cfg.pet.loop = [key];
+          if (!cfg.pet.loop.length) {
+            cfg.pet.loop = [key];
+            el.checked = true;
+          }
           scheduleSave();
         });
       });

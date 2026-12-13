@@ -29,6 +29,7 @@ const S = {
   dragSeq: 0, dragGrab: null, dragPolling: false,
   dragSamples: [], phys: null,
   hoverInside: false, hoverT0: 0, shyUntil: 0, typingUntil: 0,
+  typingActive: false, shyActive: false,
   musicOn: false, musicLoudT0: 0, musicLoudLast: 0, noteAt: 0, audioAt: 0,
   remind: null, lastKey: 0, hidden: false, autoHidden: false,
   clipText: '', clipAt: 0, followPausedUntil: 0,
@@ -236,9 +237,10 @@ async function boot() {
 
   await pushWindowRect(S.x, S.y, layout.W, layout.H);
   log('boot: rect ' + S.x + ',' + S.y + ',' + layout.W + ',' + layout.H);
-  if (S.cfg.pet.action && engine.sprites.has(S.cfg.pet.action)) {
+  if (S.cfg.pet.action && engine.hasAction(S.cfg.pet.action)) {
     engine.act = S.cfg.pet.action;
     engine.prevAct = engine.act;
+    engine.actT0 = now();
   }
   await bridge.showPet(true);
   log('boot: shown');
@@ -273,7 +275,11 @@ async function boot() {
 }
 
 function availableKeys() {
-  return ACTIONS.map(a => a[0]).filter(k => !NO_LOOP.includes(k));
+  return ACTIONS.map(a => a[0]);
+}
+
+function isLoopAction(key) {
+  return (S.cfg && S.cfg.pet && S.cfg.pet.loop.includes(key)) || !NO_LOOP.includes(key);
 }
 
 async function applyConfig(cfg, initial) {
@@ -295,7 +301,7 @@ async function applyConfig(cfg, initial) {
     try {
       const applied = await engine.reload(pet.skin, !!pet.sock_black);
       if (applied !== false) {
-        if (engine.sprites.has(prev)) {
+        if (engine.hasAction(prev)) {
           engine.act = prev;
           engine.prevAct = prev;
         } else {
@@ -499,7 +505,7 @@ function onHover(p) {
   S.hoverInside = inside;
   if (!inside) {
     S.hoverT0 = 0;
-    if (engine.act === 'shy') S.shyUntil = now() + SHY_HOLD - HOVER_DELAY;
+    if (S.shyActive && engine.act === 'shy') S.shyUntil = now() + SHY_HOLD - HOVER_DELAY;
     return;
   }
   S.hoverT0 = now();
@@ -526,7 +532,7 @@ function onPointerDown(e) {
   S.dragPolling = false;
   S.dragSamples = [];
   S.lastPtrAt = now();
-  S.dragPrev = NO_LOOP.includes(engine.act) ? 'glance' : engine.act;
+  S.dragPrev = isLoopAction(engine.act) ? engine.act : 'glance';
   engine.dragging = true;
   engine.dragShake = 0;
   bridge.setDragging(true);
@@ -659,7 +665,7 @@ function abortDrag() {
   if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
     moveWindow(grab.startX, grab.startY);
   }
-  if (S.dragPrev && engine.sprites.has(S.dragPrev)) {
+  if (S.dragPrev && engine.hasAction(S.dragPrev)) {
     engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
   }
   S.followPausedUntil = now() + 1.2;
@@ -854,7 +860,7 @@ function finishThrow() {
   S.phys = null;
   engine.phys = false;
   engine.squashK = 1;
-  const prev = NO_LOOP.includes(S.dragPrev) ? engine.pickNext() : S.dragPrev;
+  const prev = S.dragPrev && isLoopAction(S.dragPrev) ? S.dragPrev : engine.pickNext();
   engine.setAction(prev, now(), { dwell: 2.5 });
   S.cfg.pet.x = S.x;
   S.cfg.pet.y = S.y;
@@ -876,9 +882,13 @@ function onKey(p) {
   engine.addBubble(p.ch, t);
   engine.tryBlink(t);
   S.typingUntil = t + TYPING_HOLD;
-  if (engine.act !== 'typing' && engine.sprites.has('typing')
-    && !engine.blend && !S.phys && !S.remind && !S.dragging) {
-    engine.setAction('typing', t, { dwell: 1e9 });
+  if (!S.phys && !S.remind && !S.dragging) {
+    if (engine.act === 'typing') {
+      S.typingActive = true;
+    } else if (!engine.blend && engine.sprites.has('typing')) {
+      S.typingActive = true;
+      engine.setAction('typing', t, { dwell: 1e9 });
+    }
   }
 }
 
@@ -1036,7 +1046,9 @@ async function onPanelCmd(p) {
       break;
     }
     case 'preview':
-      if (p.action && engine.sprites.has(p.action)) {
+      if (p.action && engine.hasAction(p.action)) {
+        S.typingActive = false;
+        S.shyActive = false;
         engine.setAction(p.action, now(), { dwell: 4 });
       }
       break;
@@ -1149,8 +1161,8 @@ function tickInner() {
   // 动作自动切换
   const busy = engine.blend || S.dragging || S.phys || S.remind;
   if (!busy && t >= engine.dwellUntil && !S.musicOn) {
-    if (engine.act === 'typing' && t < S.typingUntil) engine.dwellUntil = S.typingUntil + 0.1;
-    else if (engine.act === 'shy' && t < S.shyUntil) engine.dwellUntil = S.shyUntil + 0.1;
+    if (S.typingActive && engine.act === 'typing' && t < S.typingUntil) engine.dwellUntil = S.typingUntil + 0.1;
+    else if (S.shyActive && engine.act === 'shy' && t < S.shyUntil) engine.dwellUntil = S.shyUntil + 0.1;
     else engine.setAction(engine.pickNext(), t, {});
   }
 
@@ -1158,27 +1170,34 @@ function tickInner() {
   if (S.hoverInside && S.hoverT0 && t - S.hoverT0 >= HOVER_DELAY
     && t >= S.typingUntil && !S.remind && !S.dragging) {
     S.shyUntil = t + HOVER_KEEP;
-    if (engine.act !== 'shy' && !busy && engine.sprites.has('shy')) {
+    if (engine.act === 'shy') {
+      S.shyActive = true;
+    } else if (!busy && engine.sprites.has('shy')) {
+      S.shyActive = true;
       engine.setAction('shy', t, { dwell: 1e9 });
     }
     S.hoverT0 = t;
   }
 
   // 打字姿态维持
-  if (engine.act === 'typing' && t >= S.typingUntil && !busy) {
-    engine.setAction(engine.pickNext(), t, { dwell: 2.5 });
+  if (S.typingActive && t >= S.typingUntil && !busy) {
+    S.typingActive = false;
+    if (engine.act === 'typing') engine.setAction(engine.pickNext(), t, { dwell: 2.5 });
   }
-  if (engine.act === 'shy' && t >= S.shyUntil && !busy && !S.hoverInside) {
-    if (S.musicOn && engine.sprites.has('music')) {
-      engine.setAction('music', t, { dwell: 1e9 });
-      S.noteAt = 0;
-    } else {
-      engine.setAction(engine.pickNext(), t, { dwell: 2.5 });
+  if (S.shyActive && t >= S.shyUntil && !busy && !S.hoverInside) {
+    S.shyActive = false;
+    if (engine.act === 'shy') {
+      if (S.musicOn && engine.sprites.has('music')) {
+        engine.setAction('music', t, { dwell: 1e9 });
+        S.noteAt = 0;
+      } else {
+        engine.setAction(engine.pickNext(), t, { dwell: 2.5 });
+      }
     }
   }
 
-  // 听歌音符
-  if (S.musicOn && engine.act === 'music') {
+  // 听歌音符（真实播放或动作轮播/预览进入 music 时都飘音符）
+  if (engine.act === 'music' && !busy) {
     if (t >= S.noteAt) {
       engine.addNote(t);
       S.noteAt = t + NOTE_GAP[0] + Math.random() * (NOTE_GAP[1] - NOTE_GAP[0]);
@@ -1245,7 +1264,8 @@ function tickInner() {
 async function persist() {
   S.cfg.pet.x = S.x;
   S.cfg.pet.y = S.y;
-  S.cfg.pet.action = NO_LOOP.includes(engine.act) ? (S.dragPrev || 'glance') : engine.act;
+  S.cfg.pet.action = (S.dragging || S.phys || S.remind || !isLoopAction(engine.act))
+    ? (S.dragPrev || 'glance') : engine.act;
   S.cfg.stat.date = S.cfg.stat.date || todayStr();
   try {
     await bridge.saveConfig(serializeConfig(S.cfg));

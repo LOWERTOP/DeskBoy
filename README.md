@@ -4,7 +4,7 @@
   <p><strong>坐在任务栏与窗口边缘的跨平台透明桌面伙伴（Windows / macOS / Android）</strong></p>
   <p>
     <a href="https://github.com/LOWERTOP/DeskBoy/releases/latest">
-      <img src="https://img.shields.io/badge/Version-v2.2.1-2563eb?style=flat-square" alt="Version v2.2.1" />
+      <img src="https://img.shields.io/badge/Version-v2.2.2-2563eb?style=flat-square" alt="Version v2.2.2" />
     </a>
     <img src="https://img.shields.io/badge/Framework-Tauri%202%20%2B%20Rust-f59e0b?style=flat-square" alt="Tauri 2 + Rust" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Android-10b981?style=flat-square" alt="Platforms" />
@@ -14,7 +14,7 @@
   </p>
   <p>
     <a href="#角色介绍关于大壮">角色档案与图鉴</a> ·
-    <a href="#核心特性与改进v221">v2.2.1 特性说明</a> ·
+    <a href="#核心特性与改进v222">v2.2.2 特性说明</a> ·
     <a href="#下载与安装">下载与安装</a> ·
     <a href="#交互操作一览">操作指南</a> ·
     <a href="#本地开发与锚点校准">开发构建</a>
@@ -109,7 +109,10 @@
 
 ---
 
-## 核心特性与改进（`v2.2.1`）
+## 核心特性与改进（`v2.2.2`）
+
+- **全 19 类动作可预览、可选入轮播（「动作」设置栏）**：
+  - 将原先仅能由事件触发的 8 类动画（敲键盘、害羞挠头、被拎起挣扎、松手飞出、落地翻滚、举牌提醒、扔袜子 5 帧动画、戴耳机听歌 3 帧动画）全部加入「设置 → 动作」列表并标有「触发」标签；默认均保持不勾选（不影响原有待机循环），可按需勾选加入循环或点击「预览」随时查看。
 
 - **三皮肤完整并存（「原版」「清凉版」「纯白版」）**：
   - 完整保留源项目 [`dazhuang-pet/dazhuang`](https://github.com/dazhuang-pet/dazhuang) 的「原版（白背心）」与「清凉版」（黑/白袜全量原版素材）；
@@ -139,9 +142,9 @@
 
 ## 下载与安装
 
-### Windows 桌面端（`v2.2.1`）
+### Windows 桌面端（`v2.2.2`）
 
-可前往 [**Releases 页面**](https://github.com/LOWERTOP/DeskBoy/releases/latest) 或仓库 [`release/2.2.1/`](release/2.2.1) 目录下载：
+可前往 [**Releases 页面**](https://github.com/LOWERTOP/DeskBoy/releases/latest) 或仓库 [`release/2.2.2/`](release/2.2.2) 目录下载：
 
 - **`DeskBoy.exe`**：Windows 绿色单文件版（应用本体为 `DaZhuang`），下载即可双击运行，无需安装；配置文件 `pet.ini` 与日志 `dazhuang.log` 默认优先保存在同目录。
 - **`DeskBoy-Portable.zip`**：绿色便携压缩包（内含 `DaZhuang.exe`）。

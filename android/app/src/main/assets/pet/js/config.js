@@ -58,11 +58,12 @@ export const ACTIONS = [
   ['surprise', '惊讶'], ['stretch', '伸懒腰'], ['yawn', '打哈欠'],
   ['laugh', '开心大笑'], ['laugh2', '开心大笑 B'], ['typing', '敲键盘'],
   ['shy', '害羞挠头'], ['struggle', '被拎起挣扎'], ['fall', '松手飞出'],
-  ['tumble', '落地翻滚'], ['music', '戴耳机听歌']
+  ['tumble', '落地翻滚'], ['sign', '举牌提醒'], ['sock', '扔袜子'],
+  ['music', '戴耳机听歌']
 ];
 
 export const NO_LOOP = ['typing', 'shy', 'struggle', 'fall', 'tumble', 'sign',
-  'sock1', 'sock2', 'sock3', 'sock4', 'sock5', 'music', 'music2', 'music3'];
+  'sock', 'sock1', 'sock2', 'sock3', 'sock4', 'sock5', 'music', 'music2', 'music3'];
 export const ONESHOT = ['laugh', 'surprise', 'yawn', 'stretch'];
 export const SKINS = [['base', '原版（白背心）'], ['summer', '清凉版'], ['white', '纯白版']];
 export const SKIN_DIRS = { base: '', summer: 'summer', white: 'white' };
@@ -89,7 +90,7 @@ export const DEFAULTS = {
     ver: 3, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
     follow: 0, pin: 1, seq: 0, key_log: 1, pin_topmost: 0,
     loop: DEFAULT_LOOP.slice(),
-    action_order: DEFAULT_LOOP.slice(),
+    action_order: ACTIONS.map(a => a[0]),
     hide_key: 'Ctrl+Alt+H', clip: 1, music: 1, remember: 1, right_click: 1,
     music_peak: 0.003, skin: 'base', sock_black: 1,
     action: 'glance', backlight: 30,
@@ -153,13 +154,16 @@ export function loadConfig(text, availableKeys) {
   }
   cfg.pet.hip = Math.min(0.9, Math.max(0.3, cfg.pet.hip || HIP_RATIO));
 
-  const avail = availableKeys && availableKeys.length ? availableKeys : DEFAULT_LOOP;
+  const avail = availableKeys && availableKeys.length ? availableKeys : ACTIONS.map(a => a[0]);
   const allowed = new Set(avail);
   let order = (cfg.pet.action_order || []).filter((k, i, a) => allowed.has(k) && a.indexOf(k) === i);
   order = order.concat(avail.filter(k => !order.includes(k)));
   cfg.pet.action_order = order;
   let loop = (cfg.pet.loop || []).filter((k, i, a) => allowed.has(k) && a.indexOf(k) === i);
-  if (!loop.length) loop = order.slice();
+  if (!loop.length) {
+    loop = DEFAULT_LOOP.filter(k => allowed.has(k));
+    if (!loop.length) loop = order.slice(0, 1);
+  }
   cfg.pet.loop = loop;
 
   const st = ini.sections.stat || {};
