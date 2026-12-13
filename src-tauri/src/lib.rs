@@ -334,7 +334,12 @@ fn show_pet(window: WebviewWindow, show: bool) {
         let prev = platform::foreground();
         let _ = window.show();
         #[cfg(windows)]
-        platform::restore_foreground(prev);
+        {
+            platform::restore_foreground(prev);
+            if let Ok(hwnd) = window.hwnd() {
+                platform::ensure_above_taskbar(hwnd.0 as isize, None);
+            }
+        }
     } else {
         let _ = window.hide();
     }
@@ -577,6 +582,7 @@ fn debug_log(state: State<AppState>, msg: String) {
 fn spawn_poller(app: AppHandle) {
     std::thread::spawn(move || {
         let mut last: Option<bool> = None;
+        let mut z_tick: u32 = 0;
         loop {
             std::thread::sleep(Duration::from_millis(33));
             let Some(win) = app.get_webview_window("pet") else {
@@ -587,6 +593,17 @@ fn spawn_poller(app: AppHandle) {
                     last = Some(false);
                 }
                 continue;
+            }
+            z_tick = z_tick.wrapping_add(1);
+            #[cfg(windows)]
+            if z_tick % 6 == 0 {
+                if let Ok(pet_hwnd) = win.hwnd() {
+                    let panel_hwnd = app
+                        .get_webview_window("panel")
+                        .and_then(|p| p.hwnd().ok())
+                        .map(|h| h.0 as isize);
+                    platform::ensure_above_taskbar(pet_hwnd.0 as isize, panel_hwnd);
+                }
             }
             let state = app.state::<AppState>();
             if state.dragging.load(Ordering::Relaxed) {

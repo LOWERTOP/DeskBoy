@@ -156,10 +156,15 @@ const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
 const DWMWA_CLOAKED: u32 = 14;
 const MONITOR_DEFAULTTONEAREST: u32 = 2;
 const GWL_STYLE: i32 = -16;
+const GWL_EXSTYLE: i32 = -20;
 const WS_CAPTION: i32 = 0x00C00000;
+const WS_EX_TOPMOST: i32 = 0x0000_0008;
+const GW_HWNDPREV: u32 = 3;
 const GW_OWNER: u32 = 4;
 
+const HWND_TOPMOST: isize = -1;
 const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
 
@@ -329,6 +334,42 @@ pub fn is_panel_or_owned_foreground(panel_hwnd: isize) -> bool {
         return true;
     }
     unsafe { GetWindow(fg, GW_OWNER) == panel_hwnd }
+}
+
+/// 防止鼠标悬停任务栏图标时任务栏把自身 Z-order 提到桌宠之上导致永久遮挡
+pub fn ensure_above_taskbar(pet_hwnd: isize, panel_hwnd: Option<isize>) {
+    if pet_hwnd == 0 || unsafe { IsWindowVisible(pet_hwnd) } == 0 {
+        return;
+    }
+    let ex_style = unsafe { GetWindowLongW(pet_hwnd, GWL_EXSTYLE) };
+    let lost_topmost = (ex_style & WS_EX_TOPMOST) == 0;
+    let mut behind_taskbar = false;
+    if !lost_topmost {
+        let mut cur = unsafe { GetWindow(pet_hwnd, GW_HWNDPREV) };
+        let mut steps = 0;
+        while cur != 0 && steps < 256 {
+            if unsafe { IsWindowVisible(cur) } != 0 {
+                let cls = class_of(cur);
+                if cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" {
+                    behind_taskbar = true;
+                    break;
+                }
+            }
+            cur = unsafe { GetWindow(cur, GW_HWNDPREV) };
+            steps += 1;
+        }
+    }
+    if lost_topmost || behind_taskbar {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        unsafe {
+            SetWindowPos(pet_hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+            if let Some(ph) = panel_hwnd {
+                if ph != 0 && IsWindowVisible(ph) != 0 {
+                    SetWindowPos(ph, HWND_TOPMOST, 0, 0, 0, 0, flags);
+                }
+            }
+        }
+    }
 }
 
 fn vk_text(vk: u32, scan: u32, fg_hwnd: isize) -> Option<String> {
