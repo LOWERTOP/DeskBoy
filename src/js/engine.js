@@ -1,7 +1,7 @@
 // 渲染引擎：动作合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
 import {
-  FILES, ACTIONS, NO_LOOP, ONESHOT, HIP_RATIO, SCALE_MIN, SCALE_MAX,
-  DWELL, SKIN_DIRS
+  FILES, ACTIONS, NO_LOOP, ONESHOT, HIP_RATIO, POSE_CANVAS, POSE_LAYOUT,
+  SCALE_MIN, SCALE_MAX, DWELL, SKIN_DIRS
 } from './config.js';
 import { buildClosedMap } from './eyes.js';
 
@@ -90,12 +90,12 @@ export class Engine {
     this.hip = HIP_RATIO;
     this.skin = 'base';
     this.sockBlack = true;
-    this.CW = 512;
-    this.CH = 518;
-    this.W = 205;
+    this.CW = POSE_CANVAS.W;
+    this.CH = POSE_CANVAS.H;
+    this.W = 226;
     this.H = 500;
-    this.petH = 207;
-    this.headroom = 190;
+    this.petH = 278;
+    this.headroom = 110;
     // 安卓悬浮窗无法做像素级穿透，头顶留白会挡住下方应用的点击，
     // 因此安卓端把头顶留白压成 0，窗口只包住人物本身
     this.headroomFlat = false;
@@ -106,6 +106,7 @@ export class Engine {
     this.blend = null;
     this.sprites = new Map();
     this.closed = new Map();
+    this.poseTransform = new Map();
     this.sig = new Map();
     this.legBoxCache = new Map();
     this.history = [];
@@ -159,19 +160,53 @@ export class Engine {
     }));
     const imgs = entries.filter(Boolean);
     if (!imgs.length) throw new Error('assets 目录缺少素材');
-    this.CW = Math.max(...imgs.map(([, im]) => im.width));
-    this.CH = Math.max(...imgs.map(([, im]) => im.height));
+    const rawCW = Math.max(...imgs.map(([, im]) => im.width));
+    const rawCH = Math.max(...imgs.map(([, im]) => im.height));
+    const rawSprites = new Map();
+    for (const [key, img] of imgs) {
+      const rc = makeCanvas(rawCW, rawCH);
+      const rx = rc.getContext('2d', { willReadFrequently: true });
+      rx.drawImage(img, Math.floor((rawCW - img.width) / 2), rawCH - img.height);
+      rawSprites.set(key, rc);
+    }
+    const rawClosed = buildClosedMap(rawSprites);
+
+    this.CW = POSE_CANVAS.W;
+    this.CH = POSE_CANVAS.H;
     this.skin = skin;
     this.sockBlack = !!sockBlack;
     this.sprites = new Map();
+    this.closed = new Map();
+    this.poseTransform = new Map();
     for (const [key, img] of imgs) {
+      const pose = POSE_LAYOUT[key] || { ax: img.width * 0.5, ay: img.height * 0.75, s: 1 };
+      const s = pose.s || 1;
+      const dw = img.width * s;
+      const dh = img.height * s;
+      const dx = Math.round(POSE_CANVAS.anchorX - pose.ax * s);
+      const dy = Math.round(POSE_CANVAS.anchorY - pose.ay * s);
+      const rawOffX = Math.floor((rawCW - img.width) / 2);
+      const rawOffY = rawCH - img.height;
+
       const c = makeCanvas(this.CW, this.CH);
       const cx = c.getContext('2d', { willReadFrequently: true });
-      cx.drawImage(img, Math.floor((this.CW - img.width) / 2),
-        this.CH - img.height);
+      cx.imageSmoothingEnabled = true;
+      cx.imageSmoothingQuality = 'high';
+      cx.drawImage(img, 0, 0, img.width, img.height, dx, dy, dw, dh);
       this.sprites.set(key, c);
+
+      const rc = rawClosed.get(key);
+      if (rc) {
+        const cc = makeCanvas(this.CW, this.CH);
+        const ccx = cc.getContext('2d', { willReadFrequently: true });
+        ccx.imageSmoothingEnabled = true;
+        ccx.imageSmoothingQuality = 'high';
+        ccx.drawImage(rc, rawOffX, rawOffY, img.width, img.height, dx, dy, dw, dh);
+        this.closed.set(key, cc);
+      }
+
+      this.poseTransform.set(key, { dx, dy, s, rawOffX, rawOffY, rawCW, rawCH });
     }
-    this.closed = buildClosedMap(this.sprites);
     this._buildSig();
     this.legBoxCache.clear();
     this.resize();
@@ -219,6 +254,20 @@ export class Engine {
     }
   }
 
+  _mapNormPt(key, nx, ny) {
+    const tr = this.poseTransform.get(key);
+    if (!tr) return [nx, ny];
+    const rx = nx * tr.rawCW - tr.rawOffX;
+    const ry = ny * tr.rawCH - tr.rawOffY;
+    return [(tr.dx + rx * tr.s) / this.CW, (tr.dy + ry * tr.s) / this.CH];
+  }
+
+  _mapNormBox(key, [x0, y0, x1, y1]) {
+    const [nx0, ny0] = this._mapNormPt(key, x0, y0);
+    const [nx1, ny1] = this._mapNormPt(key, x1, y1);
+    return [nx0, ny0, nx1, ny1];
+  }
+
   setScale(scale) {
     this.scale = clamp(scale, SCALE_MIN, Math.min(SCALE_MAX, this.maxScale || SCALE_MAX));
     this.resize();
@@ -242,7 +291,7 @@ export class Engine {
     const Wc = Math.max(1, Math.round(this.CW * this.scale));
     const petHc = Math.max(1, Math.round(this.CH * this.scale));
     const headroomC = this.headroomFlat ? 0
-      : Math.round(clamp(120 + 120 * this.scale, 120, 260));
+      : Math.round(clamp(70 + 70 * this.scale, 70, 180));
     const W = Math.max(1, Math.round(Wc * dpr));
     const petH = Math.max(1, Math.round(petHc * dpr));
     const headroom = Math.round(headroomC * dpr);
@@ -326,13 +375,17 @@ export class Engine {
 
   // 脚底位置（画布坐标），给落地烟尘用
   feetPoint() {
-    return [this.W * 0.5, this.headroom + this.petH * 0.96];
+    return [this.W * (POSE_CANVAS.anchorX / this.CW), this.headroom + this.petH * (615 / this.CH)];
   }
 
   layout() {
+    const headTopY = this.headroomC + (125 / this.CH) * this.petHc;
+    const feetY = this.headroomC + (605 / this.CH) * this.petHc;
     return {
       W: this.Wc, H: this.Hc, petH: this.petHc, headroom: this.headroomC,
       anchorY: this.headroomC + this.hip * this.petHc,
+      headTopY,
+      feetY,
       scale: this.scale
     };
   }
@@ -481,7 +534,7 @@ export class Engine {
     const kL = 1 - LEG_SWING * half;
     const kR = 1 - LEG_SWING * (1 - half);
     const band = Math.max(2, this.W * 0.09);
-    const cx = this.W * 0.5;
+    const cx = this.W * (POSE_CANVAS.anchorX / this.CW);
     const ctx = this.stageCtx;
     const src = ctx.getImageData(bx0, y0, bw, heff).data;
     const out = new Uint8ClampedArray(bw * heff * 4);
@@ -566,7 +619,7 @@ export class Engine {
     const amt = Math.sin(Math.PI * clamp(p, 0, 1));
     const dy = Math.round(Math.max(1, 3 * this.ps) * amt);
     if (dy <= 0) return;
-    const box = this.handSide > 0 ? HAND_BOX_R : HAND_BOX_L;
+    const box = this._mapNormBox('typing', this.handSide > 0 ? HAND_BOX_R : HAND_BOX_L);
     const x0 = Math.round(box[0] * this.W);
     const x1 = Math.round(box[2] * this.W);
     const y0 = Math.round(box[1] * this.petH);
@@ -595,10 +648,11 @@ export class Engine {
       const dx = Math.round(amp * Math.sin(ph));
       const dy = Math.round(amp * 0.8 * (Math.cos(ph) - 1));
       if (dx || dy) {
-        const x0 = Math.max(0, Math.floor(SHY_HAND_BOX[0] * this.W));
-        const y0 = Math.max(0, Math.floor(SHY_HAND_BOX[1] * this.petH));
-        const x1 = Math.min(this.W, Math.floor(SHY_HAND_BOX[2] * this.W));
-        const y1 = Math.min(this.petH, Math.floor(SHY_HAND_BOX[3] * this.petH));
+        const sbox = this._mapNormBox('shy', SHY_HAND_BOX);
+        const x0 = Math.max(0, Math.floor(sbox[0] * this.W));
+        const y0 = Math.max(0, Math.floor(sbox[1] * this.petH));
+        const x1 = Math.min(this.W, Math.floor(sbox[2] * this.W));
+        const y1 = Math.min(this.petH, Math.floor(sbox[3] * this.petH));
         const w = x1 - x0, h = y1 - y0;
         if (w >= 4 && h >= 4) {
           // 羽化位移：中心位移最大、边缘为 0，直接对原图重采样。
@@ -638,9 +692,12 @@ export class Engine {
   _blush(now) {
     const pulse = 0.55 + 0.45 * Math.sin(now * 1.9);
     const ctx = this.stageCtx;
+    const tr = this.poseTransform.get('shy');
+    const rk = tr ? (tr.rawCW * tr.s / this.CW) : 1;
     for (const [cxr, cyr, rr] of SHY_CHEEK) {
-      const r = Math.max(3, rr * this.W * (1 + 0.06 * pulse));
-      const x = cxr * this.W, y = cyr * this.petH;
+      const [mx, my] = this._mapNormPt('shy', cxr, cyr);
+      const r = Math.max(3, rr * rk * this.W * (1 + 0.06 * pulse));
+      const x = mx * this.W, y = my * this.petH;
       const g = ctx.createRadialGradient(x, y, 0, x, y, r);
       g.addColorStop(0, `rgba(255,120,130,${0.30 * pulse * 0.6})`);
       g.addColorStop(1, 'rgba(255,120,130,0)');
@@ -657,8 +714,9 @@ export class Engine {
     const [row, frac] = keyPos(ch);
     const size = Math.max(16, 46 * this.ps);
     // 与原版一致：气泡从键盘位置冒出（画面 55% + 每行 3% 高度处），不是从头顶
-    const x = this.W * (0.10 + 0.80 * frac);
-    const y = this.headroom + this.petH * (0.55 + 0.03 * row) - size * 0.5;
+    const [mx, my] = this._mapNormPt('typing', 0.10 + 0.80 * frac, 0.55 + 0.03 * row);
+    const x = this.W * mx;
+    const y = this.headroom + this.petH * my - size * 0.5;
     this.bubbles.push({
       ch, x: x + rand(-this.W * 0.03, this.W * 0.03),
       y: y + rand(-this.petH * 0.02, this.petH * 0.02), t0: now
@@ -669,10 +727,11 @@ export class Engine {
 
   addNote(now = nowSec()) {
     const spot = NOTE_SPOTS[Math.floor(Math.random() * NOTE_SPOTS.length)];
+    const [mx, my] = this._mapNormPt('music', spot[0], spot[1]);
     this.notes.push({
       glyph: NOTE_GLYPHS[Math.floor(Math.random() * NOTE_GLYPHS.length)],
       color: NOTE_COLORS[Math.floor(Math.random() * NOTE_COLORS.length)],
-      x: this.W * spot[0], y: this.headroom + this.petH * spot[1],
+      x: this.W * mx, y: this.headroom + this.petH * my,
       t0: now, life: NOTE_LIFE
     });
   }
@@ -747,10 +806,11 @@ export class Engine {
       st.drawImage(img, 0, 0);
       st.restore();
     } else if (this.squashK < 0.995) {
+      const ay = Math.round(this.hip * petH);
       st.save();
-      st.translate(0, petH);
+      st.translate(0, ay);
       st.scale(1, this.squashK);
-      st.drawImage(img, 0, -petH);
+      st.drawImage(img, 0, -ay);
       st.restore();
     } else {
       st.drawImage(img, 0, 0);
@@ -905,8 +965,8 @@ export class Engine {
     const px = Math.round(clamp(34 * this.ps, 13, 26));
     ctx.save();
     ctx.font = `600 ${px}px ${FONT_STACK}`;
-    // 安卓端头顶留白为 0，按人物高度算行数，提醒文字不会被裁成一行
-    const boardH = Math.max(this.headroom, Math.round(this.petH * 0.42));
+    const headTop = this.headroom + Math.round(115 * this.ps);
+    const boardH = Math.max(headTop, Math.round(this.petH * 0.42));
     const maxLines = Math.max(1, Math.floor((boardH - 24) / (px * 1.55)));
     let lines = this._wrapText(ctx, b.text, 260);
     if (lines.length > maxLines) {
@@ -921,7 +981,7 @@ export class Engine {
     const amp = Math.max(2, 3.2 * this.ps);
     const dx = amp * Math.sin(now * Math.PI * 2 * 1.2) * 0.85;
     const x = clamp((this.W - bw) / 2 + dx, 4, Math.max(4, this.W - bw - 4));
-    const y = Math.max(4, this.headroom - 8 - bh);
+    const y = Math.max(4, headTop - 8 - bh);
     ctx.fillStyle = 'rgba(253,254,255,0.98)';
     ctx.strokeStyle = 'rgba(70,84,110,1)';
     ctx.lineWidth = Math.max(1, px * 0.14);
@@ -954,7 +1014,8 @@ export class Engine {
     const w = Math.min(this.W - 12, Math.max(tw + 28, barW + 28));
     const h = o.kind === 'vol' ? px * 3.2 : px * 2.2;
     const x = (this.W - w) / 2;
-    const y = Math.max(6, this.headroom - h - 8);
+    const headTop = this.headroom + Math.round(115 * this.ps);
+    const y = Math.max(6, headTop - h - 8);
     ctx.fillStyle = 'rgba(30,40,58,0.86)';
     this._roundRect(ctx, x, y, w, h, h * 0.3);
     ctx.fill();

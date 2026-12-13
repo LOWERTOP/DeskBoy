@@ -390,13 +390,13 @@ function renderLook() {
         <div class="skin-cards">
           ${SKINS.map(([k, name]) => `
             <div class="skin-card ${p.skin === k ? 'active' : ''}" data-skin="${k}">
-              <img src="assets/${k === 'summer' ? 'summer/' : ''}e444b9ae.png" alt="">
+              <img src="assets/${k === 'summer' ? (p.sock_black ? 'summer/black_socks/' : 'summer/') : (p.sock_black ? 'black_socks/' : '')}e444b9ae.png" alt="">
               ${esc(name)}
             </div>`).join('')}
         </div>
       </div>
       <div class="section">
-        <div class="section-title">袜子颜色</div>
+        <div class="section-title">${p.skin === 'summer' ? '服装颜色' : '袜子颜色'}</div>
         <div class="row"><div class="grow"><div class="label">颜色</div></div>
           <div class="seg" id="sock-seg">
             <button data-v="0" class="${p.sock_black ? '' : 'active'}">白色</button>

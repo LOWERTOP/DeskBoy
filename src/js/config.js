@@ -1,10 +1,41 @@
 // 配置与动作定义：与旧版 pet.ini 完全兼容（单文件、可迁移）
-export const HIP_RATIO = 0.625;
+// 统一动作画布与“着地/屁股”定位基准（所有动作切换、拖拽放手均以 (anchorX, anchorY) 落坐对齐）
+export const POSE_CANVAS = { W: 564, H: 696, anchorX: 270, anchorY: 496 };
+export const HIP_RATIO = POSE_CANVAS.anchorY / POSE_CANVAS.H;
 export const DEFAULT_SCALE = 0.4;
 export const SCALE_MIN = 0.15;
 export const SCALE_MAX = 4.0;
 export const DWELL = [8, 20];
 export const FPS = 30;
+
+// 各动作原图像素坐标系下的“着地/屁股”定位锚点 (ax, ay) 及等比例体型校正系数 s
+export const POSE_LAYOUT = {
+  glance:   { ax: 190, ay: 388, s: 1.00 },
+  doze:     { ax: 162, ay: 388, s: 1.00 },
+  sad:      { ax: 168, ay: 390, s: 1.00 },
+  phone:    { ax: 195, ay: 385, s: 1.00 },
+  bored:    { ax: 192, ay: 386, s: 1.00 },
+  blank:    { ax: 184, ay: 390, s: 1.00 },
+  surprise: { ax: 185, ay: 386, s: 1.00 },
+  stretch:  { ax: 161, ay: 393, s: 1.24 }, // 原图因举手被等比缩小，按 1.24x 还原与坐姿一致体型
+  yawn:     { ax: 192, ay: 386, s: 1.00 },
+  laugh:    { ax: 185, ay: 384, s: 1.00 },
+  laugh2:   { ax: 180, ay: 382, s: 1.00 },
+  typing:   { ax: 192, ay: 382, s: 1.00 },
+  shy:      { ax: 207, ay: 390, s: 1.00 },
+  struggle: { ax: 155, ay: 320, s: 1.04 },
+  fall:     { ax: 142, ay: 378, s: 1.12 },
+  tumble:   { ax: 225, ay: 185, s: 1.00 },
+  sign:     { ax: 202, ay: 380, s: 1.08 },
+  sock1:    { ax: 255, ay: 355, s: 1.00 },
+  sock2:    { ax: 210, ay: 360, s: 1.00 },
+  sock3:    { ax: 245, ay: 353, s: 1.00 },
+  sock4:    { ax: 185, ay: 356, s: 1.08 },
+  sock5:    { ax: 180, ay: 358, s: 1.00 },
+  music:    { ax: 199, ay: 408, s: 0.96 },
+  music2:   { ax: 199, ay: 409, s: 0.96 },
+  music3:   { ax: 200, ay: 410, s: 0.96 }
+};
 
 // 动作：键名 → 素材前缀
 export const FILES = [
@@ -113,6 +144,8 @@ export function loadConfig(text, availableKeys) {
   // 旧版本配置缩放不沿用
   if ((cfg.pet.ver || 0) < 3) cfg.pet.scale = DEFAULT_SCALE;
   cfg.pet.scale = Math.min(SCALE_MAX, Math.max(SCALE_MIN, cfg.pet.scale || DEFAULT_SCALE));
+  // 从旧版 0.625 默认腰胯锚点平滑迁移到新的“着地/屁股”基准比例
+  if (Math.abs((cfg.pet.hip || 0) - 0.625) < 0.002) cfg.pet.hip = HIP_RATIO;
   cfg.pet.hip = Math.min(0.9, Math.max(0.3, cfg.pet.hip || HIP_RATIO));
 
   const avail = availableKeys && availableKeys.length ? availableKeys : DEFAULT_LOOP;

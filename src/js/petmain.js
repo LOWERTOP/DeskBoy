@@ -151,6 +151,17 @@ function clampToVisibleMonitors(x, y, logLay) {
   return [Math.round(nx), Math.round(ny)];
 }
 
+// 任务栏/屏幕底部落坐 Y：优先让屁股锚点 (anchorY) 贴齐工作区底边（任务栏上沿），
+// 仅当双脚 (feetY) 会超出显示器底边时才略微抬起防止裁切脚底
+function seatBottomY(work, mon, lay, s) {
+  const anchorY = lay.anchorY * s;
+  const feetY = (lay.feetY || lay.H) * s;
+  const byAnchor = work.y + work.h - anchorY;
+  const screenBottom = mon ? (mon.y + mon.h) : (work.y + work.h);
+  const byFeet = screenBottom - feetY;
+  return Math.round(Math.min(byAnchor, byFeet));
+}
+
 function applyResizeKeepAnchor(oldLay, oldScale) {
   const newLay = layoutNow();
   const mon = monitorAt(S.x, S.y, oldLay.W * oldScale, oldLay.H * oldScale);
@@ -220,7 +231,10 @@ async function boot() {
     const pm = S.monitors.find(m => m.primary) || S.monitors[0] || fallbackMonitor();
     S.coordScale = pm.scale || 1;
     S.x = Math.round(pm.work_x + pm.work_w - layout.W * S.coordScale - 40 * S.coordScale);
-    S.y = Math.round(pm.work_y + pm.work_h - layout.H * S.coordScale);
+    S.y = seatBottomY(
+      { x: pm.work_x, y: pm.work_y, w: pm.work_w, h: pm.work_h },
+      pm, layout, S.coordScale
+    );
   }
 
   await pushWindowRect(S.x, S.y, layout.W, layout.H);
@@ -442,9 +456,9 @@ function onSeat(rect) {
   const s = mon.scale || 1;
   S.coordScale = s;
   const W = Math.round(lay.W * s);
-  const H = Math.round(lay.H * s);
   const anchorY = Math.round(lay.anchorY * s);
-  const bottom = Math.round(work.y + work.h - H);
+  const headTopY = Math.round((lay.headTopY || 0) * s);
+  const bottom = seatBottomY(work, mon, lay, s);
 
   if (rect.is_taskbar) {
     const x = clamp(S.x, work.x, Math.max(work.x, work.x + work.w - W));
@@ -453,7 +467,7 @@ function onSeat(rect) {
   }
 
   const y0 = Math.round(rect.y - anchorY);
-  if (y0 < Math.round(work.y)) {
+  if (y0 + headTopY < Math.round(work.y) - Math.round(8 * s)) {
     const x = clamp(S.x, work.x, Math.max(work.x, work.x + work.w - W));
     glideTo(Math.round(x), bottom);
     return;
@@ -639,7 +653,10 @@ function updatePhysics(t) {
     p.vx = -Math.abs(p.vx) * 0.5;
   }
 
-  const floor = mon.work_y + mon.work_h - ph;
+  const floor = seatBottomY(
+    { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h },
+    mon, lay, s
+  );
   if (p.y >= floor) {
     p.y = floor;
     if (p.vy > 0) {
