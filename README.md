@@ -74,16 +74,16 @@
 
 > 配色切换采用运行时像素处理，无需重新加载素材；素材缺失时自动回退默认皮肤，避免花屏。
 
-### 动作与互动图鉴（共 17 类动作 / 25 帧精调姿态）
+### 动作与互动图鉴（17 类动作 / 25 帧精调姿态，全部展示）
 
 <table>
   <tr>
     <td align="center" width="20%">
-      <img src="src/assets/51eae148.png" width="115" alt="开心大笑" />
+      <img src="src/assets/e444b9ae.png" width="115" alt="张望" />
 
-      <strong>开心大笑</strong>
+      <strong>张望</strong>
 
-      <sub>心情超好的放松姿态</sub>
+      <sub>东张西望的日常待机</sub>
     </td>
     <td align="center" width="20%">
       <img src="src/assets/e1abd8e0.png" width="115" alt="犯困托腮" />
@@ -93,6 +93,43 @@
       <sub>陪你熬夜时的困倦神态</sub>
     </td>
     <td align="center" width="20%">
+      <img src="src/assets/090bc39e.png" width="115" alt="睡着" />
+
+      <strong>睡着</strong>
+
+      <sub>放松下来直接打瞌睡</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="src/assets/37f477e0.png" width="115" alt="玩手机" />
+
+      <strong>玩手机</strong>
+
+      <sub>摸鱼时低头滑手机</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="src/assets/1664efa8.png" width="115" alt="刺眼" />
+
+      <strong>刺眼</strong>
+
+      <sub>被亮光晃到抬手遮挡</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="20%">
+      <img src="src/assets/e5af3c2c.png" width="115" alt="发呆" />
+
+      <strong>发呆</strong>
+
+      <sub>放空脑袋的呆滞表情</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="src/assets/09f322d8.png" width="115" alt="惊讶" />
+
+      <strong>惊讶</strong>
+
+      <sub>突然被吓到的一脸惊愕</sub>
+    </td>
+    <td align="center" width="20%">
       <img src="src/assets/c0613087.png" width="115" alt="伸懒腰" />
 
       <strong>伸懒腰</strong>
@@ -100,21 +137,35 @@
       <sub>舒展全身的拉伸动作</sub>
     </td>
     <td align="center" width="20%">
+      <img src="src/assets/260bbadc.png" width="115" alt="打哈欠" />
+
+      <strong>打哈欠</strong>
+
+      <sub>困意上来张大嘴</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="src/assets/51eae148.png" width="115" alt="开心大笑" />
+
+      <strong>开心大笑 A</strong>
+
+      <sub>心情超好的放松姿态</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="20%">
+      <img src="src/assets/d92d4e0e.png" width="115" alt="开心大笑 B" />
+
+      <strong>开心大笑 B</strong>
+
+      <sub>另一版大笑姿态</sub>
+    </td>
+    <td align="center" width="20%">
       <img src="src/assets/typing.png" width="115" alt="敲键盘" />
 
       <strong>敲键盘互动</strong>
 
-      <sub>跟随你的每一次按键敲击冒泡</sub>
+      <sub>跟随每一次按键敲击冒泡</sub>
     </td>
-    <td align="center" width="20%">
-      <img src="src/assets/hp1.png" width="115" alt="戴耳机听歌" />
-
-      <strong>戴耳机听歌</strong>
-
-      <sub>检测到扬声器出声自动戴上耳机</sub>
-    </td>
-  </tr>
-  <tr>
     <td align="center" width="20%">
       <img src="src/assets/shy.png" width="115" alt="害羞挠头" />
 
@@ -130,6 +181,15 @@
       <sub>拎起后小幅摆动挣扎</sub>
     </td>
     <td align="center" width="20%">
+      <img src="src/assets/fall.png" width="115" alt="松手飞出" />
+
+      <strong>松手飞出</strong>
+
+      <sub>脱手瞬间进入抛飞状态</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="20%">
       <img src="src/assets/tumble.png" width="115" alt="抛飞落地翻滚" />
 
       <strong>落地翻滚</strong>
@@ -144,16 +204,67 @@
       <sub>定时提醒 / 每日闹钟举牌展示</sub>
     </td>
     <td align="center" width="20%">
-      <img src="src/assets/sock5.png" width="115" alt="脱袜投掷" />
+      <img src="src/assets/hp1.png" width="115" alt="戴耳机听歌 1" />
 
-      <strong>超时扔袜子</strong>
+      <strong>戴耳机听歌 ①</strong>
 
-      <sub>提醒未处理时脱袜飞向光标</sub>
+      <sub>检测到扬声器出声自动戴耳机</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="src/assets/hp2.png" width="115" alt="戴耳机听歌 2" />
+
+      <strong>戴耳机听歌 ②</strong>
+
+      <sub>摇头晃脑循环帧</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="src/assets/hp3.png" width="115" alt="戴耳机听歌 3" />
+
+      <strong>戴耳机听歌 ③</strong>
+
+      <sub>循环帧，周围飘音符粒子</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="20%">
+      <img src="src/assets/sock1.png" width="115" alt="扔袜子 1" />
+
+      <strong>扔袜子 ①</strong>
+
+      <sub>提醒超时，抬手准备脱袜</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="src/assets/sock2.png" width="115" alt="扔袜子 2" />
+
+      <strong>扔袜子 ②</strong>
+
+      <sub>蓄力后摆姿势</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="src/assets/sock3.png" width="115" alt="扔袜子 3" />
+
+      <strong>扔袜子 ③</strong>
+
+      <sub>袜子脱手的瞬间</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="src/assets/sock4.png" width="115" alt="扔袜子 4" />
+
+      <strong>扔袜子 ④</strong>
+
+      <sub>袜子飞向鼠标光标</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="src/assets/sock5.png" width="115" alt="扔袜子 5" />
+
+      <strong>扔袜子 ⑤</strong>
+
+      <sub>命中光标后显示星光反馈</sub>
     </td>
   </tr>
 </table>
 
-> 完整循环还包含：**张望**、**犯困托腮**、**睡着**、**玩手机**、**刺眼**、**发呆**、**惊讶**、**伸懒腰**、**打哈欠**、**开心大笑 A/B**，全部动作支持自动眨眼、腿部微动与面部微表情补帧。
+> 以上为全部 25 帧：17 类主动作 + 3 帧听歌循环 + 5 帧扔袜子序列。所有动作支持自动眨眼、腿部微动与面部微表情补帧，切换采用预乘 Alpha 插值与缓入缓出过渡。
 
 ---
 
@@ -194,7 +305,7 @@
 
 ### Windows 桌面端（推荐 `v2.1.7`）
 
-可在仓库 [`release/2.1.7/`](release/2.1.7) 目录获取：
+可在 [**Releases 页面**](https://github.com/dazhuang-pet/dazhuang/releases/latest) 或仓库 [`release/2.1.7/`](release/2.1.7) 目录获取：
 
 - **`DaZhuang.exe`** — 绿色单文件版，下载即可双击运行，无需安装；`pet.ini` 与日志优先保存在同目录，方便整体迁移。
 - **`DaZhuang-Portable.zip`** — 绿色便携压缩包。
@@ -202,7 +313,7 @@
 
 ### Android 悬浮窗版
 
-- **`release/2.1.7/DaZhuang.apk`** — 以悬浮窗运行，支持动作、拖拽、缩放、换肤与提醒。
+- **`DaZhuang.apk`** — 以悬浮窗运行，支持动作、拖拽、缩放、换肤与提醒。
 - 历史版本：`release/2.0.5/DaZhuang.apk`。
 
 ### macOS
