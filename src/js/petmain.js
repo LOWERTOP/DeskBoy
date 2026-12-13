@@ -33,6 +33,7 @@ const S = {
   remind: null, lastKey: 0, hidden: false, autoHidden: false,
   clipText: '', clipAt: 0, followPausedUntil: 0,
   seat: null, statSaveAt: 0, maskAt: 0, lastMask: null,
+  lastMaskAct: '', lastMaskScale: 0,
   lastRenderAt: 0, saveAt: 0, dirty: false,
   panelOpen: false, volAt: 0, lastVolume: null,
   fullscreen: false
@@ -1080,10 +1081,12 @@ function tickInner() {
   }
   if (wall() - S.statSaveAt > 20) { S.statSaveAt = wall(); S.dirty = true; }
 
-  // 命中掩膜（透明区域穿透，仅变化时上传）
-  if (!S.hidden && rendered && t - S.maskAt > 0.16) {
+  // 命中掩膜（透明区域穿透，动作/缩放切换立即刷新，仅变化时上传）
+  if (!S.hidden && rendered && (engine.act !== S.lastMaskAct || engine.scale !== S.lastMaskScale || t - S.maskAt > 0.16)) {
     S.maskAt = t;
-    const m = engine.hitMask(48, 72);
+    S.lastMaskAct = engine.act;
+    S.lastMaskScale = engine.scale;
+    const m = engine.hitMask(96, 144);
     if (maskChanged(m.data)) {
       S.lastMask = new Uint8Array(m.data);
       bridge.setHitMask(m.w, m.h, m.data);

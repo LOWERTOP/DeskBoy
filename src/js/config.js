@@ -1,6 +1,6 @@
 // 配置与动作定义：与旧版 pet.ini 完全兼容（单文件、可迁移）
 // 统一动作画布与“着地/屁股”定位基准（所有动作切换、拖拽放手均以 (anchorX, anchorY) 落坐对齐）
-export const POSE_CANVAS = { W: 584, H: 712, anchorX: 276, anchorY: 496 };
+export const POSE_CANVAS = { W: 600, H: 712, anchorX: 284, anchorY: 496 };
 // 被拎起（struggle）时白衣捏起尖端在原图中的精确坐标，拖拽时锁定跟随鼠标
 export const STRUGGLE_GRAB = { x: 169, y: 4 };
 export const HIP_RATIO = POSE_CANVAS.anchorY / POSE_CANVAS.H;

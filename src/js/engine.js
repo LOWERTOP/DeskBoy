@@ -16,7 +16,7 @@ const HAND_TAP_DUR = 0.18;
 const HAND_BOX_L = [0.205, 0.44, 0.440, 0.605];
 const HAND_BOX_R = [0.590, 0.43, 0.855, 0.605];
 const SHY_HAND_BOX = [0.300, 0.095, 0.475, 0.215];
-const SHY_CHEEK = [[0.545, 0.325, 0.060], [0.735, 0.318, 0.055]];
+const SHY_CHEEK = [[0.545, 0.325, 0.058], [0.695, 0.320, 0.050]];
 const SCRATCH_GAP = [1.8, 3.2];
 const SCRATCH_DUR = 1.0;
 // 真人每分钟眨眼 15~20 次，对应 3.0~7.5s 的随机间隔
@@ -552,7 +552,8 @@ export class Engine {
     const src = ctx.getImageData(bx0, y0, bw, heff).data;
     const out = new Uint8ClampedArray(bw * heff * 4);
     const tmp = new Float32Array(4), tmp2 = new Float32Array(4);
-    // 输出预乘 RGB：半透明边缘的颜色随 alpha 一起衰减，混合时不会把 RGB 泄漏成灰色拖影（阴影）。
+    // 输出预乘 RGB：按源像素 alpha 加权双线性插值并保持平滑半透明边缘，
+    // 消除硬阈值放大导致的锯齿与暗边拖影。
     const sample = (cy, x, k, dst) => {
       const sy = cy / k;
       if (sy > heff - 1) { dst[0] = dst[1] = dst[2] = dst[3] = 0; return; }
@@ -561,14 +562,16 @@ export class Engine {
       const y0i = Math.min(i0, heff - 1);
       const y1i = Math.min(i0 + 1, heff - 1);
       const o0 = (y0i * bw + x) * 4, o1 = (y1i * bw + x) * 4;
-      const al = (src[o0 + 3] + (src[o1 + 3] - src[o0 + 3]) * fr) / 255;
-      let al2 = 0.5 + (al - 0.5) * 2.2;
-      al2 = al2 < 0 ? 0 : al2 > 1 ? 1 : al2;
-      // 预乘：原版 keep = al2/al，等价于把插值出的非预乘 RGB 直接乘 al2
-      dst[0] = (src[o0] + (src[o1] - src[o0]) * fr) * al2;
-      dst[1] = (src[o0 + 1] + (src[o1 + 1] - src[o0 + 1]) * fr) * al2;
-      dst[2] = (src[o0 + 2] + (src[o1 + 2] - src[o0 + 2]) * fr) * al2;
-      dst[3] = al2 * 255;
+      const a0 = src[o0 + 3] / 255;
+      const a1 = src[o1 + 3] / 255;
+      const a = a0 + (a1 - a0) * fr;
+      if (a <= 1e-4) { dst[0] = dst[1] = dst[2] = dst[3] = 0; return; }
+      const w0 = (1 - fr) * a0;
+      const w1 = fr * a1;
+      dst[0] = src[o0] * w0 + src[o1] * w1;
+      dst[1] = src[o0 + 1] * w0 + src[o1 + 1] * w1;
+      dst[2] = src[o0 + 2] * w0 + src[o1 + 2] * w1;
+      dst[3] = a * 255;
     };
 
     // 分割逻辑完全对齐原版 Python：固定 band 过渡带，不搜索透明缝
@@ -685,15 +688,29 @@ export class Engine {
             const wy = wyArr[y];
             for (let x = 0; x < w; x++) {
               const wgt = wy * wxArr[x];
-              let sx = Math.round(x - dx * wgt);
-              let sy = Math.round(y - dy * wgt);
-              sx = sx < 0 ? 0 : sx > w - 1 ? w - 1 : sx;
-              sy = sy < 0 ? 0 : sy > h - 1 ? h - 1 : sy;
-              const si = (sy * w + sx) * 4, di = (y * w + x) * 4;
-              out[di] = src[si];
-              out[di + 1] = src[si + 1];
-              out[di + 2] = src[si + 2];
-              out[di + 3] = src[si + 3];
+              const fx = clamp(x - dx * wgt, 0, w - 1);
+              const fy = clamp(y - dy * wgt, 0, h - 1);
+              const x0f = Math.floor(fx), y0f = Math.floor(fy);
+              const x1f = Math.min(w - 1, x0f + 1), y1f = Math.min(h - 1, y0f + 1);
+              const tx = fx - x0f, ty = fy - y0f;
+              const i00 = (y0f * w + x0f) * 4;
+              const i10 = (y0f * w + x1f) * 4;
+              const i01 = (y1f * w + x0f) * 4;
+              const i11 = (y1f * w + x1f) * 4;
+              const w00 = (1 - tx) * (1 - ty) * (src[i00 + 3] / 255);
+              const w10 = tx * (1 - ty) * (src[i10 + 3] / 255);
+              const w01 = (1 - tx) * ty * (src[i01 + 3] / 255);
+              const w11 = tx * ty * (src[i11 + 3] / 255);
+              const aSum = w00 + w10 + w01 + w11;
+              const di = (y * w + x) * 4;
+              if (aSum <= 1e-4) {
+                out[di] = out[di + 1] = out[di + 2] = out[di + 3] = 0;
+              } else {
+                out[di] = Math.round((src[i00] * w00 + src[i10] * w10 + src[i01] * w01 + src[i11] * w11) / aSum);
+                out[di + 1] = Math.round((src[i00 + 1] * w00 + src[i10 + 1] * w10 + src[i01 + 1] * w01 + src[i11 + 1] * w11) / aSum);
+                out[di + 2] = Math.round((src[i00 + 2] * w00 + src[i10 + 2] * w10 + src[i01 + 2] * w01 + src[i11 + 2] * w11) / aSum);
+                out[di + 3] = Math.round(clamp(aSum, 0, 1) * 255);
+              }
             }
           }
           ctx.putImageData(new ImageData(out, w, h), x0, y0);
@@ -707,6 +724,8 @@ export class Engine {
     const ctx = this.stageCtx;
     const tr = this.poseTransform.get('shy');
     const rk = tr ? (tr.rawCW * tr.s / this.CW) : 1;
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-atop';
     for (const [cxr, cyr, rr] of SHY_CHEEK) {
       const [mx, my] = this._mapNormPt('shy', cxr, cyr);
       const r = Math.max(3, rr * rk * this.W * (1 + 0.06 * pulse));
@@ -719,6 +738,7 @@ export class Engine {
       ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fill();
     }
+    ctx.restore();
   }
 
   // ---------- 气泡 / 音符 / 特效 ----------
@@ -1052,15 +1072,24 @@ export class Engine {
     ctx.restore();
   }
 
-  hitMask(cols = 64, rows = 96) {
-    // 返回降采样后的不透明掩膜，供原生层做透明区域穿透
+  hitMask(cols = 96, rows = 144) {
+    // 返回逐级降采样后的精确不透明掩膜（含举牌/OSD，排除飘浮气泡/音符/烟尘），供桌面端透明穿透使用
     const m = new Uint8Array(cols * rows);
-    if (!this.canvas.width) return { w: cols, h: rows, data: m };
-    const small = makeCanvas(cols, rows);
+    if (!this.canvas.width || !this.stage) return { w: cols, h: rows, data: m };
+    let src = this.canvas;
+    if (!this.board && !this.osd) {
+      if (!this._hitSrc || this._hitSrc.width !== this.W || this._hitSrc.height !== this.H) {
+        this._hitSrc = makeCanvas(this.W, this.H);
+        this._hitSrcCtx = this._hitSrc.getContext('2d');
+      }
+      this._hitSrcCtx.clearRect(0, 0, this.W, this.H);
+      this._hitSrcCtx.drawImage(this.stage, 0, this.headroom);
+      src = this._hitSrc;
+    }
+    const small = this._scaleTo(src, cols, rows);
     const sx = small.getContext('2d', { willReadFrequently: true });
-    sx.drawImage(this.canvas, 0, 0, cols, rows);
     const d = sx.getImageData(0, 0, cols, rows).data;
-    for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3] > 20 ? 1 : 0;
+    for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3] > 36 ? 1 : 0;
     return { w: cols, h: rows, data: m };
   }
 }

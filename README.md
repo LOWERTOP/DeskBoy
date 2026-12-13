@@ -4,7 +4,7 @@
   <p><strong>坐镇任务栏与窗口边缘的跨平台透明桌面伙伴（Windows / macOS / Android）</strong></p>
   <p>
     <a href="https://github.com/LOWERTOP/DesktopPet/releases/latest">
-      <img src="https://img.shields.io/badge/Version-v2.1.4-2563eb?style=flat-square" alt="Version v2.1.4" />
+      <img src="https://img.shields.io/badge/Version-v2.1.5-2563eb?style=flat-square" alt="Version v2.1.5" />
     </a>
     <img src="https://img.shields.io/badge/Framework-Tauri%202%20%2B%20Rust-f59e0b?style=flat-square" alt="Tauri 2" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Android-10b981?style=flat-square" alt="Platforms" />
@@ -121,11 +121,11 @@
 
 ## 关于本项目（桌面端深度优化版）
 
-本仓库是基于源项目 [`dazhuang-pet/dazhuang`](https://github.com/dazhuang-pet/dazhuang)（`v2.0.5`）的桌面端深度改进分支（`v2.0.6 ~ v2.1.4`），重点解决了 Windows 多显示器、任务栏层级、动作定位与外观表现等核心体验问题：
+本仓库是基于源项目 [`dazhuang-pet/dazhuang`](https://github.com/dazhuang-pet/dazhuang)（`v2.0.5`）的桌面端深度改进分支（`v2.0.6 ~ v2.1.5`），重点解决了 Windows 多显示器、任务栏层级、动作定位与外观表现等核心体验问题：
 
 - **多显示器与高 DPI 物理坐标系重构**：Windows 统一使用物理像素坐标系并通过单次原子 `SetWindowPos` 更新窗口矩形，拦截 `ScaleFactorChanged` 恢复目标位置，彻底修复拖动到副屏后突跳回主屏右下角或偏移的问题；窗口跟随限定同屏前台窗口、按显示器独立全屏隐藏。
 - **任务栏置顶防遮挡与防闪烁**：基于 `SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_REORDER)` 实现毫秒级事件驱动置顶守护，鼠标滑过任务栏图标或弹出缩略图预览时不再被任务栏遮挡或闪烁。
-- **25 动作统一着地锚点与体型归一化**：引入统一动作画布 `584×712`（着地基准点 `(276, 496)`），校准全部 25 个动作的着地锚点与比例系数（解决“伸懒腰”等大动作等比缩小跳变），滚轮/滑杆缩放以锚点原地不动。
+- **25 动作统一着地锚点与体型归一化**：引入统一动作画布 `600×712`（着地基准点 `(284, 496)`），校准全部 25 个动作的着地锚点与比例系数（解决“伸懒腰”等大动作等比缩小跳变），滚轮/滑杆缩放以锚点原地不动。
 - **抓取锁死光标与任意尺寸严格落坐**：拎起挣扎时白衣尖端始终紧贴鼠标光标、原地轻点不漂移；抛起落地及任务栏落坐无论角色缩放到多大（15%~400%），均严格将锚点对准任务栏上边缘；落地烟尘随角色大小线性等比缩放。
 - **清凉版白色泳裤重制与默认体验优化**：将清凉版“袜子颜色”升级为“服装颜色”，重制白色模式全套 25 张低腰三角泳裤素材并清理深色残留；默认大小设为 `30%`、默认关闭跟随窗口、默认开启固定到窗体与开机自启，修复设置面板阴影边缘裁切与飞袜抛物线弧度问题。
 - **内置可视化锚点校准工具与自动化构建**：新增免安装单页工具 [`scripts/anchor_picker.html`](scripts/anchor_picker.html) 与 GitHub Actions Windows 自动发行工作流 [`.github/workflows/build-windows.yml`](.github/workflows/build-windows.yml)。
@@ -149,9 +149,9 @@
 
 ## 下载与安装
 
-### Windows 桌面端（推荐 `v2.1.4`）
+### Windows 桌面端（推荐 `v2.1.5`）
 
-可前往 [**Releases 页面**](https://github.com/LOWERTOP/DesktopPet/releases/latest) 或仓库 [`release/2.1.4/`](release/2.1.4) 目录下载：
+可前往 [**Releases 页面**](https://github.com/LOWERTOP/DesktopPet/releases/latest) 或仓库 [`release/2.1.5/`](release/2.1.5) 目录下载：
 
 - **`DaZhuang.exe`**：Windows 绿色单文件版，下载即可双击运行，无需安装；配置文件 `pet.ini` 与日志默认优先保存在同目录，方便随文件夹整体迁移。
 - **`DaZhuang-Portable.zip`**：绿色便携压缩包。
