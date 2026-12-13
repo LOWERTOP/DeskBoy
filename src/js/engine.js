@@ -1,7 +1,7 @@
 // 渲染引擎：动作合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
 import {
   FILES, ACTIONS, NO_LOOP, ONESHOT, HIP_RATIO, POSE_CANVAS, POSE_LAYOUT,
-  SCALE_MIN, SCALE_MAX, DWELL, SKIN_DIRS
+  STRUGGLE_GRAB, SCALE_MIN, SCALE_MAX, DWELL, SKIN_DIRS
 } from './config.js';
 import { buildClosedMap } from './eyes.js';
 
@@ -378,14 +378,27 @@ export class Engine {
     return [this.W * (POSE_CANVAS.anchorX / this.CW), this.headroom + this.petH * (615 / this.CH)];
   }
 
+  grabPointStage() {
+    const tr = this.poseTransform.get('struggle');
+    if (!tr) return [this.W * 0.5, this.petH * 0.25];
+    const gx = (tr.dx + STRUGGLE_GRAB.x * tr.s) / this.CW;
+    const gy = (tr.dy + STRUGGLE_GRAB.y * tr.s) / this.CH;
+    return [gx * this.W, gy * this.petH];
+  }
+
   layout() {
     const headTopY = this.headroomC + (125 / this.CH) * this.petHc;
     const feetY = this.headroomC + (605 / this.CH) * this.petHc;
+    const tr = this.poseTransform.get('struggle');
+    const grabX = tr ? ((tr.dx + STRUGGLE_GRAB.x * tr.s) / this.CW) * this.Wc : this.Wc * 0.5;
+    const grabY = tr ? this.headroomC + ((tr.dy + STRUGGLE_GRAB.y * tr.s) / this.CH) * this.petHc : this.headroomC + this.petHc * 0.25;
     return {
       W: this.Wc, H: this.Hc, petH: this.petHc, headroom: this.headroomC,
       anchorY: this.headroomC + this.hip * this.petHc,
       headTopY,
       feetY,
+      grabX,
+      grabY,
       scale: this.scale
     };
   }
@@ -799,11 +812,13 @@ export class Engine {
     st.clearRect(0, 0, W, petH);
 
     if (this.dragging) {
+      const [gx, gy] = this.grabPointStage();
       const amp = Math.max(1.6, 4.5 * this.ps);
-      const shear = (amp * Math.sin(now * Math.PI * 2 * 0.95)) / petH;
+      const shear = (amp * Math.sin(now * Math.PI * 2 * 0.95)) / Math.max(1, petH - gy);
       st.save();
-      st.setTransform(1, 0, shear, 1, 0, 0);
-      st.drawImage(img, 0, 0);
+      st.translate(gx, gy);
+      st.transform(1, 0, shear, 1, 0, 0);
+      st.drawImage(img, -gx, -gy);
       st.restore();
     } else if (this.squashK < 0.995) {
       const ay = Math.round(this.hip * petH);

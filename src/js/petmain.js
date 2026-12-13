@@ -519,20 +519,24 @@ function onPointerDown(e) {
 
   if (bridge.isDesktop()) {
     const seq = S.dragSeq;
+    const startX = S.x, startY = S.y;
     const lay = layoutNow();
-    const s0 = currentScale();
-    const pw0 = Math.max(1, lay.W * s0);
-    const ph0 = Math.max(1, lay.H * s0);
     bridge.cursorPos().then(cur => {
       if (!S.dragging || S.dragSeq !== seq || !cur) return;
+      const mon = monitorAt(cur[0], cur[1]);
+      const s = mon.scale || S.coordScale || 1;
+      S.coordScale = s;
+      const fx = clamp((lay.grabX || lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
+      const fy = clamp((lay.grabY || lay.H * 0.25) / Math.max(1, lay.H), 0, 1);
       S.dragGrab = {
-        fx: clamp((cur[0] - S.x) / pw0, 0, 1),
-        fy: clamp((cur[1] - S.y) / ph0, 0, 1)
+        fx, fy, startX, startY, startCurX: cur[0], startCurY: cur[1], moved: false
       };
+      const [nx, ny] = clampToVisibleMonitors(cur[0] - fx * lay.W * s, cur[1] - fy * lay.H * s, lay);
+      moveWindow(nx, ny);
       S.dragSamples = [{ t: now(), x: cur[0], y: cur[1] }];
     }).catch(() => {});
   } else {
-    S.dragGrab = { startX: S.x, startY: S.y, screenX: e.screenX, screenY: e.screenY };
+    S.dragGrab = { startX: S.x, startY: S.y, screenX: e.screenX, screenY: e.screenY, moved: false };
     S.dragSamples = [{ t: now(), x: e.screenX, y: e.screenY }];
   }
 }
@@ -541,6 +545,9 @@ function onPointerMove(e) {
   if (!S.dragging || bridge.isDesktop() || !S.dragGrab) return;
   e.preventDefault();
   const t = now();
+  if (!S.dragGrab.moved && Math.hypot(e.screenX - S.dragGrab.screenX, e.screenY - S.dragGrab.screenY) >= 6) {
+    S.dragGrab.moved = true;
+  }
   const rawX = S.dragGrab.startX + (e.screenX - S.dragGrab.screenX);
   const rawY = S.dragGrab.startY + (e.screenY - S.dragGrab.screenY);
   const [nx, ny] = clampToVisibleMonitors(rawX, rawY, layoutNow());
@@ -561,6 +568,9 @@ function pollDragCursor() {
     const mon = monitorAt(cur[0], cur[1]);
     const s = mon.scale || S.coordScale || 1;
     S.coordScale = s;
+    if (!S.dragGrab.moved && Math.hypot(cur[0] - S.dragGrab.startCurX, cur[1] - S.dragGrab.startCurY) >= 6 * s) {
+      S.dragGrab.moved = true;
+    }
     const ox = S.dragGrab.fx * lay.W * s;
     const oy = S.dragGrab.fy * lay.H * s;
     const [nx, ny] = clampToVisibleMonitors(cur[0] - ox, cur[1] - oy, lay);
@@ -572,6 +582,7 @@ function pollDragCursor() {
 
 function onPointerUp() {
   if (!S.dragging) return;
+  const grab = S.dragGrab;
   S.dragging = false;
   S.dragSeq++;
   S.dragGrab = null;
@@ -584,6 +595,9 @@ function onPointerUp() {
   if (engine.sprites.has('fall') && speed > THROW_MIN * s) {
     startThrow(vx, vy);
   } else {
+    if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
+      moveWindow(grab.startX, grab.startY);
+    }
     engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
     S.followPausedUntil = now() + 1.2;
     S.cfg.pet.x = S.x;
