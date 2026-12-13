@@ -4,7 +4,7 @@ export const POSE_CANVAS = { W: 600, H: 712, anchorX: 284, anchorY: 496 };
 // 被拎起（struggle）时白衣捏起尖端在原图中的精确坐标，拖拽时锁定跟随鼠标
 export const STRUGGLE_GRAB = { x: 169, y: 4 };
 export const HIP_RATIO = POSE_CANVAS.anchorY / POSE_CANVAS.H;
-export const DEFAULT_SCALE = 0.4;
+export const DEFAULT_SCALE = 0.3;
 export const SCALE_MIN = 0.15;
 export const SCALE_MAX = 4.0;
 export const DWELL = [8, 20];
@@ -86,13 +86,13 @@ export const DEFAULT_LOOP = ['glance', 'doze', 'sad', 'phone', 'bored', 'blank',
 export const DEFAULTS = {
   pet: {
     ver: 3, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
-    follow: 1, pin: 0, seq: 0, key_log: 1, pin_topmost: 0,
+    follow: 0, pin: 1, seq: 0, key_log: 1, pin_topmost: 0,
     loop: DEFAULT_LOOP.slice(),
     action_order: DEFAULT_LOOP.slice(),
     hide_key: 'Ctrl+Alt+H', clip: 1, music: 1, remember: 1, right_click: 1,
     music_peak: 0.003, skin: 'base', sock_black: 1,
     action: 'glance', backlight: 30,
-    update_url: '', autostart: 0
+    update_url: '', autostart: 1
   },
   stat: { date: '', touch: 0, keys: 0, secs: 0, total: 0 }
 };

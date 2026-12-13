@@ -441,7 +441,7 @@ function renderLook() {
         </div>
       </div>
       <div class="section">
-        <div class="section-title">袜子颜色</div>
+        <div class="section-title">${p.skin === 'summer' ? '服装颜色' : '袜子颜色'}</div>
         <div class="row"><div class="grow"><div class="label">颜色</div></div>
           <div class="seg" id="sock-seg">
             <button data-v="0" class="${p.sock_black ? '' : 'active'}">白色</button>

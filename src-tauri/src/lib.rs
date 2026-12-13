@@ -1036,7 +1036,7 @@ pub fn run() {
                 .unwrap_or_else(|| "Ctrl+Alt+H".to_string());
             let state = handle.state::<AppState>();
             register_hotkey_impl(&handle, Some(&state), &accel);
-            let autostart_on = ini_bool(&text, "pet", "autostart", false);
+            let autostart_on = ini_bool(&text, "pet", "autostart", true);
             if autostart_on {
                 use tauri_plugin_autostart::ManagerExt;
                 let manager = handle.autolaunch();
