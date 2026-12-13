@@ -916,7 +916,7 @@ export class Engine {
   _drawFx(ctx, now) {
     if (!this.fx.length) return;
     this.fx = this.fx.filter(f => now - f.t0 < FX_DUR);
-    const k = Math.max(0.7, this.ps);
+    const k = this.ps * 1.5;
     for (const f of this.fx) {
       const t = clamp((now - f.t0) / FX_DUR, 0, 1);
       const fade = Math.pow(1 - t, 1.5);
