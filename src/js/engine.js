@@ -1,7 +1,7 @@
 // 渲染引擎：动作合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
 import {
   FILES, ACTIONS, NO_LOOP, ONESHOT, HIP_RATIO, POSE_CANVAS, POSE_LAYOUT,
-  STRUGGLE_GRAB, SCALE_MIN, SCALE_MAX, DWELL, SKIN_DIRS
+  STRUGGLE_GRAB, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, DWELL, SKIN_DIRS
 } from './config.js';
 import { buildClosedMap } from './eyes.js';
 
@@ -82,10 +82,10 @@ export class Engine {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
-    this.scale = 0.4;
+    this.scale = DEFAULT_SCALE;
     this.maxScale = 4;
     this.dpr = 1;
-    this.ps = 0.4;
+    this.ps = DEFAULT_SCALE;
     this.scaleCache = new Map();
     this.hip = HIP_RATIO;
     this.skin = 'base';
@@ -373,9 +373,9 @@ export class Engine {
     return c;
   }
 
-  // 脚底位置（画布坐标），给落地烟尘用
+  // 落地锚点位置（画布坐标），给落地烟尘用
   feetPoint() {
-    return [this.W * (POSE_CANVAS.anchorX / this.CW), this.headroom + this.petH * (615 / this.CH)];
+    return [this.W * (POSE_CANVAS.anchorX / this.CW), this.headroom + this.petH * this.hip];
   }
 
   grabPointStage() {

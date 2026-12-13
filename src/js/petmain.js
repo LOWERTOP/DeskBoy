@@ -132,7 +132,8 @@ function hasMonitorOverlap(x, y, logLay) {
     const mh = logLay.H * s;
     const ix = Math.min(x + mw, m.work_x + m.work_w) - Math.max(x, m.work_x);
     const iy = Math.min(y + mh, m.work_y + m.work_h) - Math.max(y, m.work_y);
-    if (ix > 16 && iy > 16 && ix * iy >= mw * mh * 0.20) return true;
+    const refArea = Math.min(mw * mh, m.work_w * m.work_h);
+    if (ix > 16 && iy > 16 && ix * iy >= refArea * 0.20) return true;
   }
   return false;
 }
@@ -151,15 +152,9 @@ function clampToVisibleMonitors(x, y, logLay) {
   return [Math.round(nx), Math.round(ny)];
 }
 
-// 任务栏/屏幕底部落坐 Y：优先让屁股锚点 (anchorY) 贴齐工作区底边（任务栏上沿），
-// 仅当双脚 (feetY) 会超出显示器底边时才略微抬起防止裁切脚底
-function seatBottomY(work, mon, lay, s) {
-  const anchorY = lay.anchorY * s;
-  const feetY = (lay.feetY || lay.H) * s;
-  const byAnchor = work.y + work.h - anchorY;
-  const screenBottom = mon ? (mon.y + mon.h) : (work.y + work.h);
-  const byFeet = screenBottom - feetY;
-  return Math.round(Math.min(byAnchor, byFeet));
+// 任务栏/屏幕底部落坐 Y：无论缩放多大，始终严格将屁股锚点 (anchorY) 对准工作区底边（任务栏上沿）
+function seatBottomY(work, lay, s) {
+  return Math.round(work.y + work.h - lay.anchorY * s);
 }
 
 function applyResizeKeepAnchor(oldLay, oldScale) {
@@ -233,7 +228,7 @@ async function boot() {
     S.x = Math.round(pm.work_x + pm.work_w - layout.W * S.coordScale - 40 * S.coordScale);
     S.y = seatBottomY(
       { x: pm.work_x, y: pm.work_y, w: pm.work_w, h: pm.work_h },
-      pm, layout, S.coordScale
+      layout, S.coordScale
     );
   }
 
@@ -458,7 +453,7 @@ function onSeat(rect) {
   const W = Math.round(lay.W * s);
   const anchorY = Math.round(lay.anchorY * s);
   const headTopY = Math.round((lay.headTopY || 0) * s);
-  const bottom = seatBottomY(work, mon, lay, s);
+  const bottom = seatBottomY(work, lay, s);
 
   if (rect.is_taskbar) {
     const x = clamp(S.x, work.x, Math.max(work.x, work.x + work.w - W));
@@ -643,7 +638,7 @@ function updatePhysics(t) {
 
   const lay = layoutNow();
   const estS = S.coordScale || 1;
-  const mon = monitorAt(p.x, p.y, lay.W * estS, lay.H * estS);
+  const mon = monitorAt(p.x + lay.W * estS * 0.5, p.y + lay.anchorY * estS - 1);
   const s = mon.scale || 1;
   S.coordScale = s;
   const pw = lay.W * s;
@@ -659,7 +654,16 @@ function updatePhysics(t) {
   const hasRight = S.monitors.some(m =>
     m.x >= mon.x + mon.w - 2 && m.x <= mon.x + mon.w + 40 && vOverlap(m));
 
-  if (!hasLeft && p.x < mon.work_x) {
+  if (pw > mon.work_w) {
+    const cx = p.x + pw * 0.5;
+    if (!hasLeft && cx < mon.work_x) {
+      p.x = mon.work_x - pw * 0.5;
+      p.vx = Math.abs(p.vx) * 0.5;
+    } else if (!hasRight && cx > mon.work_x + mon.work_w) {
+      p.x = mon.work_x + mon.work_w - pw * 0.5;
+      p.vx = -Math.abs(p.vx) * 0.5;
+    }
+  } else if (!hasLeft && p.x < mon.work_x) {
     p.x = mon.work_x;
     p.vx = Math.abs(p.vx) * 0.5;
   } else if (!hasRight && p.x + pw > mon.work_x + mon.work_w) {
@@ -669,7 +673,7 @@ function updatePhysics(t) {
 
   const floor = seatBottomY(
     { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h },
-    mon, lay, s
+    lay, s
   );
   if (p.y >= floor) {
     p.y = floor;
@@ -705,11 +709,24 @@ function updatePhysics(t) {
       p.vx *= Math.exp(-dt * 6);
       if (Math.abs(p.vx) < 25 * s) p.vx = 0;
     }
-    if (t - p.t0 > TUMBLE_HOLD) finishThrow();
+    if (t - p.t0 > TUMBLE_HOLD && ((p.y >= floor - 1 && p.vy === 0) || t - p.t0 > TUMBLE_HOLD + 0.6)) {
+      finishThrow();
+    }
   }
 }
 
 function finishThrow() {
+  const lay = layoutNow();
+  const estS = S.coordScale || 1;
+  const mon = monitorAt(S.x + lay.W * estS * 0.5, S.y + lay.anchorY * estS - 1);
+  const s = mon.scale || 1;
+  S.coordScale = s;
+  const floor = seatBottomY(
+    { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h },
+    lay, s
+  );
+  S.y = floor;
+  pushWindowRect(S.x, S.y, lay.W, lay.H);
   S.phys = null;
   engine.phys = false;
   engine.squashK = 1;

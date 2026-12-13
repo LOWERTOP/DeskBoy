@@ -4,7 +4,7 @@ export const POSE_CANVAS = { W: 584, H: 712, anchorX: 276, anchorY: 496 };
 // 被拎起（struggle）时白衣捏起尖端在原图中的精确坐标，拖拽时锁定跟随鼠标
 export const STRUGGLE_GRAB = { x: 169, y: 4 };
 export const HIP_RATIO = POSE_CANVAS.anchorY / POSE_CANVAS.H;
-export const DEFAULT_SCALE = 0.4;
+export const DEFAULT_SCALE = 0.3;
 export const SCALE_MIN = 0.15;
 export const SCALE_MAX = 4.0;
 export const DWELL = [8, 20];
