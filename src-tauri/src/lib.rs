@@ -596,7 +596,7 @@ fn spawn_poller(app: AppHandle) {
             }
             z_tick = z_tick.wrapping_add(1);
             #[cfg(windows)]
-            if z_tick % 6 == 0 {
+            if z_tick % 3 == 0 {
                 if let Ok(pet_hwnd) = win.hwnd() {
                     let panel_hwnd = app
                         .get_webview_window("panel")
@@ -970,7 +970,22 @@ pub fn run() {
             spawn_volume(handle.clone());
             spawn_audio(handle.clone());
             #[cfg(windows)]
-            platform::start_keyboard_hook(handle.clone());
+            {
+                platform::start_keyboard_hook(handle.clone());
+                let pet_hwnd = handle
+                    .get_webview_window("pet")
+                    .and_then(|w| w.hwnd().ok())
+                    .map(|h| h.0 as isize)
+                    .unwrap_or(0);
+                let panel_hwnd = handle
+                    .get_webview_window("panel")
+                    .and_then(|w| w.hwnd().ok())
+                    .map(|h| h.0 as isize)
+                    .unwrap_or(0);
+                if pet_hwnd != 0 {
+                    platform::start_zorder_guard(pet_hwnd, panel_hwnd);
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| {

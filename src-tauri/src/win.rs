@@ -1,6 +1,8 @@
 // Windows：全局光标、DWM 前台窗口矩形、非阻塞键盘钩子、事件驱动剪贴板、系统音量与扬声器峰值
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::{mpsc, OnceLock};
+use std::time::Instant;
 use tauri::{AppHandle, Emitter};
 
 #[derive(Clone, Copy, Debug)]
@@ -71,6 +73,7 @@ struct WndClassW {
 
 type HookProc = unsafe extern "system" fn(i32, usize, isize) -> isize;
 type WndProc = unsafe extern "system" fn(isize, u32, usize, isize) -> isize;
+type WinEventProc = unsafe extern "system" fn(isize, u32, isize, i32, i32, u32, u32);
 
 #[link(name = "user32")]
 extern "system" {
@@ -128,6 +131,15 @@ extern "system" {
     ) -> isize;
     fn DefWindowProcW(hwnd: isize, msg: u32, wp: usize, lp: isize) -> isize;
     fn AddClipboardFormatListener(hwnd: isize) -> i32;
+    fn SetWinEventHook(
+        event_min: u32,
+        event_max: u32,
+        hmod_win_event_proc: isize,
+        pfn_win_event_proc: WinEventProc,
+        id_process: u32,
+        id_thread: u32,
+        dw_flags: u32,
+    ) -> isize;
 }
 
 #[link(name = "dwmapi")]
@@ -168,7 +180,18 @@ const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
 
+const EVENT_OBJECT_SHOW: u32 = 0x8002;
+const EVENT_OBJECT_REORDER: u32 = 0x8004;
+const OBJID_WINDOW: i32 = 0;
+const OBJID_CLIENT: i32 = -4;
+const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
+const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
+
 static KEY_TX: OnceLock<mpsc::Sender<(u32, u32, isize)>> = OnceLock::new();
+static PET_HWND: AtomicIsize = AtomicIsize::new(0);
+static PANEL_HWND: AtomicIsize = AtomicIsize::new(0);
+static Z_EPOCH: OnceLock<Instant> = OnceLock::new();
+static Z_LAST_RAISE_MS: AtomicU64 = AtomicU64::new(0);
 
 fn wide(s: &str) -> Vec<u16> {
     let mut v: Vec<u16> = s.encode_utf16().collect();
@@ -336,7 +359,17 @@ pub fn is_panel_or_owned_foreground(panel_hwnd: isize) -> bool {
     unsafe { GetWindow(fg, GW_OWNER) == panel_hwnd }
 }
 
-/// 防止鼠标悬停任务栏图标时任务栏把自身 Z-order 提到桌宠之上导致永久遮挡
+fn is_taskbar_or_preview_class(cls: &str) -> bool {
+    matches!(
+        cls,
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "TaskListThumbnailWnd"
+            | "TaskListOverlayWnd"
+    )
+}
+
+/// 防止鼠标悬停任务栏图标时任务栏把自身 Z-order 提到桌宠之上导致遮挡或闪烁
 pub fn ensure_above_taskbar(pet_hwnd: isize, panel_hwnd: Option<isize>) {
     if pet_hwnd == 0 || unsafe { IsWindowVisible(pet_hwnd) } == 0 {
         return;
@@ -350,7 +383,7 @@ pub fn ensure_above_taskbar(pet_hwnd: isize, panel_hwnd: Option<isize>) {
         while cur != 0 && steps < 256 {
             if unsafe { IsWindowVisible(cur) } != 0 {
                 let cls = class_of(cur);
-                if cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" {
+                if is_taskbar_or_preview_class(&cls) {
                     behind_taskbar = true;
                     break;
                 }
@@ -360,6 +393,13 @@ pub fn ensure_above_taskbar(pet_hwnd: isize, panel_hwnd: Option<isize>) {
         }
     }
     if lost_topmost || behind_taskbar {
+        let epoch = Z_EPOCH.get_or_init(Instant::now);
+        let now_ms = epoch.elapsed().as_millis() as u64 + 1;
+        let prev_ms = Z_LAST_RAISE_MS.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(prev_ms) < 10 {
+            return;
+        }
+        Z_LAST_RAISE_MS.store(now_ms, Ordering::Relaxed);
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
         unsafe {
             SetWindowPos(pet_hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
@@ -370,6 +410,59 @@ pub fn ensure_above_taskbar(pet_hwnd: isize, panel_hwnd: Option<isize>) {
             }
         }
     }
+}
+
+unsafe extern "system" fn z_event_proc(
+    _hook: isize,
+    event: u32,
+    hwnd: isize,
+    id_object: i32,
+    _id_child: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    let trigger = if event == EVENT_OBJECT_REORDER {
+        id_object == OBJID_WINDOW || id_object == OBJID_CLIENT
+    } else if event == EVENT_OBJECT_SHOW {
+        id_object == OBJID_WINDOW && hwnd != 0 && is_taskbar_or_preview_class(&class_of(hwnd))
+    } else {
+        false
+    };
+    if !trigger {
+        return;
+    }
+    let pet = PET_HWND.load(Ordering::Relaxed);
+    if pet == 0 {
+        return;
+    }
+    let ph = PANEL_HWND.load(Ordering::Relaxed);
+    let panel_opt = if ph != 0 { Some(ph) } else { None };
+    ensure_above_taskbar(pet, panel_opt);
+}
+
+/// 通过 WinEventHook 实时监听任务栏 Z-order 重排与缩略图弹出，毫秒级将桌宠拉回任务栏之上
+pub fn start_zorder_guard(pet_hwnd: isize, panel_hwnd: isize) {
+    PET_HWND.store(pet_hwnd, Ordering::Relaxed);
+    PANEL_HWND.store(panel_hwnd, Ordering::Relaxed);
+    std::thread::spawn(|| unsafe {
+        let hook = SetWinEventHook(
+            EVENT_OBJECT_SHOW,
+            EVENT_OBJECT_REORDER,
+            0,
+            z_event_proc,
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        if hook == 0 {
+            return;
+        }
+        let mut msg: Msg = std::mem::zeroed();
+        while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    });
 }
 
 fn vk_text(vk: u32, scan: u32, fg_hwnd: isize) -> Option<String> {
