@@ -1,10 +1,10 @@
 <div align="center">
-  <img src="scripts/icon.png" alt="大壮桌宠图标" width="112" />
-  <h1>大壮桌宠 · DaZhuang DesktopPet</h1>
+  <img src="scripts/icon.png" alt="DeskBoy 图标" width="112" />
+  <h1>DeskBoy</h1>
   <p><strong>坐在任务栏与窗口边缘的跨平台透明桌面伙伴（Windows / macOS / Android）</strong></p>
   <p>
-    <a href="https://github.com/LOWERTOP/DesktopPet/releases/latest">
-      <img src="https://img.shields.io/badge/Version-v2.2.0-2563eb?style=flat-square" alt="Version v2.2.0" />
+    <a href="https://github.com/LOWERTOP/DeskBoy/releases/latest">
+      <img src="https://img.shields.io/badge/Version-v2.3.0-2563eb?style=flat-square" alt="Version v2.3.0" />
     </a>
     <img src="https://img.shields.io/badge/Framework-Tauri%202%20%2B%20Rust-f59e0b?style=flat-square" alt="Tauri 2 + Rust" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Android-10b981?style=flat-square" alt="Platforms" />
@@ -13,8 +13,8 @@
     </a>
   </p>
   <p>
-    <a href="#角色介绍关于大壮">角色档案与图鉴</a> ·
-    <a href="#桌面端融合改进说明v220">v2.2.0 改进特性</a> ·
+    <a href="#角色介绍关于-deskboy">角色档案与图鉴</a> ·
+    <a href="#核心特性与改进v230">v2.3.0 特性说明</a> ·
     <a href="#下载与安装">下载与安装</a> ·
     <a href="#交互操作一览">操作指南</a> ·
     <a href="#本地开发与锚点校准">开发构建</a>
@@ -23,9 +23,9 @@
 
 ---
 
-## 角色介绍：关于「大壮」
+## 角色介绍：关于 DeskBoy
 
-**大壮**是一位憨厚圆润、表情丰富、存在感拉满的桌面小伙伴。平时他会乖乖坐在你的任务栏上边缘或前台窗口上边缘陪你工作、学习和摸鱼：
+**DeskBoy**（基于开源桌宠角色「大壮」）是一位憨厚圆润、表情丰富、存在感拉满的透明桌面伙伴。平时他会乖乖坐在你的任务栏上边缘或前台窗口上边缘陪你工作、学习和摸鱼：
 
 - 你敲键盘，他跟着敲打并冒出按键气泡；打字太快还会从额头冒出蓝色汗珠；
 - 扬声器放起音乐，他会悄悄戴上耳机摇头晃脑，周围飘起音符粒子；
@@ -33,30 +33,35 @@
 - 把他拎起来乱晃，白衣捏起处紧贴鼠标光标，甩得越快挣扎越剧烈并冒出头晕星星；甩手抛出去，他会在桌面上一路弹跳翻滚，扬起等比灰尘并稳稳落坐回任务栏；
 - 到了定时提醒时间，他会举牌提示；超时还不理，就脱下袜子朝你的鼠标光标扔过去。
 
-### 造型与服装展示
+### 三套造型与配色展示
 
-程序内置 **2 套皮肤 × 2 种配色**，可在「设置面板 → 外观」实时热切换：
+程序内置 **3 套平级皮肤**（完整保留上游「原版」「清凉版」，新增「纯白版」），可在「设置面板 → 外观」实时热切换：
 
 <table>
   <tr>
-    <td align="center" width="25%">
-      <img src="src/assets/black_socks/e444b9ae.png" width="140" alt="原版 · 黑色袜子" /><br />
-      <strong>原版 · 黑色袜子</strong><br />
+    <td align="center" width="20%">
+      <img src="src/assets/black_socks/e444b9ae.png" width="130" alt="原版 · 黑袜" /><br />
+      <strong>原版 · 黑袜</strong><br />
       <sub>白背心 + 黑色短裤 + 黑袜</sub>
     </td>
-    <td align="center" width="25%">
-      <img src="src/assets/e444b9ae.png" width="140" alt="原版 · 白色袜子" /><br />
-      <strong>原版 · 白色袜子</strong><br />
+    <td align="center" width="20%">
+      <img src="src/assets/e444b9ae.png" width="130" alt="原版 · 白袜" /><br />
+      <strong>原版 · 白袜</strong><br />
       <sub>白背心 + 黑色短裤 + 白袜</sub>
     </td>
-    <td align="center" width="25%">
-      <img src="src/assets/summer/black_socks/e444b9ae.png" width="140" alt="清凉版 · 黑色服装" /><br />
-      <strong>清凉版 · 黑色服装</strong><br />
+    <td align="center" width="20%">
+      <img src="src/assets/summer/black_socks/e444b9ae.png" width="130" alt="清凉版 · 黑袜" /><br />
+      <strong>清凉版 · 黑袜</strong><br />
       <sub>清凉短裤 + 黑色袜子</sub>
     </td>
-    <td align="center" width="25%">
-      <img src="src/assets/summer/e444b9ae.png" width="140" alt="清凉版 · 白色服装" /><br />
-      <strong>清凉版 · 白色服装</strong><br />
+    <td align="center" width="20%">
+      <img src="src/assets/summer/e444b9ae.png" width="130" alt="清凉版 · 白袜" /><br />
+      <strong>清凉版 · 白袜</strong><br />
+      <sub>清凉短裤 + 白色袜子</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="src/assets/white/e444b9ae.png" width="130" alt="纯白版" /><br />
+      <strong>纯白版</strong><br />
       <sub>白色低腰三角泳裤 + 白色袜子</sub>
     </td>
   </tr>
@@ -104,19 +109,16 @@
 
 ---
 
-## 桌面端融合改进说明（`v2.2.0`）
+## 核心特性与改进（`v2.3.0`）
 
-本分支完整融合了源项目 [`dazhuang-pet/dazhuang`](https://github.com/dazhuang-pet/dazhuang) `v2.1.7` 的全部新特性与我们的桌面端深度重构（原 `v2.0.6 ~ v2.1.5` 全部改进）：
-
-- **融合上游 `v2.1.7` 新增特性**：
-  - 系统托盘图标与右键菜单（设置 / 退出），桌宠隐藏后也可一键唤出设置面板；
-  - 跨桌宠拖动桌面文件或框选时自动保持鼠标穿透，不再抢夺系统拖拽；
-  - 新增拖拽急甩头晕转圈星星、快速打字额头蓝色汗珠、「键盘监听」开关、「全屏置顶」开关、长按 3 秒倒计时圆环呼出设置、面板指针拖拽排序、圆形害羞头像、高 DPI 面板文字缩放补偿及新版 Android 独立设置页。
-- **多显示器物理坐标系与高 DPI 稳定性**：Windows 统一使用物理像素坐标系并通过单次原子 `SetWindowPos` 更新位置尺寸，拦截 `ScaleFactorChanged` 恢复目标矩形；DWM 可视边框与 UWP `DWMWA_CLOAKED` 过滤；窗口跟随限同屏前台窗口、按显示器独立全屏隐藏。
-- **事件驱动毫秒级任务栏置顶**：基于 `SetWinEventHook` 毫秒级维护任务栏/缩略图之上的 Z-order，同时识别并避让系统右键菜单与其它置顶弹窗，消除悬停闪烁与菜单冲突。
-- **25 动作统一着地锚点与抗锯齿遮罩优化**：统一 `600×712` 画布与精调锚点、体型归一化；抓取白衣顶点紧贴鼠标；任意缩放比例（15%~400%）下抛起落地严格对齐任务栏上边缘；落地烟尘、头晕星星与汗珠均跟随角色缩放线性等比调整；修复腿部/挠头/腮红与 `96×144` 多级降采样穿透遮罩精度。
-- **个人版外观与默认偏好**：清凉版白色低腰三角泳裤 + 白袜全 25 帧重制并完成边缘抗锯齿平滑，「服装颜色」文案实时联动预览图；默认桌宠大小设为 `30%`、默认固定到窗体并开启开机自启；内置 [`scripts/anchor_picker.html`](scripts/anchor_picker.html) 可视化锚点校准工具与 GitHub Actions Windows 自动构建工作流。
-- （注：同时维护无个人皮肤/默认配置改动的纯净上游 PR 分支 `pr/upstream-desktop-fixes`。）
+- **三皮肤完整并存（「原版」「清凉版」「纯白版」）**：
+  - 完整保留源项目 [`dazhuang-pet/dazhuang`](https://github.com/dazhuang-pet/dazhuang) 的「原版（白背心）」与「清凉版」（黑/白袜全量原版素材）；
+  - 新增独立平级「纯白版」（[`src/assets/white/`](src/assets/white)）：全 25 帧重制的白色低腰三角泳裤 + 白袜角色素材并完成边缘抗锯齿平滑，固定纯白配色，与另外两版无缝热切换。
+- **融合上游 `v2.1.7` 交互增强**：
+  - 系统托盘图标与菜单（设置 / 退出），跨桌宠拖拽文件/框选自动穿透、急甩头晕转圈星星、快速打字额头蓝色汗珠、「键盘监听」开关、「全屏置顶」开关、3 秒长按倒计时圆环、面板指针拖拽排序、圆形害羞头像与高 DPI 面板文字缩放补偿。
+- **多显示器物理坐标系与高 DPI 稳定性**：Windows 统一使用物理像素坐标系并通过原子 `SetWindowPos` 更新位置尺寸，拦截 `ScaleFactorChanged` 恢复目标矩形；DWM 可视边框与 UWP `DWMWA_CLOAKED` 过滤；窗口跟随限同屏前台窗口、按显示器独立全屏隐藏。
+- **事件驱动毫秒级任务栏置顶**：基于 `SetWinEventHook` 毫秒级维护任务栏/缩略图之上的 Z-order，同时避让系统右键菜单与其它置顶弹窗，消除悬停闪烁与菜单冲突。
+- **25 动作统一着地锚点与抗锯齿遮罩优化**：统一 `600×712` 画布与精调着地锚点、体型归一化；抓取白衣顶点紧贴鼠标；任意缩放比例（15%~400%，默认 `30%`）下抛起落地严格对齐任务栏上边缘；落地烟尘、头晕星星与汗珠均随角色缩放线性等比调整；`96×144` 多级降采样穿透遮罩排除粒子特效残留；默认开启固定到窗体与开机自启。
 
 ---
 
@@ -124,7 +126,7 @@
 
 | 操作方式 | 效果说明 |
 | --- | --- |
-| **左键按住拖动** | 拎起大壮移动，白衣捏起处紧贴鼠标光标；甩得越快挣扎越剧烈并冒星星 |
+| **左键按住拖动** | 拎起角色移动，白衣捏起处紧贴鼠标光标；甩得越快挣扎越剧烈并冒星星 |
 | **拖动后快速甩出** | 沿脱手速度抛出，边缘反弹并在任务栏上边缘以着地锚点落地翻滚 |
 | **左键原地长按 3 秒 / 鼠标右键 / 系统托盘** | 打开设置面板（首页 / 动作 / 外观 / 提醒 / 设置 / 帮助） |
 | **Ctrl + 鼠标滚轮** | 以着地锚点为中心无级缩放桌宠大小（15% ~ 400%，默认 30%） |
@@ -137,17 +139,13 @@
 
 ## 下载与安装
 
-### Windows 桌面端（推荐 `v2.2.0`）
+### Windows 桌面端（`v2.3.0`）
 
-可前往 [**Releases 页面**](https://github.com/LOWERTOP/DesktopPet/releases/latest) 或仓库 [`release/2.2.0/`](release/2.2.0) 目录下载：
+可前往 [**Releases 页面**](https://github.com/LOWERTOP/DeskBoy/releases/latest) 或仓库 [`release/2.3.0/`](release/2.3.0) 目录下载：
 
-- **`DaZhuang.exe`**：Windows 绿色单文件版，下载即可双击运行，无需安装；配置文件 `pet.ini` 与日志默认优先保存在同目录。
-- **`DaZhuang-Portable.zip`**：绿色便携压缩包。
-- **`DaZhuang-Setup.exe`**：Windows 标准安装程序。
-
-### Android 悬浮窗版本
-
-- 可在 [`release/2.1.7/DaZhuang.apk`](release/2.1.7/DaZhuang.apk) 获取 Android 安装包。
+- **`DeskBoy.exe`**：Windows 绿色单文件版，下载即可双击运行，无需安装；配置文件 `pet.ini` 与日志 `deskboy.log` 默认优先保存在同目录。
+- **`DeskBoy-Portable.zip`**：绿色便携压缩包。
+- **`DeskBoy-Setup.exe`**：Windows 标准安装程序。
 
 ---
 
@@ -160,10 +158,10 @@ npm run build    # 构建对应平台发行包
 ```
 
 - 仓库配置了 [`.github/workflows/build-windows.yml`](.github/workflows/build-windows.yml)，推送 `v*` 标签自动触发 GitHub Actions 编译打包 Windows 发行版。
-- 可直接用浏览器打开 [`scripts/anchor_picker.html`](scripts/anchor_picker.html) 微调 25 个动作的着地锚点与体型倍率。
+- 可直接用浏览器打开 [`scripts/anchor_picker.html`](scripts/anchor_picker.html) 切换四套皮肤视图微调 25 个动作的着地锚点与体型倍率。
 
 ---
 
 ## 致谢
 
-- 感谢源项目 [`dazhuang-pet/dazhuang`](https://github.com/dazhuang-pet/dazhuang) 提供的角色设计、美术素材、跨平台架构及 `v2.1.7` 精彩新特性。
+- 感谢源项目 [`dazhuang-pet/dazhuang`](https://github.com/dazhuang-pet/dazhuang) 提供的角色设计、原版与清凉版美术素材、跨平台架构及 `v2.1.7` 新特性。

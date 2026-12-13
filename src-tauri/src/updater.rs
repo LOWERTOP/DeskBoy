@@ -127,9 +127,9 @@ pub fn download(app: &AppHandle, info: &UpdateInfo) -> Result<PathBuf, String> {
     } else {
         "bin"
     };
-    let dir = std::env::temp_dir().join("dazhuang-update");
+    let dir = std::env::temp_dir().join("deskboy-update");
     let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join(format!("DaZhuang-{}.{}", info.version, ext));
+    let path = dir.join(format!("DeskBoy-{}.{}", info.version, ext));
     let mut file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];

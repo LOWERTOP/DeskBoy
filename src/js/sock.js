@@ -46,12 +46,13 @@ function loadImage(urls) {
 }
 
 async function getSprite(skin, sockBlack) {
-  const key = skin + '|' + (sockBlack ? 1 : 0);
+  const useBlack = !!sockBlack && skin !== 'white';
+  const key = skin + '|' + (useBlack ? 1 : 0);
   if (sprite && spriteKey === key) return sprite;
   const sub = skin && skin !== 'base' ? skin : '';
   const urls = [];
-  if (sub && sockBlack) urls.push(`assets/${sub}/black_socks/sockfly.png`);
-  if (sockBlack) urls.push('assets/black_socks/sockfly.png');
+  if (sub && useBlack) urls.push(`assets/${sub}/black_socks/sockfly.png`);
+  if (useBlack) urls.push('assets/black_socks/sockfly.png');
   if (sub) urls.push(`assets/${sub}/sockfly.png`);
   urls.push('assets/sockfly.png');
   const img = await loadImage(urls);

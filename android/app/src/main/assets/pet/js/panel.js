@@ -2,7 +2,7 @@
 import { bridge } from './bridge.js';
 import {
   loadConfig, ACTIONS, NO_LOOP, actionLabel, fmtDuration,
-  SKINS, todayStr
+  SKINS, SKIN_FIXED_SOCKS, todayStr
 } from './config.js';
 
 const PAGES = [
@@ -183,7 +183,7 @@ async function render() {
       <div class="header" ${embedded ? '' : 'data-tauri-drag-region'}>
         <img class="avatar" src="assets/avatar_shy.png" alt="" title="害羞">
         <div>
-          <div class="title">大壮</div>
+          <div class="title">DeskBoy</div>
           <div class="sub">${embedded ? '安卓悬浮桌宠' : verText}</div>
         </div>
         <div class="spacer"></div>
@@ -433,21 +433,30 @@ function renderLook() {
       <div class="section">
         <div class="section-title">皮肤</div>
         <div class="skin-cards">
-          ${SKINS.map(([k, name]) => `
+          ${SKINS.map(([k, name]) => {
+            const thumb = SKIN_FIXED_SOCKS.has(k)
+              ? `assets/${k}/e444b9ae.png`
+              : (k === 'summer'
+                ? `assets/${p.sock_black ? 'summer/black_socks/' : 'summer/'}e444b9ae.png`
+                : `assets/${p.sock_black ? 'black_socks/' : ''}e444b9ae.png`);
+            return `
             <div class="skin-card ${p.skin === k ? 'active' : ''}" data-skin="${k}">
-              <img src="assets/${k === 'summer' ? (p.sock_black ? 'summer/black_socks/' : 'summer/') : (p.sock_black ? 'black_socks/' : '')}e444b9ae.png" alt="">
+              <img src="${thumb}" alt="">
               ${esc(name)}
-            </div>`).join('')}
+            </div>`;
+          }).join('')}
         </div>
       </div>
       <div class="section">
-        <div class="section-title">${p.skin === 'summer' ? '服装颜色' : '袜子颜色'}</div>
-        <div class="row"><div class="grow"><div class="label">颜色</div></div>
+        <div class="section-title">袜子颜色</div>
+        ${SKIN_FIXED_SOCKS.has(p.skin)
+          ? '<div class="hint">纯白版固定搭配白色低腰三角泳裤与白色袜子；切换到原版或清凉版可自由切换黑白袜子。</div>'
+          : `<div class="row"><div class="grow"><div class="label">颜色</div></div>
           <div class="seg" id="sock-seg">
             <button data-v="0" class="${p.sock_black ? '' : 'active'}">白色</button>
             <button data-v="1" class="${p.sock_black ? 'active' : ''}">黑色</button>
           </div>
-        </div>
+        </div>`}
       </div>
       <div class="section">
         <div class="section-title">大小</div>
@@ -668,7 +677,7 @@ function renderSetup() {
           <div class="grow"><div class="label">更新地址</div>
             <div class="desc">自建服务器上的 latest.json 地址</div></div>
         </div>
-        <input class="input left" id="up-url" placeholder="https://your-server.com/dazhuang/latest.json"
+        <input class="input left" id="up-url" placeholder="https://your-server.com/deskboy/latest.json"
           value="${esc(p.update_url || '')}">
       </div>
       ${bridge.isAndroid() ? '' : `

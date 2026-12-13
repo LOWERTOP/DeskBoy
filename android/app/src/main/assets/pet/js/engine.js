@@ -1,7 +1,8 @@
 // 渲染引擎：动作合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
 import {
   FILES, ACTIONS, NO_LOOP, ONESHOT, HIP_RATIO, POSE_CANVAS, POSE_LAYOUT,
-  STRUGGLE_GRAB, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, DWELL, SKIN_DIRS
+  STRUGGLE_GRAB, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, DWELL, SKIN_DIRS,
+  SKIN_FIXED_SOCKS
 } from './config.js';
 import { buildClosedMap } from './eyes.js';
 
@@ -154,10 +155,11 @@ export class Engine {
       scratchT0: this.scratchT0, scratchNext: this.scratchNext
     } : null;
     const sub = SKIN_DIRS[skin] || '';
-    // 袜子颜色直接走素材目录（black_socks），不做运行时换色
+    const useBlack = !!sockBlack && !SKIN_FIXED_SOCKS.has(skin);
+    // 袜子颜色直接走素材目录（black_socks），纯白版固定白袜不做切换
     const dir = sub
-      ? (sockBlack ? `${sub}/black_socks` : sub)
-      : (sockBlack ? 'black_socks' : '');
+      ? (useBlack ? `${sub}/black_socks` : sub)
+      : (useBlack ? 'black_socks' : '');
     const entries = await Promise.all(FILES.map(async ([key, prefix]) => {
       const urls = [];
       if (dir) urls.push(`assets/${dir}/${prefix}.png`);

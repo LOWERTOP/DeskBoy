@@ -615,8 +615,8 @@ fn debug_log(state: State<AppState>, msg: String) {
     let path = state
         .config_path
         .parent()
-        .map(|p| p.join("dazhuang.log"))
-        .unwrap_or_else(|| std::env::temp_dir().join("dazhuang.log"));
+        .map(|p| p.join("deskboy.log"))
+        .unwrap_or_else(|| std::env::temp_dir().join("deskboy.log"));
     let truncate = std::fs::metadata(&path)
         .map(|m| m.len() > 512 * 1024)
         .unwrap_or(false);
@@ -1079,7 +1079,7 @@ pub fn run() {
                 let _tray = tray_builder
                     .menu(&menu)
                     .show_menu_on_left_click(true)
-                    .tooltip("大壮桌宠")
+                    .tooltip("DeskBoy")
                     .on_menu_event(|app, event| match event.id.as_ref() {
                         "open-panel-home" => {
                             let _ = app.emit("tray-open-panel", serde_json::json!({}));

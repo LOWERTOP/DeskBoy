@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<title>大壮桌宠 · 锚点与缩放可视化校准器</title>
+<title>DeskBoy · 锚点与缩放可视化校准器</title>
 <style>
   :root {
     --bg: #16181d;
@@ -79,7 +79,7 @@
     padding: 10px;
     border-bottom: 1px solid var(--border);
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     gap: 4px;
   }
   .skin-bar button { padding: 5px 4px; font-size: 11px; }
@@ -226,7 +226,7 @@
 <body>
 <header>
   <div class="title">
-    <span>大壮桌宠 · 锚点校准工具</span>
+    <span>DeskBoy · 锚点校准工具</span>
     <span class="badge">内裤边缘基准 · 600×712</span>
   </div>
   <div class="toolbar-group">
@@ -237,8 +237,9 @@
 <main>
   <aside>
     <div class="skin-bar" id="skinBar">
-      <button data-skin="summer_white" class="active">清凉·白</button>
-      <button data-skin="summer_black">清凉·黑</button>
+      <button data-skin="white" class="active">纯白版</button>
+      <button data-skin="summer_white">清凉·白袜</button>
+      <button data-skin="summer_black">清凉·黑袜</button>
       <button data-skin="base">原版</button>
     </div>
     <div class="pose-list" id="poseList"></div>
@@ -363,7 +364,7 @@ const INITIAL_GRAB = { x: 169, y: 4 };
 let state = JSON.parse(JSON.stringify(INITIAL_LAYOUT));
 let grabState = { ...INITIAL_GRAB };
 let curKey = 'glance';
-let curSkin = 'summer_white';
+let curSkin = 'white';
 let zoom = 1.5;
 let editMode = 'anchor'; // 'anchor' | 'grab'
 let previewTab = 'seat'; // 'seat' | 'grid'
@@ -373,6 +374,7 @@ let draggingPt = false;
 const imgCache = new Map();
 
 function skinDir(skin) {
+  if (skin === 'white') return '../src/assets/white/';
   if (skin === 'summer_white') return '../src/assets/summer/';
   if (skin === 'summer_black') return '../src/assets/summer/black_socks/';
   return '../src/assets/';

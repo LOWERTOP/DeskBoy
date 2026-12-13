@@ -64,8 +64,9 @@ export const ACTIONS = [
 export const NO_LOOP = ['typing', 'shy', 'struggle', 'fall', 'tumble', 'sign',
   'sock1', 'sock2', 'sock3', 'sock4', 'sock5', 'music', 'music2', 'music3'];
 export const ONESHOT = ['laugh', 'surprise', 'yawn', 'stretch'];
-export const SKINS = [['base', '原版（白背心）'], ['summer', '清凉版']];
-export const SKIN_DIRS = { base: '', summer: 'summer' };
+export const SKINS = [['base', '原版（白背心）'], ['summer', '清凉版'], ['white', '纯白版']];
+export const SKIN_DIRS = { base: '', summer: 'summer', white: 'white' };
+export const SKIN_FIXED_SOCKS = new Set(['white']);
 
 // 睁眼动作的粗略眼位（原图像素坐标），用于合成闭眼帧
 export const EYE_COARSE = {

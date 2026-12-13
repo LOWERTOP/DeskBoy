@@ -716,7 +716,7 @@ pub fn start_clipboard_listener(app: AppHandle) {
         });
         unsafe {
             let hmod = GetModuleHandleW(std::ptr::null());
-            let cls = wide("DaZhuangClipMon");
+            let cls = wide("DeskBoyClipMon");
             let title = wide("clip");
             let wc = WndClassW {
                 style: 0,

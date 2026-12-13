@@ -616,8 +616,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "dazhuang"
-version = "2.2.0"
+name = "deskboy"
+version = "2.3.0"
 dependencies = [
  "arboard",
  "hex",

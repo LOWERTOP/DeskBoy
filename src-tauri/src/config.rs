@@ -8,7 +8,7 @@ pub fn resolve() -> PathBuf {
             if candidate.exists() {
                 return candidate;
             }
-            let probe = dir.join(".dazhuang_write_test");
+            let probe = dir.join(".deskboy_write_test");
             if std::fs::write(&probe, b"1").is_ok() {
                 let _ = std::fs::remove_file(&probe);
                 return candidate;
@@ -18,14 +18,14 @@ pub fn resolve() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         if let Ok(dir) = std::env::var("APPDATA") {
-            return PathBuf::from(dir).join("DaZhuang").join("pet.ini");
+            return PathBuf::from(dir).join("DeskBoy").join("pet.ini");
         }
     }
     #[cfg(target_os = "macos")]
     {
         if let Ok(home) = std::env::var("HOME") {
             return PathBuf::from(home)
-                .join("Library/Application Support/DaZhuang")
+                .join("Library/Application Support/DeskBoy")
                 .join("pet.ini");
         }
     }
