@@ -419,11 +419,11 @@ fn open_panel(app: AppHandle, state: State<AppState>, page: String) {
         (0.0, 0.0, 1600.0, 900.0, 1.0)
     };
 
-    let margin = 12.0 * cs;
+    let margin = 4.0 * cs;
     let max_pw_log = ((ww - margin * 2.0) / cs).max(320.0);
     let max_ph_log = ((wh - margin * 2.0) / cs).max(360.0);
-    let pw_log = 620.0f64.min(max_pw_log);
-    let ph_log = 700.0f64.min(max_ph_log);
+    let pw_log = 664.0f64.min(max_pw_log);
+    let ph_log = 744.0f64.min(max_ph_log);
     let pw = pw_log * cs;
     let ph = ph_log * cs;
 
@@ -681,21 +681,35 @@ fn spawn_follow(app: AppHandle) {
                 .map(|m| monitor_to_rect(m, primary.as_ref()));
 
             let fg = platform::foreground_info();
-            let is_fs = match (&fg, &pet_mr) {
+            let same_mon = match (&fg, &pet_mr) {
                 (Some(info), Some(pm)) => {
                     if cfg!(windows) {
-                        let same_mon = (info.mon_bounds.0 - pm.x).abs() <= 2.0
+                        (info.mon_bounds.0 - pm.x).abs() <= 2.0
                             && (info.mon_bounds.1 - pm.y).abs() <= 2.0
                             && (info.mon_bounds.2 - pm.w).abs() <= 2.0
-                            && (info.mon_bounds.3 - pm.h).abs() <= 2.0;
-                        info.is_fullscreen && same_mon
+                            && (info.mon_bounds.3 - pm.h).abs() <= 2.0
+                    } else {
+                        let mons = collect_monitors(&win);
+                        let cx = info.rect.0 + info.rect.2 * 0.5;
+                        let cy = info.rect.1 + info.rect.3 * 0.5;
+                        monitor_for_point(&mons, cx, cy)
+                            .map(|m| (m.x - pm.x).abs() <= 2.0 && (m.y - pm.y).abs() <= 2.0)
+                            .unwrap_or(true)
+                    }
+                }
+                _ => true,
+            };
+
+            let is_fs = match (&fg, &pet_mr) {
+                (Some(info), Some(pm)) if same_mon => {
+                    if cfg!(windows) {
+                        info.is_fullscreen
                     } else {
                         let r = info.rect;
-                        let covers = (r.2 - pm.w).abs() <= 2.0
+                        (r.2 - pm.w).abs() <= 2.0
                             && (r.3 - pm.h).abs() <= 2.0
                             && (r.0 - pm.x).abs() <= 2.0
-                            && (r.1 - pm.y).abs() <= 2.0;
-                        covers
+                            && (r.1 - pm.y).abs() <= 2.0
                     }
                 }
                 _ => false,
@@ -706,6 +720,10 @@ fn spawn_follow(app: AppHandle) {
                 let _ = app.emit("fullscreen", serde_json::json!({ "on": fullscreen }));
             }
             if is_fs {
+                last = None;
+                continue;
+            }
+            if fg.is_some() && !same_mon {
                 last = None;
                 continue;
             }
@@ -919,6 +937,16 @@ pub fn run() {
                 .unwrap_or_else(|| "Ctrl+Alt+H".to_string());
             let state = handle.state::<AppState>();
             register_hotkey_impl(&handle, Some(&state), &accel);
+            let autostart_on = config::ini_get(&text, "pet", "autostart")
+                .map(|v| !matches!(v.as_str(), "0" | "false" | "False" | "off"))
+                .unwrap_or(true);
+            if autostart_on {
+                use tauri_plugin_autostart::ManagerExt;
+                let manager = handle.autolaunch();
+                if !manager.is_enabled().unwrap_or(false) {
+                    let _ = manager.enable();
+                }
+            }
             spawn_poller(handle.clone());
             spawn_follow(handle.clone());
             spawn_clipboard(handle.clone());

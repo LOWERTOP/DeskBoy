@@ -53,13 +53,13 @@ export const DEFAULT_LOOP = ['glance', 'doze', 'sad', 'phone', 'bored', 'blank',
 export const DEFAULTS = {
   pet: {
     ver: 3, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
-    follow: 1, pin: 0, seq: 0,
+    follow: 0, pin: 1, seq: 0,
     loop: DEFAULT_LOOP.slice(),
     action_order: DEFAULT_LOOP.slice(),
     hide_key: 'Ctrl+Alt+H', clip: 1, music: 1, remember: 1, right_click: 1,
     music_peak: 0.003, skin: 'base', sock_black: 1,
     action: 'glance', backlight: 30,
-    update_url: '', autostart: 0
+    update_url: '', autostart: 1
   },
   stat: { date: '', touch: 0, keys: 0, secs: 0, total: 0 }
 };

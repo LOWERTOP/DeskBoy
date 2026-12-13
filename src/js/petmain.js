@@ -434,6 +434,10 @@ function onSeat(rect) {
   if (now() < S.followPausedUntil) return;
   const lay = layoutNow();
   const mon = monitorAt(rect.x, rect.y, rect.w, rect.h);
+  if (S.monitors && S.monitors.length > 1) {
+    const petMon = monitorAt(S.x, S.y, lay.W * (S.coordScale || 1), lay.H * (S.coordScale || 1));
+    if (petMon.x !== mon.x || petMon.y !== mon.y) return;
+  }
   const work = rect.work || { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h };
   const s = mon.scale || 1;
   S.coordScale = s;
@@ -1049,7 +1053,7 @@ function tickInner() {
 async function persist() {
   S.cfg.pet.x = S.x;
   S.cfg.pet.y = S.y;
-  S.cfg.pet.action = engine.act;
+  S.cfg.pet.action = NO_LOOP.includes(engine.act) ? (S.dragPrev || 'glance') : engine.act;
   S.cfg.stat.date = S.cfg.stat.date || todayStr();
   try {
     await bridge.saveConfig(serializeConfig(S.cfg));
