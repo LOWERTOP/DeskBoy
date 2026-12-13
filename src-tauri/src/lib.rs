@@ -23,6 +23,7 @@ mod platform {
     pub fn volume_pct() -> Option<f64> { None }
     pub fn audio_peak() -> Option<f64> { None }
     pub fn audio_reset() {}
+    pub fn lbutton_down() -> bool { false }
 }
 
 use serde::Serialize;
@@ -33,6 +34,8 @@ use std::time::Duration;
 #[cfg(not(windows))]
 use tauri::LogicalPosition;
 use tauri::{
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::TrayIconBuilder,
     AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, State, WebviewWindow,
 };
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
@@ -40,6 +43,7 @@ use tauri_plugin_global_shortcut::GlobalShortcutExt;
 pub struct AppState {
     pub config_path: std::path::PathBuf,
     pub dragging: AtomicBool,
+    pub pin_topmost: AtomicBool,
     pub hit: Mutex<HitMask>,
     pub update: Mutex<Option<updater::UpdateInfo>>,
     pub desired_rects: Mutex<HashMap<String, (i32, i32, f64, f64)>>,
@@ -250,9 +254,58 @@ fn load_config(state: State<AppState>) -> String {
     config::read(&state.config_path)
 }
 
+fn ini_bool(text: &str, key: &str, default: bool) -> bool {
+    config::ini_get(text, "pet", key)
+        .map(|v| !matches!(v.trim(), "0" | "false" | "False" | "off"))
+        .unwrap_or(default)
+}
+
 #[tauri::command]
 fn save_config(state: State<AppState>, text: String) {
+    state
+        .pin_topmost
+        .store(ini_bool(&text, "pin_topmost", false), Ordering::Relaxed);
     config::write(&state.config_path, &text);
+}
+
+#[tauri::command]
+fn request_seat(app: AppHandle, window: WebviewWindow) -> Option<serde_json::Value> {
+    let primary = window.primary_monitor().ok().flatten();
+    let pet_mon = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| primary.clone());
+    let pet_mr = pet_mon
+        .as_ref()
+        .map(|m| monitor_to_rect(m, primary.as_ref()))?;
+    let fg = platform::foreground_info();
+    let (rect, work, is_taskbar) = if let Some(info) = fg.filter(|i| fg_same_monitor(&window, i, &pet_mr)) {
+        (info.rect, fg_work_rect(&window, &info, Some(&pet_mr)), false)
+    } else {
+        let work = WorkRect {
+            x: pet_mr.work_x,
+            y: pet_mr.work_y,
+            w: pet_mr.work_w,
+            h: pet_mr.work_h,
+        };
+        ((pet_mr.work_x, pet_mr.work_y + pet_mr.work_h, pet_mr.work_w, 2.0), work, true)
+    };
+    let payload = serde_json::json!({
+        "x": rect.0.round() as i64,
+        "y": rect.1.round() as i64,
+        "w": rect.2.round() as i64,
+        "h": rect.3.round() as i64,
+        "is_taskbar": is_taskbar,
+        "work": {
+            "x": work.x.round() as i64,
+            "y": work.y.round() as i64,
+            "w": work.w.round() as i64,
+            "h": work.h.round() as i64
+        }
+    });
+    let _ = app.emit("seat", payload.clone());
+    Some(payload)
 }
 
 #[tauri::command]
@@ -581,7 +634,9 @@ fn debug_log(state: State<AppState>, msg: String) {
 
 fn spawn_poller(app: AppHandle) {
     std::thread::spawn(move || {
-        let mut last: Option<bool> = None;
+        let mut last_ignore: Option<bool> = None;
+        let mut lbtn_prev = false;
+        let mut press_inside = false;
         let mut z_tick: u32 = 0;
         loop {
             std::thread::sleep(Duration::from_millis(33));
@@ -589,27 +644,33 @@ fn spawn_poller(app: AppHandle) {
                 continue;
             };
             if !win.is_visible().unwrap_or(false) {
-                if last != Some(false) {
-                    last = Some(false);
-                }
+                last_ignore = None;
                 continue;
             }
+            let state = app.state::<AppState>();
             z_tick = z_tick.wrapping_add(1);
             #[cfg(windows)]
-            if z_tick % 3 == 0 {
-                if let Ok(pet_hwnd) = win.hwnd() {
-                    let panel_hwnd = app
-                        .get_webview_window("panel")
-                        .and_then(|p| p.hwnd().ok())
-                        .map(|h| h.0 as isize);
-                    platform::ensure_above_taskbar(pet_hwnd.0 as isize, panel_hwnd);
+            {
+                let pin_top = state.pin_topmost.load(Ordering::Relaxed);
+                let step = if pin_top { 6 } else { 3 };
+                if z_tick % step == 0 {
+                    if let Ok(pet_hwnd) = win.hwnd() {
+                        let panel_hwnd = app
+                            .get_webview_window("panel")
+                            .and_then(|p| p.hwnd().ok())
+                            .map(|h| h.0 as isize);
+                        if pin_top {
+                            platform::ensure_pin_topmost(pet_hwnd.0 as isize, panel_hwnd);
+                        } else {
+                            platform::ensure_above_taskbar(pet_hwnd.0 as isize, panel_hwnd);
+                        }
+                    }
                 }
             }
-            let state = app.state::<AppState>();
             if state.dragging.load(Ordering::Relaxed) {
-                if last != Some(true) {
+                if last_ignore != Some(false) {
                     let _ = win.set_ignore_cursor_events(false);
-                    last = Some(true);
+                    last_ignore = Some(false);
                 }
                 continue;
             }
@@ -657,13 +718,78 @@ fn spawn_poller(app: AppHandle) {
                     }
                 }
             }
-            if last != Some(opaque) {
-                let _ = win.set_ignore_cursor_events(!opaque);
-                let _ = app.emit("hover", serde_json::json!({ "inside": opaque }));
-                last = Some(opaque);
+            #[cfg(windows)]
+            let lbtn = platform::lbutton_down();
+            #[cfg(not(windows))]
+            let lbtn = false;
+            if lbtn && !lbtn_prev {
+                press_inside = opaque;
+            }
+            lbtn_prev = lbtn;
+            let ignore = (lbtn && !press_inside) || !opaque;
+            if last_ignore != Some(ignore) {
+                let _ = win.set_ignore_cursor_events(ignore);
+                let _ = app.emit("hover", serde_json::json!({ "inside": !ignore }));
+                last_ignore = Some(ignore);
             }
         }
     });
+}
+
+fn fg_same_monitor(win: &WebviewWindow, info: &platform::ForegroundInfo, pm: &MonitorRect) -> bool {
+    if cfg!(windows) {
+        (info.mon_bounds.0 - pm.x).abs() <= 2.0
+            && (info.mon_bounds.1 - pm.y).abs() <= 2.0
+            && (info.mon_bounds.2 - pm.w).abs() <= 2.0
+            && (info.mon_bounds.3 - pm.h).abs() <= 2.0
+    } else {
+        let mons = collect_monitors(win);
+        let cx = info.rect.0 + info.rect.2 * 0.5;
+        let cy = info.rect.1 + info.rect.3 * 0.5;
+        monitor_for_point(&mons, cx, cy)
+            .map(|m| (m.x - pm.x).abs() <= 2.0 && (m.y - pm.y).abs() <= 2.0)
+            .unwrap_or(true)
+    }
+}
+
+fn fg_work_rect(
+    win: &WebviewWindow,
+    info: &platform::ForegroundInfo,
+    pet_mr: Option<&MonitorRect>,
+) -> WorkRect {
+    if cfg!(windows) {
+        return WorkRect {
+            x: info.mon_work.0,
+            y: info.mon_work.1,
+            w: info.mon_work.2,
+            h: info.mon_work.3,
+        };
+    }
+    let mons = collect_monitors(win);
+    let cx = info.rect.0 + info.rect.2 * 0.5;
+    let cy = info.rect.1 + info.rect.3 * 0.5;
+    if let Some(m) = monitor_for_point(&mons, cx, cy) {
+        WorkRect {
+            x: m.work_x,
+            y: m.work_y,
+            w: m.work_w,
+            h: m.work_h,
+        }
+    } else if let Some(pm) = pet_mr {
+        WorkRect {
+            x: pm.work_x,
+            y: pm.work_y,
+            w: pm.work_w,
+            h: pm.work_h,
+        }
+    } else {
+        WorkRect {
+            x: 0.0,
+            y: 0.0,
+            w: 1600.0,
+            h: 900.0,
+        }
+    }
 }
 
 fn spawn_follow(app: AppHandle) {
@@ -699,21 +825,7 @@ fn spawn_follow(app: AppHandle) {
 
             let fg = platform::foreground_info();
             let same_mon = match (&fg, &pet_mr) {
-                (Some(info), Some(pm)) => {
-                    if cfg!(windows) {
-                        (info.mon_bounds.0 - pm.x).abs() <= 2.0
-                            && (info.mon_bounds.1 - pm.y).abs() <= 2.0
-                            && (info.mon_bounds.2 - pm.w).abs() <= 2.0
-                            && (info.mon_bounds.3 - pm.h).abs() <= 2.0
-                    } else {
-                        let mons = collect_monitors(&win);
-                        let cx = info.rect.0 + info.rect.2 * 0.5;
-                        let cy = info.rect.1 + info.rect.3 * 0.5;
-                        monitor_for_point(&mons, cx, cy)
-                            .map(|m| (m.x - pm.x).abs() <= 2.0 && (m.y - pm.y).abs() <= 2.0)
-                            .unwrap_or(true)
-                    }
-                }
+                (Some(info), Some(pm)) => fg_same_monitor(&win, info, pm),
                 _ => true,
             };
 
@@ -746,41 +858,7 @@ fn spawn_follow(app: AppHandle) {
             }
 
             let (rect, work, is_taskbar) = if let Some(info) = fg {
-                let work = if cfg!(windows) {
-                    WorkRect {
-                        x: info.mon_work.0,
-                        y: info.mon_work.1,
-                        w: info.mon_work.2,
-                        h: info.mon_work.3,
-                    }
-                } else {
-                    let mons = collect_monitors(&win);
-                    let cx = info.rect.0 + info.rect.2 * 0.5;
-                    let cy = info.rect.1 + info.rect.3 * 0.5;
-                    if let Some(m) = monitor_for_point(&mons, cx, cy) {
-                        WorkRect {
-                            x: m.work_x,
-                            y: m.work_y,
-                            w: m.work_w,
-                            h: m.work_h,
-                        }
-                    } else if let Some(ref pm) = pet_mr {
-                        WorkRect {
-                            x: pm.work_x,
-                            y: pm.work_y,
-                            w: pm.work_w,
-                            h: pm.work_h,
-                        }
-                    } else {
-                        WorkRect {
-                            x: 0.0,
-                            y: 0.0,
-                            w: 1600.0,
-                            h: 900.0,
-                        }
-                    }
-                };
-                (info.rect, work, false)
+                (info.rect, fg_work_rect(&win, &info, pet_mr.as_ref()), false)
             } else if let Some(ref pm) = pet_mr {
                 let work = WorkRect {
                     x: pm.work_x,
@@ -899,11 +977,14 @@ pub fn run() {
     if !config_path.exists() {
         let _ = std::fs::write(&config_path, "");
     }
+    let init_text = config::read(&config_path);
+    let init_pin_topmost = ini_bool(&init_text, "pin_topmost", false);
     let setup_path = config_path.clone();
     tauri::Builder::default()
         .manage(AppState {
             config_path,
             dragging: AtomicBool::new(false),
+            pin_topmost: AtomicBool::new(init_pin_topmost),
             hit: Mutex::new(HitMask::default()),
             update: Mutex::new(None),
             desired_rects: Mutex::new(HashMap::new()),
@@ -923,6 +1004,7 @@ pub fn run() {
             set_hit_mask,
             set_ignore_cursor,
             set_dragging,
+            request_seat,
             show_pet,
             cursor_pos,
             sock_start,
@@ -954,9 +1036,7 @@ pub fn run() {
                 .unwrap_or_else(|| "Ctrl+Alt+H".to_string());
             let state = handle.state::<AppState>();
             register_hotkey_impl(&handle, Some(&state), &accel);
-            let autostart_on = config::ini_get(&text, "pet", "autostart")
-                .map(|v| !matches!(v.as_str(), "0" | "false" | "False" | "off"))
-                .unwrap_or(true);
+            let autostart_on = ini_bool(&text, "pet", "autostart", true);
             if autostart_on {
                 use tauri_plugin_autostart::ManagerExt;
                 let manager = handle.autolaunch();
@@ -985,6 +1065,36 @@ pub fn run() {
                 if pet_hwnd != 0 {
                     platform::start_zorder_guard(pet_hwnd, panel_hwnd);
                 }
+            }
+            // 系统托盘（桌面版）
+            {
+                let open_settings = MenuItem::with_id(app, "open-panel-home", "设置", true, None::<&str>)?;
+                let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+                let separator = PredefinedMenuItem::separator(app)?;
+                let menu = Menu::with_items(app, &[&open_settings, &separator, &quit_item])?;
+                let mut tray_builder = TrayIconBuilder::with_id("main");
+                if let Some(icon) = app.default_window_icon().cloned() {
+                    tray_builder = tray_builder.icon(icon);
+                }
+                let _tray = tray_builder
+                    .menu(&menu)
+                    .show_menu_on_left_click(true)
+                    .tooltip("大壮桌宠")
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "open-panel-home" => {
+                            let _ = app.emit("tray-open-panel", serde_json::json!({}));
+                        }
+                        "quit" => {
+                            let _ = app.emit("panel-cmd", serde_json::json!({ "cmd": "quit" }));
+                            let handle_q = app.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(300));
+                                handle_q.exit(0);
+                            });
+                        }
+                        _ => {}
+                    })
+                    .build(app)?;
             }
             Ok(())
         })

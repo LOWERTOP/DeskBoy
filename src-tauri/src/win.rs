@@ -179,6 +179,7 @@ const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
+const SWP_NOOWNERZORDER: u32 = 0x0200;
 
 const EVENT_OBJECT_SHOW: u32 = 0x8002;
 const EVENT_OBJECT_REORDER: u32 = 0x8004;
@@ -369,7 +370,13 @@ fn is_taskbar_or_preview_class(cls: &str) -> bool {
     )
 }
 
-/// 防止鼠标悬停任务栏图标时任务栏把自身 Z-order 提到桌宠之上导致遮挡或闪烁
+/// 鼠标左键当前是否按下（用于判断用户是否在跨桌宠拖拽桌面文件/框选）
+pub fn lbutton_down() -> bool {
+    unsafe { (GetAsyncKeyState(0x01) as i16) < 0 }
+}
+
+/// 防止鼠标悬停任务栏图标时任务栏把自身 Z-order 提到桌宠之上导致遮挡或闪烁，
+/// 同时遇到右键菜单/其它应用置顶弹出层时不与其抢夺 Z-order 导致闪屏
 pub fn ensure_above_taskbar(pet_hwnd: isize, panel_hwnd: Option<isize>) {
     if pet_hwnd == 0 || unsafe { IsWindowVisible(pet_hwnd) } == 0 {
         return;
@@ -377,14 +384,21 @@ pub fn ensure_above_taskbar(pet_hwnd: isize, panel_hwnd: Option<isize>) {
     let ex_style = unsafe { GetWindowLongW(pet_hwnd, GWL_EXSTYLE) };
     let lost_topmost = (ex_style & WS_EX_TOPMOST) == 0;
     let mut behind_taskbar = false;
+    let mut other_topmost_above = false;
     if !lost_topmost {
         let mut cur = unsafe { GetWindow(pet_hwnd, GW_HWNDPREV) };
         let mut steps = 0;
-        while cur != 0 && steps < 256 {
-            if unsafe { IsWindowVisible(cur) } != 0 {
-                let cls = class_of(cur);
-                if is_taskbar_or_preview_class(&cls) {
-                    behind_taskbar = true;
+        while cur != 0 && steps < 128 {
+            if unsafe { IsWindowVisible(cur) } != 0 && !ours(cur) {
+                let top = (unsafe { GetWindowLongW(cur, GWL_EXSTYLE) } & WS_EX_TOPMOST) != 0;
+                if top {
+                    let cls = class_of(cur);
+                    if is_taskbar_or_preview_class(&cls) {
+                        behind_taskbar = true;
+                    } else {
+                        // 右键菜单或其它应用自己的置顶弹窗在最前，不抢 Z 序
+                        other_topmost_above = true;
+                    }
                     break;
                 }
             }
@@ -392,21 +406,46 @@ pub fn ensure_above_taskbar(pet_hwnd: isize, panel_hwnd: Option<isize>) {
             steps += 1;
         }
     }
-    if lost_topmost || behind_taskbar {
-        let epoch = Z_EPOCH.get_or_init(Instant::now);
-        let now_ms = epoch.elapsed().as_millis() as u64 + 1;
-        let prev_ms = Z_LAST_RAISE_MS.load(Ordering::Relaxed);
-        if now_ms.saturating_sub(prev_ms) < 10 {
-            return;
+    if !other_topmost_above && (lost_topmost || behind_taskbar) {
+        raise_topmost_pair(pet_hwnd, panel_hwnd, 10);
+    }
+}
+
+/// 开启「全屏置顶」时：在避免抢夺系统右键菜单的前提下，定期将桌宠保持在最顶层
+pub fn ensure_pin_topmost(pet_hwnd: isize, panel_hwnd: Option<isize>) {
+    if pet_hwnd == 0 || unsafe { IsWindowVisible(pet_hwnd) } == 0 {
+        return;
+    }
+    let mut cur = unsafe { GetWindow(pet_hwnd, GW_HWNDPREV) };
+    let mut steps = 0;
+    while cur != 0 && steps < 64 {
+        if unsafe { IsWindowVisible(cur) } != 0 && !ours(cur) {
+            let top = (unsafe { GetWindowLongW(cur, GWL_EXSTYLE) } & WS_EX_TOPMOST) != 0;
+            if top && !is_taskbar_or_preview_class(&class_of(cur)) {
+                return;
+            }
+            break;
         }
-        Z_LAST_RAISE_MS.store(now_ms, Ordering::Relaxed);
-        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-        unsafe {
-            SetWindowPos(pet_hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
-            if let Some(ph) = panel_hwnd {
-                if ph != 0 && IsWindowVisible(ph) != 0 {
-                    SetWindowPos(ph, HWND_TOPMOST, 0, 0, 0, 0, flags);
-                }
+        cur = unsafe { GetWindow(cur, GW_HWNDPREV) };
+        steps += 1;
+    }
+    raise_topmost_pair(pet_hwnd, panel_hwnd, 150);
+}
+
+fn raise_topmost_pair(pet_hwnd: isize, panel_hwnd: Option<isize>, throttle_ms: u64) {
+    let epoch = Z_EPOCH.get_or_init(Instant::now);
+    let now_ms = epoch.elapsed().as_millis() as u64 + 1;
+    let prev_ms = Z_LAST_RAISE_MS.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(prev_ms) < throttle_ms {
+        return;
+    }
+    Z_LAST_RAISE_MS.store(now_ms, Ordering::Relaxed);
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    unsafe {
+        SetWindowPos(pet_hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        if let Some(ph) = panel_hwnd {
+            if ph != 0 && IsWindowVisible(ph) != 0 {
+                SetWindowPos(ph, HWND_TOPMOST, 0, 0, 0, 0, flags);
             }
         }
     }

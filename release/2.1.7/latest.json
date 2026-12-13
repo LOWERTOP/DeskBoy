@@ -1,0 +1,17 @@
+{
+  "version": "2.1.7",
+  "notes": "",
+  "pub_date": "2026-12-13T11:17:51Z",
+  "platforms": {
+    "windows-x86_64": {
+      "url": "DaZhuang-Setup.exe",
+      "sha256": "804438c568f901b0af516a3aba3a91d0fc80cc1209a93474109a95f6ea9c0cec",
+      "size": 18430840
+    },
+    "android": {
+      "url": "DaZhuang.apk",
+      "sha256": "d39f773d50cc07a1502d60ea052fa493dad2db05abf66d9ca2d6feca1c29e211",
+      "size": 18377509
+    }
+  }
+}

@@ -126,6 +126,14 @@ export class Engine {
     this.board = null;
     this.osd = null;
     this.squashK = 1;
+    // 拖拽晃动强度（0~1，由指针速度驱动）：越晃挣扎越剧烈，并出现头晕星星
+    this.dragShake = 0;
+    // 打字流汗：最近按键时间戳 → 每秒按键数 → 汗量
+    this.keyTimes = [];
+    this.sweat = 0;
+    this.sweatDrops = [];
+    this.lastSweatSpawn = 0;
+    this._lastFrameNow = 0;
     this.act = 'glance';
     this.prevAct = 'glance';
     this.dwellUntil = 0;
@@ -339,6 +347,7 @@ export class Engine {
       this.bubbles = [];
       this.notes = [];
       this.fx = [];
+      this.sweatDrops = [];
     }
   }
 
@@ -744,6 +753,9 @@ export class Engine {
   // ---------- 气泡 / 音符 / 特效 ----------
   addBubble(ch, now = nowSec()) {
     if (this.bubbles.length >= MAX_BUBBLES) this.bubbles.shift();
+    // 记录按键时间，用于估算打字速度 → 流汗强度
+    this.keyTimes.push(now);
+    if (this.keyTimes.length > 60) this.keyTimes.shift();
     const [row, frac] = keyPos(ch);
     const size = Math.max(16, 46 * this.ps);
     // 与原版一致：气泡从键盘位置冒出（画面 55% + 每行 3% 高度处），不是从头顶
@@ -807,6 +819,9 @@ export class Engine {
     // 拖到另一块不同缩放比例的屏幕上时 devicePixelRatio 会变，不重建画布就会发虚
     const dpr = clamp(window.devicePixelRatio || 1, 1, 3);
     if (Math.abs(dpr - this.dpr) > 0.01) this.resize(true);
+    const dt = this._lastFrameNow
+      ? clamp(now - this._lastFrameNow, 0.001, 0.1) : 0.016;
+    this._lastFrameNow = now;
     const { W, petH, headroom } = this;
     ctx.clearRect(0, 0, W, this.H);
     if (!this.sprites.size) return;
@@ -833,8 +848,10 @@ export class Engine {
 
     if (this.dragging) {
       const [gx, gy] = this.grabPointStage();
-      const amp = Math.max(1.6, 4.5 * this.ps);
-      const shear = (amp * Math.sin(now * Math.PI * 2 * 0.95)) / Math.max(1, petH - gy);
+      const s = this.dragShake;
+      const amp = Math.max(1.6, 4.5 * this.ps) * (0.55 + 1.05 * s);
+      const freq = 0.95 + 1.7 * s;
+      const shear = (amp * Math.sin(now * Math.PI * 2 * freq)) / Math.max(1, petH - gy);
       st.save();
       st.translate(gx, gy);
       st.transform(1, 0, shear, 1, 0, 0);
@@ -872,11 +889,97 @@ export class Engine {
     if (this.act === 'shy') this._blush(now);
     ctx.drawImage(this.stage, 0, headroom);
 
+    // 拖拽晃动衰减 + 头晕星星
+    if (this.dragging) {
+      this.dragShake *= Math.exp(-dt * 3.2);
+      this._drawDizzy(ctx, now, 0.35 + 0.65 * this.dragShake);
+    } else if (this.dragShake > 0.001) {
+      this.dragShake *= Math.exp(-dt * 8.0);
+      if (this.dragShake < 0.01) this.dragShake = 0;
+    }
+
+    // 打字流汗：按最近 1 秒按键频率平滑触发
+    const keyRate = this._keyRate(now);
+    const sweatTarget = this.act === 'typing'
+      ? clamp((keyRate - 4) / 7, 0, 1) : 0;
+    this.sweat += (sweatTarget - this.sweat) * Math.min(1, dt * 5);
+    if (sweatTarget <= 0 && this.sweat < 0.01) this.sweat = 0;
+    if (this.sweat > 0.02) this._drawSweat(ctx, now);
+
     this._drawFx(ctx, now);
     this._drawNotes(ctx, now);
     this._drawBubbles(ctx, now);
     this._drawBoard(ctx, now);
     this._drawOSD(ctx, now);
+  }
+
+  _keyRate(now) {
+    this.keyTimes = this.keyTimes.filter(t => now - t < 1.0);
+    return this.keyTimes.length;
+  }
+
+  _drawDizzy(ctx, now, intensity) {
+    const k = this.ps * 1.35;
+    const [mx, my] = this._mapNormPt('struggle', 0.68, 0.14);
+    const cx = this.W * mx;
+    const cy = Math.max(8 * k, this.headroom + this.petH * my);
+    const orbit = Math.max(10, 44 * this.ps);
+    const speed = 2.6;
+    ctx.save();
+    for (let i = 0; i < 3; i++) {
+      const a = now * speed + (i * Math.PI * 2) / 3;
+      const x = cx + Math.cos(a) * orbit;
+      const y = clamp(cy + Math.sin(a) * orbit * 0.30, 2, this.H - 2);
+      const twinkle = 0.7 + 0.3 * Math.sin(a * 2.3 + i);
+      ctx.globalAlpha = clamp(intensity * twinkle, 0, 1);
+      ctx.fillStyle = 'rgb(255,214,88)';
+      this._starPath(ctx, x, y, (3.4 + 1.2 * Math.sin(a * 3)) * k);
+    }
+    ctx.restore();
+  }
+
+  _drawSweat(ctx, now) {
+    const s = this.sweat;
+    const k = Math.max(0.35, this.ps * 1.25);
+    const interval = 0.62 - 0.48 * s;
+    if (now - this.lastSweatSpawn >= interval) {
+      this.lastSweatSpawn = now;
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const [mx, my] = this._mapNormPt('typing',
+        0.5 + side * (0.14 + Math.random() * 0.08), 0.24 + Math.random() * 0.10);
+      const x = this.W * mx;
+      const y = this.headroom + this.petH * my;
+      this.sweatDrops.push({
+        x, y,
+        vy: (22 + 30 * s + Math.random() * 12) * k,
+        t0: now, life: 0.55 + Math.random() * 0.45,
+        r: (2.6 + 1.4 * Math.random()) * k,
+        k
+      });
+    }
+    this.sweatDrops = this.sweatDrops.filter(d => now - d.t0 < d.life);
+    for (const d of this.sweatDrops) {
+      const t = now - d.t0;
+      const p = t / d.life;
+      const alpha = (p < 0.2 ? p / 0.2 : 1 - (p - 0.2) / 0.8) * (0.55 + 0.45 * s);
+      if (alpha <= 0.01) continue;
+      const x = d.x + Math.sin(t * 9 + d.t0) * 1.2 * (d.k || k);
+      const y = d.y + d.vy * t;
+      const r = d.r * (1 - 0.25 * p);
+      ctx.save();
+      ctx.globalAlpha = clamp(alpha, 0, 1);
+      ctx.beginPath();
+      ctx.moveTo(x, y - r * 1.8);
+      ctx.bezierCurveTo(x + r * 2.2, y - r * 0.4, x + r * 1.5, y + r * 1.4, x, y + r * 1.4);
+      ctx.bezierCurveTo(x - r * 1.5, y + r * 1.4, x - r * 2.2, y - r * 0.4, x, y - r * 1.8);
+      ctx.fillStyle = 'rgba(126,196,255,0.92)';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(x - r * 0.45, y + r * 0.1, r * 0.42, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(240,250,255,0.85)';
+      ctx.fill();
+      ctx.restore();
+    }
   }
 
   _drawBubbles(ctx, now) {

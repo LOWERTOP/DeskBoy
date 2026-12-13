@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.media.AudioManager
@@ -79,6 +80,7 @@ class PetOverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         running = true
+        captureContext(this)
         startForegroundNotification()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         web = PetWebView(this)
@@ -117,7 +119,7 @@ class PetOverlayService : Service() {
                 return loader.shouldInterceptRequest(request.url)
             }
         }
-        web.addJavascriptInterface(PetBridge(this, web), "PetBridge")
+        web.addJavascriptInterface(PetBridge(this, web, closeAction = null), "PetBridge")
         installImeWatcher()
         web.loadUrl("https://appassets.androidplatform.net/assets/pet/pet.html")
         wm.addView(web, params)
@@ -180,9 +182,24 @@ class PetOverlayService : Service() {
             ACTION_RELOAD -> PetBridge.emit(web, "panel-cmd", "{\"cmd\":\"reload\"}")
             ACTION_OPEN_PANEL -> setPanel(true, intent.getStringExtra("page") ?: "home")
             ACTION_SHOW_PET -> {
-                // 桌宠被隐藏后，从首页把它找回来（隐藏状态下窗口不可触摸，点不到）
                 showPet(true)
                 PetBridge.emit(web, "panel-cmd", "{\"cmd\":\"set-hidden\",\"hidden\":false}")
+            }
+            ACTION_HIDE_PANEL -> ui {
+                // 设置页 Activity 打开时把悬浮窗临时藏起来，避免两层叠在一起
+                web.visibility = View.GONE
+                if (!petHidden) {
+                    params.flags = petFlags() or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                    try { wm.updateViewLayout(web, params) } catch (_: Exception) {}
+                }
+            }
+            ACTION_SHOW_PANEL -> ui {
+                // 设置页 Activity 关闭时还原悬浮窗
+                if (!petHidden) {
+                    web.visibility = View.VISIBLE
+                    params.flags = petFlags()
+                    try { wm.updateViewLayout(web, params) } catch (_: Exception) {}
+                }
             }
             ACTION_QUIT -> stopSelf()
         }
@@ -224,6 +241,30 @@ class PetOverlayService : Service() {
         web.destroy()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // 竖屏切横屏后，WindowManager 仍按旧方向锚定悬浮窗，
+        // 窗口可能被挤到屏幕角落（看起来像是卡住/消失）。
+        // 这里先按当前参数重新 apply 一次，随后前端会用新视口尺寸重新下发矩形。
+        ui {
+            try {
+                wm.updateViewLayout(web, params)
+            } catch (e: Exception) {
+                // 忽略
+            }
+            // 悬浮窗尺寸不随屏幕旋转变化，WebView 不会收到 resize，
+            // 显式通知前端重新夹取坐标，避免旋转后人物卡在屏幕外
+            try {
+                web.evaluateJavascript(
+                    "window.__petViewportChanged && window.__petViewportChanged()",
+                    null
+                )
+            } catch (e: Exception) {
+                // 忽略
+            }
+        }
+    }
+
     fun setWindowRect(x: Int, y: Int, w: Int, h: Int) {
         // 面板打开期间前端算出来的仍是桌宠尺寸，先记下来，等面板关闭时按它还原
         lastPetRect[0] = x
@@ -232,6 +273,7 @@ class PetOverlayService : Service() {
         lastPetRect[3] = h
         if (fullscreenPanel) return
         val d = resources.displayMetrics.density
+        // 拖拽时每帧都会调本接口，尺寸保持不变时只更新位置
         params.x = (x * d).toInt()
         params.y = (y * d).toInt()
         params.width = (w * d).toInt()
@@ -326,33 +368,44 @@ class PetOverlayService : Service() {
         const val ACTION_SHOW_PET = "com.dazhuang.pet.SHOW_PET"
         const val ACTION_QUIT = "com.dazhuang.pet.QUIT"
 
-        /** 听歌检测的轮询间隔（毫秒） */
         const val AUDIO_POLL_MS = 500L
 
         @Volatile
         var running = false
             private set
 
-        /** 配置被首页改动后通知悬浮窗重新读取（服务没跑就不打扰） */
+        /** 设置页（PanelActivity）打开时 Service 暂时把悬浮窗收起来，避免两层叠在一起；
+         *  Activity 关闭时再还原 */
+        fun onPanelOpen(open: Boolean) {
+            try {
+                val ctx = appContext ?: return
+                ctx.startService(Intent(ctx, PetOverlayService::class.java)
+                    .setAction(if (open) ACTION_HIDE_PANEL else ACTION_SHOW_PANEL))
+            } catch (_: Exception) {}
+        }
+
+        // 上面两个 action：隐藏/还原悬浮窗（但不改 window 尺寸，只是设 NOT_TOUCHABLE + GONE/VISIBLE）
+        const val ACTION_HIDE_PANEL = "com.dazhuang.pet.HIDE_PANEL"
+        const val ACTION_SHOW_PANEL = "com.dazhuang.pet.SHOW_PANEL"
+
+        @Volatile
+        private var appContext: android.content.Context? = null
+
+        fun captureContext(ctx: android.content.Context) {
+            appContext = ctx.applicationContext
+        }
+
         fun requestReload(ctx: Context) {
             if (!running) return
             try {
                 ctx.startService(Intent(ctx, PetOverlayService::class.java)
                     .setAction(ACTION_RELOAD))
-            } catch (e: Exception) {
-                // 忽略
-            }
+            } catch (_: Exception) {}
         }
 
         fun requestOpenPanel(ctx: Context, page: String) {
-            if (!running) return
-            try {
-                ctx.startService(Intent(ctx, PetOverlayService::class.java)
-                    .setAction(ACTION_OPEN_PANEL)
-                    .putExtra("page", page))
-            } catch (e: Exception) {
-                // 忽略
-            }
+            // 已改走独立 Activity：这里也直接启动 Activity，不再绕 Service 改窗口尺寸
+            PanelActivity.launch(ctx, page)
         }
     }
 }

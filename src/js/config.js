@@ -86,7 +86,7 @@ export const DEFAULT_LOOP = ['glance', 'doze', 'sad', 'phone', 'bored', 'blank',
 export const DEFAULTS = {
   pet: {
     ver: 3, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
-    follow: 0, pin: 1, seq: 0,
+    follow: 0, pin: 1, seq: 0, key_log: 1, pin_topmost: 0,
     loop: DEFAULT_LOOP.slice(),
     action_order: DEFAULT_LOOP.slice(),
     hide_key: 'Ctrl+Alt+H', clip: 1, music: 1, remember: 1, right_click: 1,
@@ -98,7 +98,7 @@ export const DEFAULTS = {
 };
 
 const BOOL_KEYS = new Set(['follow', 'pin', 'seq', 'clip', 'music', 'remember',
-  'sock_black', 'autostart', 'right_click']);
+  'sock_black', 'autostart', 'right_click', 'key_log', 'pin_topmost']);
 const NUM_KEYS = new Set(['ver', 'x', 'y', 'scale', 'hip', 'music_peak',
   'backlight']);
 const LIST_KEYS = new Set(['loop', 'action_order']);
@@ -206,6 +206,8 @@ export function serializeConfig(cfg) {
   push('music', p.music ? '1' : '0');
   push('remember', p.remember ? '1' : '0');
   push('right_click', p.right_click ? '1' : '0');
+  push('key_log', p.key_log ? '1' : '0');
+  push('pin_topmost', p.pin_topmost ? '1' : '0');
   push('music_peak', Number(p.music_peak || 0.003).toFixed(5));
   push('skin', p.skin);
   push('sock_black', p.sock_black ? '1' : '0');

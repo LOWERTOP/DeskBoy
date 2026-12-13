@@ -1,7 +1,7 @@
 // 渲染引擎：动作合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
 import {
-  FILES, ACTIONS, NO_LOOP, ONESHOT, HIP_RATIO, SCALE_MIN, SCALE_MAX,
-  DWELL, SKIN_DIRS
+  FILES, ACTIONS, NO_LOOP, ONESHOT, HIP_RATIO, POSE_CANVAS, POSE_LAYOUT,
+  STRUGGLE_GRAB, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, DWELL, SKIN_DIRS
 } from './config.js';
 import { buildClosedMap } from './eyes.js';
 
@@ -16,7 +16,7 @@ const HAND_TAP_DUR = 0.18;
 const HAND_BOX_L = [0.205, 0.44, 0.440, 0.605];
 const HAND_BOX_R = [0.590, 0.43, 0.855, 0.605];
 const SHY_HAND_BOX = [0.300, 0.095, 0.475, 0.215];
-const SHY_CHEEK = [[0.545, 0.325, 0.060], [0.735, 0.318, 0.055]];
+const SHY_CHEEK = [[0.545, 0.325, 0.058], [0.695, 0.320, 0.050]];
 const SCRATCH_GAP = [1.8, 3.2];
 const SCRATCH_DUR = 1.0;
 // 真人每分钟眨眼 15~20 次，对应 3.0~7.5s 的随机间隔
@@ -82,20 +82,20 @@ export class Engine {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
-    this.scale = 0.4;
+    this.scale = DEFAULT_SCALE;
     this.maxScale = 4;
     this.dpr = 1;
-    this.ps = 0.4;
+    this.ps = DEFAULT_SCALE;
     this.scaleCache = new Map();
     this.hip = HIP_RATIO;
     this.skin = 'base';
     this.sockBlack = true;
-    this.CW = 512;
-    this.CH = 518;
-    this.W = 205;
+    this.CW = POSE_CANVAS.W;
+    this.CH = POSE_CANVAS.H;
+    this.W = 226;
     this.H = 500;
-    this.petH = 207;
-    this.headroom = 190;
+    this.petH = 278;
+    this.headroom = 110;
     // 安卓悬浮窗无法做像素级穿透，头顶留白会挡住下方应用的点击，
     // 因此安卓端把头顶留白压成 0，窗口只包住人物本身
     this.headroomFlat = false;
@@ -106,6 +106,7 @@ export class Engine {
     this.blend = null;
     this.sprites = new Map();
     this.closed = new Map();
+    this.poseTransform = new Map();
     this.sig = new Map();
     this.legBoxCache = new Map();
     this.history = [];
@@ -125,6 +126,14 @@ export class Engine {
     this.board = null;
     this.osd = null;
     this.squashK = 1;
+    // 拖拽晃动强度（0~1，由指针速度驱动）：越晃挣扎越剧烈，并出现头晕星星
+    this.dragShake = 0;
+    // 打字流汗：最近按键时间戳 → 每秒按键数 → 汗量
+    this.keyTimes = [];
+    this.sweat = 0;
+    this.sweatDrops = [];
+    this.lastSweatSpawn = 0;
+    this._lastFrameNow = 0;
     this.act = 'glance';
     this.prevAct = 'glance';
     this.dwellUntil = 0;
@@ -159,19 +168,53 @@ export class Engine {
     }));
     const imgs = entries.filter(Boolean);
     if (!imgs.length) throw new Error('assets 目录缺少素材');
-    this.CW = Math.max(...imgs.map(([, im]) => im.width));
-    this.CH = Math.max(...imgs.map(([, im]) => im.height));
+    const rawCW = Math.max(...imgs.map(([, im]) => im.width));
+    const rawCH = Math.max(...imgs.map(([, im]) => im.height));
+    const rawSprites = new Map();
+    for (const [key, img] of imgs) {
+      const rc = makeCanvas(rawCW, rawCH);
+      const rx = rc.getContext('2d', { willReadFrequently: true });
+      rx.drawImage(img, Math.floor((rawCW - img.width) / 2), rawCH - img.height);
+      rawSprites.set(key, rc);
+    }
+    const rawClosed = buildClosedMap(rawSprites);
+
+    this.CW = POSE_CANVAS.W;
+    this.CH = POSE_CANVAS.H;
     this.skin = skin;
     this.sockBlack = !!sockBlack;
     this.sprites = new Map();
+    this.closed = new Map();
+    this.poseTransform = new Map();
     for (const [key, img] of imgs) {
+      const pose = POSE_LAYOUT[key] || { ax: img.width * 0.5, ay: img.height * 0.75, s: 1 };
+      const s = pose.s || 1;
+      const dw = img.width * s;
+      const dh = img.height * s;
+      const dx = Math.round(POSE_CANVAS.anchorX - pose.ax * s);
+      const dy = Math.round(POSE_CANVAS.anchorY - pose.ay * s);
+      const rawOffX = Math.floor((rawCW - img.width) / 2);
+      const rawOffY = rawCH - img.height;
+
       const c = makeCanvas(this.CW, this.CH);
       const cx = c.getContext('2d', { willReadFrequently: true });
-      cx.drawImage(img, Math.floor((this.CW - img.width) / 2),
-        this.CH - img.height);
+      cx.imageSmoothingEnabled = true;
+      cx.imageSmoothingQuality = 'high';
+      cx.drawImage(img, 0, 0, img.width, img.height, dx, dy, dw, dh);
       this.sprites.set(key, c);
+
+      const rc = rawClosed.get(key);
+      if (rc) {
+        const cc = makeCanvas(this.CW, this.CH);
+        const ccx = cc.getContext('2d', { willReadFrequently: true });
+        ccx.imageSmoothingEnabled = true;
+        ccx.imageSmoothingQuality = 'high';
+        ccx.drawImage(rc, rawOffX, rawOffY, img.width, img.height, dx, dy, dw, dh);
+        this.closed.set(key, cc);
+      }
+
+      this.poseTransform.set(key, { dx, dy, s, rawOffX, rawOffY, rawCW, rawCH });
     }
-    this.closed = buildClosedMap(this.sprites);
     this._buildSig();
     this.legBoxCache.clear();
     this.resize();
@@ -219,25 +262,44 @@ export class Engine {
     }
   }
 
+  _mapNormPt(key, nx, ny) {
+    const tr = this.poseTransform.get(key);
+    if (!tr) return [nx, ny];
+    const rx = nx * tr.rawCW - tr.rawOffX;
+    const ry = ny * tr.rawCH - tr.rawOffY;
+    return [(tr.dx + rx * tr.s) / this.CW, (tr.dy + ry * tr.s) / this.CH];
+  }
+
+  _mapNormBox(key, [x0, y0, x1, y1]) {
+    const [nx0, ny0] = this._mapNormPt(key, x0, y0);
+    const [nx1, ny1] = this._mapNormPt(key, x1, y1);
+    return [nx0, ny0, nx1, ny1];
+  }
+
   setScale(scale) {
     this.scale = clamp(scale, SCALE_MIN, Math.min(SCALE_MAX, this.maxScale || SCALE_MAX));
     this.resize();
   }
 
   setHip(hip) {
-    this.hip = clamp(hip, 0.3, 0.9);
+    const next = clamp(hip, 0.3, 0.9);
+    if (Math.abs(next - this.hip) <= 1e-5) return false;
+    this.hip = next;
     this.legBoxCache.clear();
-    this.resize();
+    this.resize(true);
+    return true;
   }
 
-  resize() {
-    // 画布按设备像素比渲染：高分屏上不会因为 1.25/1.5 倍拉伸而发虚，
+  resize(preserveFx = false) {
+    // 画布按设备像素比渲染：高分屏上不会因为缩放拉伸而发虚，
     // 窗口尺寸仍用逻辑像素（Wc/Hc），内部所有绘制坐标都在设备像素空间
-    const dpr = this.dpr = clamp(window.devicePixelRatio || 1, 1, 2);
+    const oldDpr = this.dpr || 1;
+    const oldHeadroom = this.headroom || 0;
+    const dpr = this.dpr = clamp(window.devicePixelRatio || 1, 1, 3);
     const Wc = Math.max(1, Math.round(this.CW * this.scale));
     const petHc = Math.max(1, Math.round(this.CH * this.scale));
     const headroomC = this.headroomFlat ? 0
-      : Math.round(clamp(120 + 120 * this.scale, 120, 260));
+      : Math.round(clamp(70 + 70 * this.scale, 70, 180));
     const W = Math.max(1, Math.round(Wc * dpr));
     const petH = Math.max(1, Math.round(petHc * dpr));
     const headroom = Math.round(headroomC * dpr);
@@ -267,9 +329,26 @@ export class Engine {
     this.scaleCache.clear();
     this.legBoxCache.clear();
     this.blend = null;
-    this.bubbles = [];
-    this.notes = [];
-    this.fx = [];
+    if (preserveFx && oldDpr > 0) {
+      const ratio = dpr / oldDpr;
+      for (const b of this.bubbles) {
+        b.x *= ratio;
+        b.y = headroom + (b.y - oldHeadroom) * ratio;
+      }
+      for (const n of this.notes) {
+        n.x *= ratio;
+        n.y = headroom + (n.y - oldHeadroom) * ratio;
+      }
+      for (const f of this.fx) {
+        f.x *= ratio;
+        f.y = headroom + (f.y - oldHeadroom) * ratio;
+      }
+    } else {
+      this.bubbles = [];
+      this.notes = [];
+      this.fx = [];
+      this.sweatDrops = [];
+    }
   }
 
   // 逐级减半缩小：一次缩太多会出锯齿和白边，分步走质量明显更好
@@ -303,15 +382,32 @@ export class Engine {
     return c;
   }
 
-  // 脚底位置（画布坐标），给落地烟尘用
+  // 落地锚点位置（画布坐标），给落地烟尘用
   feetPoint() {
-    return [this.W * 0.5, this.headroom + this.petH * 0.96];
+    return [this.W * (POSE_CANVAS.anchorX / this.CW), this.headroom + this.petH * this.hip];
+  }
+
+  grabPointStage() {
+    const tr = this.poseTransform.get('struggle');
+    if (!tr) return [this.W * 0.5, this.petH * 0.25];
+    const gx = (tr.dx + STRUGGLE_GRAB.x * tr.s) / this.CW;
+    const gy = (tr.dy + STRUGGLE_GRAB.y * tr.s) / this.CH;
+    return [gx * this.W, gy * this.petH];
   }
 
   layout() {
+    const headTopY = this.headroomC + (125 / this.CH) * this.petHc;
+    const feetY = this.headroomC + (605 / this.CH) * this.petHc;
+    const tr = this.poseTransform.get('struggle');
+    const grabX = tr ? ((tr.dx + STRUGGLE_GRAB.x * tr.s) / this.CW) * this.Wc : this.Wc * 0.5;
+    const grabY = tr ? this.headroomC + ((tr.dy + STRUGGLE_GRAB.y * tr.s) / this.CH) * this.petHc : this.headroomC + this.petHc * 0.25;
     return {
       W: this.Wc, H: this.Hc, petH: this.petHc, headroom: this.headroomC,
       anchorY: this.headroomC + this.hip * this.petHc,
+      headTopY,
+      feetY,
+      grabX,
+      grabY,
       scale: this.scale
     };
   }
@@ -460,12 +556,13 @@ export class Engine {
     const kL = 1 - LEG_SWING * half;
     const kR = 1 - LEG_SWING * (1 - half);
     const band = Math.max(2, this.W * 0.09);
-    const cx = this.W * 0.5;
+    const cx = this.W * (POSE_CANVAS.anchorX / this.CW);
     const ctx = this.stageCtx;
     const src = ctx.getImageData(bx0, y0, bw, heff).data;
     const out = new Uint8ClampedArray(bw * heff * 4);
     const tmp = new Float32Array(4), tmp2 = new Float32Array(4);
-    // 输出预乘 RGB：半透明边缘的颜色随 alpha 一起衰减，混合时不会把 RGB 泄漏成灰色拖影（阴影）。
+    // 输出预乘 RGB：按源像素 alpha 加权双线性插值并保持平滑半透明边缘，
+    // 消除硬阈值放大导致的锯齿与暗边拖影。
     const sample = (cy, x, k, dst) => {
       const sy = cy / k;
       if (sy > heff - 1) { dst[0] = dst[1] = dst[2] = dst[3] = 0; return; }
@@ -474,14 +571,16 @@ export class Engine {
       const y0i = Math.min(i0, heff - 1);
       const y1i = Math.min(i0 + 1, heff - 1);
       const o0 = (y0i * bw + x) * 4, o1 = (y1i * bw + x) * 4;
-      const al = (src[o0 + 3] + (src[o1 + 3] - src[o0 + 3]) * fr) / 255;
-      let al2 = 0.5 + (al - 0.5) * 2.2;
-      al2 = al2 < 0 ? 0 : al2 > 1 ? 1 : al2;
-      // 预乘：原版 keep = al2/al，等价于把插值出的非预乘 RGB 直接乘 al2
-      dst[0] = (src[o0] + (src[o1] - src[o0]) * fr) * al2;
-      dst[1] = (src[o0 + 1] + (src[o1 + 1] - src[o0 + 1]) * fr) * al2;
-      dst[2] = (src[o0 + 2] + (src[o1 + 2] - src[o0 + 2]) * fr) * al2;
-      dst[3] = al2 * 255;
+      const a0 = src[o0 + 3] / 255;
+      const a1 = src[o1 + 3] / 255;
+      const a = a0 + (a1 - a0) * fr;
+      if (a <= 1e-4) { dst[0] = dst[1] = dst[2] = dst[3] = 0; return; }
+      const w0 = (1 - fr) * a0;
+      const w1 = fr * a1;
+      dst[0] = src[o0] * w0 + src[o1] * w1;
+      dst[1] = src[o0 + 1] * w0 + src[o1 + 1] * w1;
+      dst[2] = src[o0 + 2] * w0 + src[o1 + 2] * w1;
+      dst[3] = a * 255;
     };
 
     // 分割逻辑完全对齐原版 Python：固定 band 过渡带，不搜索透明缝
@@ -545,7 +644,7 @@ export class Engine {
     const amt = Math.sin(Math.PI * clamp(p, 0, 1));
     const dy = Math.round(Math.max(1, 3 * this.ps) * amt);
     if (dy <= 0) return;
-    const box = this.handSide > 0 ? HAND_BOX_R : HAND_BOX_L;
+    const box = this._mapNormBox('typing', this.handSide > 0 ? HAND_BOX_R : HAND_BOX_L);
     const x0 = Math.round(box[0] * this.W);
     const x1 = Math.round(box[2] * this.W);
     const y0 = Math.round(box[1] * this.petH);
@@ -574,10 +673,11 @@ export class Engine {
       const dx = Math.round(amp * Math.sin(ph));
       const dy = Math.round(amp * 0.8 * (Math.cos(ph) - 1));
       if (dx || dy) {
-        const x0 = Math.max(0, Math.floor(SHY_HAND_BOX[0] * this.W));
-        const y0 = Math.max(0, Math.floor(SHY_HAND_BOX[1] * this.petH));
-        const x1 = Math.min(this.W, Math.floor(SHY_HAND_BOX[2] * this.W));
-        const y1 = Math.min(this.petH, Math.floor(SHY_HAND_BOX[3] * this.petH));
+        const sbox = this._mapNormBox('shy', SHY_HAND_BOX);
+        const x0 = Math.max(0, Math.floor(sbox[0] * this.W));
+        const y0 = Math.max(0, Math.floor(sbox[1] * this.petH));
+        const x1 = Math.min(this.W, Math.floor(sbox[2] * this.W));
+        const y1 = Math.min(this.petH, Math.floor(sbox[3] * this.petH));
         const w = x1 - x0, h = y1 - y0;
         if (w >= 4 && h >= 4) {
           // 羽化位移：中心位移最大、边缘为 0，直接对原图重采样。
@@ -597,15 +697,29 @@ export class Engine {
             const wy = wyArr[y];
             for (let x = 0; x < w; x++) {
               const wgt = wy * wxArr[x];
-              let sx = Math.round(x - dx * wgt);
-              let sy = Math.round(y - dy * wgt);
-              sx = sx < 0 ? 0 : sx > w - 1 ? w - 1 : sx;
-              sy = sy < 0 ? 0 : sy > h - 1 ? h - 1 : sy;
-              const si = (sy * w + sx) * 4, di = (y * w + x) * 4;
-              out[di] = src[si];
-              out[di + 1] = src[si + 1];
-              out[di + 2] = src[si + 2];
-              out[di + 3] = src[si + 3];
+              const fx = clamp(x - dx * wgt, 0, w - 1);
+              const fy = clamp(y - dy * wgt, 0, h - 1);
+              const x0f = Math.floor(fx), y0f = Math.floor(fy);
+              const x1f = Math.min(w - 1, x0f + 1), y1f = Math.min(h - 1, y0f + 1);
+              const tx = fx - x0f, ty = fy - y0f;
+              const i00 = (y0f * w + x0f) * 4;
+              const i10 = (y0f * w + x1f) * 4;
+              const i01 = (y1f * w + x0f) * 4;
+              const i11 = (y1f * w + x1f) * 4;
+              const w00 = (1 - tx) * (1 - ty) * (src[i00 + 3] / 255);
+              const w10 = tx * (1 - ty) * (src[i10 + 3] / 255);
+              const w01 = (1 - tx) * ty * (src[i01 + 3] / 255);
+              const w11 = tx * ty * (src[i11 + 3] / 255);
+              const aSum = w00 + w10 + w01 + w11;
+              const di = (y * w + x) * 4;
+              if (aSum <= 1e-4) {
+                out[di] = out[di + 1] = out[di + 2] = out[di + 3] = 0;
+              } else {
+                out[di] = Math.round((src[i00] * w00 + src[i10] * w10 + src[i01] * w01 + src[i11] * w11) / aSum);
+                out[di + 1] = Math.round((src[i00 + 1] * w00 + src[i10 + 1] * w10 + src[i01 + 1] * w01 + src[i11 + 1] * w11) / aSum);
+                out[di + 2] = Math.round((src[i00 + 2] * w00 + src[i10 + 2] * w10 + src[i01 + 2] * w01 + src[i11 + 2] * w11) / aSum);
+                out[di + 3] = Math.round(clamp(aSum, 0, 1) * 255);
+              }
             }
           }
           ctx.putImageData(new ImageData(out, w, h), x0, y0);
@@ -617,9 +731,14 @@ export class Engine {
   _blush(now) {
     const pulse = 0.55 + 0.45 * Math.sin(now * 1.9);
     const ctx = this.stageCtx;
+    const tr = this.poseTransform.get('shy');
+    const rk = tr ? (tr.rawCW * tr.s / this.CW) : 1;
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-atop';
     for (const [cxr, cyr, rr] of SHY_CHEEK) {
-      const r = Math.max(3, rr * this.W * (1 + 0.06 * pulse));
-      const x = cxr * this.W, y = cyr * this.petH;
+      const [mx, my] = this._mapNormPt('shy', cxr, cyr);
+      const r = Math.max(3, rr * rk * this.W * (1 + 0.06 * pulse));
+      const x = mx * this.W, y = my * this.petH;
       const g = ctx.createRadialGradient(x, y, 0, x, y, r);
       g.addColorStop(0, `rgba(255,120,130,${0.30 * pulse * 0.6})`);
       g.addColorStop(1, 'rgba(255,120,130,0)');
@@ -628,16 +747,21 @@ export class Engine {
       ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fill();
     }
+    ctx.restore();
   }
 
   // ---------- 气泡 / 音符 / 特效 ----------
   addBubble(ch, now = nowSec()) {
     if (this.bubbles.length >= MAX_BUBBLES) this.bubbles.shift();
+    // 记录按键时间，用于估算打字速度 → 流汗强度
+    this.keyTimes.push(now);
+    if (this.keyTimes.length > 60) this.keyTimes.shift();
     const [row, frac] = keyPos(ch);
     const size = Math.max(16, 46 * this.ps);
     // 与原版一致：气泡从键盘位置冒出（画面 55% + 每行 3% 高度处），不是从头顶
-    const x = this.W * (0.10 + 0.80 * frac);
-    const y = this.headroom + this.petH * (0.55 + 0.03 * row) - size * 0.5;
+    const [mx, my] = this._mapNormPt('typing', 0.10 + 0.80 * frac, 0.55 + 0.03 * row);
+    const x = this.W * mx;
+    const y = this.headroom + this.petH * my - size * 0.5;
     this.bubbles.push({
       ch, x: x + rand(-this.W * 0.03, this.W * 0.03),
       y: y + rand(-this.petH * 0.02, this.petH * 0.02), t0: now
@@ -648,10 +772,11 @@ export class Engine {
 
   addNote(now = nowSec()) {
     const spot = NOTE_SPOTS[Math.floor(Math.random() * NOTE_SPOTS.length)];
+    const [mx, my] = this._mapNormPt('music', spot[0], spot[1]);
     this.notes.push({
       glyph: NOTE_GLYPHS[Math.floor(Math.random() * NOTE_GLYPHS.length)],
       color: NOTE_COLORS[Math.floor(Math.random() * NOTE_COLORS.length)],
-      x: this.W * spot[0], y: this.headroom + this.petH * spot[1],
+      x: this.W * mx, y: this.headroom + this.petH * my,
       t0: now, life: NOTE_LIFE
     });
   }
@@ -692,8 +817,11 @@ export class Engine {
   render(now) {
     const ctx = this.ctx;
     // 拖到另一块不同缩放比例的屏幕上时 devicePixelRatio 会变，不重建画布就会发虚
-    const dpr = clamp(window.devicePixelRatio || 1, 1, 2);
-    if (Math.abs(dpr - this.dpr) > 0.01) this.resize();
+    const dpr = clamp(window.devicePixelRatio || 1, 1, 3);
+    if (Math.abs(dpr - this.dpr) > 0.01) this.resize(true);
+    const dt = this._lastFrameNow
+      ? clamp(now - this._lastFrameNow, 0.001, 0.1) : 0.016;
+    this._lastFrameNow = now;
     const { W, petH, headroom } = this;
     ctx.clearRect(0, 0, W, this.H);
     if (!this.sprites.size) return;
@@ -719,17 +847,22 @@ export class Engine {
     st.clearRect(0, 0, W, petH);
 
     if (this.dragging) {
-      const amp = Math.max(1.6, 4.5 * this.ps);
-      const shear = (amp * Math.sin(now * Math.PI * 2 * 0.95)) / petH;
+      const [gx, gy] = this.grabPointStage();
+      const s = this.dragShake;
+      const amp = Math.max(1.6, 4.5 * this.ps) * (0.55 + 1.05 * s);
+      const freq = 0.95 + 1.7 * s;
+      const shear = (amp * Math.sin(now * Math.PI * 2 * freq)) / Math.max(1, petH - gy);
       st.save();
-      st.setTransform(1, 0, shear, 1, 0, 0);
-      st.drawImage(img, 0, 0);
+      st.translate(gx, gy);
+      st.transform(1, 0, shear, 1, 0, 0);
+      st.drawImage(img, -gx, -gy);
       st.restore();
     } else if (this.squashK < 0.995) {
+      const ay = Math.round(this.hip * petH);
       st.save();
-      st.translate(0, petH);
+      st.translate(0, ay);
       st.scale(1, this.squashK);
-      st.drawImage(img, 0, -petH);
+      st.drawImage(img, 0, -ay);
       st.restore();
     } else {
       st.drawImage(img, 0, 0);
@@ -756,11 +889,97 @@ export class Engine {
     if (this.act === 'shy') this._blush(now);
     ctx.drawImage(this.stage, 0, headroom);
 
+    // 拖拽晃动衰减 + 头晕星星
+    if (this.dragging) {
+      this.dragShake *= Math.exp(-dt * 3.2);
+      this._drawDizzy(ctx, now, 0.35 + 0.65 * this.dragShake);
+    } else if (this.dragShake > 0.001) {
+      this.dragShake *= Math.exp(-dt * 8.0);
+      if (this.dragShake < 0.01) this.dragShake = 0;
+    }
+
+    // 打字流汗：按最近 1 秒按键频率平滑触发
+    const keyRate = this._keyRate(now);
+    const sweatTarget = this.act === 'typing'
+      ? clamp((keyRate - 4) / 7, 0, 1) : 0;
+    this.sweat += (sweatTarget - this.sweat) * Math.min(1, dt * 5);
+    if (sweatTarget <= 0 && this.sweat < 0.01) this.sweat = 0;
+    if (this.sweat > 0.02) this._drawSweat(ctx, now);
+
     this._drawFx(ctx, now);
     this._drawNotes(ctx, now);
     this._drawBubbles(ctx, now);
     this._drawBoard(ctx, now);
     this._drawOSD(ctx, now);
+  }
+
+  _keyRate(now) {
+    this.keyTimes = this.keyTimes.filter(t => now - t < 1.0);
+    return this.keyTimes.length;
+  }
+
+  _drawDizzy(ctx, now, intensity) {
+    const k = this.ps * 1.35;
+    const [mx, my] = this._mapNormPt('struggle', 0.68, 0.14);
+    const cx = this.W * mx;
+    const cy = Math.max(8 * k, this.headroom + this.petH * my);
+    const orbit = Math.max(10, 44 * this.ps);
+    const speed = 2.6;
+    ctx.save();
+    for (let i = 0; i < 3; i++) {
+      const a = now * speed + (i * Math.PI * 2) / 3;
+      const x = cx + Math.cos(a) * orbit;
+      const y = clamp(cy + Math.sin(a) * orbit * 0.30, 2, this.H - 2);
+      const twinkle = 0.7 + 0.3 * Math.sin(a * 2.3 + i);
+      ctx.globalAlpha = clamp(intensity * twinkle, 0, 1);
+      ctx.fillStyle = 'rgb(255,214,88)';
+      this._starPath(ctx, x, y, (3.4 + 1.2 * Math.sin(a * 3)) * k);
+    }
+    ctx.restore();
+  }
+
+  _drawSweat(ctx, now) {
+    const s = this.sweat;
+    const k = Math.max(0.35, this.ps * 1.25);
+    const interval = 0.62 - 0.48 * s;
+    if (now - this.lastSweatSpawn >= interval) {
+      this.lastSweatSpawn = now;
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const [mx, my] = this._mapNormPt('typing',
+        0.5 + side * (0.14 + Math.random() * 0.08), 0.24 + Math.random() * 0.10);
+      const x = this.W * mx;
+      const y = this.headroom + this.petH * my;
+      this.sweatDrops.push({
+        x, y,
+        vy: (22 + 30 * s + Math.random() * 12) * k,
+        t0: now, life: 0.55 + Math.random() * 0.45,
+        r: (2.6 + 1.4 * Math.random()) * k,
+        k
+      });
+    }
+    this.sweatDrops = this.sweatDrops.filter(d => now - d.t0 < d.life);
+    for (const d of this.sweatDrops) {
+      const t = now - d.t0;
+      const p = t / d.life;
+      const alpha = (p < 0.2 ? p / 0.2 : 1 - (p - 0.2) / 0.8) * (0.55 + 0.45 * s);
+      if (alpha <= 0.01) continue;
+      const x = d.x + Math.sin(t * 9 + d.t0) * 1.2 * (d.k || k);
+      const y = d.y + d.vy * t;
+      const r = d.r * (1 - 0.25 * p);
+      ctx.save();
+      ctx.globalAlpha = clamp(alpha, 0, 1);
+      ctx.beginPath();
+      ctx.moveTo(x, y - r * 1.8);
+      ctx.bezierCurveTo(x + r * 2.2, y - r * 0.4, x + r * 1.5, y + r * 1.4, x, y + r * 1.4);
+      ctx.bezierCurveTo(x - r * 1.5, y + r * 1.4, x - r * 2.2, y - r * 0.4, x, y - r * 1.8);
+      ctx.fillStyle = 'rgba(126,196,255,0.92)';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(x - r * 0.45, y + r * 0.1, r * 0.42, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(240,250,255,0.85)';
+      ctx.fill();
+      ctx.restore();
+    }
   }
 
   _drawBubbles(ctx, now) {
@@ -820,7 +1039,7 @@ export class Engine {
   _drawFx(ctx, now) {
     if (!this.fx.length) return;
     this.fx = this.fx.filter(f => now - f.t0 < FX_DUR);
-    const k = Math.max(0.7, this.ps);
+    const k = this.ps * 1.5;
     for (const f of this.fx) {
       const t = clamp((now - f.t0) / FX_DUR, 0, 1);
       const fade = Math.pow(1 - t, 1.5);
@@ -884,8 +1103,8 @@ export class Engine {
     const px = Math.round(clamp(34 * this.ps, 13, 26));
     ctx.save();
     ctx.font = `600 ${px}px ${FONT_STACK}`;
-    // 安卓端头顶留白为 0，按人物高度算行数，提醒文字不会被裁成一行
-    const boardH = Math.max(this.headroom, Math.round(this.petH * 0.42));
+    const headTop = this.headroom + Math.round(115 * this.ps);
+    const boardH = Math.max(headTop, Math.round(this.petH * 0.42));
     const maxLines = Math.max(1, Math.floor((boardH - 24) / (px * 1.55)));
     let lines = this._wrapText(ctx, b.text, 260);
     if (lines.length > maxLines) {
@@ -900,7 +1119,7 @@ export class Engine {
     const amp = Math.max(2, 3.2 * this.ps);
     const dx = amp * Math.sin(now * Math.PI * 2 * 1.2) * 0.85;
     const x = clamp((this.W - bw) / 2 + dx, 4, Math.max(4, this.W - bw - 4));
-    const y = Math.max(4, this.headroom - 8 - bh);
+    const y = Math.max(4, headTop - 8 - bh);
     ctx.fillStyle = 'rgba(253,254,255,0.98)';
     ctx.strokeStyle = 'rgba(70,84,110,1)';
     ctx.lineWidth = Math.max(1, px * 0.14);
@@ -933,7 +1152,8 @@ export class Engine {
     const w = Math.min(this.W - 12, Math.max(tw + 28, barW + 28));
     const h = o.kind === 'vol' ? px * 3.2 : px * 2.2;
     const x = (this.W - w) / 2;
-    const y = Math.max(6, this.headroom - h - 8);
+    const headTop = this.headroom + Math.round(115 * this.ps);
+    const y = Math.max(6, headTop - h - 8);
     ctx.fillStyle = 'rgba(30,40,58,0.86)';
     this._roundRect(ctx, x, y, w, h, h * 0.3);
     ctx.fill();
@@ -955,15 +1175,24 @@ export class Engine {
     ctx.restore();
   }
 
-  hitMask(cols = 64, rows = 96) {
-    // 返回降采样后的不透明掩膜，供原生层做透明区域穿透
+  hitMask(cols = 96, rows = 144) {
+    // 返回逐级降采样后的精确不透明掩膜（含举牌/OSD，排除飘浮气泡/音符/烟尘），供桌面端透明穿透使用
     const m = new Uint8Array(cols * rows);
-    if (!this.canvas.width) return { w: cols, h: rows, data: m };
-    const small = makeCanvas(cols, rows);
+    if (!this.canvas.width || !this.stage) return { w: cols, h: rows, data: m };
+    let src = this.canvas;
+    if (!this.board && !this.osd) {
+      if (!this._hitSrc || this._hitSrc.width !== this.W || this._hitSrc.height !== this.H) {
+        this._hitSrc = makeCanvas(this.W, this.H);
+        this._hitSrcCtx = this._hitSrc.getContext('2d');
+      }
+      this._hitSrcCtx.clearRect(0, 0, this.W, this.H);
+      this._hitSrcCtx.drawImage(this.stage, 0, this.headroom);
+      src = this._hitSrc;
+    }
+    const small = this._scaleTo(src, cols, rows);
     const sx = small.getContext('2d', { willReadFrequently: true });
-    sx.drawImage(this.canvas, 0, 0, cols, rows);
     const d = sx.getImageData(0, 0, cols, rows).data;
-    for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3] > 20 ? 1 : 0;
+    for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3] > 36 ? 1 : 0;
     return { w: cols, h: rows, data: m };
   }
 }

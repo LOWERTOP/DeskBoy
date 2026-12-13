@@ -36,7 +36,8 @@ const S = {
   lastMaskAct: '', lastMaskScale: 0,
   lastRenderAt: 0, saveAt: 0, dirty: false,
   panelOpen: false, volAt: 0, lastVolume: null,
-  fullscreen: false
+  fullscreen: false,
+  holdStartAt: 0, holdX: 0, holdY: 0, holdRing: null, lastPtrAt: 0
 };
 
 const wall = () => Date.now() / 1000;
@@ -241,7 +242,9 @@ async function boot() {
   }
   await bridge.showPet(true);
   log('boot: shown');
+  S.holdRing = document.getElementById('hold-ring');
   bindEvents();
+  watchViewport();
   await bridge.registerHotkey(S.cfg.pet.hide_key).catch(() => false);
   if (bridge.isAndroid()) {
     try {
@@ -315,6 +318,10 @@ async function applyConfig(cfg, initial) {
   }
 
   if (bridge.isAndroid() && S.panelOpen) dockPetForPanel(true);
+  if (S.fullscreen && pet.pin_topmost && S.autoHidden) {
+    S.autoHidden = false;
+    setHidden(false);
+  }
 }
 
 function showFatal(err) {
@@ -332,6 +339,9 @@ function bindEvents() {
   canvas.addEventListener('pointermove', onPointerMove);
   canvas.addEventListener('pointerup', onPointerUp);
   canvas.addEventListener('pointercancel', onPointerUp);
+  canvas.addEventListener('lostpointercapture', abortDrag);
+  window.addEventListener('blur', abortDrag);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) abortDrag(); });
   canvas.addEventListener('contextmenu', e => {
     e.preventDefault();
     if (!S.cfg || !S.cfg.pet.right_click) return;
@@ -365,10 +375,14 @@ function bindEvents() {
   });
   bridge.on('fullscreen', p => {
     S.fullscreen = !!(p && p.on);
-    if (S.fullscreen && !S.hidden && !S.panelOpen && !S.dragging) {
+    const pinTop = !!(S.cfg && S.cfg.pet && S.cfg.pet.pin_topmost);
+    if (S.fullscreen && !pinTop && !S.hidden && !S.panelOpen && !S.dragging) {
       S.autoHidden = true;
       setHidden(true);
     } else if (!S.fullscreen && S.autoHidden) {
+      S.autoHidden = false;
+      setHidden(false);
+    } else if (S.fullscreen && pinTop && S.autoHidden) {
       S.autoHidden = false;
       setHidden(false);
     }
@@ -391,6 +405,9 @@ function bindEvents() {
   bridge.on('hotkey', () => {
     S.autoHidden = false;
     setHidden(!S.hidden);
+  });
+  bridge.on('tray-open-panel', () => {
+    bridge.openPanel('home');
   });
 }
 
@@ -498,6 +515,7 @@ function onPointerDown(e) {
     }
     S.clipText = '';
   }
+  startHold(e.clientX, e.clientY);
   S.cfg.stat.touch = (S.cfg.stat.touch || 0) + 1;
   S.dirty = true;
   S.phys = null;
@@ -507,8 +525,10 @@ function onPointerDown(e) {
   S.dragGrab = null;
   S.dragPolling = false;
   S.dragSamples = [];
+  S.lastPtrAt = now();
   S.dragPrev = NO_LOOP.includes(engine.act) ? 'glance' : engine.act;
   engine.dragging = true;
+  engine.dragShake = 0;
   bridge.setDragging(true);
   if (engine.sprites.has('struggle')) engine.setAction('struggle', now(), { dwell: 1e9 });
   try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
@@ -538,9 +558,19 @@ function onPointerDown(e) {
 }
 
 function onPointerMove(e) {
+  if (S.holdStartAt) {
+    if (Math.hypot(e.clientX - S.holdX, e.clientY - S.holdY) > 10) cancelHold();
+  }
   if (!S.dragging || bridge.isDesktop() || !S.dragGrab) return;
   e.preventDefault();
   const t = now();
+  S.lastPtrAt = t;
+  const last = S.dragSamples[S.dragSamples.length - 1];
+  if (last) {
+    const dtp = Math.max(0.008, t - last.t);
+    const speed = Math.hypot(e.screenX - last.x, e.screenY - last.y) / dtp;
+    engine.dragShake = Math.min(1, Math.max(engine.dragShake * 0.72, speed / 2400));
+  }
   if (!S.dragGrab.moved && Math.hypot(e.screenX - S.dragGrab.screenX, e.screenY - S.dragGrab.screenY) >= 6) {
     S.dragGrab.moved = true;
   }
@@ -560,10 +590,20 @@ function pollDragCursor() {
     S.dragPolling = false;
     if (!S.dragging || S.dragSeq !== seq || !cur) return;
     const t = now();
+    S.lastPtrAt = t;
     const lay = layoutNow();
     const mon = monitorAt(cur[0], cur[1]);
     const s = mon.scale || S.coordScale || 1;
     S.coordScale = s;
+    const last = S.dragSamples[S.dragSamples.length - 1];
+    if (last) {
+      const dtp = Math.max(0.008, t - last.t);
+      const speed = Math.hypot(cur[0] - last.x, cur[1] - last.y) / (dtp * Math.max(1, s));
+      engine.dragShake = Math.min(1, Math.max(engine.dragShake * 0.72, speed / 2400));
+    }
+    if (S.holdStartAt && Math.hypot(cur[0] - S.dragGrab.startCurX, cur[1] - S.dragGrab.startCurY) >= 10 * s) {
+      cancelHold();
+    }
     if (!S.dragGrab.moved && Math.hypot(cur[0] - S.dragGrab.startCurX, cur[1] - S.dragGrab.startCurY) >= 6 * s) {
       S.dragGrab.moved = true;
     }
@@ -577,6 +617,7 @@ function pollDragCursor() {
 }
 
 function onPointerUp() {
+  cancelHold();
   if (!S.dragging) return;
   const grab = S.dragGrab;
   S.dragging = false;
@@ -599,7 +640,89 @@ function onPointerUp() {
     S.cfg.pet.x = S.x;
     S.cfg.pet.y = S.y;
     S.dirty = true;
+    if (S.cfg.pet.follow && !S.cfg.pet.pin) bridge.requestSeat();
   }
+}
+
+// 拖拽事件流被系统/长按打断时的兜底收尾
+function abortDrag() {
+  cancelHold();
+  if (!S.dragging) return;
+  const grab = S.dragGrab;
+  S.dragging = false;
+  S.dragSeq++;
+  S.dragGrab = null;
+  S.dragPolling = false;
+  engine.dragging = false;
+  bridge.setDragging(false);
+  S.dragSamples = [];
+  if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
+    moveWindow(grab.startX, grab.startY);
+  }
+  if (S.dragPrev && engine.sprites.has(S.dragPrev)) {
+    engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
+  }
+  S.followPausedUntil = now() + 1.2;
+  S.cfg.pet.x = S.x;
+  S.cfg.pet.y = S.y;
+  S.dirty = true;
+  if (S.cfg.pet.follow && !S.cfg.pet.pin) bridge.requestSeat();
+  log('drag aborted');
+}
+
+const HOLD_DUR = 3.0, HOLD_RING_LEN = 138.23;
+
+function startHold(x, y) {
+  S.holdStartAt = now();
+  S.holdX = x; S.holdY = y;
+  if (S.holdRing) {
+    S.holdRing.hidden = false;
+    S.holdRing.style.left = (x - 28) + 'px';
+    S.holdRing.style.top = (y - 28) + 'px';
+    const fg = S.holdRing.querySelector('.fg');
+    if (fg) fg.style.strokeDashoffset = String(HOLD_RING_LEN);
+  }
+}
+
+function cancelHold() {
+  S.holdStartAt = 0;
+  if (S.holdRing) S.holdRing.hidden = true;
+}
+
+let viewW = 0, viewH = 0;
+async function relayoutViewport() {
+  if (!bridge.isAndroid()) return;
+  let lay = null;
+  try { lay = await bridge.getLayout(); } catch (e) { lay = null; }
+  updateLayoutMeta(lay);
+  const l = layoutNow();
+  const [nx, ny] = clampToVisibleMonitors(S.x, S.y, l);
+  S.x = nx; S.y = ny;
+  S.phys = null;
+  S.slide = null;
+  S.seat = null;
+  S.dragging = false;
+  await bridge.setWindowRect(S.x, S.y, l.W, l.H);
+  persist();
+}
+
+function watchViewport() {
+  if (!bridge.isAndroid()) return;
+  viewW = window.innerWidth;
+  viewH = window.innerHeight;
+  const onChange = () => {
+    if (window.innerWidth === viewW && window.innerHeight === viewH) return;
+    viewW = window.innerWidth;
+    viewH = window.innerHeight;
+    relayoutViewport();
+  };
+  window.addEventListener('resize', onChange);
+  window.addEventListener('orientationchange', () => setTimeout(onChange, 280));
+  window.__petViewportChanged = () => {
+    viewW = window.innerWidth;
+    viewH = window.innerHeight;
+    relayoutViewport();
+  };
 }
 
 function dragVelocity() {
@@ -743,6 +866,7 @@ function finishThrow() {
 // ---------- 键盘 / 音量 / 听歌 / 剪贴板 ----------
 function onKey(p) {
   if (!p || !p.ch || S.hidden) return;
+  if (S.cfg && S.cfg.pet && S.cfg.pet.key_log === 0) return;
   if (S.panelOpen) return;
   const t = now();
   if (t - S.lastKey < KEY_COOLDOWN) return;
@@ -1002,6 +1126,7 @@ function tickInner() {
   if (S.dragging && bridge.isDesktop()) {
     pollDragCursor();
   }
+  if (S.dragging && t - (S.lastPtrAt || 0) > 8) abortDrag();
 
   // 位置滑动
   if (S.slide && !S.dragging) {
@@ -1061,6 +1186,22 @@ function tickInner() {
   }
 
   updateRemind(t);
+  if (S.holdStartAt) {
+    const p = Math.min(1, (t - S.holdStartAt) / HOLD_DUR);
+    if (S.holdRing) {
+      const fg = S.holdRing.querySelector('.fg');
+      if (fg) fg.style.strokeDashoffset = String(HOLD_RING_LEN * (1 - p));
+    }
+    if (p >= 1) {
+      const grab = S.dragGrab;
+      cancelHold();
+      if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
+        moveWindow(grab.startX, grab.startY);
+      }
+      abortDrag();
+      bridge.openPanel('home');
+    }
+  }
   if (S.musicOn && t - S.audioAt > AUDIO_LOST) stopMusic(t);
 
   const highRate = !!(S.dragging || S.slide || S.phys || engine.blend);

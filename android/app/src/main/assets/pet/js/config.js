@@ -1,10 +1,43 @@
 // 配置与动作定义：与旧版 pet.ini 完全兼容（单文件、可迁移）
-export const HIP_RATIO = 0.625;
-export const DEFAULT_SCALE = 0.4;
+// 统一动作画布与“着地/屁股”定位基准（所有动作切换、拖拽放手均以 (anchorX, anchorY) 落坐对齐）
+export const POSE_CANVAS = { W: 600, H: 712, anchorX: 284, anchorY: 496 };
+// 被拎起（struggle）时白衣捏起尖端在原图中的精确坐标，拖拽时锁定跟随鼠标
+export const STRUGGLE_GRAB = { x: 169, y: 4 };
+export const HIP_RATIO = POSE_CANVAS.anchorY / POSE_CANVAS.H;
+export const DEFAULT_SCALE = 0.3;
 export const SCALE_MIN = 0.15;
 export const SCALE_MAX = 4.0;
 export const DWELL = [8, 20];
 export const FPS = 30;
+
+// 各动作原图像素坐标系下的“着地/屁股”定位锚点 (ax, ay) 及等比例体型校正系数 s
+export const POSE_LAYOUT = {
+  glance:   { ax: 184, ay: 385, s: 1.00 },
+  doze:     { ax: 157, ay: 385, s: 1.00 },
+  sad:      { ax: 157, ay: 390, s: 0.99 },
+  phone:    { ax: 143, ay: 376, s: 1.00 },
+  bored:    { ax: 144, ay: 376, s: 1.00 },
+  blank:    { ax: 137, ay: 373, s: 1.00 },
+  surprise: { ax: 151, ay: 373, s: 1.00 },
+  stretch:  { ax: 127, ay: 386, s: 1.18 }, // 原图因举手被等比缩小，按 1.18x 还原与坐姿一致体型
+  yawn:     { ax: 140, ay: 367, s: 1.00 },
+  laugh:    { ax: 179, ay: 380, s: 1.00 },
+  laugh2:   { ax: 173, ay: 379, s: 1.00 },
+  typing:   { ax: 147, ay: 376, s: 1.00 },
+  shy:      { ax: 203, ay: 387, s: 0.98 },
+  struggle: { ax: 144, ay: 283, s: 1.23 },
+  fall:     { ax: 160, ay: 352, s: 1.19 },
+  tumble:   { ax: 215, ay: 166, s: 1.16 },
+  sign:     { ax: 195, ay: 378, s: 1.08 },
+  sock1:    { ax: 269, ay: 348, s: 1.07 },
+  sock2:    { ax: 177, ay: 346, s: 1.10 },
+  sock3:    { ax: 243, ay: 351, s: 1.09 },
+  sock4:    { ax: 147, ay: 346, s: 1.08 },
+  sock5:    { ax: 171, ay: 334, s: 1.09 },
+  music:    { ax: 199, ay: 408, s: 0.96 },
+  music2:   { ax: 199, ay: 409, s: 0.96 },
+  music3:   { ax: 200, ay: 410, s: 0.96 }
+};
 
 // 动作：键名 → 素材前缀
 export const FILES = [
@@ -53,19 +86,19 @@ export const DEFAULT_LOOP = ['glance', 'doze', 'sad', 'phone', 'bored', 'blank',
 export const DEFAULTS = {
   pet: {
     ver: 3, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
-    follow: 1, pin: 0, seq: 0,
+    follow: 0, pin: 1, seq: 0, key_log: 1, pin_topmost: 0,
     loop: DEFAULT_LOOP.slice(),
     action_order: DEFAULT_LOOP.slice(),
     hide_key: 'Ctrl+Alt+H', clip: 1, music: 1, remember: 1, right_click: 1,
     music_peak: 0.003, skin: 'base', sock_black: 1,
     action: 'glance', backlight: 30,
-    update_url: '', autostart: 0
+    update_url: '', autostart: 1
   },
   stat: { date: '', touch: 0, keys: 0, secs: 0, total: 0 }
 };
 
 const BOOL_KEYS = new Set(['follow', 'pin', 'seq', 'clip', 'music', 'remember',
-  'sock_black', 'autostart', 'right_click']);
+  'sock_black', 'autostart', 'right_click', 'key_log', 'pin_topmost']);
 const NUM_KEYS = new Set(['ver', 'x', 'y', 'scale', 'hip', 'music_peak',
   'backlight']);
 const LIST_KEYS = new Set(['loop', 'action_order']);
@@ -113,6 +146,10 @@ export function loadConfig(text, availableKeys) {
   // 旧版本配置缩放不沿用
   if ((cfg.pet.ver || 0) < 3) cfg.pet.scale = DEFAULT_SCALE;
   cfg.pet.scale = Math.min(SCALE_MAX, Math.max(SCALE_MIN, cfg.pet.scale || DEFAULT_SCALE));
+  // 从旧版 0.625 / 0.7126 锚点平滑迁移到新的“着地/屁股”基准比例
+  if (Math.abs((cfg.pet.hip || 0) - 0.625) < 0.002 || Math.abs((cfg.pet.hip || 0) - 0.7126) < 0.002) {
+    cfg.pet.hip = HIP_RATIO;
+  }
   cfg.pet.hip = Math.min(0.9, Math.max(0.3, cfg.pet.hip || HIP_RATIO));
 
   const avail = availableKeys && availableKeys.length ? availableKeys : DEFAULT_LOOP;
@@ -169,6 +206,8 @@ export function serializeConfig(cfg) {
   push('music', p.music ? '1' : '0');
   push('remember', p.remember ? '1' : '0');
   push('right_click', p.right_click ? '1' : '0');
+  push('key_log', p.key_log ? '1' : '0');
+  push('pin_topmost', p.pin_topmost ? '1' : '0');
   push('music_peak', Number(p.music_peak || 0.003).toFixed(5));
   push('skin', p.skin);
   push('sock_black', p.sock_black ? '1' : '0');

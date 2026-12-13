@@ -19,8 +19,8 @@ android {
         applicationId = "com.dazhuang.pet"
         minSdk = 26
         targetSdk = 34
-        versionCode = 20006
-        versionName = "2.0.6"
+        versionCode = 20017
+        versionName = "2.1.7"
     }
 
     signingConfigs {
@@ -55,4 +55,5 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.webkit:webkit:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }

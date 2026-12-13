@@ -1,8 +1,18 @@
 // 平台桥：桌面端走 Tauri 命令，安卓走原生悬浮窗桥，浏览器用于开发预览
 const TAURI = window.__TAURI__;
-const hasTauri = !!(TAURI && TAURI.core && TAURI.core.invoke);
-const hasAndroid = !!(window.PetBridge && window.PetBridge.getEnv);
+// 惰性计算：原生 JS bridge 可能在 WebView 就绪后才注入，
+// 如果模块加载时 PetBridge 还没注入（例如面板动态加载、
+// 或 WebView 时序导致 addJavascriptInterface 晚于 JS 执行），
+// 后续 init() 再判断时必须重新读 window.PetBridge，不能用缓存的布尔值
+const platformDetect = () => {
+  if (TAURI && TAURI.core && TAURI.core.invoke) return 'desktop';
+  if (window.PetBridge && window.PetBridge.getEnv) return 'android';
+  return 'browser';
+};
 
+// 事件监听表：bridge.on / off / emit / 原生 __petEmit 都依赖这两个定义。
+// 之前重构时被误删，导致 bindEvents 首次调用 bridge.on 就抛
+// ReferenceError: listeners is not defined，整个桌宠无法初始化。
 const listeners = new Map();
 
 function dispatch(name, payload) {
@@ -10,8 +20,20 @@ function dispatch(name, payload) {
     try { cb(payload); } catch (e) { console.error(e); }
   }
 }
-
-if (hasAndroid) {
+// 兼容 bridge 内部方法体里大量旧用法 `if (hasTauri)` / `if (hasAndroid)`，
+// 用 Object.defineProperty 挂到 globalThis 上做成 getter，
+// 每次读取都会实时跑 platformDetect()，天然支持惰性时序
+Object.defineProperty(globalThis, 'hasTauri', {
+  get: () => platformDetect() === 'desktop',
+  configurable: true
+});
+Object.defineProperty(globalThis, 'hasAndroid', {
+  get: () => platformDetect() === 'android',
+  configurable: true
+});
+let _platform = platformDetect();
+// __petEmit 只在 Android 环境下存在，后续 init 可以补挂
+if (_platform === 'android') {
   window.__petEmit = json => {
     try {
       const msg = JSON.parse(json);
@@ -21,21 +43,36 @@ if (hasAndroid) {
 }
 
 export const bridge = {
-  platform: hasTauri ? 'desktop' : hasAndroid ? 'android' : 'browser',
+  get platform() {
+    // 惰性求值：每次访问都重新探测，防止模块加载早期 PetBridge 未就绪
+    _platform = platformDetect();
+    return _platform;
+  },
   info: null,
 
   async init() {
-    if (this._inited) return this.info;
+    if (this._inited && this.info) return this.info;
     this._inited = true;
-    if (hasTauri) {
+    const platform = platformDetect();
+    if (platform === 'desktop') {
       this.info = await TAURI.core.invoke('get_env');
       for (const ev of ['seat', 'hover', 'key', 'volume', 'audio', 'clip',
         'fullscreen', 'panel-open', 'panel-close', 'update-progress',
-        'panel-cmd', 'hotkey', 'drag-state']) {
+        'panel-cmd', 'hotkey', 'drag-state', 'window-sync',
+        'tray-open-panel', 'download-done', 'download-failed']) {
         await TAURI.event.listen(ev, e => dispatch(ev, e.payload));
       }
-    } else if (hasAndroid) {
+    } else if (platform === 'android') {
       this.info = JSON.parse(window.PetBridge.getEnv());
+      // 如果 addJavascriptInterface 延迟于 JS 加载，这里再补挂一次 __petEmit
+      if (!window.__petEmit) {
+        window.__petEmit = json => {
+          try {
+            const msg = JSON.parse(json);
+            dispatch(msg.event, msg.payload);
+          } catch (e) { console.error(e); }
+        };
+      }
       for (const ev of ['seat', 'hover', 'key', 'volume', 'audio', 'clip',
         'fullscreen', 'panel-open', 'panel-close', 'update-progress',
         'panel-cmd', 'hotkey', 'drag-state']) {
@@ -45,6 +82,8 @@ export const bridge = {
       const cfg = localStorage.getItem('pet.ini') || '';
       this.info = { version: '2.0.0-dev', platform: 'browser', config: cfg };
     }
+    // 桌面端事件监听里的 download-done / download-failed 也在 bridge.on 里处理
+    // 无需额外订阅（dispatch 机制复用）
     return this.info;
   },
 
@@ -100,13 +139,19 @@ export const bridge = {
       try {
         const s = JSON.parse(window.PetBridge.getScreen());
         if (s && s.w > 0 && s.h > 0) {
-          return { x: 0, y: 0, w: s.w, h: s.h,
-            work: { x: 0, y: 0, w: s.w, h: s.h } };
+          return { x: 0, y: 0, w: s.w, h: s.h, scale: 1,
+            work: { x: 0, y: 0, w: s.w, h: s.h },
+            monitors: [{ x: 0, y: 0, w: s.w, h: s.h,
+              work_x: 0, work_y: 0, work_w: s.w, work_h: s.h,
+              scale: 1, dpr: window.devicePixelRatio || 1, primary: true }] };
         }
       } catch (e) { /* 忽略，退回窗口尺寸 */ }
     }
-    return { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight,
-      work: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight } };
+    return { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight, scale: 1,
+      work: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight },
+      monitors: [{ x: 0, y: 0, w: window.innerWidth, h: window.innerHeight,
+        work_x: 0, work_y: 0, work_w: window.innerWidth, work_h: window.innerHeight,
+        scale: 1, dpr: window.devicePixelRatio || 1, primary: true }] };
   },
 
   async setHitMask(w, h, cells) {
@@ -124,6 +169,13 @@ export const bridge = {
 
   async setDragging(on) {
     if (hasTauri) return await TAURI.core.invoke('set_dragging', { on });
+  },
+
+  // 拖拽结束后主动向原生要一次“可吸附位置”。
+  // 原生会按桌宠当前所在显示器重新计算，跨屏时不会把桌宠吸回主屏。
+  async requestSeat() {
+    if (hasTauri) return await TAURI.core.invoke('request_seat').catch(() => null);
+    return null;
   },
 
   async showPet(show) {

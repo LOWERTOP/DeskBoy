@@ -62,6 +62,9 @@ export async function initPanel(container, opts = {}) {
   const text = env && env.config !== undefined ? env.config : await bridge.loadConfig();
   cfg = loadConfig(text, availKeys());
   await render();
+  // 高 DPI 适配：桌面端 / Android 高密度屏上 CSS 像素按 devicePixelRatio 缩放后字体会偏小，
+  // 给面板卡片整体加一个温和的 zoom（只缩放到 DPR 的 0.8 次幂，避免过大）
+  applyDprZoom();
   bridge.on('panel-open', p => {
     if (embedded) rootEl.hidden = false;
     page = (p && p.page) || 'home';
@@ -87,6 +90,20 @@ export async function initPanel(container, opts = {}) {
     updateProgressPct = p.total ? Math.min(100, p.received / p.total * 100) : 0;
     const bar = document.getElementById('up-bar');
     if (bar) bar.style.width = updateProgressPct.toFixed(1) + '%';
+  });
+  // Android 异步下载回调（Kotlin 协程 IO 线程跑，JsInterface 立即返回）
+  bridge.on('download-done', async p => {
+    const path = p && p.path;
+    if (!path) return;
+    updateState = '下载完成，正在启动安装…';
+    document.getElementById('up-status').textContent = updateState;
+    try { await bridge.installUpdate(path); } catch (e) { /* 安装 Intent 无法等待 */ }
+  });
+  bridge.on('download-failed', p => {
+    const msg = (p && p.msg) || '下载失败';
+    updateState = '下载失败：' + msg;
+    const el = document.getElementById('up-status');
+    if (el) el.textContent = updateState;
   });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && !captureHotkey) bridge.closePanel();
@@ -136,7 +153,8 @@ async function save() {
   try {
     const keep = ['scale', 'loop', 'action_order', 'seq', 'follow', 'pin', 'clip',
       'music', 'remember', 'skin', 'sock_black', 'hide_key',
-      'update_url', 'autostart', 'backlight', 'music_peak', 'right_click'];
+      'update_url', 'autostart', 'backlight', 'music_peak', 'right_click',
+      'key_log', 'pin_topmost'];
     const pet = {};
     for (const k of keep) pet[k] = cfg.pet[k];
     const wait = waitApplied();
@@ -163,7 +181,7 @@ async function render() {
   rootEl.innerHTML = `
     <div class="card">
       <div class="header" ${embedded ? '' : 'data-tauri-drag-region'}>
-        <img class="avatar" src="assets/51eae148.png" alt="">
+        <img class="avatar" src="assets/avatar_shy.png" alt="" title="害羞">
         <div>
           <div class="title">大壮</div>
           <div class="sub">${embedded ? '安卓悬浮桌宠' : verText}</div>
@@ -258,6 +276,8 @@ function renderHome() {
       <div class="section">
         <div class="section-title">桌面端</div>
         <div class="row"><div class="grow"><div class="label">右键菜单</div><div class="desc">右键角色打开这个设置面板</div></div>${switchHtml(p.right_click !== 0, 'right_click')}</div>
+        <div class="row"><div class="grow"><div class="label">键盘监听</div><div class="desc">敲键盘时大壮做打字姿态（关掉省点 CPU）</div></div>${switchHtml(p.key_log !== 0, 'key_log')}</div>
+        <div class="row"><div class="grow"><div class="label">全屏置顶</div><div class="desc">所有应用（含全屏）之上，重刷频率加快</div></div>${switchHtml(p.pin_topmost !== 0, 'pin_topmost')}</div>
         <div class="row"><div class="grow"><div class="label">跟随窗口</div><div class="desc">自动坐到前台窗口上边缘</div></div>${switchHtml(!!p.follow, 'follow')}</div>
         <div class="row"><div class="grow"><div class="label">固定到窗体</div><div class="desc">固定后不再跟随窗口移动</div></div>${switchHtml(!!p.pin, 'pin')}</div>
         <div class="row"><div class="grow"><div class="label">剪贴板提醒</div><div class="desc">复制内容后点角色即可加提醒</div></div>${switchHtml(!!p.clip, 'clip')}</div>
@@ -327,7 +347,7 @@ function renderActions() {
       </div>
       <div class="section list" id="act-list">
         ${order.map(k => `
-          <div class="list-item" draggable="true" data-key="${k}">
+          <div class="list-item" data-key="${k}">
             <span class="grip">≡</span>
             <label class="grow"><input type="checkbox" ${loop.has(k) ? 'checked' : ''} data-loop="${k}"> ${esc(actionLabel(k))}</label>
             <button class="btn ghost" data-preview="${k}" style="padding:4px 10px">预览</button>
@@ -352,27 +372,52 @@ function renderActions() {
         });
       });
       const list = scope.querySelector('#act-list');
-      let dragKey = null;
+      if (!list) return;
+      // 用指针事件实现排序：Tauri（Windows WebView2）默认会接管原生 HTML5 拖放，
+      // dragstart/drop 不触发，所以原来“拖动排序”在桌面端完全没反应。
+      // 指针方案在桌面和触屏上都可用，也不再依赖 dataTransfer。
+      let dragEl = null;
+      const items = () => Array.from(list.querySelectorAll('.list-item'));
+      const onMove = ev => {
+        if (!dragEl) return;
+        ev.preventDefault();
+        const y = ev.clientY;
+        let before = null;
+        for (const el of items()) {
+          if (el === dragEl) continue;
+          const r = el.getBoundingClientRect();
+          if (y < r.top + r.height / 2) { before = el; break; }
+        }
+        if (before) {
+          if (before !== dragEl.nextSibling) list.insertBefore(dragEl, before);
+        } else if (list.lastElementChild !== dragEl) {
+          list.appendChild(dragEl);
+        }
+      };
+      const onUp = () => {
+        if (!dragEl) return;
+        dragEl.classList.remove('dragging');
+        dragEl = null;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        // 以 DOM 当前顺序为准回写配置
+        const order = items().map(el => el.dataset.key);
+        cfg.pet.action_order = order;
+        const set = new Set(cfg.pet.loop);
+        cfg.pet.loop = order.filter(k => set.has(k));
+        save();
+      };
       list.querySelectorAll('.list-item').forEach(item => {
-        item.addEventListener('dragstart', e => {
-          dragKey = item.dataset.key;
+        const grip = item.querySelector('.grip') || item;
+        grip.addEventListener('pointerdown', ev => {
+          if (ev.button !== 0) return;
+          dragEl = item;
           item.classList.add('dragging');
-          e.dataTransfer.effectAllowed = 'move';
-        });
-        item.addEventListener('dragend', () => item.classList.remove('dragging'));
-        item.addEventListener('dragover', e => e.preventDefault());
-        item.addEventListener('drop', e => {
-          e.preventDefault();
-          const target = item.dataset.key;
-          if (!dragKey || dragKey === target) return;
-          const order = cfg.pet.action_order.slice();
-          order.splice(order.indexOf(dragKey), 1);
-          order.splice(order.indexOf(target), 0, dragKey);
-          cfg.pet.action_order = order;
-          const set = new Set(cfg.pet.loop);
-          cfg.pet.loop = order.filter(k => set.has(k));
-          save();
-          render();
+          window.addEventListener('pointermove', onMove, { passive: false });
+          window.addEventListener('pointerup', onUp);
+          window.addEventListener('pointercancel', onUp);
+          ev.preventDefault();
         });
       });
     }
@@ -435,6 +480,34 @@ function renderLook() {
 
 // ---------------- 提醒 ----------------
 function renderRemind() {
+  // 安卓悬浮窗不是 Activity，WebView 里的 datetime-local/time 原生选择器
+  // 拿不到窗口 token，点击后不弹窗，导致“提醒时间没法设置”，这里改用纯文本输入
+  const mob = bridge.isAndroid();
+  const timeRow = mob
+    ? `<div style="display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">
+        <input class="input" id="rem-time" type="text" inputmode="numeric"
+          placeholder="HH:mm，留空=10分钟后" style="flex:1;min-width:130px">
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap">
+          <input type="checkbox" id="rem-daily"> 每日
+        </label>
+        <button class="btn primary" id="rem-add">添加</button>
+      </div>
+      <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
+        <button class="btn" data-quick="10">10 分钟后</button>
+        <button class="btn" data-quick="30">30 分钟后</button>
+        <button class="btn" data-quick="60">1 小时后</button>
+        <button class="btn" data-quick="2100">今晚 21:00</button>
+      </div>`
+    : `<div style="display:flex;gap:8px;margin-top:8px;align-items:center">
+          <input class="input" type="datetime-local" id="rem-due" value="${defaultTimeValue()}" style="flex:1">
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap">
+            <input type="checkbox" id="rem-daily"> 每日
+          </label>
+          <button class="btn primary" id="rem-add">添加</button>
+        </div>`;
+  const batchTime = mob
+    ? `<input class="input" type="text" id="batch-time" inputmode="numeric" value="10:00" style="flex:1">`
+    : `<input class="input" type="time" id="batch-time" value="10:00" style="flex:1">`;
   return {
     html() {
       const list = cfg.reminders.slice().sort((a, b) => a.due - b.due);
@@ -442,13 +515,7 @@ function renderRemind() {
       <div class="section">
         <div class="section-title">新建提醒</div>
         <textarea class="input" id="rem-text" placeholder="提醒内容，例如：起来喝水">${esc(remindPrefill)}</textarea>
-        <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
-          <input class="input" type="datetime-local" id="rem-due" value="${defaultTimeValue()}" style="flex:1">
-          <label style="display:flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap">
-            <input type="checkbox" id="rem-daily"> 每日
-          </label>
-          <button class="btn primary" id="rem-add">添加</button>
-        </div>
+        ${timeRow}
       </div>
       <div class="section">
         <div class="section-title">提醒列表</div>
@@ -467,7 +534,7 @@ function renderRemind() {
         <textarea class="input" id="batch-text"
           placeholder="每行一条，可用 | ｜ , ， 追加时间，例如：&#10;喝水 | 10:30&#10;开会 | 14:00&#10;站起来活动"></textarea>
         <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
-          <input class="input" type="time" id="batch-time" value="10:00" style="flex:1">
+          ${batchTime}
           <button class="btn" id="batch-add">批量添加（最多 10 条）</button>
         </div>
         <div class="hint">未写时间的行使用左侧默认时间；已过时间的行顺延到明天。</div>
@@ -475,13 +542,32 @@ function renderRemind() {
     },
     bind(scope) {
       briefly(scope, 'remind');
+      if (mob) {
+        scope.querySelectorAll('[data-quick]').forEach(el => {
+          el.addEventListener('click', () => {
+            const q = el.dataset.quick;
+            const input = scope.querySelector('#rem-time');
+            if (q === '2100') { input.value = '21:00'; return; }
+            const d = new Date(Date.now() + Number(q) * 60000);
+            const p = n => String(n).padStart(2, '0');
+            input.value = `${p(d.getHours())}:${p(d.getMinutes())}`;
+          });
+        });
+      }
       scope.querySelector('#rem-add').addEventListener('click', () => {
         const text = scope.querySelector('#rem-text').value.trim();
-        const dueStr = scope.querySelector('#rem-due').value;
         const daily = scope.querySelector('#rem-daily').checked;
         if (!text) return toast('请填写提醒内容');
-        const due = dueStr ? Date.parse(dueStr) / 1000 : NaN;
-        if (!Number.isFinite(due)) return toast('请选择提醒时间');
+        let due;
+        if (mob) {
+          const v = scope.querySelector('#rem-time').value.trim();
+          due = v ? parseTimeText(v) : Date.now() / 1000 + 600;
+          if (!Number.isFinite(due)) return toast('时间请写成 10:30 这样');
+        } else {
+          const dueStr = scope.querySelector('#rem-due').value;
+          due = dueStr ? Date.parse(dueStr) / 1000 : NaN;
+          if (!Number.isFinite(due)) return toast('请选择提醒时间');
+        }
         addReminder(text, due, daily);
         remindPrefill = '';
         save().then(render);
@@ -646,15 +732,12 @@ function renderSetup() {
           scope.querySelector('#up-note').addEventListener('click', () => {
             toast(note || '该版本没有更新说明');
           });
-          scope.querySelector('#up-dl').addEventListener('click', async () => {
+          scope.querySelector('#up-dl').addEventListener('click', () => {
             updateState = '正在下载…';
             status.textContent = updateState;
-            try {
-              const path = await bridge.downloadUpdate();
-              updateState = '下载完成，正在启动安装…';
-              status.textContent = updateState;
-              await bridge.installUpdate(path);
-            } catch (e) {
+            // Android 侧 downloadUpdate 立即返回（IO 线程异步跑），
+            // 进度靠 update-progress 事件推进，完成/失败分别触发 download-done / download-failed
+            try { bridge.downloadUpdate(); } catch (e) {
               updateState = '下载失败：' + e;
               status.textContent = updateState;
             }
@@ -753,4 +836,40 @@ function renderHelp() {
 
 if (document.body.classList.contains('panel-page')) {
   initPanel(document.getElementById('panel-root'), { embedded: false });
+}
+
+/**
+ * 高 DPR 适配：Chrome / WebView 默认 CSS 像素已经按 devicePixelRatio 渲染，
+ * 但 1.25x 以上缩放下面板内所有元素看起来整体偏小（窗口是固定 CSS 像素创建的，
+ * 高 DPI 屏物理区域被固定后字体/按钮都显小）。
+ * 做法：缩放 #panel-root，并把它的布局宽高换成 100vw/scale，
+ * 缩放后正好铺满窗口，子元素 .card 保持 100% 不会被裁。
+ *
+ * 移动端（安卓整屏设置页 / 窄屏）不做这层补偿：
+ * 屏幕本身只有 360~430 CSS px 宽，再叠加 1.8 倍缩放会直接撑出屏幕，
+ * 这正是移动端设置页“没适配”的根因。
+ */
+function applyDprZoom() {
+  if (!rootEl) return;
+  const dpr = window.devicePixelRatio || 1;
+  const mobileLayout = bridge.isAndroid() || window.innerWidth < 720;
+  if (mobileLayout || dpr < 1.2) {
+    rootEl.style.zoom = '';
+    rootEl.style.width = '';
+    rootEl.style.height = '';
+    return;
+  }
+  // 0.8 次幂让缩放保守一些：1.25x→1.19, 1.5x→1.37, 2x→1.74
+  const scale = Math.min(1.8, Math.pow(dpr, 0.8));
+  rootEl.style.zoom = String(scale);
+  rootEl.style.width = `calc(100vw / ${scale})`;
+  rootEl.style.height = `calc(100vh / ${scale})`;
+  // 窗口 resize 时重算（拖到不同 DPI 显示器会触发）
+  if (!applyDprZoom._onResize) {
+    applyDprZoom._onResize = () => applyDprZoom();
+    window.addEventListener('resize', applyDprZoom._onResize);
+    // 也监听 DPR 变化（显示器拖放、系统缩放改了）
+    const mql = window.matchMedia(`(resolution: ${dpr}dppx)`);
+    if (mql.addEventListener) mql.addEventListener('change', applyDprZoom._onResize);
+  }
 }
