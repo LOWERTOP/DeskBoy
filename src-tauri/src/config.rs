@@ -42,7 +42,10 @@ pub fn write(path: &Path, text: &str) {
     }
     let tmp = path.with_extension("ini.tmp");
     if std::fs::write(&tmp, text.as_bytes()).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::write(path, text.as_bytes());
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 }
 

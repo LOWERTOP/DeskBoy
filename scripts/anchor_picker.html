@@ -1,0 +1,811 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>大壮桌宠 · 锚点与缩放可视化校准器</title>
+<style>
+  :root {
+    --bg: #16181d;
+    --panel: #1f2229;
+    --panel-2: #272b34;
+    --border: #343946;
+    --text: #e8ecf4;
+    --muted: #939bb0;
+    --accent: #38bdf8;
+    --cyan: #00f0ff;
+    --lime: #39ff14;
+    --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; user-select: none; }
+  body {
+    margin: 0;
+    height: 100vh;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.45 "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    height: 48px;
+    padding: 0 16px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+  .title { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 10px; }
+  .badge { font-size: 11px; color: var(--cyan); background: rgba(0,240,255,0.12); padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(0,240,255,0.3); }
+  .toolbar-group { display: flex; align-items: center; gap: 8px; }
+  button, select, input[type="number"] {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 10px;
+    font: inherit;
+    cursor: pointer;
+    outline: none;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary {
+    background: #0284c7;
+    border-color: #0ea5e9;
+    color: #fff;
+    font-weight: 600;
+  }
+  button.primary:hover { background: #0369a1; }
+  button.active { background: rgba(56,189,248,0.2); border-color: var(--accent); color: #fff; }
+  input[type="number"] { width: 72px; cursor: text; padding: 4px 6px; text-align: center; }
+
+  main {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 270px 1fr 430px;
+  }
+  aside {
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .skin-bar {
+    padding: 10px;
+    border-bottom: 1px solid var(--border);
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+  }
+  .skin-bar button { padding: 5px 4px; font-size: 11px; }
+  .pose-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .pose-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    cursor: pointer;
+  }
+  .pose-item:hover { background: rgba(255,255,255,0.04); }
+  .pose-item.active { background: rgba(56,189,248,0.14); border-color: var(--accent); }
+  .pose-item img {
+    width: 34px; height: 38px; object-fit: contain;
+    background: #2f333e; border-radius: 4px; flex-shrink: 0;
+  }
+  .pose-meta { flex: 1; min-width: 0; }
+  .pose-name { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .pose-coord { font-size: 11px; color: var(--muted); font-family: Consolas, monospace; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); display: none; }
+  .pose-item.dirty .dot { display: inline-block; }
+
+  .editor-pane {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: #121418;
+  }
+  .subbar {
+    padding: 8px 14px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+  .field { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+  .canvas-wrap {
+    flex: 1;
+    overflow: auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    position: relative;
+  }
+  .checker {
+    background-image:
+      linear-gradient(45deg, #2a2e38 25%, transparent 25%),
+      linear-gradient(-45deg, #2a2e38 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #2a2e38 75%),
+      linear-gradient(-45deg, transparent 75%, #2a2e38 75%);
+    background-size: 20px 20px;
+    background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+    background-color: #21242c;
+  }
+  #editCanvas {
+    display: block;
+    cursor: crosshair;
+    box-shadow: 0 12px 36px rgba(0,0,0,0.55);
+    border: 1px solid var(--border);
+  }
+  .statusbar {
+    height: 30px;
+    padding: 0 14px;
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .preview-pane {
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .preview-tabs {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .preview-body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  #seatCanvas, #gridCanvas {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: #1b1e25;
+    max-width: 100%;
+    height: auto;
+  }
+  .export-box {
+    border-top: 1px solid var(--border);
+    padding: 10px;
+    background: var(--panel-2);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  textarea {
+    width: 100%;
+    height: 92px;
+    background: #111318;
+    color: #cbd5e1;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px;
+    font: 11px/1.35 Consolas, monospace;
+    resize: vertical;
+    user-select: text;
+  }
+  .export-actions { display: flex; gap: 6px; align-items: center; justify-content: space-between; }
+  .toast { font-size: 11px; color: #4ade80; }
+</style>
+</head>
+<body>
+<header>
+  <div class="title">
+    <span>大壮桌宠 · 锚点校准工具</span>
+    <span class="badge">内裤边缘基准 · 600×712</span>
+  </div>
+  <div class="toolbar-group">
+    <span style="font-size:12px;color:var(--muted)">操作：在中间画布点击/拖动定位 → 右侧核对落坐高度 → 点击「复制配置」发给 AI</span>
+  </div>
+</header>
+
+<main>
+  <aside>
+    <div class="skin-bar" id="skinBar">
+      <button data-skin="summer_white" class="active">清凉·白</button>
+      <button data-skin="summer_black">清凉·黑</button>
+      <button data-skin="base">原版</button>
+    </div>
+    <div class="pose-list" id="poseList"></div>
+  </aside>
+
+  <section class="editor-pane">
+    <div class="subbar">
+      <div class="field"><span>缩放画布</span>
+        <button data-zoom="1">1x</button>
+        <button data-zoom="1.5" class="active">1.5x</button>
+        <button data-zoom="2">2x</button>
+        <button data-zoom="3">3x</button>
+      </div>
+      <div class="field" id="targetSwitch" style="display:none">
+        <span>编辑目标</span>
+        <button id="modeAnchor" class="active">青色: 着地锚点</button>
+        <button id="modeGrab">绿色: 拎起抓点</button>
+      </div>
+      <div class="field">ax <input type="number" id="inAx" step="1"></div>
+      <div class="field">ay <input type="number" id="inAy" step="1"></div>
+      <div class="field">体型倍率 s <input type="number" id="inS" step="0.01" min="0.5" max="2.0"></div>
+      <button id="btnResetOne">还原当前动作</button>
+    </div>
+    <div class="canvas-wrap">
+      <canvas id="editCanvas" class="checker"></canvas>
+    </div>
+    <div class="statusbar">
+      <span id="hoverInfo">鼠标坐标: -</span>
+      <span>微调快捷键: 方向键 ±1px · Shift + 方向键 ±5px</span>
+    </div>
+  </section>
+
+  <section class="preview-pane">
+    <div class="preview-tabs">
+      <div class="toolbar-group">
+        <button id="tabSeat" class="active">单帧落坐窗沿预览</button>
+        <button id="tabGrid">25动作总览</button>
+      </div>
+      <div class="toolbar-group" id="seatOpts">
+        <button id="btnGhost" class="active" title="叠加半透明张望(glance)方便对齐">叠影对比张望</button>
+        <button id="btnCycle">轮播</button>
+      </div>
+    </div>
+    <div class="preview-body">
+      <canvas id="seatCanvas" width="380" height="462"></canvas>
+      <canvas id="gridCanvas" width="700" height="860" style="display:none"></canvas>
+    </div>
+    <div class="export-box">
+      <div class="export-actions">
+        <button id="btnCopy" class="primary">复制配置 (发给 AI)</button>
+        <div style="display:flex;gap:6px">
+          <button id="btnImport">导入下方文本</button>
+          <button id="btnResetAll">全部重置</button>
+        </div>
+      </div>
+      <textarea id="outBox" spellcheck="false" placeholder="这里会实时生成完整配置；也可粘贴 JSON / JS 后点「导入下方文本」"></textarea>
+      <div class="toast" id="toast">已就绪：点击图片任意位置即可设置该动作的着地锚点</div>
+    </div>
+  </section>
+</main>
+
+<script>
+const POSE_CANVAS = { W: 600, H: 712, anchorX: 284, anchorY: 496 };
+
+const POSES = [
+  ['glance',   '张望',     'e444b9ae'],
+  ['doze',     '犯困托腮', 'e1abd8e0'],
+  ['sad',      '睡着',     '090bc39e'],
+  ['phone',    '玩手机',   '37f477e0'],
+  ['bored',    '刺眼',     '1664efa8'],
+  ['blank',    '发呆',     'e5af3c2c'],
+  ['surprise', '惊讶',     '09f322d8'],
+  ['stretch',  '伸懒腰',   'c0613087'],
+  ['yawn',     '打哈欠',   '260bbadc'],
+  ['laugh',    '开心大笑', '51eae148'],
+  ['laugh2',   '大笑 B',   'd92d4e0e'],
+  ['typing',   '敲键盘',   'typing'],
+  ['shy',      '害羞挠头', 'shy'],
+  ['struggle', '拎起挣扎', 'struggle'],
+  ['fall',     '松手飞出', 'fall'],
+  ['tumble',   '落地翻滚', 'tumble'],
+  ['sign',     '举牌提醒', 'sign'],
+  ['sock1',    '脱袜 1',   'sock1'],
+  ['sock2',    '脱袜 2',   'sock2'],
+  ['sock3',    '脱袜 3',   'sock3'],
+  ['sock4',    '脱袜 4',   'sock4'],
+  ['sock5',    '脱袜 5',   'sock5'],
+  ['music',    '听歌 1',   'hp1'],
+  ['music2',   '听歌 2',   'hp2'],
+  ['music3',   '听歌 3',   'hp3']
+];
+
+const INITIAL_LAYOUT = {
+  glance:   { ax: 184, ay: 385, s: 1.00 },
+  doze:     { ax: 157, ay: 385, s: 1.00 },
+  sad:      { ax: 157, ay: 390, s: 0.99 },
+  phone:    { ax: 143, ay: 376, s: 1.00 },
+  bored:    { ax: 144, ay: 376, s: 1.00 },
+  blank:    { ax: 137, ay: 373, s: 1.00 },
+  surprise: { ax: 151, ay: 373, s: 1.00 },
+  stretch:  { ax: 127, ay: 386, s: 1.18 },
+  yawn:     { ax: 140, ay: 367, s: 1.00 },
+  laugh:    { ax: 179, ay: 380, s: 1.00 },
+  laugh2:   { ax: 173, ay: 379, s: 1.00 },
+  typing:   { ax: 147, ay: 376, s: 1.00 },
+  shy:      { ax: 203, ay: 387, s: 0.98 },
+  struggle: { ax: 144, ay: 283, s: 1.23 },
+  fall:     { ax: 160, ay: 352, s: 1.19 },
+  tumble:   { ax: 215, ay: 166, s: 1.16 },
+  sign:     { ax: 195, ay: 378, s: 1.08 },
+  sock1:    { ax: 269, ay: 348, s: 1.07 },
+  sock2:    { ax: 177, ay: 346, s: 1.10 },
+  sock3:    { ax: 243, ay: 351, s: 1.09 },
+  sock4:    { ax: 147, ay: 346, s: 1.08 },
+  sock5:    { ax: 171, ay: 334, s: 1.09 },
+  music:    { ax: 199, ay: 408, s: 0.96 },
+  music2:   { ax: 199, ay: 409, s: 0.96 },
+  music3:   { ax: 200, ay: 410, s: 0.96 }
+};
+const INITIAL_GRAB = { x: 169, y: 4 };
+
+let state = JSON.parse(JSON.stringify(INITIAL_LAYOUT));
+let grabState = { ...INITIAL_GRAB };
+let curKey = 'glance';
+let curSkin = 'summer_white';
+let zoom = 1.5;
+let editMode = 'anchor'; // 'anchor' | 'grab'
+let previewTab = 'seat'; // 'seat' | 'grid'
+let ghostOn = true;
+let cycleTimer = null;
+let draggingPt = false;
+const imgCache = new Map();
+
+function skinDir(skin) {
+  if (skin === 'summer_white') return '../src/assets/summer/';
+  if (skin === 'summer_black') return '../src/assets/summer/black_socks/';
+  return '../src/assets/';
+}
+
+function loadSprite(skin, prefix) {
+  const url = skinDir(skin) + prefix + '.png';
+  if (imgCache.has(url)) return Promise.resolve(imgCache.get(url));
+  return new Promise(resolve => {
+    const im = new Image();
+    im.onload = () => { imgCache.set(url, im); resolve(im); };
+    im.onerror = () => {
+      const fb = '../src/assets/' + prefix + '.png';
+      const im2 = new Image();
+      im2.onload = () => { imgCache.set(url, im2); resolve(im2); };
+      im2.onerror = () => resolve(null);
+      im2.src = fb;
+    };
+    im.src = url;
+  });
+}
+
+function prefixOf(key) {
+  const row = POSES.find(p => p[0] === key);
+  return row ? row[2] : 'e444b9ae';
+}
+
+function isDirty(key) {
+  const a = state[key], b = INITIAL_LAYOUT[key];
+  const g = key === 'struggle' && (grabState.x !== INITIAL_GRAB.x || grabState.y !== INITIAL_GRAB.y);
+  return g || a.ax !== b.ax || a.ay !== b.ay || Math.abs(a.s - b.s) > 1e-4;
+}
+
+function buildList() {
+  const list = document.getElementById('poseList');
+  list.innerHTML = '';
+  for (const [k, label, prefix] of POSES) {
+    const item = document.createElement('div');
+    item.className = 'pose-item' + (k === curKey ? ' active' : '') + (isDirty(k) ? ' dirty' : '');
+    item.dataset.key = k;
+    const p = state[k];
+    item.innerHTML = `
+      <img src="${skinDir(curSkin)}${prefix}.png" alt="">
+      <div class="pose-meta">
+        <div class="pose-name">${label} <span style="color:var(--muted);font-weight:400;font-size:11px">${k}</span> <span class="dot"></span></div>
+        <div class="pose-coord">(${p.ax}, ${p.ay}) · s=${p.s.toFixed(2)}</div>
+      </div>`;
+    item.onclick = () => selectPose(k);
+    list.appendChild(item);
+  }
+}
+
+function refreshListRow(k) {
+  const item = document.querySelector(`.pose-item[data-key="${k}"]`);
+  if (!item) return;
+  item.classList.toggle('dirty', isDirty(k));
+  const p = state[k];
+  item.querySelector('.pose-coord').textContent = `(${p.ax}, ${p.ay}) · s=${p.s.toFixed(2)}`;
+}
+
+function selectPose(k) {
+  curKey = k;
+  document.querySelectorAll('.pose-item').forEach(el => el.classList.toggle('active', el.dataset.key === k));
+  const sw = document.getElementById('targetSwitch');
+  sw.style.display = k === 'struggle' ? 'flex' : 'none';
+  if (k !== 'struggle') setEditMode('anchor');
+  syncInputs();
+  drawEditor();
+  drawPreviews();
+}
+
+function setEditMode(m) {
+  editMode = m;
+  document.getElementById('modeAnchor').classList.toggle('active', m === 'anchor');
+  document.getElementById('modeGrab').classList.toggle('active', m === 'grab');
+  syncInputs();
+}
+
+function syncInputs() {
+  const p = state[curKey];
+  if (curKey === 'struggle' && editMode === 'grab') {
+    document.getElementById('inAx').value = grabState.x;
+    document.getElementById('inAy').value = grabState.y;
+  } else {
+    document.getElementById('inAx').value = p.ax;
+    document.getElementById('inAy').value = p.ay;
+  }
+  document.getElementById('inS').value = p.s.toFixed(2);
+  updateExportBox();
+}
+
+function updateExportBox() {
+  const payload = {
+    POSE_CANVAS,
+    STRUGGLE_GRAB: grabState,
+    POSE_LAYOUT: state
+  };
+  document.getElementById('outBox').value = JSON.stringify(payload, null, 2);
+}
+
+async function drawEditor() {
+  const im = await loadSprite(curSkin, prefixOf(curKey));
+  if (!im) return;
+  const c = document.getElementById('editCanvas');
+  c.width = Math.round(im.width * zoom);
+  c.height = Math.round(im.height * zoom);
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, c.width, c.height);
+  ctx.imageSmoothingEnabled = zoom < 1;
+  ctx.drawImage(im, 0, 0, c.width, c.height);
+
+  const p = state[curKey];
+  drawCrosshair(ctx, p.ax * zoom, p.ay * zoom, '#00f0ff', `锚点 (${p.ax}, ${p.ay})`);
+  if (curKey === 'struggle') {
+    drawCrosshair(ctx, grabState.x * zoom, grabState.y * zoom, '#39ff14', `抓点 (${grabState.x}, ${grabState.y})`);
+  }
+}
+
+function drawCrosshair(ctx, x, y, color, label) {
+  ctx.save();
+  ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(x - 22, y); ctx.lineTo(x + 22, y);
+  ctx.moveTo(x, y - 22); ctx.lineTo(x, y + 22);
+  ctx.stroke();
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(0, y); ctx.lineTo(ctx.canvas.width, y);
+  ctx.moveTo(x, 0); ctx.lineTo(x, ctx.canvas.height);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(x, y, 6, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.font = 'bold 11px Consolas, sans-serif';
+  const tw = ctx.measureText(label).width;
+  const lx = Math.min(ctx.canvas.width - tw - 10, x + 10);
+  const ly = Math.max(18, y - 10);
+  ctx.fillStyle = 'rgba(15,18,24,0.85)';
+  ctx.fillRect(lx - 4, ly - 13, tw + 8, 17);
+  ctx.fillStyle = color;
+  ctx.fillText(label, lx, ly);
+  ctx.restore();
+}
+
+async function drawSeatPreview() {
+  const c = document.getElementById('seatCanvas');
+  const ctx = c.getContext('2d');
+  const scale = c.width / POSE_CANVAS.W;
+  c.height = Math.round(POSE_CANVAS.H * scale);
+  ctx.clearRect(0, 0, c.width, c.height);
+
+  const ax = POSE_CANVAS.anchorX * scale;
+  const ay = POSE_CANVAS.anchorY * scale;
+
+  // Simulated desktop window top edge right along anchorY
+  ctx.fillStyle = '#252932';
+  ctx.fillRect(0, ay, c.width, c.height - ay);
+  ctx.fillStyle = '#303643';
+  ctx.fillRect(14, ay, c.width - 28, 28);
+  ctx.fillStyle = '#64748b';
+  ctx.font = '11px sans-serif';
+  ctx.fillText('模拟窗口上边缘（落坐基准线）', 22, ay + 18);
+
+  if (ghostOn && curKey !== 'glance') {
+    const gim = await loadSprite(curSkin, prefixOf('glance'));
+    if (gim) {
+      const gp = state.glance;
+      const dx = (POSE_CANVAS.anchorX - gp.ax * gp.s) * scale;
+      const dy = (POSE_CANVAS.anchorY - gp.ay * gp.s) * scale;
+      ctx.save();
+      ctx.globalAlpha = 0.28;
+      ctx.drawImage(gim, dx, dy, gim.width * gp.s * scale, gim.height * gp.s * scale);
+      ctx.restore();
+    }
+  }
+
+  const im = await loadSprite(curSkin, prefixOf(curKey));
+  if (im) {
+    const p = state[curKey];
+    const dx = (POSE_CANVAS.anchorX - p.ax * p.s) * scale;
+    const dy = (POSE_CANVAS.anchorY - p.ay * p.s) * scale;
+    ctx.drawImage(im, dx, dy, im.width * p.s * scale, im.height * p.s * scale);
+  }
+
+  ctx.strokeStyle = '#00f0ff';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(0, ay); ctx.lineTo(c.width, ay);
+  ctx.moveTo(ax, ay - 14); ctx.lineTo(ax, ay + 14);
+  ctx.stroke();
+
+  const headY = 130 * scale;
+  ctx.strokeStyle = 'rgba(232,121,249,0.55)';
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  ctx.moveTo(0, headY); ctx.lineTo(c.width, headY);
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+async function drawGridPreview() {
+  const c = document.getElementById('gridCanvas');
+  const ctx = c.getContext('2d');
+  const cols = 5, cw = 140, ch = 172;
+  c.width = cols * cw;
+  c.height = 5 * ch;
+  ctx.fillStyle = '#1d2028';
+  ctx.fillRect(0, 0, c.width, c.height);
+  const sc = Math.min((cw - 6) / POSE_CANVAS.W, (ch - 18) / POSE_CANVAS.H);
+
+  for (let i = 0; i < POSES.length; i++) {
+    const [k, , prefix] = POSES[i];
+    const im = await loadSprite(curSkin, prefix);
+    const col = i % cols, row = Math.floor(i / cols);
+    const x0 = col * cw + 3, y0 = row * ch + 16;
+    const ay = y0 + POSE_CANVAS.anchorY * sc;
+    const ax = x0 + POSE_CANVAS.anchorX * sc;
+    if (im) {
+      const p = state[k];
+      const dx = x0 + (POSE_CANVAS.anchorX - p.ax * p.s) * sc;
+      const dy = y0 + (POSE_CANVAS.anchorY - p.ay * p.s) * sc;
+      ctx.drawImage(im, dx, dy, im.width * p.s * sc, im.height * p.s * sc);
+    }
+    ctx.strokeStyle = k === curKey ? '#fbbf24' : 'rgba(255,255,255,0.12)';
+    ctx.strokeRect(x0, y0, POSE_CANVAS.W * sc, POSE_CANVAS.H * sc);
+    ctx.strokeStyle = '#00f0ff';
+    ctx.beginPath();
+    ctx.moveTo(x0, ay); ctx.lineTo(x0 + POSE_CANVAS.W * sc, ay);
+    ctx.moveTo(ax, ay - 6); ctx.lineTo(ax, ay + 6);
+    ctx.stroke();
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '10px Consolas, sans-serif';
+    ctx.fillText(k, x0 + 2, row * ch + 12);
+  }
+}
+
+function drawPreviews() {
+  if (previewTab === 'seat') drawSeatPreview();
+  else drawGridPreview();
+}
+
+function setPointFromEvent(ev) {
+  const c = document.getElementById('editCanvas');
+  const rect = c.getBoundingClientRect();
+  const x = Math.round((ev.clientX - rect.left) / zoom);
+  const y = Math.round((ev.clientY - rect.top) / zoom);
+  const cx = Math.max(0, Math.min(Math.round(c.width / zoom), x));
+  const cy = Math.max(0, Math.min(Math.round(c.height / zoom), y));
+  if (curKey === 'struggle' && editMode === 'grab') {
+    grabState.x = cx;
+    grabState.y = cy;
+  } else {
+    state[curKey].ax = cx;
+    state[curKey].ay = cy;
+  }
+  syncInputs();
+  refreshListRow(curKey);
+  drawEditor();
+  drawPreviews();
+}
+
+const editCanvas = document.getElementById('editCanvas');
+editCanvas.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  draggingPt = true;
+  editCanvas.setPointerCapture(e.pointerId);
+  setPointFromEvent(e);
+});
+editCanvas.addEventListener('pointermove', e => {
+  const rect = editCanvas.getBoundingClientRect();
+  const hx = Math.round((e.clientX - rect.left) / zoom);
+  const hy = Math.round((e.clientY - rect.top) / zoom);
+  document.getElementById('hoverInfo').textContent = `鼠标原图坐标: (${hx}, ${hy})`;
+  if (draggingPt) setPointFromEvent(e);
+});
+editCanvas.addEventListener('pointerup', () => { draggingPt = false; });
+
+document.getElementById('inAx').addEventListener('input', e => {
+  const v = parseInt(e.target.value, 10);
+  if (!Number.isFinite(v)) return;
+  if (curKey === 'struggle' && editMode === 'grab') grabState.x = v;
+  else state[curKey].ax = v;
+  refreshListRow(curKey); updateExportBox(); drawEditor(); drawPreviews();
+});
+document.getElementById('inAy').addEventListener('input', e => {
+  const v = parseInt(e.target.value, 10);
+  if (!Number.isFinite(v)) return;
+  if (curKey === 'struggle' && editMode === 'grab') grabState.y = v;
+  else state[curKey].ay = v;
+  refreshListRow(curKey); updateExportBox(); drawEditor(); drawPreviews();
+});
+document.getElementById('inS').addEventListener('input', e => {
+  const v = parseFloat(e.target.value);
+  if (!Number.isFinite(v) || v < 0.3 || v > 3) return;
+  state[curKey].s = Math.round(v * 100) / 100;
+  refreshListRow(curKey); updateExportBox(); drawEditor(); drawPreviews();
+});
+
+document.querySelectorAll('[data-zoom]').forEach(btn => {
+  btn.onclick = () => {
+    zoom = parseFloat(btn.dataset.zoom);
+    document.querySelectorAll('[data-zoom]').forEach(b => b.classList.toggle('active', b === btn));
+    drawEditor();
+  };
+});
+
+document.querySelectorAll('#skinBar button').forEach(btn => {
+  btn.onclick = () => {
+    curSkin = btn.dataset.skin;
+    document.querySelectorAll('#skinBar button').forEach(b => b.classList.toggle('active', b === btn));
+    buildList();
+    drawEditor();
+    drawPreviews();
+  };
+});
+
+document.getElementById('modeAnchor').onclick = () => setEditMode('anchor');
+document.getElementById('modeGrab').onclick = () => setEditMode('grab');
+
+document.getElementById('tabSeat').onclick = () => {
+  previewTab = 'seat';
+  document.getElementById('tabSeat').classList.add('active');
+  document.getElementById('tabGrid').classList.remove('active');
+  document.getElementById('seatCanvas').style.display = 'block';
+  document.getElementById('gridCanvas').style.display = 'none';
+  document.getElementById('seatOpts').style.display = 'flex';
+  drawPreviews();
+};
+document.getElementById('tabGrid').onclick = () => {
+  previewTab = 'grid';
+  document.getElementById('tabGrid').classList.add('active');
+  document.getElementById('tabSeat').classList.remove('active');
+  document.getElementById('seatCanvas').style.display = 'none';
+  document.getElementById('gridCanvas').style.display = 'block';
+  document.getElementById('seatOpts').style.display = 'none';
+  drawPreviews();
+};
+
+document.getElementById('btnGhost').onclick = () => {
+  ghostOn = !ghostOn;
+  document.getElementById('btnGhost').classList.toggle('active', ghostOn);
+  drawSeatPreview();
+};
+document.getElementById('btnCycle').onclick = () => {
+  if (cycleTimer) {
+    clearInterval(cycleTimer); cycleTimer = null;
+    document.getElementById('btnCycle').classList.remove('active');
+    return;
+  }
+  document.getElementById('btnCycle').classList.add('active');
+  cycleTimer = setInterval(() => {
+    const idx = (POSES.findIndex(p => p[0] === curKey) + 1) % POSES.length;
+    selectPose(POSES[idx][0]);
+  }, 900);
+};
+
+document.getElementById('btnResetOne').onclick = () => {
+  state[curKey] = { ...INITIAL_LAYOUT[curKey] };
+  if (curKey === 'struggle') grabState = { ...INITIAL_GRAB };
+  syncInputs(); refreshListRow(curKey); drawEditor(); drawPreviews();
+  setToast(`已还原 ${curKey}`);
+};
+document.getElementById('btnResetAll').onclick = () => {
+  state = JSON.parse(JSON.stringify(INITIAL_LAYOUT));
+  grabState = { ...INITIAL_GRAB };
+  buildList(); syncInputs(); drawEditor(); drawPreviews();
+  setToast('已全部恢复默认值');
+};
+
+document.getElementById('btnCopy').onclick = async () => {
+  updateExportBox();
+  const box = document.getElementById('outBox');
+  const txt = box.value;
+  let ok = false;
+  try { await navigator.clipboard.writeText(txt); ok = true; } catch (_) {}
+  if (!ok) { box.select(); ok = document.execCommand('copy'); }
+  setToast(ok ? '已复制完整 JSON 配置到剪贴板！请直接粘贴发给 AI' : '请全选下方文本框内容复制发给 AI');
+};
+
+document.getElementById('btnImport').onclick = () => {
+  try {
+    const raw = document.getElementById('outBox').value.trim();
+    const parsed = JSON.parse(raw);
+    const lay = parsed.POSE_LAYOUT || parsed;
+    for (const [k] of POSES) {
+      if (lay[k] && Number.isFinite(lay[k].ax) && Number.isFinite(lay[k].ay)) {
+        state[k] = {
+          ax: Math.round(lay[k].ax),
+          ay: Math.round(lay[k].ay),
+          s: Number.isFinite(lay[k].s) ? lay[k].s : state[k].s
+        };
+      }
+    }
+    if (parsed.STRUGGLE_GRAB) {
+      grabState.x = Math.round(parsed.STRUGGLE_GRAB.x ?? grabState.x);
+      grabState.y = Math.round(parsed.STRUGGLE_GRAB.y ?? grabState.y);
+    }
+    buildList(); syncInputs(); drawEditor(); drawPreviews();
+    setToast('导入配置成功');
+  } catch (err) {
+    setToast('解析失败：请确认格式为有效的 JSON 对象');
+  }
+};
+
+window.addEventListener('keydown', e => {
+  if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
+  const step = e.shiftKey ? 5 : 1;
+  let dx = 0, dy = 0;
+  if (e.key === 'ArrowLeft') dx = -step;
+  else if (e.key === 'ArrowRight') dx = step;
+  else if (e.key === 'ArrowUp') dy = -step;
+  else if (e.key === 'ArrowDown') dy = step;
+  else return;
+  e.preventDefault();
+  if (curKey === 'struggle' && editMode === 'grab') {
+    grabState.x += dx; grabState.y += dy;
+  } else {
+    state[curKey].ax += dx; state[curKey].ay += dy;
+  }
+  syncInputs(); refreshListRow(curKey); drawEditor(); drawPreviews();
+});
+
+function setToast(msg) {
+  document.getElementById('toast').textContent = msg;
+}
+
+buildList();
+selectPose('glance');
+</script>
+</body>
+</html>

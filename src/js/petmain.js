@@ -1,8 +1,8 @@
-// 桌宠主逻辑：动作循环、拖拽抛飞、窗口吸附跟随、提醒、听歌、音量、剪贴板
+// 桌宠主逻辑：动作循环、拖拽抛飞、多屏窗口吸附跟随、提醒、听歌、音量、剪贴板
 import { bridge } from './bridge.js';
 import { Engine } from './engine.js';
 import {
-  loadConfig, serializeConfig, NO_LOOP, ACTIONS, actionLabel, todayStr, fmtDuration
+  loadConfig, serializeConfig, NO_LOOP, ACTIONS, todayStr
 } from './config.js';
 
 const canvas = document.getElementById('pet');
@@ -13,6 +13,7 @@ const BOUNCE_K = 0.42, THROW_FRICTION = 0.72, TUMBLE_HOLD = 0.75;
 const KEY_COOLDOWN = 0.035, TYPING_HOLD = 1.2;
 const HOVER_DELAY = 2.0, HOVER_KEEP = 2.6, SHY_HOLD = 3.0;
 const REMIND_SHOW = 6.0;
+const CLIP_EXPIRE = 2.5;
 const SOCK_STEPS = [['sock1', 0.46], ['sock2', 0.46], ['sock3', 0.42],
   ['sock4', 0.52], ['sock5', 0.62]];
 const MUSIC_START = 0.8, MUSIC_STOP = 1.5, NOTE_GAP = [0.34, 0.62];
@@ -21,22 +22,49 @@ const SLIDE_DUR = 0.34;
 
 const S = {
   cfg: null, ready: false,
-  x: 0, y: 0, slide: null, dragging: false, dragPrev: 'glance',
-  dragSamples: [], phys: null, drop: null,
+  x: 0, y: 0, coordScale: 1,
+  work: { x: 0, y: 0, w: 1920, h: 1080 },
+  monitors: [],
+  slide: null, dragging: false, dragPrev: 'glance',
+  dragSeq: 0, dragGrab: null, dragPolling: false,
+  dragSamples: [], phys: null,
   hoverInside: false, hoverT0: 0, shyUntil: 0, typingUntil: 0,
   musicOn: false, musicLoudT0: 0, musicLoudLast: 0, noteAt: 0, audioAt: 0,
   remind: null, lastKey: 0, hidden: false, autoHidden: false,
   clipText: '', clipAt: 0, followPausedUntil: 0,
-  seat: null, statSaveAt: 0, maskAt: 0, saveAt: 0, dirty: false,
+  seat: null, statSaveAt: 0, maskAt: 0, lastMask: null,
+  lastMaskAct: '', lastMaskScale: 0,
+  lastRenderAt: 0, saveAt: 0, dirty: false,
   panelOpen: false, volAt: 0, lastVolume: null,
   fullscreen: false,
-  // 长按倒计时状态
-  holdStartAt: 0, holdX: 0, holdY: 0, holdRing: null
+  holdStartAt: 0, holdX: 0, holdY: 0, holdRing: null, lastPtrAt: 0
 };
 
 const wall = () => Date.now() / 1000;
 const now = () => performance.now() / 1000;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+let rectPending = null;
+let rectInFlight = false;
+let rectPromise = Promise.resolve();
+
+function pushWindowRect(x, y, w, h) {
+  rectPending = { x: Math.round(x), y: Math.round(y), w, h };
+  if (rectInFlight) return rectPromise;
+  rectPromise = (async () => {
+    rectInFlight = true;
+    try {
+      while (rectPending) {
+        const r = rectPending;
+        rectPending = null;
+        await bridge.setWindowRect(r.x, r.y, r.w, r.h);
+      }
+    } finally {
+      rectInFlight = false;
+    }
+  })();
+  return rectPromise;
+}
 
 function log(msg) {
   try {
@@ -52,17 +80,127 @@ window.addEventListener('unhandledrejection', e => {
   log('REJECT ' + (r && (r.stack || r.message || String(r))));
 });
 
+// ---------- 多显示器坐标工具 ----------
+function fallbackMonitor() {
+  const w = S.work || { x: 0, y: 0, w: 1920, h: 1080 };
+  const sc = S.coordScale || 1;
+  return {
+    x: w.x, y: w.y, w: w.w, h: w.h,
+    work_x: w.x, work_y: w.y, work_w: w.w, work_h: w.h,
+    scale: sc, dpr: window.devicePixelRatio || 1, primary: true
+  };
+}
+
+function updateLayoutMeta(lay) {
+  if (!lay) return;
+  if (Array.isArray(lay.monitors) && lay.monitors.length) S.monitors = lay.monitors;
+  if (lay.work) S.work = lay.work;
+  if (lay.scale) S.coordScale = lay.scale;
+  if (S.cfg) S.cfg._work = S.work;
+}
+
+function distSqToRect(px, py, rx, ry, rw, rh) {
+  const dx = px < rx ? rx - px : px > rx + rw ? px - (rx + rw) : 0;
+  const dy = py < ry ? ry - py : py > ry + rh ? py - (ry + rh) : 0;
+  return dx * dx + dy * dy;
+}
+
+function monitorAt(x, y, w = 0, h = 0) {
+  const mons = S.monitors;
+  if (!mons || !mons.length) return fallbackMonitor();
+  const cx = x + w * 0.5;
+  const cy = y + h * 0.5;
+  const hit = mons.find(m => cx >= m.x && cx < m.x + m.w && cy >= m.y && cy < m.y + m.h);
+  if (hit) return hit;
+  let best = mons[0], bestD = Infinity;
+  for (const m of mons) {
+    const d = distSqToRect(cx, cy, m.x, m.y, m.w, m.h);
+    if (d < bestD) { best = m; bestD = d; }
+  }
+  return best;
+}
+
+function currentScale() {
+  const lay = layoutNow();
+  return monitorAt(S.x, S.y, lay.W * (S.coordScale || 1), lay.H * (S.coordScale || 1)).scale
+    || S.coordScale || 1;
+}
+
+function hasMonitorOverlap(x, y, logLay) {
+  const mons = S.monitors && S.monitors.length ? S.monitors : [fallbackMonitor()];
+  for (const m of mons) {
+    const s = m.scale || 1;
+    const mw = logLay.W * s;
+    const mh = logLay.H * s;
+    const ix = Math.min(x + mw, m.work_x + m.work_w) - Math.max(x, m.work_x);
+    const iy = Math.min(y + mh, m.work_y + m.work_h) - Math.max(y, m.work_y);
+    const refArea = Math.min(mw * mh, m.work_w * m.work_h);
+    if (ix > 16 && iy > 16 && ix * iy >= refArea * 0.20) return true;
+  }
+  return false;
+}
+
+function clampToVisibleMonitors(x, y, logLay) {
+  if (hasMonitorOverlap(x, y, logLay)) {
+    return [Math.round(x), Math.round(y)];
+  }
+  const sc = S.coordScale || 1;
+  const m = monitorAt(x, y, logLay.W * sc, logLay.H * sc);
+  const s = m.scale || 1;
+  const mw = logLay.W * s;
+  const mh = logLay.H * s;
+  const nx = clamp(x, m.work_x - mw * 0.75, m.work_x + m.work_w - mw * 0.25);
+  const ny = clamp(y, m.work_y - mh * 0.75, m.work_y + m.work_h - mh * 0.25);
+  return [Math.round(nx), Math.round(ny)];
+}
+
+// 任务栏/屏幕底部落坐 Y：无论缩放多大，始终严格将屁股锚点 (anchorY) 对准工作区底边（任务栏上沿）
+function seatBottomY(work, lay, s) {
+  return Math.round(work.y + work.h - lay.anchorY * s);
+}
+
+function applyResizeKeepAnchor(oldLay, oldScale) {
+  const newLay = layoutNow();
+  const mon = monitorAt(S.x, S.y, oldLay.W * oldScale, oldLay.H * oldScale);
+  const newScale = mon.scale || oldScale || 1;
+  S.coordScale = newScale;
+  const oldW = oldLay.W * oldScale;
+  const oldAnchorY = oldLay.anchorY * oldScale;
+  const newW = newLay.W * newScale;
+  const newAnchorY = newLay.anchorY * newScale;
+  const cx = S.x + oldW * 0.5;
+  const anchorY = S.y + oldAnchorY;
+  const [nx, ny] = clampToVisibleMonitors(cx - newW * 0.5, anchorY - newAnchorY, newLay);
+  S.x = nx;
+  S.y = ny;
+  pushWindowRect(S.x, S.y, newLay.W, newLay.H);
+}
+
+function rollDailyStatsIfNeeded() {
+  if (!S.cfg) return;
+  const today = todayStr();
+  if (!S.cfg.stat.date) {
+    S.cfg.stat.date = today;
+    return;
+  }
+  if (S.cfg.stat.date !== today) {
+    S.cfg.stat.date = today;
+    S.cfg.stat.secs = 0;
+    S.cfg.stat.touch = 0;
+    S.cfg.stat.keys = 0;
+    S.dirty = true;
+  }
+}
+
 async function boot() {
   log('boot: start');
   const info = await bridge.init();
   log('boot: env ' + JSON.stringify(info && { version: info.version, platform: info.platform }));
-  let text = info && info.config !== undefined ? info.config : await bridge.loadConfig();
+  const text = info && info.config !== undefined ? info.config : await bridge.loadConfig();
   S.cfg = loadConfig(text, availableKeys());
+  rollDailyStatsIfNeeded();
   if (bridge.isAndroid()) {
-    // 安卓悬浮窗不能做像素级穿透：去掉头顶留白，窗口紧贴人物，
-    // 否则人物头部以上的透明区域会挡住下面应用的点击
     engine.headroomFlat = true;
-    // 安卓端限制最大缩放：小屏上放大过头会顶出屏幕，压住别的应用
     const sw = (window.screen && window.screen.width) || 360;
     const sh = (window.screen && window.screen.height) || 640;
     engine.maxScale = Math.max(0.15,
@@ -71,20 +209,32 @@ async function boot() {
   }
   await applyConfig(S.cfg, true);
   log('boot: config applied, scale=' + engine.scale);
+
   let lay = null;
   try { lay = await bridge.getLayout(); } catch (e) { lay = null; }
-  if (lay && lay.work) S.cfg._work = lay.work;
-  const restored = S.cfg.pet.x >= 0 && S.cfg.pet.y >= 0 && S.cfg.pet.remember;
+  updateLayoutMeta(lay);
+
   const layout = engine.layout();
-  if (restored) {
-    S.x = S.cfg.pet.x;
-    S.y = S.cfg.pet.y;
+  const hasSavedPos = S.cfg.pet.remember
+    && Number.isFinite(S.cfg.pet.x)
+    && Number.isFinite(S.cfg.pet.y)
+    && !(S.cfg.pet.x === -1 && S.cfg.pet.y === -1);
+
+  if (hasSavedPos && hasMonitorOverlap(S.cfg.pet.x, S.cfg.pet.y, layout)) {
+    S.x = Math.round(S.cfg.pet.x);
+    S.y = Math.round(S.cfg.pet.y);
+    S.coordScale = monitorAt(S.x, S.y, layout.W * S.coordScale, layout.H * S.coordScale).scale || S.coordScale;
   } else {
-    const work = (lay && lay.work) || { x: 0, y: 0, w: 1920, h: 1080 };
-    S.x = Math.round(work.x + work.w - layout.W - 40);
-    S.y = Math.round(work.y + work.h - layout.H);
+    const pm = S.monitors.find(m => m.primary) || S.monitors[0] || fallbackMonitor();
+    S.coordScale = pm.scale || 1;
+    S.x = Math.round(pm.work_x + pm.work_w - layout.W * S.coordScale - 40 * S.coordScale);
+    S.y = seatBottomY(
+      { x: pm.work_x, y: pm.work_y, w: pm.work_w, h: pm.work_h },
+      layout, S.coordScale
+    );
   }
-  await bridge.setWindowRect(S.x, S.y, layout.W, layout.H);
+
+  await pushWindowRect(S.x, S.y, layout.W, layout.H);
   log('boot: rect ' + S.x + ',' + S.y + ',' + layout.W + ',' + layout.H);
   if (S.cfg.pet.action && engine.sprites.has(S.cfg.pet.action)) {
     engine.act = S.cfg.pet.action;
@@ -106,13 +256,19 @@ async function boot() {
     } catch (e) { console.error(e); }
   }
   S.ready = true;
-  if (!S.cfg.stat.date) S.cfg.stat.date = todayStr();
   setInterval(async () => {
     try {
       const l = await bridge.getLayout();
-      if (l && l.work) S.cfg._work = l.work;
+      updateLayoutMeta(l);
+      if (l && !S.dragging && !S.slide && !S.phys && !rectInFlight && !rectPending) {
+        const lx = Math.round(l.x), ly = Math.round(l.y);
+        if (Math.abs(lx - S.x) > 1 || Math.abs(ly - S.y) > 1) {
+          S.x = lx;
+          S.y = ly;
+        }
+      }
     } catch (e) { /* ignore */ }
-  }, 1200);
+  }, 3000);
   requestAnimationFrame(tick);
 }
 
@@ -123,51 +279,45 @@ function availableKeys() {
 async function applyConfig(cfg, initial) {
   const pet = cfg.pet;
   const firstLoad = !S.cfg || initial;
+  const oldLay = layoutNow();
+  const oldScale = firstLoad ? (S.coordScale || 1) : currentScale();
   S.cfg = cfg;
   engine.setLoop(pet.loop, pet.action_order, pet.seq);
   engine.setHip(pet.hip);
   if (firstLoad || Math.abs(engine.scale - pet.scale) > 1e-4) {
-    const oldAnchor = engine.layout().anchorY;
-    const oldY = S.y;
     engine.setScale(pet.scale);
-    if (!firstLoad) {
-      const lay = engine.layout();
-      S.y = Math.round(oldY + oldAnchor - lay.anchorY);
-      bridge.setWindowRect(S.x, S.y, lay.W, lay.H);
-    }
   }
   engine.setLoop(pet.loop, pet.action_order, pet.seq);
-  if (!engine.sprites.size || engine.skin !== pet.skin ||
-    engine.sockBlack !== !!pet.sock_black) {
+
+  if (!engine.sprites.size || engine.skin !== pet.skin
+    || engine.sockBlack !== !!pet.sock_black) {
     const prev = engine.act;
-    const oldAnchor = engine.layout().anchorY;
-    const oldY = S.y;
     try {
       const applied = await engine.reload(pet.skin, !!pet.sock_black);
-      // 换肤只重建素材与派生数据：动作、节奏、气泡、音符全部保留，
-      // 与原版一致——淡化结束时若已到点，下一帧立刻切动作，而不是重新等一轮
       if (applied !== false) {
         if (engine.sprites.has(prev)) {
           engine.act = prev;
           engine.prevAct = prev;
         } else {
-          // 只有当前动作在新皮肤里缺失时才回退，并给它一个完整的停留时间
           engine.act = 'glance';
           engine.prevAct = 'glance';
           engine.dwellUntil = now() + 2.5;
         }
-        const lay = engine.layout();
-        S.y = Math.round(oldY + oldAnchor - lay.anchorY);
-        bridge.setWindowRect(S.x, S.y, lay.W, lay.H);
-        S.H = lay.H;
       }
     } catch (err) {
       showFatal(err);
     }
   }
-  // 面板开着时改了大大小/皮肤，右下角预览要跟着刷新
+
+  if (!firstLoad) {
+    const newLay = layoutNow();
+    if (newLay.W !== oldLay.W || newLay.H !== oldLay.H
+      || Math.abs(newLay.anchorY - oldLay.anchorY) > 0.01) {
+      applyResizeKeepAnchor(oldLay, oldScale);
+    }
+  }
+
   if (bridge.isAndroid() && S.panelOpen) dockPetForPanel(true);
-  // 刚打开「全屏置顶」而桌宠此前被全屏逻辑自动藏起来了：立刻恢复
   if (S.fullscreen && pet.pin_topmost && S.autoHidden) {
     S.autoHidden = false;
     setHidden(false);
@@ -189,9 +339,6 @@ function bindEvents() {
   canvas.addEventListener('pointermove', onPointerMove);
   canvas.addEventListener('pointerup', onPointerUp);
   canvas.addEventListener('pointercancel', onPointerUp);
-  // 安卓悬浮窗移动/尺寸变化时 WebView 可能直接把触摸序列掐断，
-  // pointerup/cancel 都收不到 —— 拖拽状态会永远停在“拖拽中”，
-  // 表现就是松开手后人物不动、腿也不摆。这里兜底复位。
   canvas.addEventListener('lostpointercapture', abortDrag);
   window.addEventListener('blur', abortDrag);
   document.addEventListener('visibilitychange', () => { if (document.hidden) abortDrag(); });
@@ -217,10 +364,17 @@ function bindEvents() {
   bridge.on('volume', onVolume);
   bridge.on('audio', onAudio);
   bridge.on('clip', onClip);
+  bridge.on('window-sync', p => {
+    if (!p) return;
+    if (p.scale) S.coordScale = p.scale;
+    if (!S.dragging && !S.slide && !S.phys && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+      S.x = Math.round(p.x);
+      S.y = Math.round(p.y);
+    }
+    bridge.getLayout().then(updateLayoutMeta).catch(() => {});
+  });
   bridge.on('fullscreen', p => {
-    S.fullscreen = !!p.on;
-    // 开了「全屏置顶」就说明用户希望全屏（含网页 F11 全屏）时也看得见桌宠，
-    // 此时不再自动隐藏
+    S.fullscreen = !!(p && p.on);
     const pinTop = !!(S.cfg && S.cfg.pet && S.cfg.pet.pin_topmost);
     if (S.fullscreen && !pinTop && !S.hidden && !S.panelOpen && !S.dragging) {
       S.autoHidden = true;
@@ -229,28 +383,29 @@ function bindEvents() {
       S.autoHidden = false;
       setHidden(false);
     } else if (S.fullscreen && pinTop && S.autoHidden) {
-      // 全屏过程中把开关打开了，或被之前版本藏起来了：恢复显示
       S.autoHidden = false;
       setHidden(false);
     }
   });
-  bridge.on('panel-open', p => {
+  bridge.on('panel-open', () => {
     S.panelOpen = true;
     S.followPausedUntil = 1e18;
-    // 安卓面板是全屏窗口，把桌宠画布浮到面板右下角，
-    // 这样换装、调大小时能实时看到人物变化
     if (bridge.isAndroid()) dockPetForPanel(true);
   });
   bridge.on('panel-close', () => {
     S.panelOpen = false;
     S.followPausedUntil = 0;
-    if (bridge.isAndroid()) dockPetForPanel(false);
-    // 面板期间（安卓是整屏窗口）尺寸被面板占用，关闭后要把桌宠窗口尺寸还回来
-    const lay = layoutNow();
-    bridge.setWindowRect(S.x, S.y, lay.W, lay.H);
+    if (bridge.isAndroid()) {
+      dockPetForPanel(false);
+      const lay = layoutNow();
+      pushWindowRect(S.x, S.y, lay.W, lay.H);
+    }
   });
   bridge.on('panel-cmd', onPanelCmd);
-  bridge.on('hotkey', () => setHidden(!S.hidden));
+  bridge.on('hotkey', () => {
+    S.autoHidden = false;
+    setHidden(!S.hidden);
+  });
   bridge.on('tray-open-panel', () => {
     bridge.openPanel('home');
   });
@@ -261,7 +416,6 @@ function setHidden(hidden) {
   bridge.showPet(!hidden);
 }
 
-// 面板打开时把桌宠缩放到面板右下角，保证换装/调大小能实时看到
 function dockPetForPanel(on) {
   if (!on) {
     document.body.classList.remove('panel-open');
@@ -279,73 +433,19 @@ function dockPetForPanel(on) {
 // ---------- 窗口位置 ----------
 function layoutNow() { return engine.layout(); }
 
-// ---------- 屏幕旋转 / 视口变化 ----------
-// 安卓竖屏切横屏后，工作区尺寸变了但人物坐标还是旧的，
-// 窗口就会被推到屏幕外（表现：卡在角落或直接看不见）。
-// 这里在视口变化时重新取布局，把坐标夹回可视区域并重新下发窗口矩形。
-let viewW = 0, viewH = 0;
-async function relayoutViewport() {
-  let lay = null;
-  try { lay = await bridge.getLayout(); } catch (e) { lay = null; }
-  if (lay && lay.work) S.cfg._work = lay.work;
-  const l = layoutNow();
-  const work = (S.cfg && S.cfg._work) ||
-    { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
-  const sin = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-  S.x = Math.round(sin(S.x, work.x, Math.max(work.x, work.x + work.w - l.W)));
-  S.y = Math.round(sin(S.y, work.y, Math.max(work.y, work.y + work.h - l.H)));
-  // 旧的抛飞/坐边状态基于旋转前的边界，清掉避免算出屏幕外位置
-  S.phys = null;
-  S.slide = null;
-  S.seat = null;
-  S.dragging = false;
-  await bridge.setWindowRect(S.x, S.y, l.W, l.H);
-  persist();
-  log('viewport: ' + window.innerWidth + 'x' + window.innerHeight +
-      ' -> rect ' + S.x + ',' + S.y + ',' + l.W + ',' + l.H);
-}
-function watchViewport() {
-  viewW = window.innerWidth;
-  viewH = window.innerHeight;
-  const onChange = () => {
-    if (window.innerWidth === viewW && window.innerHeight === viewH) return;
-    viewW = window.innerWidth;
-    viewH = window.innerHeight;
-    relayoutViewport();
-  };
-  window.addEventListener('resize', onChange);
-  // 部分安卓 WebView 旋转后 resize 触发较晚，补一次延迟重算
-  window.addEventListener('orientationchange', () => setTimeout(onChange, 280));
-  // 悬浮窗尺寸固定为人物大小，旋转时 WebView 的 innerWidth 根本不变，
-  // resize 事件不会来。由原生 onConfigurationChanged 主动调用这个入口。
-  window.__petViewportChanged = () => {
-    viewW = window.innerWidth;
-    viewH = window.innerHeight;
-    relayoutViewport();
-  };
-  // 兜底：每秒比对一次物理屏幕尺寸（悬浮窗场景只靠 screen 能感知旋转）
-  let sw = (window.screen && window.screen.width) || 0;
-  let sh = (window.screen && window.screen.height) || 0;
-  setInterval(() => {
-    const w = (window.screen && window.screen.width) || 0;
-    const h = (window.screen && window.screen.height) || 0;
-    if (w !== sw || h !== sh) {
-      sw = w; sh = h;
-      relayoutViewport();
-    }
-  }, 1000);
-}
-
-async function moveWindow(x, y) {
+function moveWindow(x, y) {
   const lay = layoutNow();
-  x = Math.round(x); y = Math.round(y);
+  x = Math.round(x);
+  y = Math.round(y);
   if (x === S.x && y === S.y) return;
-  S.x = x; S.y = y;
-  await bridge.setWindowRect(x, y, lay.W, lay.H);
+  S.x = x;
+  S.y = y;
+  pushWindowRect(x, y, lay.W, lay.H);
 }
 
 function glideTo(tx, ty) {
-  tx = Math.round(tx); ty = Math.round(ty);
+  tx = Math.round(tx);
+  ty = Math.round(ty);
   if (Math.abs(tx - S.x) < 2 && Math.abs(ty - S.y) < 2) {
     S.slide = null;
     moveWindow(tx, ty);
@@ -356,25 +456,39 @@ function glideTo(tx, ty) {
 
 function onSeat(rect) {
   S.seat = rect;
-  // 原生随吸附点一起返回了“桌宠所在显示器”的工作区，先同步过来，
-  // 否则多显示器下还会按旧屏幕边界计算，人物会被拉到主屏角落
-  if (rect && rect.work) S.cfg._work = rect.work;
   if (!S.ready || !rect || S.dragging || S.phys || S.remind || S.panelOpen) return;
   if (!S.cfg.pet.follow || S.cfg.pet.pin) return;
   if (now() < S.followPausedUntil) return;
   const lay = layoutNow();
-  const work = S.cfg._work || { x: 0, y: 0, w: 1920, h: 1080 };
-  const bottom = Math.round(work.y + work.h - lay.H);
-  const y0 = Math.round(rect.y - lay.anchorY);
-  // 目标窗口顶边太高（典型是最大化窗口）：坐上去会把身子整个挡在屏幕外，
-  // 只剩一条窄边可点，表现就是“拖不动”。按原版逻辑改为坐到底部（任务栏）。
-  if (y0 < Math.round(work.y)) {
-    const x = clamp(S.x, work.x, Math.max(work.x, work.x + work.w - lay.W));
+  const mon = monitorAt(rect.x, rect.y, rect.w, rect.h);
+  if (S.monitors && S.monitors.length > 1) {
+    const petMon = monitorAt(S.x, S.y, lay.W * (S.coordScale || 1), lay.H * (S.coordScale || 1));
+    if (petMon.x !== mon.x || petMon.y !== mon.y) return;
+  }
+  const work = rect.work || { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h };
+  const s = mon.scale || 1;
+  S.coordScale = s;
+  const W = Math.round(lay.W * s);
+  const anchorY = Math.round(lay.anchorY * s);
+  const headTopY = Math.round((lay.headTopY || 0) * s);
+  const bottom = seatBottomY(work, lay, s);
+
+  if (rect.is_taskbar) {
+    const x = clamp(S.x, work.x, Math.max(work.x, work.x + work.w - W));
     glideTo(Math.round(x), bottom);
     return;
   }
-  const xmin = rect.x + 8, xmax = rect.x + rect.w - lay.W - 8;
-  const x = xmax < xmin ? rect.x + Math.round((rect.w - lay.W) / 2)
+
+  const y0 = Math.round(rect.y - anchorY);
+  if (y0 + headTopY < Math.round(work.y) - Math.round(8 * s)) {
+    const x = clamp(S.x, work.x, Math.max(work.x, work.x + work.w - W));
+    glideTo(Math.round(x), bottom);
+    return;
+  }
+  const pad = Math.round(8 * s);
+  const xmin = rect.x + pad;
+  const xmax = rect.x + rect.w - W - pad;
+  const x = xmax < xmin ? rect.x + Math.round((rect.w - W) / 2)
     : clamp(S.x, xmin, xmax);
   glideTo(x, Math.min(y0, bottom));
 }
@@ -393,107 +507,169 @@ function onHover(p) {
 
 // ---------- 拖拽 / 抛飞 ----------
 function onPointerDown(e) {
-  if (e.button === 2) {
-    e.preventDefault();
-    if (S.cfg && S.cfg.pet.right_click) bridge.openPanel('home');
-    return;
-  }
   if (e.button !== 0) return;
-  log('down ' + e.screenX + ',' + e.screenY + ' clip=' + (S.clipText ? 1 : 0));
-  if (S.remind) { endRemind(true); return; }
   if (S.clipText) {
-    openReminderWithClip();
-    return;
+    if (now() - S.clipAt <= CLIP_EXPIRE) {
+      openReminderWithClip();
+      return;
+    }
+    S.clipText = '';
   }
-  // 启动长按倒计时圆环（3秒封闭触发设置），同时进入拖拽采样；
-  // 移动超过 10px 视为拖拽意图，自动取消 hold；
-  // hold 到 3 秒则取消拖拽，触发设置
   startHold(e.clientX, e.clientY);
   S.cfg.stat.touch = (S.cfg.stat.touch || 0) + 1;
   S.dirty = true;
   S.phys = null;
-  S.drop = null;
   S.slide = null;
   S.dragging = true;
-  S.dragSamples = [{ t: now(), x: e.screenX, y: e.screenY }];
+  S.dragSeq++;
+  S.dragGrab = null;
+  S.dragPolling = false;
+  S.dragSamples = [];
   S.lastPtrAt = now();
   S.dragPrev = NO_LOOP.includes(engine.act) ? 'glance' : engine.act;
   engine.dragging = true;
   engine.dragShake = 0;
   bridge.setDragging(true);
   if (engine.sprites.has('struggle')) engine.setAction('struggle', now(), { dwell: 1e9 });
-  try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* 安卓偶发失败，忽略 */ }
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+
+  if (bridge.isDesktop()) {
+    const seq = S.dragSeq;
+    const startX = S.x, startY = S.y;
+    const lay = layoutNow();
+    bridge.cursorPos().then(cur => {
+      if (!S.dragging || S.dragSeq !== seq || !cur) return;
+      const mon = monitorAt(cur[0], cur[1]);
+      const s = mon.scale || S.coordScale || 1;
+      S.coordScale = s;
+      const fx = clamp((lay.grabX || lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
+      const fy = clamp((lay.grabY || lay.H * 0.25) / Math.max(1, lay.H), 0, 1);
+      S.dragGrab = {
+        fx, fy, startX, startY, startCurX: cur[0], startCurY: cur[1], moved: false
+      };
+      const [nx, ny] = clampToVisibleMonitors(cur[0] - fx * lay.W * s, cur[1] - fy * lay.H * s, lay);
+      moveWindow(nx, ny);
+      S.dragSamples = [{ t: now(), x: cur[0], y: cur[1] }];
+    }).catch(() => {});
+  } else {
+    S.dragGrab = { startX: S.x, startY: S.y, screenX: e.screenX, screenY: e.screenY, moved: false };
+    S.dragSamples = [{ t: now(), x: e.screenX, y: e.screenY }];
+  }
 }
 
 function onPointerMove(e) {
-  // 长按 vs 拖拽：移动超过 10px 视为拖拽意图，放弃长按
   if (S.holdStartAt) {
-    const dx = e.clientX - S.holdX;
-    const dy = e.clientY - S.holdY;
-    if (Math.hypot(dx, dy) > 10) cancelHold();
+    if (Math.hypot(e.clientX - S.holdX, e.clientY - S.holdY) > 10) cancelHold();
   }
-  if (!S.dragging) return;
+  if (!S.dragging || bridge.isDesktop() || !S.dragGrab) return;
   e.preventDefault();
   const t = now();
   S.lastPtrAt = t;
   const last = S.dragSamples[S.dragSamples.length - 1];
-  const dx = last ? e.screenX - last.x : 0;
-  const dy = last ? e.screenY - last.y : 0;
-  if (dx || dy) {
-    // 指针速度 → 拖拽晃动强度：甩得越快，人物挣扎摆动越剧烈（并触发头晕星星）
-    const dtp = last ? Math.max(0.008, t - last.t) : 0.016;
-    const speed = Math.hypot(dx, dy) / dtp;
+  if (last) {
+    const dtp = Math.max(0.008, t - last.t);
+    const speed = Math.hypot(e.screenX - last.x, e.screenY - last.y) / dtp;
     engine.dragShake = Math.min(1, Math.max(engine.dragShake * 0.72, speed / 2400));
-    // 拖动时不限方向，但要保证至少有 1/4 身位留在屏幕内，
-    // 否则拖出屏幕就再也抓不回来了（最大化窗口下尤其容易发生）
-    const lay = layoutNow();
-    const work = (S.cfg && S.cfg._work) || { x: 0, y: 0, w: 1920, h: 1080 };
-    const x = clamp(S.x + dx, work.x - lay.W * 0.75, work.x + work.w - lay.W * 0.25);
-    const y = clamp(S.y + dy, work.y - lay.H * 0.75, work.y + work.h - lay.H * 0.25);
-    moveWindow(x, y);
   }
+  if (!S.dragGrab.moved && Math.hypot(e.screenX - S.dragGrab.screenX, e.screenY - S.dragGrab.screenY) >= 6) {
+    S.dragGrab.moved = true;
+  }
+  const rawX = S.dragGrab.startX + (e.screenX - S.dragGrab.screenX);
+  const rawY = S.dragGrab.startY + (e.screenY - S.dragGrab.screenY);
+  const [nx, ny] = clampToVisibleMonitors(rawX, rawY, layoutNow());
+  moveWindow(nx, ny);
   S.dragSamples.push({ t, x: e.screenX, y: e.screenY });
   S.dragSamples = S.dragSamples.filter(s => t - s.t < 0.25);
 }
 
-function onPointerUp(e) {
+function pollDragCursor() {
+  if (!S.dragging || !S.dragGrab || S.dragPolling) return;
+  const seq = S.dragSeq;
+  S.dragPolling = true;
+  bridge.cursorPos().then(cur => {
+    S.dragPolling = false;
+    if (!S.dragging || S.dragSeq !== seq || !cur) return;
+    const t = now();
+    S.lastPtrAt = t;
+    const lay = layoutNow();
+    const mon = monitorAt(cur[0], cur[1]);
+    const s = mon.scale || S.coordScale || 1;
+    S.coordScale = s;
+    const last = S.dragSamples[S.dragSamples.length - 1];
+    if (last) {
+      const dtp = Math.max(0.008, t - last.t);
+      const speed = Math.hypot(cur[0] - last.x, cur[1] - last.y) / (dtp * Math.max(1, s));
+      engine.dragShake = Math.min(1, Math.max(engine.dragShake * 0.72, speed / 2400));
+    }
+    if (S.holdStartAt && Math.hypot(cur[0] - S.dragGrab.startCurX, cur[1] - S.dragGrab.startCurY) >= 10 * s) {
+      cancelHold();
+    }
+    if (!S.dragGrab.moved && Math.hypot(cur[0] - S.dragGrab.startCurX, cur[1] - S.dragGrab.startCurY) >= 6 * s) {
+      S.dragGrab.moved = true;
+    }
+    const ox = S.dragGrab.fx * lay.W * s;
+    const oy = S.dragGrab.fy * lay.H * s;
+    const [nx, ny] = clampToVisibleMonitors(cur[0] - ox, cur[1] - oy, lay);
+    moveWindow(nx, ny);
+    S.dragSamples.push({ t, x: cur[0], y: cur[1] });
+    S.dragSamples = S.dragSamples.filter(sp => t - sp.t < 0.25);
+  }).catch(() => { S.dragPolling = false; });
+}
+
+function onPointerUp() {
   cancelHold();
   if (!S.dragging) return;
+  const grab = S.dragGrab;
   S.dragging = false;
+  S.dragSeq++;
+  S.dragGrab = null;
+  S.dragPolling = false;
   engine.dragging = false;
   bridge.setDragging(false);
   const [vx, vy] = dragVelocity();
   const speed = Math.hypot(vx, vy);
-  log('up v=' + Math.round(vx) + ',' + Math.round(vy) + ' speed=' + Math.round(speed));
-  if (engine.sprites.has('fall') && speed > THROW_MIN) {
+  const s = currentScale();
+  if (engine.sprites.has('fall') && speed > THROW_MIN * s) {
     startThrow(vx, vy);
   } else {
+    if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
+      moveWindow(grab.startX, grab.startY);
+    }
     engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
     S.followPausedUntil = now() + 1.2;
-    S.cfg.pet.x = S.x; S.cfg.pet.y = S.y; S.dirty = true;
+    S.cfg.pet.x = S.x;
+    S.cfg.pet.y = S.y;
+    S.dirty = true;
     if (S.cfg.pet.follow && !S.cfg.pet.pin) bridge.requestSeat();
   }
 }
 
-// 拖拽事件流被系统打断时的兜底收尾：不复位就会一直卡在“拖拽中”，
-// 人物不动、腿不摆、动作也不切换
+// 拖拽事件流被系统/长按打断时的兜底收尾
 function abortDrag() {
   cancelHold();
   if (!S.dragging) return;
+  const grab = S.dragGrab;
   S.dragging = false;
+  S.dragSeq++;
+  S.dragGrab = null;
+  S.dragPolling = false;
   engine.dragging = false;
   bridge.setDragging(false);
   S.dragSamples = [];
+  if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
+    moveWindow(grab.startX, grab.startY);
+  }
   if (S.dragPrev && engine.sprites.has(S.dragPrev)) {
     engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
   }
   S.followPausedUntil = now() + 1.2;
-  S.cfg.pet.x = S.x; S.cfg.pet.y = S.y; S.dirty = true;
+  S.cfg.pet.x = S.x;
+  S.cfg.pet.y = S.y;
+  S.dirty = true;
   if (S.cfg.pet.follow && !S.cfg.pet.pin) bridge.requestSeat();
   log('drag aborted');
 }
 
-// ---------- 长按倒计时圆环（3秒封闭触发设置） ----------
 const HOLD_DUR = 3.0, HOLD_RING_LEN = 138.23;
 
 function startHold(x, y) {
@@ -501,16 +677,52 @@ function startHold(x, y) {
   S.holdX = x; S.holdY = y;
   if (S.holdRing) {
     S.holdRing.hidden = false;
-    // 圆环中心对准手指/鼠标位置
     S.holdRing.style.left = (x - 28) + 'px';
     S.holdRing.style.top = (y - 28) + 'px';
     const fg = S.holdRing.querySelector('.fg');
-    if (fg) fg.style.strokeDashoffset = HOLD_RING_LEN;
+    if (fg) fg.style.strokeDashoffset = String(HOLD_RING_LEN);
   }
 }
+
 function cancelHold() {
   S.holdStartAt = 0;
   if (S.holdRing) S.holdRing.hidden = true;
+}
+
+let viewW = 0, viewH = 0;
+async function relayoutViewport() {
+  if (!bridge.isAndroid()) return;
+  let lay = null;
+  try { lay = await bridge.getLayout(); } catch (e) { lay = null; }
+  updateLayoutMeta(lay);
+  const l = layoutNow();
+  const [nx, ny] = clampToVisibleMonitors(S.x, S.y, l);
+  S.x = nx; S.y = ny;
+  S.phys = null;
+  S.slide = null;
+  S.seat = null;
+  S.dragging = false;
+  await bridge.setWindowRect(S.x, S.y, l.W, l.H);
+  persist();
+}
+
+function watchViewport() {
+  if (!bridge.isAndroid()) return;
+  viewW = window.innerWidth;
+  viewH = window.innerHeight;
+  const onChange = () => {
+    if (window.innerWidth === viewW && window.innerHeight === viewH) return;
+    viewW = window.innerWidth;
+    viewH = window.innerHeight;
+    relayoutViewport();
+  };
+  window.addEventListener('resize', onChange);
+  window.addEventListener('orientationchange', () => setTimeout(onChange, 280));
+  window.__petViewportChanged = () => {
+    viewW = window.innerWidth;
+    viewH = window.innerHeight;
+    relayoutViewport();
+  };
 }
 
 function dragVelocity() {
@@ -528,33 +740,65 @@ function dragVelocity() {
 
 function startThrow(vx, vy) {
   const t = now();
-  const lay = layoutNow();
+  const s = currentScale();
+  const maxV = THROW_MAX * s;
   S.phys = {
     phase: 'fly', x: S.x, y: S.y,
-    vx: clamp(vx, -THROW_MAX, THROW_MAX),
-    vy: clamp(vy, -THROW_MAX, THROW_MAX),
+    vx: clamp(vx, -maxV, maxV),
+    vy: clamp(vy, -maxV, maxV),
     last: t, t0: t, touch: t
   };
   engine.phys = true;
   engine.setAction('fall', t, { dwell: 1e9 });
 }
 
-function updatePhysics(t, work) {
+function updatePhysics(t) {
   const p = S.phys;
   if (!p) return;
   let dt = t - p.last;
   p.last = t;
   dt = Math.min(Math.max(dt, 0), 0.05);
   if (dt <= 0) return;
+
   const lay = layoutNow();
-  p.vy += GRAVITY * dt;
+  const estS = S.coordScale || 1;
+  const mon = monitorAt(p.x + lay.W * estS * 0.5, p.y + lay.anchorY * estS - 1);
+  const s = mon.scale || 1;
+  S.coordScale = s;
+  const pw = lay.W * s;
+  const ph = lay.H * s;
+
+  p.vy += GRAVITY * s * dt;
   p.x += p.vx * dt;
   p.y += p.vy * dt;
-  if (p.x < work.x) { p.x = work.x; p.vx = Math.abs(p.vx) * 0.5; }
-  else if (p.x + lay.W > work.x + work.w) {
-    p.x = work.x + work.w - lay.W; p.vx = -Math.abs(p.vx) * 0.5;
+
+  const vOverlap = m => Math.min(p.y + ph, m.work_y + m.work_h) - Math.max(p.y, m.work_y) > 8;
+  const hasLeft = S.monitors.some(m =>
+    m.x + m.w <= mon.x + 2 && m.x + m.w >= mon.x - 40 && vOverlap(m));
+  const hasRight = S.monitors.some(m =>
+    m.x >= mon.x + mon.w - 2 && m.x <= mon.x + mon.w + 40 && vOverlap(m));
+
+  if (pw > mon.work_w) {
+    const cx = p.x + pw * 0.5;
+    if (!hasLeft && cx < mon.work_x) {
+      p.x = mon.work_x - pw * 0.5;
+      p.vx = Math.abs(p.vx) * 0.5;
+    } else if (!hasRight && cx > mon.work_x + mon.work_w) {
+      p.x = mon.work_x + mon.work_w - pw * 0.5;
+      p.vx = -Math.abs(p.vx) * 0.5;
+    }
+  } else if (!hasLeft && p.x < mon.work_x) {
+    p.x = mon.work_x;
+    p.vx = Math.abs(p.vx) * 0.5;
+  } else if (!hasRight && p.x + pw > mon.work_x + mon.work_w) {
+    p.x = mon.work_x + mon.work_w - pw;
+    p.vx = -Math.abs(p.vx) * 0.5;
   }
-  const floor = work.y + work.h - lay.H;
+
+  const floor = seatBottomY(
+    { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h },
+    lay, s
+  );
   if (p.y >= floor) {
     p.y = floor;
     if (p.vy > 0) {
@@ -562,7 +806,7 @@ function updatePhysics(t, work) {
         const imp = p.vy;
         p.phase = 'land';
         p.t0 = t;
-        p.vy = -Math.min(imp, 700) * 0.55;
+        p.vy = -Math.min(imp, 700 * s) * 0.55;
         p.vx *= 0.62;
         p.touch = t;
         const [fx, fy] = engine.feetPoint();
@@ -573,31 +817,48 @@ function updatePhysics(t, work) {
       } else {
         p.vy = -p.vy * BOUNCE_K;
         p.vx *= THROW_FRICTION;
-        if (p.vy > -170) p.vy = 0;
+        if (p.vy > -170 * s) p.vy = 0;
         else p.touch = t;
       }
     }
   }
-  S.x = Math.round(p.x); S.y = Math.round(p.y);
-  bridge.setWindowRect(S.x, S.y, lay.W, lay.H);
+
+  S.x = Math.round(p.x);
+  S.y = Math.round(p.y);
+  pushWindowRect(S.x, S.y, lay.W, lay.H);
   engine.squashK = p.phase === 'land'
     ? 1 - 0.10 * Math.exp(-(t - p.touch) * 9) : 1;
   if (p.phase === 'land') {
     if (p.vy === 0) {
       p.vx *= Math.exp(-dt * 6);
-      if (Math.abs(p.vx) < 25) p.vx = 0;
+      if (Math.abs(p.vx) < 25 * s) p.vx = 0;
     }
-    if (t - p.t0 > TUMBLE_HOLD) finishThrow();
+    if (t - p.t0 > TUMBLE_HOLD && ((p.y >= floor - 1 && p.vy === 0) || t - p.t0 > TUMBLE_HOLD + 0.6)) {
+      finishThrow();
+    }
   }
 }
 
 function finishThrow() {
+  const lay = layoutNow();
+  const estS = S.coordScale || 1;
+  const mon = monitorAt(S.x + lay.W * estS * 0.5, S.y + lay.anchorY * estS - 1);
+  const s = mon.scale || 1;
+  S.coordScale = s;
+  const floor = seatBottomY(
+    { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h },
+    lay, s
+  );
+  S.y = floor;
+  pushWindowRect(S.x, S.y, lay.W, lay.H);
   S.phys = null;
   engine.phys = false;
   engine.squashK = 1;
   const prev = NO_LOOP.includes(S.dragPrev) ? engine.pickNext() : S.dragPrev;
   engine.setAction(prev, now(), { dwell: 2.5 });
-  S.cfg.pet.x = S.x; S.cfg.pet.y = S.y; S.dirty = true;
+  S.cfg.pet.x = S.x;
+  S.cfg.pet.y = S.y;
+  S.dirty = true;
   S.followPausedUntil = now() + 1.2;
   S.hoverInside = false;
 }
@@ -605,21 +866,18 @@ function finishThrow() {
 // ---------- 键盘 / 音量 / 听歌 / 剪贴板 ----------
 function onKey(p) {
   if (!p || !p.ch || S.hidden) return;
-  // 用户关掉键盘监听开关时，打字态、流汗、拖拽挣扎这些都不走
   if (S.cfg && S.cfg.pet && S.cfg.pet.key_log === 0) return;
   if (S.panelOpen) return;
-  log('key ' + p.ch);
   const t = now();
   if (t - S.lastKey < KEY_COOLDOWN) return;
   S.lastKey = t;
   S.cfg.stat.keys = (S.cfg.stat.keys || 0) + 1;
   S.dirty = true;
   engine.addBubble(p.ch, t);
-  // 眨眼交给引擎统一调度：不打断正在眨的眼睛，且两次之间留出真人级别的间隔
   engine.tryBlink(t);
   S.typingUntil = t + TYPING_HOLD;
-  if (engine.act !== 'typing' && engine.sprites.has('typing') &&
-    !engine.blend && !S.phys && !S.remind && !S.dragging) {
+  if (engine.act !== 'typing' && engine.sprites.has('typing')
+    && !engine.blend && !S.phys && !S.remind && !S.dragging) {
     engine.setAction('typing', t, { dwell: 1e9 });
   }
 }
@@ -627,6 +885,10 @@ function onKey(p) {
 function onVolume(p) {
   if (!p || S.hidden || S.dragging) return;
   const pct = Math.round(p.pct);
+  if (S.lastVolume === null) {
+    S.lastVolume = pct;
+    return;
+  }
   if (S.lastVolume === pct) return;
   S.lastVolume = pct;
   const t = now();
@@ -654,7 +916,6 @@ function onAudio(p) {
   if (!S.musicOn && peak <= (S.cfg.pet.music_peak || 0.003)) S.musicLoudT0 = 0;
 }
 
-// 收起耳机：声音停了、或者监听线程断流时都走这里，避免一直挂着听歌动作
 function stopMusic(t) {
   S.musicOn = false;
   S.musicLoudT0 = 0;
@@ -668,7 +929,7 @@ function onClip(p) {
   if (!p || !p.text) return;
   S.clipText = String(p.text).slice(0, 2000);
   S.clipAt = now();
-  engine.setOSD('clip', '已复制，点我加提醒', 0, 2.0);
+  engine.setOSD('clip', '已复制，点我加提醒', 0, CLIP_EXPIRE);
 }
 
 function openReminderWithClip() {
@@ -707,7 +968,6 @@ function markReminderShown(r) {
 
 function endRemind(cancelled) {
   if (!S.remind) return;
-  const r = S.remind;
   S.remind = null;
   engine.remind = false;
   engine.clearBoard();
@@ -719,8 +979,9 @@ function endRemind(cancelled) {
 function launchSock() {
   if (!bridge.isDesktop()) return;
   const lay = layoutNow();
-  const x0 = S.x + lay.W * 0.26;
-  const y0 = S.y + lay.H * 0.28;
+  const s = currentScale();
+  const x0 = S.x + lay.W * s * 0.26;
+  const y0 = S.y + lay.H * s * 0.28;
   bridge.cursorPos().then(cur => {
     if (!cur) return;
     bridge.sockStart(x0, y0, cur[0], cur[1], engine.scale,
@@ -744,7 +1005,6 @@ function updateRemind(t) {
     }
     return;
   }
-  // 脱袜子：sock1..sock5 一轮扔完继续下一轮，直到用户点掉
   if (r.step < 0) {
     r.step = 0;
     r.stepT = t;
@@ -772,7 +1032,7 @@ async function onPanelCmd(p) {
   switch (p.cmd) {
     case 'reload': {
       const text = await bridge.loadConfig();
-      applyConfig(loadConfig(text, availableKeys()));
+      await applyConfig(loadConfig(text, availableKeys()), false);
       break;
     }
     case 'preview':
@@ -780,15 +1040,14 @@ async function onPanelCmd(p) {
         engine.setAction(p.action, now(), { dwell: 4 });
       }
       break;
-    case 'scale':
+    case 'scale': {
+      const oldLay = layoutNow();
+      const oldScale = currentScale();
       engine.setScale(S.cfg.pet.scale);
-      {
-        const lay = engine.layout();
-        bridge.setWindowRect(S.x, S.y, lay.W, lay.H);
-      }
+      applyResizeKeepAnchor(oldLay, oldScale);
       break;
+    }
     case 'apply': {
-      // 面板不直接写文件，统一由桌宠进程落盘，避免并发覆盖提醒与统计
       const patch = p.patch || {};
       if (patch.pet) {
         for (const k of Object.keys(patch.pet)) {
@@ -797,7 +1056,7 @@ async function onPanelCmd(p) {
       }
       if (Array.isArray(patch.reminders)) S.cfg.reminders = patch.reminders;
       if (patch.nextRemindId) S.cfg.nextRemindId = patch.nextRemindId;
-      applyConfig(S.cfg, false);
+      await applyConfig(S.cfg, false);
       if (patch.pet && patch.pet.hide_key) {
         bridge.registerHotkey(patch.pet.hide_key).catch(() => false);
       }
@@ -809,9 +1068,11 @@ async function onPanelCmd(p) {
       break;
     }
     case 'set-hidden':
+      S.autoHidden = false;
       setHidden(!!p.hidden);
       break;
     case 'quit':
+      await persist();
       await bridge.quit();
       break;
   }
@@ -819,20 +1080,15 @@ async function onPanelCmd(p) {
 
 function changeScale(dir) {
   const s = clamp(S.cfg.pet.scale * (dir > 0 ? 1 + 0.08 : 1 - 0.08), 0.15, 4);
-  const lay0 = engine.layout();
-  const anchor = S.y + lay0.anchorY;
-  const cx = S.x + lay0.W / 2;
+  const oldLay = layoutNow();
+  const oldScale = currentScale();
   S.cfg.pet.scale = Math.round(s * 1000) / 1000;
   engine.setScale(S.cfg.pet.scale);
-  const lay = engine.layout();
-  S.x = Math.round(cx - lay.W / 2);
-  S.y = Math.round(anchor - lay.anchorY);
-  bridge.setWindowRect(S.x, S.y, lay.W, lay.H);
+  applyResizeKeepAnchor(oldLay, oldScale);
   S.dirty = true;
 }
 
 // ---------- 主循环 ----------
-let lastTick = 0;
 let lastWall = wall();
 
 function tick() {
@@ -847,6 +1103,14 @@ function tick() {
   requestAnimationFrame(tick);
 }
 
+function maskChanged(data) {
+  if (!S.lastMask || S.lastMask.length !== data.length) return true;
+  for (let i = 0; i < data.length; i++) {
+    if (S.lastMask[i] !== data[i]) return true;
+  }
+  return false;
+}
+
 function tickInner() {
   if (!S.ready) return;
   if (!S.frameLogged) {
@@ -854,10 +1118,14 @@ function tickInner() {
     log('tick: first frame');
   }
   const t = now();
-  const layout = layoutNow();
 
-  // 拖拽事件彻底断流（窗口移动把触摸序列掐掉）时的最后兜底：
-  // 8 秒没有收到任何指针事件就认为拖拽已结束
+  if (S.clipText && t - S.clipAt > CLIP_EXPIRE) {
+    S.clipText = '';
+  }
+
+  if (S.dragging && bridge.isDesktop()) {
+    pollDragCursor();
+  }
   if (S.dragging && t - (S.lastPtrAt || 0) > 8) abortDrag();
 
   // 位置滑动
@@ -866,7 +1134,9 @@ function tickInner() {
     if (p >= 1) {
       moveWindow(S.slide.x1, S.slide.y1);
       S.slide = null;
-      S.cfg.pet.x = S.x; S.cfg.pet.y = S.y; S.dirty = true;
+      S.cfg.pet.x = S.x;
+      S.cfg.pet.y = S.y;
+      S.dirty = true;
     } else {
       const e = p * p * (3 - 2 * p);
       moveWindow(S.slide.x0 + (S.slide.x1 - S.slide.x0) * e,
@@ -874,8 +1144,7 @@ function tickInner() {
     }
   }
 
-  const work = (S.cfg && S.cfg._work) || { x: 0, y: 0, w: 1920, h: 1080 };
-  if (S.phys) updatePhysics(t, work);
+  if (S.phys) updatePhysics(t);
 
   // 动作自动切换
   const busy = engine.blend || S.dragging || S.phys || S.remind;
@@ -886,8 +1155,8 @@ function tickInner() {
   }
 
   // 悬停害羞
-  if (S.hoverInside && S.hoverT0 && t - S.hoverT0 >= HOVER_DELAY &&
-    t >= S.typingUntil && !S.remind && !S.dragging) {
+  if (S.hoverInside && S.hoverT0 && t - S.hoverT0 >= HOVER_DELAY
+    && t >= S.typingUntil && !S.remind && !S.dragging) {
     S.shyUntil = t + HOVER_KEEP;
     if (engine.act !== 'shy' && !busy && engine.sprites.has('shy')) {
       engine.setAction('shy', t, { dwell: 1e9 });
@@ -900,8 +1169,6 @@ function tickInner() {
     engine.setAction(engine.pickNext(), t, { dwell: 2.5 });
   }
   if (engine.act === 'shy' && t >= S.shyUntil && !busy && !S.hoverInside) {
-    // 听歌时悬停触发害羞，移开后应恢复听歌姿态（原版 _tick_music 里 shy 阻塞解除后回切 music），
-    // 而不是挑一个普通动作把耳机摘了
     if (S.musicOn && engine.sprites.has('music')) {
       engine.setAction('music', t, { dwell: 1e9 });
       S.noteAt = 0;
@@ -919,7 +1186,6 @@ function tickInner() {
   }
 
   updateRemind(t);
-  // 长按倒计时圆环更新（3秒封闭触发设置）
   if (S.holdStartAt) {
     const p = Math.min(1, (t - S.holdStartAt) / HOLD_DUR);
     if (S.holdRing) {
@@ -927,18 +1193,27 @@ function tickInner() {
       if (fg) fg.style.strokeDashoffset = String(HOLD_RING_LEN * (1 - p));
     }
     if (p >= 1) {
-      // 长按完成：打开设置，取消拖拽和圆环
+      const grab = S.dragGrab;
       cancelHold();
+      if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
+        moveWindow(grab.startX, grab.startY);
+      }
       abortDrag();
       bridge.openPanel('home');
     }
   }
-  // 音频监听看门狗：原生监听线程万一断流（切设备、音频服务重启），
-  // 不能一直挂着耳机动作，超时按静音处理并等下一帧事件恢复
   if (S.musicOn && t - S.audioAt > AUDIO_LOST) stopMusic(t);
-  engine.render(t);
 
-  // 陪伴统计
+  const highRate = !!(S.dragging || S.slide || S.phys || engine.blend);
+  let rendered = false;
+  if (!S.hidden && (highRate || t - S.lastRenderAt >= 1 / 30)) {
+    S.lastRenderAt = t;
+    engine.render(t);
+    rendered = true;
+  }
+
+  // 陪伴统计与跨天清零
+  rollDailyStatsIfNeeded();
   const dw = wall() - lastWall;
   lastWall = wall();
   if (dw > 0 && dw < 3 && !S.hidden) {
@@ -947,11 +1222,16 @@ function tickInner() {
   }
   if (wall() - S.statSaveAt > 20) { S.statSaveAt = wall(); S.dirty = true; }
 
-  // 命中掩膜（透明区域穿透）
-  if (t - S.maskAt > 0.16) {
+  // 命中掩膜（透明区域穿透，动作/缩放切换立即刷新，仅变化时上传）
+  if (!S.hidden && rendered && (engine.act !== S.lastMaskAct || engine.scale !== S.lastMaskScale || t - S.maskAt > 0.16)) {
     S.maskAt = t;
-    const m = engine.hitMask(48, 72);
-    bridge.setHitMask(m.w, m.h, m.data);
+    S.lastMaskAct = engine.act;
+    S.lastMaskScale = engine.scale;
+    const m = engine.hitMask(96, 144);
+    if (maskChanged(m.data)) {
+      S.lastMask = new Uint8Array(m.data);
+      bridge.setHitMask(m.w, m.h, m.data);
+    }
   }
 
   // 配置落盘
@@ -963,8 +1243,9 @@ function tickInner() {
 }
 
 async function persist() {
-  S.cfg.pet.x = S.x; S.cfg.pet.y = S.y;
-  S.cfg.pet.action = engine.act;
+  S.cfg.pet.x = S.x;
+  S.cfg.pet.y = S.y;
+  S.cfg.pet.action = NO_LOOP.includes(engine.act) ? (S.dragPrev || 'glance') : engine.act;
   S.cfg.stat.date = S.cfg.stat.date || todayStr();
   try {
     await bridge.saveConfig(serializeConfig(S.cfg));
