@@ -11,21 +11,29 @@ mod platform;
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
-    pub fn cursor_logical(_scale: f64) -> Option<(f64, f64)> { None }
-    pub fn foreground_rect(_scale: f64) -> Option<(f64, f64, f64, f64)> { None }
-    pub fn taskbar_rect(_scale: f64) -> Option<(f64, f64, f64, f64)> { None }
+    #[derive(Clone, Copy, Debug)]
+    pub struct ForegroundInfo {
+        pub rect: (f64, f64, f64, f64),
+        pub mon_bounds: (f64, f64, f64, f64),
+        pub mon_work: (f64, f64, f64, f64),
+        pub is_fullscreen: bool,
+    }
+    pub fn cursor_desktop() -> Option<(f64, f64)> { None }
+    pub fn foreground_info() -> Option<ForegroundInfo> { None }
     pub fn volume_pct() -> Option<f64> { None }
     pub fn audio_peak() -> Option<f64> { None }
     pub fn audio_reset() {}
 }
 
 use serde::Serialize;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
+#[cfg(not(windows))]
+use tauri::LogicalPosition;
 use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, State,
-    WebviewWindow,
+    AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, State, WebviewWindow,
 };
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
@@ -34,6 +42,8 @@ pub struct AppState {
     pub dragging: AtomicBool,
     pub hit: Mutex<HitMask>,
     pub update: Mutex<Option<updater::UpdateInfo>>,
+    pub desired_rects: Mutex<HashMap<String, (i32, i32, f64, f64)>>,
+    pub hotkey: Mutex<String>,
 }
 
 #[derive(Default, Clone)]
@@ -50,21 +60,180 @@ struct EnvInfo {
     config: String,
 }
 
-#[derive(Serialize)]
-struct LayoutInfo {
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    work: WorkRect,
-}
-
 #[derive(Serialize, Clone)]
 struct WorkRect {
     x: f64,
     y: f64,
     w: f64,
     h: f64,
+}
+
+#[derive(Serialize, Clone)]
+struct MonitorRect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    work_x: f64,
+    work_y: f64,
+    work_w: f64,
+    work_h: f64,
+    scale: f64,
+    dpr: f64,
+    primary: bool,
+}
+
+#[derive(Serialize)]
+struct LayoutInfo {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    scale: f64,
+    work: WorkRect,
+    monitors: Vec<MonitorRect>,
+}
+
+/// 桌面坐标换算因子：Windows 下桌面坐标为物理像素（= scale_factor），macOS 下为逻辑点（= 1.0）
+fn coord_scale(m: &Monitor) -> f64 {
+    if cfg!(windows) {
+        m.scale_factor()
+    } else {
+        1.0
+    }
+}
+
+fn monitor_to_rect(m: &Monitor, primary: Option<&Monitor>) -> MonitorRect {
+    let dpr = m.scale_factor();
+    let div = if cfg!(windows) { 1.0 } else { dpr };
+    let pos = m.position();
+    let sz = m.size();
+    let wa = m.work_area();
+    let is_primary = primary
+        .map(|p| p.position() == pos && p.size() == sz)
+        .unwrap_or(false);
+    MonitorRect {
+        x: pos.x as f64 / div,
+        y: pos.y as f64 / div,
+        w: sz.width as f64 / div,
+        h: sz.height as f64 / div,
+        work_x: wa.position.x as f64 / div,
+        work_y: wa.position.y as f64 / div,
+        work_w: wa.size.width as f64 / div,
+        work_h: wa.size.height as f64 / div,
+        scale: coord_scale(m),
+        dpr,
+        primary: is_primary,
+    }
+}
+
+fn collect_monitors(window: &WebviewWindow) -> Vec<MonitorRect> {
+    let primary = window.primary_monitor().ok().flatten();
+    let mons = window.available_monitors().unwrap_or_default();
+    mons.iter()
+        .map(|m| monitor_to_rect(m, primary.as_ref()))
+        .collect()
+}
+
+fn dist_sq_to_rect(px: f64, py: f64, rx: f64, ry: f64, rw: f64, rh: f64) -> f64 {
+    let dx = if px < rx {
+        rx - px
+    } else if px > rx + rw {
+        px - (rx + rw)
+    } else {
+        0.0
+    };
+    let dy = if py < ry {
+        ry - py
+    } else if py > ry + rh {
+        py - (ry + rh)
+    } else {
+        0.0
+    };
+    dx * dx + dy * dy
+}
+
+fn monitor_for_point(mons: &[MonitorRect], px: f64, py: f64) -> Option<MonitorRect> {
+    if let Some(hit) = mons
+        .iter()
+        .find(|m| px >= m.x && px < m.x + m.w && py >= m.y && py < m.y + m.h)
+    {
+        return Some(hit.clone());
+    }
+    mons.iter()
+        .min_by(|a, b| {
+            let da = dist_sq_to_rect(px, py, a.x, a.y, a.w, a.h);
+            let db = dist_sq_to_rect(px, py, b.x, b.y, b.w, b.h);
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .cloned()
+}
+
+fn record_desired(state: &AppState, label: &str, x: i32, y: i32, lw: f64, lh: f64) {
+    if let Ok(mut map) = state.desired_rects.lock() {
+        map.insert(label.to_string(), (x, y, lw, lh));
+    }
+}
+
+fn apply_rect_on_window(
+    window: &WebviewWindow,
+    state: Option<&AppState>,
+    x: f64,
+    y: f64,
+    lw: f64,
+    lh: f64,
+) {
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    }
+    let lw = lw.max(1.0);
+    let lh = lh.max(1.0);
+
+    #[cfg(windows)]
+    {
+        let mons = collect_monitors(window);
+        let cur_scale = window.scale_factor().unwrap_or(1.0);
+        let cx = x + (lw * cur_scale) * 0.5;
+        let cy = y + (lh * cur_scale) * 0.5;
+        let target_scale = monitor_for_point(&mons, cx, cy)
+            .map(|m| m.scale)
+            .unwrap_or(cur_scale);
+        let pw = (lw * target_scale).round().max(1.0) as i32;
+        let ph = (lh * target_scale).round().max(1.0) as i32;
+        let px = x.round() as i32;
+        let py = y.round() as i32;
+        if let Some(st) = state {
+            record_desired(st, window.label(), px, py, lw, lh);
+        }
+        let need_resize = window
+            .outer_size()
+            .map(|s| (s.width as i32 - pw).abs() > 1 || (s.height as i32 - ph).abs() > 1)
+            .unwrap_or(true);
+        if let Ok(hwnd) = window.hwnd() {
+            platform::set_hwnd_rect(hwnd.0 as isize, px, py, pw, ph, need_resize);
+            return;
+        }
+        let _ = window.set_size(LogicalSize::new(lw, lh));
+        let _ = window.set_position(PhysicalPosition::new(px, py));
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = state;
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let need_resize = window
+            .outer_size()
+            .map(|s| {
+                let cur_w = s.width as f64 / scale;
+                let cur_h = s.height as f64 / scale;
+                (cur_w - lw).abs() > 0.5 || (cur_h - lh).abs() > 0.5
+            })
+            .unwrap_or(true);
+        if need_resize {
+            let _ = window.set_size(LogicalSize::new(lw, lh));
+        }
+        let _ = window.set_position(LogicalPosition::new(x, y));
+    }
 }
 
 #[tauri::command]
@@ -87,38 +256,53 @@ fn save_config(state: State<AppState>, text: String) {
 }
 
 #[tauri::command]
-fn set_window_rect(window: WebviewWindow, x: f64, y: f64, w: f64, h: f64) {
-    // 无边框窗口理论上不会被最大化，但抢焦点/系统手势偶尔会把它置成最大化，
-    // 最大化状态下 set_position 无效，表现为“拖不动”，这里先还原再移动
-    if window.is_maximized().unwrap_or(false) {
-        let _ = window.unmaximize();
-    }
-    let _ = window.set_size(LogicalSize::new(w.max(1.0), h.max(1.0)));
-    let _ = window.set_position(LogicalPosition::new(x, y));
+fn set_window_rect(window: WebviewWindow, state: State<AppState>, x: f64, y: f64, w: f64, h: f64) {
+    apply_rect_on_window(&window, Some(&state), x, y, w, h);
 }
 
 #[tauri::command]
 fn get_layout(window: WebviewWindow) -> LayoutInfo {
-    let scale = window.scale_factor().unwrap_or(1.0);
+    let dpr = window.scale_factor().unwrap_or(1.0);
+    let div = if cfg!(windows) { 1.0 } else { dpr };
     let pos = window.outer_position().unwrap_or(PhysicalPosition::new(0, 0));
     let size = window.outer_size().unwrap_or_default();
-    let mut work = WorkRect { x: 0.0, y: 0.0, w: 1600.0, h: 900.0 };
-    if let Ok(Some(m)) = window.current_monitor() {
-        let s = m.scale_factor();
-        let wa = m.work_area();
-        work = WorkRect {
-            x: wa.position.x as f64 / s,
-            y: wa.position.y as f64 / s,
-            w: wa.size.width as f64 / s,
-            h: wa.size.height as f64 / s,
-        };
-    }
+    let monitors = collect_monitors(&window);
+    let primary = window.primary_monitor().ok().flatten();
+    let cur = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| primary.clone());
+    let (scale, work) = if let Some(m) = cur {
+        let mr = monitor_to_rect(&m, primary.as_ref());
+        (
+            mr.scale,
+            WorkRect {
+                x: mr.work_x,
+                y: mr.work_y,
+                w: mr.work_w,
+                h: mr.work_h,
+            },
+        )
+    } else {
+        (
+            if cfg!(windows) { dpr } else { 1.0 },
+            WorkRect {
+                x: 0.0,
+                y: 0.0,
+                w: 1600.0,
+                h: 900.0,
+            },
+        )
+    };
     LayoutInfo {
-        x: pos.x as f64 / scale,
-        y: pos.y as f64 / scale,
-        w: size.width as f64 / scale,
-        h: size.height as f64 / scale,
+        x: pos.x as f64 / div,
+        y: pos.y as f64 / div,
+        w: size.width as f64 / div,
+        h: size.height as f64 / div,
+        scale,
         work,
+        monitors,
     }
 }
 
@@ -157,9 +341,8 @@ fn show_pet(window: WebviewWindow, show: bool) {
 }
 
 #[tauri::command]
-fn cursor_pos(window: WebviewWindow) -> Option<(f64, f64)> {
-    let scale = window.scale_factor().unwrap_or(1.0);
-    platform::cursor_logical(scale)
+fn cursor_pos() -> Option<(f64, f64)> {
+    platform::cursor_desktop()
 }
 
 const SOCK_BOX: f64 = 120.0;
@@ -167,6 +350,7 @@ const SOCK_BOX: f64 = 120.0;
 #[tauri::command]
 fn sock_start(
     app: AppHandle,
+    state: State<AppState>,
     x0: f64,
     y0: f64,
     tx: f64,
@@ -175,26 +359,37 @@ fn sock_start(
     skin: String,
     sock_black: bool,
 ) {
-    let Some(sock) = app.get_webview_window("sock") else { return };
-    let _ = sock.set_size(LogicalSize::new(SOCK_BOX, SOCK_BOX));
-    let _ = sock.set_position(LogicalPosition::new(x0 - SOCK_BOX / 2.0, y0 - SOCK_BOX / 2.0));
+    let Some(sock) = app.get_webview_window("sock") else {
+        return;
+    };
+    let mons = collect_monitors(&sock);
+    let mon_scale = monitor_for_point(&mons, x0, y0)
+        .map(|m| m.scale)
+        .unwrap_or_else(|| if cfg!(windows) { sock.scale_factor().unwrap_or(1.0) } else { 1.0 });
+    let half = (SOCK_BOX * mon_scale) * 0.5;
+    apply_rect_on_window(&sock, Some(&state), x0 - half, y0 - half, SOCK_BOX, SOCK_BOX);
     let _ = sock.set_always_on_top(true);
     let _ = sock.set_focusable(false);
     let _ = sock.set_ignore_cursor_events(true);
     let _ = sock.show();
-    let _ = sock.emit("sock-fly", serde_json::json!({
-        "x0": x0, "y0": y0, "tx": tx, "ty": ty,
-        "scale": scale, "skin": skin, "sock_black": sock_black
-    }));
+    let _ = sock.emit(
+        "sock-fly",
+        serde_json::json!({
+            "x0": x0, "y0": y0, "tx": tx, "ty": ty,
+            "scale": scale, "skin": skin, "sock_black": sock_black
+        }),
+    );
 }
 
 #[tauri::command]
-fn sock_move(app: AppHandle, cx: f64, cy: f64) {
+fn sock_move(app: AppHandle, state: State<AppState>, cx: f64, cy: f64) {
     if let Some(sock) = app.get_webview_window("sock") {
-        let _ = sock.set_position(LogicalPosition::new(
-            cx - SOCK_BOX / 2.0,
-            cy - SOCK_BOX / 2.0,
-        ));
+        let mons = collect_monitors(&sock);
+        let mon_scale = monitor_for_point(&mons, cx, cy)
+            .map(|m| m.scale)
+            .unwrap_or_else(|| if cfg!(windows) { sock.scale_factor().unwrap_or(1.0) } else { 1.0 });
+        let half = (SOCK_BOX * mon_scale) * 0.5;
+        apply_rect_on_window(&sock, Some(&state), cx - half, cy - half, SOCK_BOX, SOCK_BOX);
     }
 }
 
@@ -206,41 +401,65 @@ fn sock_hide(app: AppHandle) {
 }
 
 #[tauri::command]
-fn open_panel(app: AppHandle, page: String) {
-    let Some(panel) = app.get_webview_window("panel") else { return };
+fn open_panel(app: AppHandle, state: State<AppState>, page: String) {
+    let Some(panel) = app.get_webview_window("panel") else {
+        return;
+    };
     let pet = app.get_webview_window("pet");
-    let mut px: f64 = 200.0;
-    let mut py: f64 = 200.0;
-    let mut pw: f64 = 620.0;
-    let mut ph: f64 = 700.0;
+    let primary = panel.primary_monitor().ok().flatten();
+    let pet_mon = pet
+        .as_ref()
+        .and_then(|p| p.current_monitor().ok().flatten())
+        .or_else(|| primary.clone());
+
+    let (wx, wy, ww, wh, cs) = if let Some(ref m) = pet_mon {
+        let mr = monitor_to_rect(m, primary.as_ref());
+        (mr.work_x, mr.work_y, mr.work_w, mr.work_h, mr.scale)
+    } else {
+        (0.0, 0.0, 1600.0, 900.0, 1.0)
+    };
+
+    let margin = 12.0 * cs;
+    let max_pw_log = ((ww - margin * 2.0) / cs).max(320.0);
+    let max_ph_log = ((wh - margin * 2.0) / cs).max(360.0);
+    let pw_log = 620.0f64.min(max_pw_log);
+    let ph_log = 700.0f64.min(max_ph_log);
+    let pw = pw_log * cs;
+    let ph = ph_log * cs;
+
+    let mut px = wx + (ww - pw) * 0.5;
+    let mut py = wy + (wh - ph) * 0.5;
+
     if let Some(p) = pet.as_ref() {
-        let scale = p.scale_factor().unwrap_or(1.0);
+        let div = if cfg!(windows) {
+            1.0
+        } else {
+            p.scale_factor().unwrap_or(1.0)
+        };
         if let (Ok(pos), Ok(size)) = (p.outer_position(), p.outer_size()) {
-            let x = pos.x as f64 / scale;
-            let y = pos.y as f64 / scale;
-            let w = size.width as f64 / scale;
-            let h = size.height as f64 / scale;
-            px = x + w / 2.0 - 310.0;
-            py = y - ph - 12.0;
-            if py < 40.0 {
-                py = y + h - 40.0;
+            let x = pos.x as f64 / div;
+            let y = pos.y as f64 / div;
+            let w = size.width as f64 / div;
+            let h = size.height as f64 / div;
+            px = x + w * 0.5 - pw * 0.5;
+            py = y - ph - margin;
+            if py < wy + margin {
+                py = y + h - 40.0 * cs;
             }
         }
     }
-    if let Ok(Some(mon)) = panel.current_monitor() {
-        let s = mon.scale_factor();
-        let wx = mon.position().x as f64 / s;
-        let wy = mon.position().y as f64 / s;
-        let ww = mon.size().width as f64 / s;
-        let wh = mon.size().height as f64 / s;
-        pw = pw.min(ww - 24.0);
-        ph = ph.min(wh - 24.0);
-        px = px.clamp(wx + 12.0, wx + ww - pw - 12.0);
-        py = py.clamp(wy + 12.0, wy + wh - ph - 12.0);
-    }
-    let _ = panel.set_size(LogicalSize::new(pw, ph));
-    let _ = panel.set_position(LogicalPosition::new(px, py));
+
+    let min_x = wx + margin;
+    let max_x = (wx + ww - pw - margin).max(min_x);
+    let min_y = wy + margin;
+    let max_y = (wy + wh - ph - margin).max(min_y);
+    px = px.clamp(min_x, max_x);
+    py = py.clamp(min_y, max_y);
+
+    apply_rect_on_window(&panel, Some(&state), px, py, pw_log, ph_log);
     let _ = panel.show();
+    // 跨屏打开面板时 WM_DPICHANGED 可能在 show 前后改写大小/位置，再同步一次确保贴合
+    apply_rect_on_window(&panel, Some(&state), px, py, pw_log, ph_log);
     let _ = panel.set_focus();
     let _ = app.emit("panel-open", serde_json::json!({ "page": page }));
 }
@@ -253,22 +472,43 @@ fn close_panel(app: AppHandle) {
     let _ = app.emit("panel-close", serde_json::json!({}));
 }
 
-fn register_hotkey_impl(app: &AppHandle, accel: &str) {
+fn try_bind_shortcut(app: &AppHandle, accel: &str) -> bool {
+    if accel.trim().is_empty() {
+        return false;
+    }
     let gs = app.global_shortcut();
-    let _ = gs.unregister_all();
     let handle = app.clone();
-    let acc = accel.to_string();
-    let _ = gs.on_shortcut(acc.as_str(), move |_app, _shortcut, event| {
+    gs.on_shortcut(accel, move |_app, _shortcut, event| {
         if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
             let _ = handle.emit("hotkey", serde_json::json!({}));
         }
-    });
+    })
+    .is_ok()
+}
+
+fn register_hotkey_impl(app: &AppHandle, state: Option<&AppState>, accel: &str) -> bool {
+    let prev = state
+        .and_then(|s| s.hotkey.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default();
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    if try_bind_shortcut(app, accel) {
+        if let Some(st) = state {
+            if let Ok(mut g) = st.hotkey.lock() {
+                *g = accel.to_string();
+            }
+        }
+        return true;
+    }
+    if !prev.is_empty() && prev != accel {
+        let _ = try_bind_shortcut(app, &prev);
+    }
+    false
 }
 
 #[tauri::command]
-fn register_hotkey(app: AppHandle, accel: String) -> bool {
-    register_hotkey_impl(&app, &accel);
-    true
+fn register_hotkey(app: AppHandle, state: State<AppState>, accel: String) -> bool {
+    register_hotkey_impl(&app, Some(&state), &accel)
 }
 
 #[tauri::command]
@@ -319,7 +559,17 @@ fn debug_log(state: State<AppState>, msg: String) {
         .parent()
         .map(|p| p.join("dazhuang.log"))
         .unwrap_or_else(|| std::env::temp_dir().join("dazhuang.log"));
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    let truncate = std::fs::metadata(&path)
+        .map(|m| m.len() > 512 * 1024)
+        .unwrap_or(false);
+    let mut opt = std::fs::OpenOptions::new();
+    opt.create(true).write(true);
+    if truncate {
+        opt.truncate(true);
+    } else {
+        opt.append(true);
+    }
+    if let Ok(mut f) = opt.open(path) {
         let _ = writeln!(f, "{}", msg);
     }
 }
@@ -329,8 +579,13 @@ fn spawn_poller(app: AppHandle) {
         let mut last: Option<bool> = None;
         loop {
             std::thread::sleep(Duration::from_millis(33));
-            let Some(win) = app.get_webview_window("pet") else { continue };
+            let Some(win) = app.get_webview_window("pet") else {
+                continue;
+            };
             if !win.is_visible().unwrap_or(false) {
+                if last != Some(false) {
+                    last = Some(false);
+                }
                 continue;
             }
             let state = app.state::<AppState>();
@@ -341,8 +596,9 @@ fn spawn_poller(app: AppHandle) {
                 }
                 continue;
             }
-            let scale = win.scale_factor().unwrap_or(1.0);
-            let Some((cx, cy)) = platform::cursor_logical(scale) else { continue };
+            let Some((cx, cy)) = platform::cursor_desktop() else {
+                continue;
+            };
             let pos = match win.outer_position() {
                 Ok(p) => p,
                 Err(_) => continue,
@@ -351,20 +607,36 @@ fn spawn_poller(app: AppHandle) {
                 Ok(s) => s,
                 Err(_) => continue,
             };
-            let lx = cx * scale - pos.x as f64;
-            let ly = cy * scale - pos.y as f64;
-            let inside = lx >= 0.0 && ly >= 0.0
-                && lx < size.width as f64 && ly < size.height as f64;
+            let div = if cfg!(windows) {
+                1.0
+            } else {
+                win.scale_factor().unwrap_or(1.0)
+            };
+            let wx = pos.x as f64 / div;
+            let wy = pos.y as f64 / div;
+            let ww = size.width as f64 / div;
+            let wh = size.height as f64 / div;
+            let lx = cx - wx;
+            let ly = cy - wy;
+            let inside = lx >= 0.0 && ly >= 0.0 && lx < ww && ly < wh;
             let mut opaque = false;
             if inside {
                 if let Ok(hit) = state.hit.lock() {
                     if hit.w > 0 && hit.h > 0 && !hit.cells.is_empty() {
-                        let gx = ((lx / size.width.max(1) as f64) * hit.w as f64)
-                            .floor().max(0.0).min(hit.w as f64 - 1.0) as usize;
-                        let gy = ((ly / size.height.max(1) as f64) * hit.h as f64)
-                            .floor().max(0.0).min(hit.h as f64 - 1.0) as usize;
-                        opaque = hit.cells.get(gy * hit.w as usize + gx)
-                            .copied().unwrap_or(0) == 1;
+                        let gx = ((lx / ww.max(1.0)) * hit.w as f64)
+                            .floor()
+                            .max(0.0)
+                            .min(hit.w as f64 - 1.0) as usize;
+                        let gy = ((ly / wh.max(1.0)) * hit.h as f64)
+                            .floor()
+                            .max(0.0)
+                            .min(hit.h as f64 - 1.0) as usize;
+                        opaque = hit
+                            .cells
+                            .get(gy * hit.w as usize + gx)
+                            .copied()
+                            .unwrap_or(0)
+                            == 1;
                     }
                 }
             }
@@ -379,58 +651,164 @@ fn spawn_poller(app: AppHandle) {
 
 fn spawn_follow(app: AppHandle) {
     std::thread::spawn(move || {
-        let mut last: Option<(i64, i64, i64, i64)> = None;
+        #[derive(PartialEq, Eq)]
+        struct SeatKey {
+            x: i64,
+            y: i64,
+            w: i64,
+            h: i64,
+            wx: i64,
+            wy: i64,
+            ww: i64,
+            wh: i64,
+            taskbar: bool,
+        }
+        let mut last: Option<SeatKey> = None;
         let mut fullscreen = false;
         loop {
             std::thread::sleep(Duration::from_millis(350));
-            let Some(win) = app.get_webview_window("pet") else { continue };
-            let scale = win.scale_factor().unwrap_or(1.0);
-            let mut rect = platform::foreground_rect(scale);
-            if let (Some(r), Ok(Some(m))) = (rect, win.current_monitor()) {
-                let s = m.scale_factor();
-                let mw = m.size().width as f64 / s;
-                let mh = m.size().height as f64 / s;
-                let is_fs = (r.2 - mw).abs() <= 2.0 && (r.3 - mh).abs() <= 2.0
-                    && r.0 <= 1.0 && r.1 <= 1.0;
-                if is_fs != fullscreen {
-                    fullscreen = is_fs;
-                    let _ = app.emit("fullscreen", serde_json::json!({ "on": fullscreen }));
+            let Some(win) = app.get_webview_window("pet") else {
+                continue;
+            };
+            let primary = win.primary_monitor().ok().flatten();
+            let pet_mon = win
+                .current_monitor()
+                .ok()
+                .flatten()
+                .or_else(|| primary.clone());
+            let pet_mr = pet_mon
+                .as_ref()
+                .map(|m| monitor_to_rect(m, primary.as_ref()));
+
+            let fg = platform::foreground_info();
+            let is_fs = match (&fg, &pet_mr) {
+                (Some(info), Some(pm)) => {
+                    if cfg!(windows) {
+                        let same_mon = (info.mon_bounds.0 - pm.x).abs() <= 2.0
+                            && (info.mon_bounds.1 - pm.y).abs() <= 2.0
+                            && (info.mon_bounds.2 - pm.w).abs() <= 2.0
+                            && (info.mon_bounds.3 - pm.h).abs() <= 2.0;
+                        info.is_fullscreen && same_mon
+                    } else {
+                        let r = info.rect;
+                        let covers = (r.2 - pm.w).abs() <= 2.0
+                            && (r.3 - pm.h).abs() <= 2.0
+                            && (r.0 - pm.x).abs() <= 2.0
+                            && (r.1 - pm.y).abs() <= 2.0;
+                        covers
+                    }
                 }
-                if is_fs {
-                    rect = None;
-                    last = None;
-                }
+                _ => false,
+            };
+
+            if is_fs != fullscreen {
+                fullscreen = is_fs;
+                let _ = app.emit("fullscreen", serde_json::json!({ "on": fullscreen }));
             }
-            let rect = rect.or_else(|| platform::taskbar_rect(scale));
-            let Some((x, y, w, h)) = rect else {
+            if is_fs {
+                last = None;
+                continue;
+            }
+
+            let (rect, work, is_taskbar) = if let Some(info) = fg {
+                let work = if cfg!(windows) {
+                    WorkRect {
+                        x: info.mon_work.0,
+                        y: info.mon_work.1,
+                        w: info.mon_work.2,
+                        h: info.mon_work.3,
+                    }
+                } else {
+                    let mons = collect_monitors(&win);
+                    let cx = info.rect.0 + info.rect.2 * 0.5;
+                    let cy = info.rect.1 + info.rect.3 * 0.5;
+                    if let Some(m) = monitor_for_point(&mons, cx, cy) {
+                        WorkRect {
+                            x: m.work_x,
+                            y: m.work_y,
+                            w: m.work_w,
+                            h: m.work_h,
+                        }
+                    } else if let Some(ref pm) = pet_mr {
+                        WorkRect {
+                            x: pm.work_x,
+                            y: pm.work_y,
+                            w: pm.work_w,
+                            h: pm.work_h,
+                        }
+                    } else {
+                        WorkRect {
+                            x: 0.0,
+                            y: 0.0,
+                            w: 1600.0,
+                            h: 900.0,
+                        }
+                    }
+                };
+                (info.rect, work, false)
+            } else if let Some(ref pm) = pet_mr {
+                let work = WorkRect {
+                    x: pm.work_x,
+                    y: pm.work_y,
+                    w: pm.work_w,
+                    h: pm.work_h,
+                };
+                ((pm.work_x, pm.work_y + pm.work_h, pm.work_w, 2.0), work, true)
+            } else {
                 last = None;
                 continue;
             };
-            let key = (
-                x.round() as i64, y.round() as i64,
-                w.round() as i64, h.round() as i64,
-            );
-            if last != Some(key) {
+
+            let key = SeatKey {
+                x: rect.0.round() as i64,
+                y: rect.1.round() as i64,
+                w: rect.2.round() as i64,
+                h: rect.3.round() as i64,
+                wx: work.x.round() as i64,
+                wy: work.y.round() as i64,
+                ww: work.w.round() as i64,
+                wh: work.h.round() as i64,
+                taskbar: is_taskbar,
+            };
+            if last.as_ref() != Some(&key) {
+                let payload = serde_json::json!({
+                    "x": key.x, "y": key.y, "w": key.w, "h": key.h,
+                    "is_taskbar": key.taskbar,
+                    "work": { "x": key.wx, "y": key.wy, "w": key.ww, "h": key.wh }
+                });
                 last = Some(key);
-                let _ = app.emit("seat", serde_json::json!({
-                    "x": key.0, "y": key.1, "w": key.2, "h": key.3
-                }));
+                let _ = app.emit("seat", payload);
             }
         }
     });
 }
 
+#[cfg(windows)]
+fn spawn_clipboard(app: AppHandle) {
+    platform::start_clipboard_listener(app);
+}
+
+#[cfg(not(windows))]
 fn spawn_clipboard(app: AppHandle) {
     std::thread::spawn(move || {
-        let mut last = String::new();
+        let mut cb = arboard::Clipboard::new().ok();
+        let mut last = cb
+            .as_mut()
+            .and_then(|c| c.get_text().ok())
+            .map(|t| t.trim().to_string())
+            .unwrap_or_default();
         loop {
-            std::thread::sleep(Duration::from_millis(700));
-            let Ok(mut cb) = arboard::Clipboard::new() else { continue };
-            if let Ok(text) = cb.get_text() {
-                let text = text.trim().to_string();
-                if !text.is_empty() && text != last && text.chars().count() <= 500 {
-                    last = text.clone();
-                    let _ = app.emit("clip", serde_json::json!({ "text": text }));
+            std::thread::sleep(Duration::from_millis(900));
+            if cb.is_none() {
+                cb = arboard::Clipboard::new().ok();
+            }
+            if let Some(ref mut c) = cb {
+                if let Ok(text) = c.get_text() {
+                    let text = text.trim().to_string();
+                    if !text.is_empty() && text != last && text.chars().count() <= 500 {
+                        last = text.clone();
+                        let _ = app.emit("clip", serde_json::json!({ "text": text }));
+                    }
                 }
             }
         }
@@ -439,9 +817,10 @@ fn spawn_clipboard(app: AppHandle) {
 
 fn spawn_volume(app: AppHandle) {
     std::thread::spawn(move || {
+        let interval = if cfg!(windows) { 500 } else { 1500 };
         let mut last = -1.0f64;
         loop {
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(interval));
             if let Some(pct) = platform::volume_pct() {
                 if (pct - last).abs() >= 1.0 {
                     last = pct;
@@ -492,6 +871,8 @@ pub fn run() {
             dragging: AtomicBool::new(false),
             hit: Mutex::new(HitMask::default()),
             update: Mutex::new(None),
+            desired_rects: Mutex::new(HashMap::new()),
+            hotkey: Mutex::new(String::new()),
         })
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
@@ -536,7 +917,8 @@ pub fn run() {
             let text = config::read(&path);
             let accel = config::ini_get(&text, "pet", "hide_key")
                 .unwrap_or_else(|| "Ctrl+Alt+H".to_string());
-            register_hotkey_impl(&handle, &accel);
+            let state = handle.state::<AppState>();
+            register_hotkey_impl(&handle, Some(&state), &accel);
             spawn_poller(handle.clone());
             spawn_follow(handle.clone());
             spawn_clipboard(handle.clone());
@@ -556,9 +938,48 @@ pub fn run() {
             }
             if let tauri::WindowEvent::Focused(false) = event {
                 if window.label() == "panel" {
-                    let _ = window.hide();
-                    let _ = window.app_handle().emit("panel-close", serde_json::json!({}));
+                    #[cfg(windows)]
+                    let keep_open = window
+                        .hwnd()
+                        .map(|h| platform::is_panel_or_owned_foreground(h.0 as isize))
+                        .unwrap_or(false);
+                    #[cfg(not(windows))]
+                    let keep_open = false;
+                    if !keep_open {
+                        let _ = window.hide();
+                        let _ = window.app_handle().emit("panel-close", serde_json::json!({}));
+                    }
                 }
+            }
+            #[cfg(windows)]
+            if let tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } = event {
+                let label = window.label().to_string();
+                let sf = *scale_factor;
+                let w_clone = window.clone();
+                let _ = window.run_on_main_thread(move || {
+                    let app = w_clone.app_handle();
+                    let state = app.state::<AppState>();
+                    let desired = state
+                        .desired_rects
+                        .lock()
+                        .ok()
+                        .and_then(|map| map.get(&label).copied());
+                    if let Some((dx, dy, lw, lh)) = desired {
+                        let pw = (lw * sf).round().max(1.0) as i32;
+                        let ph = (lh * sf).round().max(1.0) as i32;
+                        if let Ok(hwnd) = w_clone.hwnd() {
+                            platform::set_hwnd_rect(hwnd.0 as isize, dx, dy, pw, ph, true);
+                        }
+                        if label == "pet" {
+                            let _ = app.emit(
+                                "window-sync",
+                                serde_json::json!({
+                                    "x": dx, "y": dy, "scale": sf
+                                }),
+                            );
+                        }
+                    }
+                });
             }
         })
         .run(tauri::generate_context!())

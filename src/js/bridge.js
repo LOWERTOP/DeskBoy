@@ -31,14 +31,14 @@ export const bridge = {
       this.info = await TAURI.core.invoke('get_env');
       for (const ev of ['seat', 'hover', 'key', 'volume', 'audio', 'clip',
         'fullscreen', 'panel-open', 'panel-close', 'update-progress',
-        'panel-cmd', 'hotkey', 'drag-state']) {
+        'panel-cmd', 'hotkey', 'drag-state', 'window-sync']) {
         await TAURI.event.listen(ev, e => dispatch(ev, e.payload));
       }
     } else if (hasAndroid) {
       this.info = JSON.parse(window.PetBridge.getEnv());
       for (const ev of ['seat', 'hover', 'key', 'volume', 'audio', 'clip',
         'fullscreen', 'panel-open', 'panel-close', 'update-progress',
-        'panel-cmd', 'hotkey', 'drag-state']) {
+        'panel-cmd', 'hotkey', 'drag-state', 'window-sync']) {
         // 安卓事件由原生通过 __petEmit 推送，无需订阅
       }
     } else {
@@ -100,13 +100,19 @@ export const bridge = {
       try {
         const s = JSON.parse(window.PetBridge.getScreen());
         if (s && s.w > 0 && s.h > 0) {
-          return { x: 0, y: 0, w: s.w, h: s.h,
-            work: { x: 0, y: 0, w: s.w, h: s.h } };
+          return { x: 0, y: 0, w: s.w, h: s.h, scale: 1,
+            work: { x: 0, y: 0, w: s.w, h: s.h },
+            monitors: [{ x: 0, y: 0, w: s.w, h: s.h,
+              work_x: 0, work_y: 0, work_w: s.w, work_h: s.h,
+              scale: 1, dpr: window.devicePixelRatio || 1, primary: true }] };
         }
       } catch (e) { /* 忽略，退回窗口尺寸 */ }
     }
-    return { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight,
-      work: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight } };
+    return { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight, scale: 1,
+      work: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight },
+      monitors: [{ x: 0, y: 0, w: window.innerWidth, h: window.innerHeight,
+        work_x: 0, work_y: 0, work_w: window.innerWidth, work_h: window.innerHeight,
+        scale: 1, dpr: window.devicePixelRatio || 1, primary: true }] };
   },
 
   async setHitMask(w, h, cells) {

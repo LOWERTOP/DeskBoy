@@ -1,9 +1,18 @@
-// Windows：全局光标、前台窗口矩形、键盘钩子、系统音量与扬声器峰值
-use std::sync::Mutex;
+// Windows：全局光标、DWM 前台窗口矩形、非阻塞键盘钩子、事件驱动剪贴板、系统音量与扬声器峰值
+use std::cell::RefCell;
+use std::sync::{mpsc, OnceLock};
 use tauri::{AppHandle, Emitter};
 
+#[derive(Clone, Copy, Debug)]
+pub struct ForegroundInfo {
+    pub rect: (f64, f64, f64, f64),
+    pub mon_bounds: (f64, f64, f64, f64),
+    pub mon_work: (f64, f64, f64, f64),
+    pub is_fullscreen: bool,
+}
+
 #[repr(C)]
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
 struct Rect {
     left: i32,
     top: i32,
@@ -12,10 +21,18 @@ struct Rect {
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct Point {
     x: i32,
     y: i32,
+}
+
+#[repr(C)]
+struct MonitorInfo {
+    cb_size: u32,
+    rc_monitor: Rect,
+    rc_work: Rect,
+    dw_flags: u32,
 }
 
 #[repr(C)]
@@ -38,7 +55,22 @@ struct Msg {
     pt: Point,
 }
 
+#[repr(C)]
+struct WndClassW {
+    style: u32,
+    lpfn_wnd_proc: WndProc,
+    cb_cls_extra: i32,
+    cb_wnd_extra: i32,
+    h_instance: isize,
+    h_icon: isize,
+    h_cursor: isize,
+    hbr_background: isize,
+    lpsz_menu_name: *const u16,
+    lpsz_class_name: *const u16,
+}
+
 type HookProc = unsafe extern "system" fn(i32, usize, isize) -> isize;
+type WndProc = unsafe extern "system" fn(isize, u32, usize, isize) -> isize;
 
 #[link(name = "user32")]
 extern "system" {
@@ -47,12 +79,17 @@ extern "system" {
     fn IsWindowVisible(hwnd: isize) -> i32;
     fn IsIconic(hwnd: isize) -> i32;
     fn GetClassNameW(hwnd: isize, buf: *mut u16, max: i32) -> i32;
-    fn FindWindowW(class: *const u16, title: *const u16) -> isize;
     fn GetCursorPos(p: *mut Point) -> i32;
     fn GetAsyncKeyState(vk: i32) -> i16;
-    fn GetKeyboardState(state: *mut u8) -> i32;
-    fn ToUnicodeEx(vk: u32, scan: u32, state: *const u8, buf: *mut u16, n: i32,
-                   flags: u32, layout: isize) -> i32;
+    fn ToUnicodeEx(
+        vk: u32,
+        scan: u32,
+        state: *const u8,
+        buf: *mut u16,
+        n: i32,
+        flags: u32,
+        layout: isize,
+    ) -> i32;
     fn GetKeyboardLayout(thread: u32) -> isize;
     fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
     fn SetWindowsHookExW(id: i32, proc_: HookProc, hmod: isize, thread: u32) -> isize;
@@ -60,8 +97,47 @@ extern "system" {
     fn GetMessageW(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32;
     fn TranslateMessage(msg: *const Msg) -> i32;
     fn DispatchMessageW(msg: *const Msg) -> isize;
-    fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
     fn SetForegroundWindow(hwnd: isize) -> i32;
+    fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
+    fn GetMonitorInfoW(hmon: isize, info: *mut MonitorInfo) -> i32;
+    fn SetWindowPos(
+        hwnd: isize,
+        insert_after: isize,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> i32;
+    fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
+    fn GetWindow(hwnd: isize, cmd: u32) -> isize;
+    fn RegisterClassW(wc: *const WndClassW) -> u16;
+    fn CreateWindowExW(
+        ex_style: u32,
+        class_name: *const u16,
+        window_name: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        parent: isize,
+        menu: isize,
+        instance: isize,
+        param: *const std::ffi::c_void,
+    ) -> isize;
+    fn DefWindowProcW(hwnd: isize, msg: u32, wp: usize, lp: isize) -> isize;
+    fn AddClipboardFormatListener(hwnd: isize) -> i32;
+}
+
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmGetWindowAttribute(
+        hwnd: isize,
+        attr: u32,
+        pv: *mut std::ffi::c_void,
+        cb: u32,
+    ) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -73,8 +149,21 @@ extern "system" {
 const WH_KEYBOARD_LL: i32 = 13;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_SYSKEYDOWN: u32 = 0x0104;
+const WM_CLIPBOARDUPDATE: u32 = 0x031D;
+const HWND_MESSAGE: isize = -3;
 
-static APP: Mutex<Option<AppHandle>> = Mutex::new(None);
+const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
+const DWMWA_CLOAKED: u32 = 14;
+const MONITOR_DEFAULTTONEAREST: u32 = 2;
+const GWL_STYLE: i32 = -16;
+const WS_CAPTION: i32 = 0x00C00000;
+const GW_OWNER: u32 = 4;
+
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOZORDER: u32 = 0x0004;
+const SWP_NOACTIVATE: u32 = 0x0010;
+
+static KEY_TX: OnceLock<mpsc::Sender<(u32, u32, isize)>> = OnceLock::new();
 
 fn wide(s: &str) -> Vec<u16> {
     let mut v: Vec<u16> = s.encode_utf16().collect();
@@ -89,17 +178,57 @@ fn class_of(hwnd: isize) -> String {
 }
 
 fn ours(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
     pid == unsafe { GetCurrentProcessId() }
 }
 
 const SHELL_CLASS: [&str; 7] = [
-    "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
-    "Windows.UI.Core.CoreWindow", "PetWndClass", "Tauri Window",
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "Windows.UI.Core.CoreWindow",
+    "PetWndClass",
+    "Tauri Window",
 ];
 
-fn valid_target(hwnd: isize) -> Option<(f64, f64, f64, f64)> {
+fn visual_rect(hwnd: isize) -> Option<Rect> {
+    let mut r = Rect::default();
+    let hr = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut r as *mut Rect).cast(),
+            std::mem::size_of::<Rect>() as u32,
+        )
+    };
+    if hr == 0 && r.right > r.left && r.bottom > r.top {
+        return Some(r);
+    }
+    if unsafe { GetWindowRect(hwnd, &mut r) } != 0 {
+        return Some(r);
+    }
+    None
+}
+
+fn is_cloaked(hwnd: isize) -> bool {
+    let mut cloaked: u32 = 0;
+    let hr = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    hr == 0 && cloaked != 0
+}
+
+fn valid_target_rect(hwnd: isize) -> Option<Rect> {
     if hwnd == 0 || ours(hwnd) {
         return None;
     }
@@ -108,58 +237,123 @@ fn valid_target(hwnd: isize) -> Option<(f64, f64, f64, f64)> {
             return None;
         }
     }
+    if is_cloaked(hwnd) {
+        return None;
+    }
     let cls = class_of(hwnd);
     if SHELL_CLASS.contains(&cls.as_str()) {
         return None;
     }
-    let mut r = Rect::default();
-    if unsafe { GetWindowRect(hwnd, &mut r) } == 0 {
-        return None;
-    }
+    let r = visual_rect(hwnd)?;
     let w = (r.right - r.left) as f64;
     let h = (r.bottom - r.top) as f64;
     if w < 200.0 || h < 120.0 {
         return None;
     }
-    Some((r.left as f64, r.top as f64, w, h))
+    Some(r)
 }
 
-pub fn cursor_logical(scale: f64) -> Option<(f64, f64)> {
+/// 全局光标物理像素坐标
+pub fn cursor_desktop() -> Option<(f64, f64)> {
     let mut p = Point::default();
     if unsafe { GetCursorPos(&mut p) } == 0 {
         return None;
     }
-    Some((p.x as f64 / scale, p.y as f64 / scale))
+    Some((p.x as f64, p.y as f64))
 }
 
-pub fn foreground_rect(scale: f64) -> Option<(f64, f64, f64, f64)> {
+/// 前台有效窗口的可视矩形、所在显示器物理边界与全屏判定
+pub fn foreground_info() -> Option<ForegroundInfo> {
     let hwnd = unsafe { GetForegroundWindow() };
-    let r = valid_target(hwnd)?;
-    Some((r.0 / scale, r.1 / scale, r.2 / scale, r.3 / scale))
+    let r = valid_target_rect(hwnd)?;
+    let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut mi = MonitorInfo {
+        cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+        rc_monitor: Rect::default(),
+        rc_work: Rect::default(),
+        dw_flags: 0,
+    };
+    if hmon == 0 || unsafe { GetMonitorInfoW(hmon, &mut mi) } == 0 {
+        return None;
+    }
+    let m = mi.rc_monitor;
+    let wa = mi.rc_work;
+    let covers = r.left <= m.left + 2
+        && r.top <= m.top + 2
+        && r.right >= m.right - 2
+        && r.bottom >= m.bottom - 2;
+    let is_fullscreen = if covers && wa == m {
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) };
+        (style & WS_CAPTION) != WS_CAPTION
+    } else {
+        covers
+    };
+    Some(ForegroundInfo {
+        rect: (
+            r.left as f64,
+            r.top as f64,
+            (r.right - r.left) as f64,
+            (r.bottom - r.top) as f64,
+        ),
+        mon_bounds: (
+            m.left as f64,
+            m.top as f64,
+            (m.right - m.left) as f64,
+            (m.bottom - m.top) as f64,
+        ),
+        mon_work: (
+            wa.left as f64,
+            wa.top as f64,
+            (wa.right - wa.left) as f64,
+            (wa.bottom - wa.top) as f64,
+        ),
+        is_fullscreen,
+    })
 }
 
-pub fn taskbar_rect(scale: f64) -> Option<(f64, f64, f64, f64)> {
-    let cls = wide("Shell_TrayWnd");
-    let hwnd = unsafe { FindWindowW(cls.as_ptr(), std::ptr::null()) };
+/// 原子设置窗口物理位置（以及可选的物理尺寸），避免拆成两次 SetWindowPos 触发跨屏 DPI 跳变
+pub fn set_hwnd_rect(hwnd: isize, x: i32, y: i32, w: i32, h: i32, resize: bool) {
     if hwnd == 0 {
-        return None;
+        return;
     }
-    let mut r = Rect::default();
-    if unsafe { GetWindowRect(hwnd, &mut r) } == 0 || r.right <= r.left {
-        return None;
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE | if resize { 0 } else { SWP_NOSIZE };
+    unsafe {
+        SetWindowPos(hwnd, 0, x, y, w.max(1), h.max(1), flags);
     }
-    Some((r.left as f64 / scale, r.top as f64 / scale,
-          (r.right - r.left) as f64 / scale, (r.bottom - r.top) as f64 / scale))
 }
 
-fn vk_text(vk: u32) -> Option<String> {
+/// 判断当前前台窗口是否仍属于设置面板或其原生子弹出框（如日期/时间选择器）
+pub fn is_panel_or_owned_foreground(panel_hwnd: isize) -> bool {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg == 0 || fg == panel_hwnd || ours(fg) {
+        return true;
+    }
+    unsafe { GetWindow(fg, GW_OWNER) == panel_hwnd }
+}
+
+fn vk_text(vk: u32, scan: u32, fg_hwnd: isize) -> Option<String> {
     let special = match vk {
-        0x20 => Some("␣"), 0x0D => Some("⏎"), 0x08 => Some("⌫"), 0x09 => Some("⇥"),
-        0x2E => Some("Del"), 0x1B => Some("Esc"),
-        0x25 => Some("←"), 0x26 => Some("↑"), 0x27 => Some("→"), 0x28 => Some("↓"),
-        0x24 => Some("Home"), 0x23 => Some("End"), 0x21 => Some("PgUp"), 0x22 => Some("PgDn"),
-        0x6A => Some("*"), 0x6B => Some("+"), 0x6D => Some("-"), 0x6E => Some("."),
-        0x6F => Some("/"), 0x14 => Some("Caps"), 0x2C => Some("PrtSc"),
+        0x20 => Some("␣"),
+        0x0D => Some("⏎"),
+        0x08 => Some("⌫"),
+        0x09 => Some("⇥"),
+        0x2E => Some("Del"),
+        0x1B => Some("Esc"),
+        0x25 => Some("←"),
+        0x26 => Some("↑"),
+        0x27 => Some("→"),
+        0x28 => Some("↓"),
+        0x24 => Some("Home"),
+        0x23 => Some("End"),
+        0x21 => Some("PgUp"),
+        0x22 => Some("PgDn"),
+        0x6A => Some("*"),
+        0x6B => Some("+"),
+        0x6D => Some("-"),
+        0x6E => Some("."),
+        0x6F => Some("/"),
+        0x14 => Some("Caps"),
+        0x2C => Some("PrtSc"),
         0x2D => Some("Ins"),
         _ => None,
     };
@@ -172,12 +366,27 @@ fn vk_text(vk: u32) -> Option<String> {
     }
     unsafe {
         let mut state = [0u8; 256];
-        if GetKeyboardState(state.as_mut_ptr()) == 0 {
-            return None;
+        if GetAsyncKeyState(0x10) < 0 {
+            state[0x10] = 0x80;
+        }
+        if GetAsyncKeyState(0x11) < 0 {
+            state[0x11] = 0x80;
+        }
+        if GetAsyncKeyState(0x12) < 0 {
+            state[0x12] = 0x80;
+        }
+        if GetAsyncKeyState(0x14) & 1 != 0 {
+            state[0x14] = 0x01;
         }
         let mut buf = [0u16; 8];
-        let layout = GetKeyboardLayout(0);
-        let n = ToUnicodeEx(vk, 0, state.as_ptr(), buf.as_mut_ptr(), 8, 0, layout);
+        let tid = if fg_hwnd != 0 {
+            GetWindowThreadProcessId(fg_hwnd, std::ptr::null_mut())
+        } else {
+            0
+        };
+        let layout = GetKeyboardLayout(tid);
+        // flags = 0x4 (Bit 2): 不改变当前线程键盘/死键状态
+        let n = ToUnicodeEx(vk, scan, state.as_ptr(), buf.as_mut_ptr(), 8, 1 << 2, layout);
         if n > 0 {
             let s = String::from_utf16_lossy(&buf[..n as usize]);
             let s = s.trim_matches(|c: char| c.is_control()).to_string();
@@ -207,9 +416,18 @@ fn vk_text(vk: u32) -> Option<String> {
 
 fn vk_name(vk: u32) -> Option<&'static str> {
     match vk {
-        0x70 => Some("F1"), 0x71 => Some("F2"), 0x72 => Some("F3"), 0x73 => Some("F4"),
-        0x74 => Some("F5"), 0x75 => Some("F6"), 0x76 => Some("F7"), 0x77 => Some("F8"),
-        0x78 => Some("F9"), 0x79 => Some("F10"), 0x7A => Some("F11"), 0x7B => Some("F12"),
+        0x70 => Some("F1"),
+        0x71 => Some("F2"),
+        0x72 => Some("F3"),
+        0x73 => Some("F4"),
+        0x74 => Some("F5"),
+        0x75 => Some("F6"),
+        0x76 => Some("F7"),
+        0x77 => Some("F8"),
+        0x78 => Some("F9"),
+        0x79 => Some("F10"),
+        0x7A => Some("F11"),
+        0x7B => Some("F12"),
         _ => None,
     }
 }
@@ -217,15 +435,8 @@ fn vk_name(vk: u32) -> Option<&'static str> {
 unsafe extern "system" fn hook_proc(code: i32, wp: usize, lp: isize) -> isize {
     if code >= 0 && (wp as u32 == WM_KEYDOWN || wp as u32 == WM_SYSKEYDOWN) {
         let kb = &*(lp as *const KeyHook);
-        let fg = GetForegroundWindow();
-        if !ours(fg) {
-            if let Some(ch) = vk_text(kb.vk_code) {
-                if ch.len() <= 4 {
-                    if let Some(app) = APP.lock().ok().and_then(|g| g.clone()) {
-                        let _ = app.emit("key", serde_json::json!({ "ch": ch }));
-                    }
-                }
-            }
+        if let Some(tx) = KEY_TX.get() {
+            let _ = tx.send((kb.vk_code, kb.scan_code, GetForegroundWindow()));
         }
     }
     CallNextHookEx(0, code, wp, lp)
@@ -239,13 +450,28 @@ pub fn restore_foreground(prev: isize) {
     if prev == 0 {
         return;
     }
-    unsafe { SetForegroundWindow(prev); }
+    unsafe {
+        SetForegroundWindow(prev);
+    }
 }
 
 pub fn start_keyboard_hook(app: AppHandle) {
-    if let Ok(mut slot) = APP.lock() {
-        *slot = Some(app);
+    let (tx, rx) = mpsc::channel::<(u32, u32, isize)>();
+    if KEY_TX.set(tx).is_err() {
+        return;
     }
+    std::thread::spawn(move || {
+        while let Ok((vk, scan, fg)) = rx.recv() {
+            if ours(fg) {
+                continue;
+            }
+            if let Some(ch) = vk_text(vk, scan, fg) {
+                if ch.chars().count() <= 5 {
+                    let _ = app.emit("key", serde_json::json!({ "ch": ch }));
+                }
+            }
+        }
+    });
     std::thread::spawn(|| unsafe {
         let hmod = GetModuleHandleW(std::ptr::null());
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, hook_proc, hmod, 0);
@@ -260,7 +486,107 @@ pub fn start_keyboard_hook(app: AppHandle) {
     });
 }
 
-pub fn volume_pct() -> Option<f64> {
+// 事件驱动剪贴板监听（WM_CLIPBOARDUPDATE），避免定时轮询打开剪贴板与其它程序争抢
+struct ClipState {
+    app: AppHandle,
+    last: String,
+    cb: Option<arboard::Clipboard>,
+}
+
+thread_local! {
+    static CLIP_STATE: RefCell<Option<ClipState>> = const { RefCell::new(None) };
+}
+
+unsafe extern "system" fn clip_wnd_proc(
+    hwnd: isize,
+    msg: u32,
+    wp: usize,
+    lp: isize,
+) -> isize {
+    if msg == WM_CLIPBOARDUPDATE {
+        CLIP_STATE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if let Some(st) = slot.as_mut() {
+                if st.cb.is_none() {
+                    st.cb = arboard::Clipboard::new().ok();
+                }
+                if let Some(cb) = st.cb.as_mut() {
+                    if let Ok(text) = cb.get_text() {
+                        let text = text.trim().to_string();
+                        if !text.is_empty() && text != st.last && text.chars().count() <= 500 {
+                            st.last = text.clone();
+                            let _ = st.app.emit("clip", serde_json::json!({ "text": text }));
+                        }
+                    }
+                }
+            }
+        });
+        return 0;
+    }
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+pub fn start_clipboard_listener(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut cb = arboard::Clipboard::new().ok();
+        let seed = cb
+            .as_mut()
+            .and_then(|c| c.get_text().ok())
+            .map(|t| t.trim().to_string())
+            .unwrap_or_default();
+        CLIP_STATE.with(|slot| {
+            *slot.borrow_mut() = Some(ClipState {
+                app,
+                last: seed,
+                cb,
+            });
+        });
+        unsafe {
+            let hmod = GetModuleHandleW(std::ptr::null());
+            let cls = wide("DaZhuangClipMon");
+            let title = wide("clip");
+            let wc = WndClassW {
+                style: 0,
+                lpfn_wnd_proc: clip_wnd_proc,
+                cb_cls_extra: 0,
+                cb_wnd_extra: 0,
+                h_instance: hmod,
+                h_icon: 0,
+                h_cursor: 0,
+                hbr_background: 0,
+                lpsz_menu_name: std::ptr::null(),
+                lpsz_class_name: cls.as_ptr(),
+            };
+            let _ = RegisterClassW(&wc);
+            let hwnd = CreateWindowExW(
+                0,
+                cls.as_ptr(),
+                title.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                0,
+                hmod,
+                std::ptr::null(),
+            );
+            if hwnd == 0 || AddClipboardFormatListener(hwnd) == 0 {
+                return;
+            }
+            let mut msg: Msg = std::mem::zeroed();
+            while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    });
+}
+
+// 系统音量：COM 对象按线程缓存，失效时重建
+mod vol_com {
+    use std::cell::RefCell;
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{
         eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
@@ -268,19 +594,72 @@ pub fn volume_pct() -> Option<f64> {
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
     };
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let en: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        let dev = en.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
-        let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None).ok()?;
-        let v = vol.GetMasterVolumeLevelScalar().ok()?;
-        Some(v as f64 * 100.0)
+
+    struct Vol {
+        en: IMMDeviceEnumerator,
+        ep: Option<IAudioEndpointVolume>,
+    }
+
+    thread_local! {
+        static COM_READY: RefCell<bool> = const { RefCell::new(false) };
+        static VOL: RefCell<Option<Vol>> = const { RefCell::new(None) };
+    }
+
+    fn com_init() {
+        COM_READY.with(|c| {
+            let mut c = c.borrow_mut();
+            if !*c {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+                *c = true;
+            }
+        });
+    }
+
+    pub fn pct() -> Option<f64> {
+        com_init();
+        VOL.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.is_none() {
+                let en: IMMDeviceEnumerator =
+                    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok()?;
+                *slot = Some(Vol { en, ep: None });
+            }
+            let v = slot.as_mut()?;
+            if v.ep.is_none() {
+                let dev = match unsafe { v.en.GetDefaultAudioEndpoint(eRender, eMultimedia) } {
+                    Ok(d) => d,
+                    Err(_) => {
+                        *slot = None;
+                        return None;
+                    }
+                };
+                match unsafe { dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) } {
+                    Ok(ep) => v.ep = Some(ep),
+                    Err(_) => {
+                        *slot = None;
+                        return None;
+                    }
+                }
+            }
+            let ep = v.ep.as_ref()?;
+            match unsafe { ep.GetMasterVolumeLevelScalar() } {
+                Ok(s) => Some(s as f64 * 100.0),
+                Err(_) => {
+                    v.ep = None;
+                    None
+                }
+            }
+        })
     }
 }
 
-// 扬声器峰值监听：COM 对象按线程缓存，接口失效（换耳机/音频服务重启）时重建，
-// 不再每 300ms 重新 CoCreateInstance 一遍 —— 那样在切设备时会连续失败、听歌动画卡死
+pub fn volume_pct() -> Option<f64> {
+    vol_com::pct()
+}
+
+// 扬声器峰值监听：COM 对象按线程缓存，接口失效（换耳机/音频服务重启）时重建
 mod audio {
     use std::cell::RefCell;
     use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
@@ -297,8 +676,8 @@ mod audio {
     }
 
     thread_local! {
-        static COM_READY: RefCell<bool> = RefCell::new(false);
-        static METER: RefCell<Option<Meter>> = RefCell::new(None);
+        static COM_READY: RefCell<bool> = const { RefCell::new(false) };
+        static METER: RefCell<Option<Meter>> = const { RefCell::new(None) };
     }
 
     fn com_init() {
@@ -334,7 +713,6 @@ mod audio {
                 let dev = match unsafe { m.en.GetDefaultAudioEndpoint(eRender, eMultimedia) } {
                     Ok(d) => d,
                     Err(_) => {
-                        // 默认设备暂时不可用（切设备/独占模式）：整块重建，下一轮再来
                         *slot = None;
                         return None;
                     }
@@ -351,7 +729,6 @@ mod audio {
             match unsafe { meter.GetPeakValue() } {
                 Ok(p) => Some(p as f64),
                 Err(_) => {
-                    // 接口失效：只清掉 meter，保留枚举器，下一轮重新 Activate
                     m.meter = None;
                     None
                 }

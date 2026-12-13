@@ -21,7 +21,16 @@ let remindPrefill = '';
 let saveTimer = 0;
 let toastTimer = 0;
 let captureHotkey = false;
+let hotkeyHandler = null;
 let appliedWaiters = [];
+
+function cancelHotkeyCapture() {
+  if (hotkeyHandler) {
+    document.removeEventListener('keydown', hotkeyHandler, true);
+    hotkeyHandler = null;
+  }
+  captureHotkey = false;
+}
 
 const availKeys = () => ACTIONS.map(a => a[0]).filter(k => !NO_LOOP.includes(k));
 const esc = s => String(s == null ? '' : s)
@@ -59,6 +68,7 @@ export async function initPanel(container, opts = {}) {
     reload().then(render);
   });
   bridge.on('panel-close', () => {
+    cancelHotkeyCapture();
     if (embedded) rootEl.hidden = true;
   });
   bridge.on('panel-cmd', p => {
@@ -141,6 +151,7 @@ async function save() {
 }
 
 function switchPage(p) {
+  cancelHotkeyCapture();
   page = p;
   render();
 }
@@ -290,11 +301,14 @@ function renderHome() {
       bindScaleRow(scope, 'mob-scale');
       scope.querySelector('#btn-hide').addEventListener('click', async () => {
         await bridge.emit('panel-cmd', { cmd: 'set-hidden', hidden: true });
-        toast(embedded ? '已隐藏，可在 APP 首页重新显示' : '已隐藏，按快捷键 Ctrl+Alt+H 唤回');
+        toast(embedded ? '已隐藏，可在 APP 首页重新显示' : `已隐藏，按快捷键 ${cfg.pet.hide_key || 'Ctrl+Alt+H'} 唤回`);
         setTimeout(() => bridge.closePanel(), 250);
       });
       scope.querySelector('#btn-update').addEventListener('click', () => switchPage('setup'));
-      scope.querySelector('#btn-quit').addEventListener('click', () => bridge.quit());
+      scope.querySelector('#btn-quit').addEventListener('click', async () => {
+        await save();
+        await bridge.emit('panel-cmd', { cmd: 'quit' });
+      });
     }
   };
 }
@@ -654,11 +668,17 @@ function renderSetup() {
       const hk = scope.querySelector('#hotkey');
       const cap = scope.querySelector('#hotkey-cap');
       if (hk && cap) cap.addEventListener('click', () => {
+        cancelHotkeyCapture();
         captureHotkey = true;
         cap.textContent = '请按组合键…';
-        const onKey = e => {
+        const onKey = async e => {
           e.preventDefault();
           e.stopPropagation();
+          if (e.key === 'Escape') {
+            cancelHotkeyCapture();
+            cap.textContent = '修改';
+            return;
+          }
           const mods = [];
           if (e.ctrlKey) mods.push('Ctrl');
           if (e.altKey) mods.push('Alt');
@@ -673,18 +693,27 @@ function renderSetup() {
             return;
           }
           const accel = [...mods, name].join('+');
+          cancelHotkeyCapture();
+          cap.textContent = '修改';
+          const prev = cfg.pet.hide_key;
+          const ok = await bridge.registerHotkey(accel);
+          if (!ok) {
+            hk.value = prev;
+            toast('快捷键注册失败，可能已被系统或其它软件占用');
+            return;
+          }
           hk.value = accel;
           cfg.pet.hide_key = accel;
-          document.removeEventListener('keydown', onKey, true);
-          captureHotkey = false;
-          cap.textContent = '修改';
-          bridge.registerHotkey(accel);
           save();
           toast('快捷键已更新：' + accel);
         };
+        hotkeyHandler = onKey;
         document.addEventListener('keydown', onKey, true);
       });
-      scope.querySelector('#btn-quit').addEventListener('click', () => bridge.quit());
+      scope.querySelector('#btn-quit').addEventListener('click', async () => {
+        await save();
+        await bridge.emit('panel-cmd', { cmd: 'quit' });
+      });
     }
   };
 }

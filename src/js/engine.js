@@ -225,15 +225,20 @@ export class Engine {
   }
 
   setHip(hip) {
-    this.hip = clamp(hip, 0.3, 0.9);
+    const next = clamp(hip, 0.3, 0.9);
+    if (Math.abs(next - this.hip) <= 1e-5) return false;
+    this.hip = next;
     this.legBoxCache.clear();
-    this.resize();
+    this.resize(true);
+    return true;
   }
 
-  resize() {
-    // 画布按设备像素比渲染：高分屏上不会因为 1.25/1.5 倍拉伸而发虚，
+  resize(preserveFx = false) {
+    // 画布按设备像素比渲染：高分屏上不会因为缩放拉伸而发虚，
     // 窗口尺寸仍用逻辑像素（Wc/Hc），内部所有绘制坐标都在设备像素空间
-    const dpr = this.dpr = clamp(window.devicePixelRatio || 1, 1, 2);
+    const oldDpr = this.dpr || 1;
+    const oldHeadroom = this.headroom || 0;
+    const dpr = this.dpr = clamp(window.devicePixelRatio || 1, 1, 3);
     const Wc = Math.max(1, Math.round(this.CW * this.scale));
     const petHc = Math.max(1, Math.round(this.CH * this.scale));
     const headroomC = this.headroomFlat ? 0
@@ -267,9 +272,25 @@ export class Engine {
     this.scaleCache.clear();
     this.legBoxCache.clear();
     this.blend = null;
-    this.bubbles = [];
-    this.notes = [];
-    this.fx = [];
+    if (preserveFx && oldDpr > 0) {
+      const ratio = dpr / oldDpr;
+      for (const b of this.bubbles) {
+        b.x *= ratio;
+        b.y = headroom + (b.y - oldHeadroom) * ratio;
+      }
+      for (const n of this.notes) {
+        n.x *= ratio;
+        n.y = headroom + (n.y - oldHeadroom) * ratio;
+      }
+      for (const f of this.fx) {
+        f.x *= ratio;
+        f.y = headroom + (f.y - oldHeadroom) * ratio;
+      }
+    } else {
+      this.bubbles = [];
+      this.notes = [];
+      this.fx = [];
+    }
   }
 
   // 逐级减半缩小：一次缩太多会出锯齿和白边，分步走质量明显更好
@@ -692,8 +713,8 @@ export class Engine {
   render(now) {
     const ctx = this.ctx;
     // 拖到另一块不同缩放比例的屏幕上时 devicePixelRatio 会变，不重建画布就会发虚
-    const dpr = clamp(window.devicePixelRatio || 1, 1, 2);
-    if (Math.abs(dpr - this.dpr) > 0.01) this.resize();
+    const dpr = clamp(window.devicePixelRatio || 1, 1, 3);
+    if (Math.abs(dpr - this.dpr) > 0.01) this.resize(true);
     const { W, petH, headroom } = this;
     ctx.clearRect(0, 0, W, this.H);
     if (!this.sprites.size) return;
