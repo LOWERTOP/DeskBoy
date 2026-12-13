@@ -183,7 +183,7 @@ async function render() {
       <div class="header" ${embedded ? '' : 'data-tauri-drag-region'}>
         <img class="avatar" src="assets/avatar_shy.png" alt="" title="害羞">
         <div>
-          <div class="title">DeskBoy</div>
+          <div class="title">大壮</div>
           <div class="sub">${embedded ? '安卓悬浮桌宠' : verText}</div>
         </div>
         <div class="spacer"></div>
@@ -677,7 +677,7 @@ function renderSetup() {
           <div class="grow"><div class="label">更新地址</div>
             <div class="desc">自建服务器上的 latest.json 地址</div></div>
         </div>
-        <input class="input left" id="up-url" placeholder="https://your-server.com/deskboy/latest.json"
+        <input class="input left" id="up-url" placeholder="https://your-server.com/dazhuang/latest.json"
           value="${esc(p.update_url || '')}">
       </div>
       ${bridge.isAndroid() ? '' : `

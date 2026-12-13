@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "DeskBoy 桌面宠物默认权限",
+  "description": "大壮桌宠默认权限",
   "windows": ["pet", "panel", "sock"],
   "permissions": [
     "core:default",

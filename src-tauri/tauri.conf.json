@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "DeskBoy",
-  "version": "2.3.0",
-  "identifier": "com.lowertop.deskboy",
+  "productName": "DaZhuang",
+  "version": "2.2.1",
+  "identifier": "com.dazhuang.pet",
   "build": {
     "frontendDist": "../src"
   },
@@ -13,7 +13,7 @@
       {
         "label": "pet",
         "url": "pet.html",
-        "title": "DeskBoy",
+        "title": "大壮",
         "width": 220,
         "height": 460,
         "transparent": true,
@@ -28,7 +28,7 @@
       {
         "label": "panel",
         "url": "panel.html",
-        "title": "DeskBoy · 设置",
+        "title": "大壮 · 设置",
         "width": 664,
         "height": 744,
         "transparent": true,

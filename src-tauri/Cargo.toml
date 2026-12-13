@@ -1,13 +1,13 @@
 [package]
-name = "deskboy"
-version = "2.3.0"
-description = "DeskBoy 跨平台桌面伙伴"
+name = "dazhuang"
+version = "2.2.1"
+description = "大壮桌宠 全平台版"
 authors = ["dazhuang"]
 edition = "2021"
 rust-version = "1.77"
 
 [lib]
-name = "deskboy_lib"
+name = "dazhuang_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

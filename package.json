@@ -1,8 +1,8 @@
 {
-  "name": "deskboy",
+  "name": "dazhuang",
   "private": true,
-  "version": "2.3.0",
-  "description": "DeskBoy · 跨平台透明桌面伙伴（Windows / macOS / Android）",
+  "version": "2.2.1",
+  "description": "大壮桌宠 · 全平台版（Windows / macOS / Android）",
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",

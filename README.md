@@ -1,10 +1,10 @@
 <div align="center">
-  <img src="scripts/icon.png" alt="DeskBoy 图标" width="112" />
-  <h1>DeskBoy</h1>
+  <img src="scripts/icon.png" alt="DeskBoy · 大壮桌宠图标" width="112" />
+  <h1>DeskBoy · 大壮桌宠</h1>
   <p><strong>坐在任务栏与窗口边缘的跨平台透明桌面伙伴（Windows / macOS / Android）</strong></p>
   <p>
     <a href="https://github.com/LOWERTOP/DeskBoy/releases/latest">
-      <img src="https://img.shields.io/badge/Version-v2.3.0-2563eb?style=flat-square" alt="Version v2.3.0" />
+      <img src="https://img.shields.io/badge/Version-v2.2.1-2563eb?style=flat-square" alt="Version v2.2.1" />
     </a>
     <img src="https://img.shields.io/badge/Framework-Tauri%202%20%2B%20Rust-f59e0b?style=flat-square" alt="Tauri 2 + Rust" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Android-10b981?style=flat-square" alt="Platforms" />
@@ -13,8 +13,8 @@
     </a>
   </p>
   <p>
-    <a href="#角色介绍关于-deskboy">角色档案与图鉴</a> ·
-    <a href="#核心特性与改进v230">v2.3.0 特性说明</a> ·
+    <a href="#角色介绍关于大壮">角色档案与图鉴</a> ·
+    <a href="#核心特性与改进v221">v2.2.1 特性说明</a> ·
     <a href="#下载与安装">下载与安装</a> ·
     <a href="#交互操作一览">操作指南</a> ·
     <a href="#本地开发与锚点校准">开发构建</a>
@@ -23,9 +23,9 @@
 
 ---
 
-## 角色介绍：关于 DeskBoy
+## 角色介绍：关于「大壮」
 
-**DeskBoy**（基于开源桌宠角色「大壮」）是一位憨厚圆润、表情丰富、存在感拉满的透明桌面伙伴。平时他会乖乖坐在你的任务栏上边缘或前台窗口上边缘陪你工作、学习和摸鱼：
+**大壮**（`DaZhuang`，仓库更名为 **DeskBoy**）是一位憨厚圆润、表情丰富、存在感拉满的透明桌面小伙伴。平时他会乖乖坐在你的任务栏上边缘或前台窗口上边缘陪你工作、学习和摸鱼：
 
 - 你敲键盘，他跟着敲打并冒出按键气泡；打字太快还会从额头冒出蓝色汗珠；
 - 扬声器放起音乐，他会悄悄戴上耳机摇头晃脑，周围飘起音符粒子；
@@ -35,7 +35,7 @@
 
 ### 三套造型与配色展示
 
-程序内置 **3 套平级皮肤**（完整保留上游「原版」「清凉版」，新增「纯白版」），可在「设置面板 → 外观」实时热切换：
+程序内置 **3 套平级皮肤**（完整保留原版「原版」「清凉版」，新增「纯白版」），可在「设置面板 → 外观」实时热切换：
 
 <table>
   <tr>
@@ -109,7 +109,7 @@
 
 ---
 
-## 核心特性与改进（`v2.3.0`）
+## 核心特性与改进（`v2.2.1`）
 
 - **三皮肤完整并存（「原版」「清凉版」「纯白版」）**：
   - 完整保留源项目 [`dazhuang-pet/dazhuang`](https://github.com/dazhuang-pet/dazhuang) 的「原版（白背心）」与「清凉版」（黑/白袜全量原版素材）；
@@ -126,7 +126,7 @@
 
 | 操作方式 | 效果说明 |
 | --- | --- |
-| **左键按住拖动** | 拎起角色移动，白衣捏起处紧贴鼠标光标；甩得越快挣扎越剧烈并冒星星 |
+| **左键按住拖动** | 拎起大壮移动，白衣捏起处紧贴鼠标光标；甩得越快挣扎越剧烈并冒星星 |
 | **拖动后快速甩出** | 沿脱手速度抛出，边缘反弹并在任务栏上边缘以着地锚点落地翻滚 |
 | **左键原地长按 3 秒 / 鼠标右键 / 系统托盘** | 打开设置面板（首页 / 动作 / 外观 / 提醒 / 设置 / 帮助） |
 | **Ctrl + 鼠标滚轮** | 以着地锚点为中心无级缩放桌宠大小（15% ~ 400%，默认 30%） |
@@ -139,12 +139,12 @@
 
 ## 下载与安装
 
-### Windows 桌面端（`v2.3.0`）
+### Windows 桌面端（`v2.2.1`）
 
-可前往 [**Releases 页面**](https://github.com/LOWERTOP/DeskBoy/releases/latest) 或仓库 [`release/2.3.0/`](release/2.3.0) 目录下载：
+可前往 [**Releases 页面**](https://github.com/LOWERTOP/DeskBoy/releases/latest) 或仓库 [`release/2.2.1/`](release/2.2.1) 目录下载：
 
-- **`DeskBoy.exe`**：Windows 绿色单文件版，下载即可双击运行，无需安装；配置文件 `pet.ini` 与日志 `deskboy.log` 默认优先保存在同目录。
-- **`DeskBoy-Portable.zip`**：绿色便携压缩包。
+- **`DeskBoy.exe`**：Windows 绿色单文件版（应用本体为 `DaZhuang`），下载即可双击运行，无需安装；配置文件 `pet.ini` 与日志 `dazhuang.log` 默认优先保存在同目录。
+- **`DeskBoy-Portable.zip`**：绿色便携压缩包（内含 `DaZhuang.exe`）。
 - **`DeskBoy-Setup.exe`**：Windows 标准安装程序。
 
 ---
@@ -157,7 +157,7 @@ npm run dev      # 启动 Tauri 开发调试
 npm run build    # 构建对应平台发行包
 ```
 
-- 仓库配置了 [`.github/workflows/build-windows.yml`](.github/workflows/build-windows.yml)，推送 `v*` 标签自动触发 GitHub Actions 编译打包 Windows 发行版。
+- 仓库配置了 [`.github/workflows/build-windows.yml`](.github/workflows/build-windows.yml)，推送 `v*` 标签自动触发 GitHub Actions 编译打包 `DeskBoy` Windows 发行版。
 - 可直接用浏览器打开 [`scripts/anchor_picker.html`](scripts/anchor_picker.html) 切换四套皮肤视图微调 25 个动作的着地锚点与体型倍率。
 
 ---
