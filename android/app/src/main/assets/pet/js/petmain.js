@@ -1,0 +1,1277 @@
+// 桌宠主逻辑：动作循环、拖拽抛飞、多屏窗口吸附跟随、提醒、听歌、音量、剪贴板
+import { bridge } from './bridge.js';
+import { Engine } from './engine.js';
+import {
+  loadConfig, serializeConfig, NO_LOOP, ACTIONS, todayStr
+} from './config.js';
+
+const canvas = document.getElementById('pet');
+const engine = new Engine(canvas);
+
+const THROW_MIN = 620, THROW_MAX = 3200, GRAVITY = 2600;
+const BOUNCE_K = 0.42, THROW_FRICTION = 0.72, TUMBLE_HOLD = 0.75;
+const KEY_COOLDOWN = 0.035, TYPING_HOLD = 1.2;
+const HOVER_DELAY = 2.0, HOVER_KEEP = 2.6, SHY_HOLD = 3.0;
+const REMIND_SHOW = 6.0;
+const CLIP_EXPIRE = 2.5;
+const SOCK_STEPS = [['sock1', 0.46], ['sock2', 0.46], ['sock3', 0.42],
+  ['sock4', 0.52], ['sock5', 0.62]];
+const MUSIC_START = 0.8, MUSIC_STOP = 1.5, NOTE_GAP = [0.34, 0.62];
+const AUDIO_LOST = 2.5;
+const SLIDE_DUR = 0.34;
+
+const S = {
+  cfg: null, ready: false,
+  x: 0, y: 0, coordScale: 1,
+  work: { x: 0, y: 0, w: 1920, h: 1080 },
+  monitors: [],
+  slide: null, dragging: false, dragPrev: 'glance',
+  dragSeq: 0, dragGrab: null, dragPolling: false,
+  dragSamples: [], phys: null,
+  hoverInside: false, hoverT0: 0, shyUntil: 0, typingUntil: 0,
+  typingActive: false, shyActive: false,
+  musicOn: false, musicLoudT0: 0, musicLoudLast: 0, noteAt: 0, audioAt: 0,
+  remind: null, lastKey: 0, hidden: false, autoHidden: false,
+  clipText: '', clipAt: 0, followPausedUntil: 0,
+  seat: null, statSaveAt: 0, maskAt: 0, lastMask: null,
+  lastMaskAct: '', lastMaskScale: 0,
+  lastRenderAt: 0, saveAt: 0, dirty: false,
+  panelOpen: false, volAt: 0, lastVolume: null,
+  fullscreen: false,
+  holdStartAt: 0, holdX: 0, holdY: 0, holdRing: null, lastPtrAt: 0
+};
+
+const wall = () => Date.now() / 1000;
+const now = () => performance.now() / 1000;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+let rectPending = null;
+let rectInFlight = false;
+let rectPromise = Promise.resolve();
+
+function pushWindowRect(x, y, w, h) {
+  rectPending = { x: Math.round(x), y: Math.round(y), w, h };
+  if (rectInFlight) return rectPromise;
+  rectPromise = (async () => {
+    rectInFlight = true;
+    try {
+      while (rectPending) {
+        const r = rectPending;
+        rectPending = null;
+        await bridge.setWindowRect(r.x, r.y, r.w, r.h);
+      }
+    } finally {
+      rectInFlight = false;
+    }
+  })();
+  return rectPromise;
+}
+
+function log(msg) {
+  try {
+    if (window.__TAURI__ && window.__TAURI__.core) {
+      window.__TAURI__.core.invoke('debug_log', { msg: String(msg) });
+    }
+  } catch (e) { /* 忽略 */ }
+}
+
+window.addEventListener('error', e => log('ERROR ' + e.message + ' @' + e.filename + ':' + e.lineno));
+window.addEventListener('unhandledrejection', e => {
+  const r = e.reason;
+  log('REJECT ' + (r && (r.stack || r.message || String(r))));
+});
+
+// ---------- 多显示器坐标工具 ----------
+function fallbackMonitor() {
+  const w = S.work || { x: 0, y: 0, w: 1920, h: 1080 };
+  const sc = S.coordScale || 1;
+  return {
+    x: w.x, y: w.y, w: w.w, h: w.h,
+    work_x: w.x, work_y: w.y, work_w: w.w, work_h: w.h,
+    scale: sc, dpr: window.devicePixelRatio || 1, primary: true
+  };
+}
+
+function updateLayoutMeta(lay) {
+  if (!lay) return;
+  if (Array.isArray(lay.monitors) && lay.monitors.length) S.monitors = lay.monitors;
+  if (lay.work) S.work = lay.work;
+  if (lay.scale) S.coordScale = lay.scale;
+  if (S.cfg) S.cfg._work = S.work;
+}
+
+function distSqToRect(px, py, rx, ry, rw, rh) {
+  const dx = px < rx ? rx - px : px > rx + rw ? px - (rx + rw) : 0;
+  const dy = py < ry ? ry - py : py > ry + rh ? py - (ry + rh) : 0;
+  return dx * dx + dy * dy;
+}
+
+function monitorAt(x, y, w = 0, h = 0) {
+  const mons = S.monitors;
+  if (!mons || !mons.length) return fallbackMonitor();
+  const cx = x + w * 0.5;
+  const cy = y + h * 0.5;
+  const hit = mons.find(m => cx >= m.x && cx < m.x + m.w && cy >= m.y && cy < m.y + m.h);
+  if (hit) return hit;
+  let best = mons[0], bestD = Infinity;
+  for (const m of mons) {
+    const d = distSqToRect(cx, cy, m.x, m.y, m.w, m.h);
+    if (d < bestD) { best = m; bestD = d; }
+  }
+  return best;
+}
+
+function currentScale() {
+  const lay = layoutNow();
+  return monitorAt(S.x, S.y, lay.W * (S.coordScale || 1), lay.H * (S.coordScale || 1)).scale
+    || S.coordScale || 1;
+}
+
+function hasMonitorOverlap(x, y, logLay) {
+  const mons = S.monitors && S.monitors.length ? S.monitors : [fallbackMonitor()];
+  for (const m of mons) {
+    const s = m.scale || 1;
+    const mw = logLay.W * s;
+    const mh = logLay.H * s;
+    const ix = Math.min(x + mw, m.work_x + m.work_w) - Math.max(x, m.work_x);
+    const iy = Math.min(y + mh, m.work_y + m.work_h) - Math.max(y, m.work_y);
+    const refArea = Math.min(mw * mh, m.work_w * m.work_h);
+    if (ix > 16 && iy > 16 && ix * iy >= refArea * 0.20) return true;
+  }
+  return false;
+}
+
+function clampToVisibleMonitors(x, y, logLay) {
+  if (hasMonitorOverlap(x, y, logLay)) {
+    return [Math.round(x), Math.round(y)];
+  }
+  const sc = S.coordScale || 1;
+  const m = monitorAt(x, y, logLay.W * sc, logLay.H * sc);
+  const s = m.scale || 1;
+  const mw = logLay.W * s;
+  const mh = logLay.H * s;
+  const nx = clamp(x, m.work_x - mw * 0.75, m.work_x + m.work_w - mw * 0.25);
+  const ny = clamp(y, m.work_y - mh * 0.75, m.work_y + m.work_h - mh * 0.25);
+  return [Math.round(nx), Math.round(ny)];
+}
+
+// 任务栏/屏幕底部落坐 Y：无论缩放多大，始终严格将屁股锚点 (anchorY) 对准工作区底边（任务栏上沿）
+function seatBottomY(work, lay, s) {
+  return Math.round(work.y + work.h - lay.anchorY * s);
+}
+
+function applyResizeKeepAnchor(oldLay, oldScale) {
+  const newLay = layoutNow();
+  const mon = monitorAt(S.x, S.y, oldLay.W * oldScale, oldLay.H * oldScale);
+  const newScale = mon.scale || oldScale || 1;
+  S.coordScale = newScale;
+  const oldW = oldLay.W * oldScale;
+  const oldAnchorY = oldLay.anchorY * oldScale;
+  const newW = newLay.W * newScale;
+  const newAnchorY = newLay.anchorY * newScale;
+  const cx = S.x + oldW * 0.5;
+  const anchorY = S.y + oldAnchorY;
+  const [nx, ny] = clampToVisibleMonitors(cx - newW * 0.5, anchorY - newAnchorY, newLay);
+  S.x = nx;
+  S.y = ny;
+  pushWindowRect(S.x, S.y, newLay.W, newLay.H);
+}
+
+function rollDailyStatsIfNeeded() {
+  if (!S.cfg) return;
+  const today = todayStr();
+  if (!S.cfg.stat.date) {
+    S.cfg.stat.date = today;
+    return;
+  }
+  if (S.cfg.stat.date !== today) {
+    S.cfg.stat.date = today;
+    S.cfg.stat.secs = 0;
+    S.cfg.stat.touch = 0;
+    S.cfg.stat.keys = 0;
+    S.dirty = true;
+  }
+}
+
+async function boot() {
+  log('boot: start');
+  const info = await bridge.init();
+  log('boot: env ' + JSON.stringify(info && { version: info.version, platform: info.platform }));
+  const text = info && info.config !== undefined ? info.config : await bridge.loadConfig();
+  S.cfg = loadConfig(text, availableKeys());
+  rollDailyStatsIfNeeded();
+  if (bridge.isAndroid()) {
+    engine.headroomFlat = true;
+    const sw = (window.screen && window.screen.width) || 360;
+    const sh = (window.screen && window.screen.height) || 640;
+    engine.maxScale = Math.max(0.15,
+      Math.min((sw * 0.92) / engine.CW, (sh * 0.86) / engine.CH));
+    if (S.cfg.pet.scale > engine.maxScale) S.cfg.pet.scale = engine.maxScale;
+  }
+  await applyConfig(S.cfg, true);
+  log('boot: config applied, scale=' + engine.scale);
+
+  let lay = null;
+  try { lay = await bridge.getLayout(); } catch (e) { lay = null; }
+  updateLayoutMeta(lay);
+
+  const layout = engine.layout();
+  const hasSavedPos = S.cfg.pet.remember
+    && Number.isFinite(S.cfg.pet.x)
+    && Number.isFinite(S.cfg.pet.y)
+    && !(S.cfg.pet.x === -1 && S.cfg.pet.y === -1);
+
+  if (hasSavedPos && hasMonitorOverlap(S.cfg.pet.x, S.cfg.pet.y, layout)) {
+    S.x = Math.round(S.cfg.pet.x);
+    S.y = Math.round(S.cfg.pet.y);
+    S.coordScale = monitorAt(S.x, S.y, layout.W * S.coordScale, layout.H * S.coordScale).scale || S.coordScale;
+  } else {
+    const pm = S.monitors.find(m => m.primary) || S.monitors[0] || fallbackMonitor();
+    S.coordScale = pm.scale || 1;
+    S.x = Math.round(pm.work_x + pm.work_w - layout.W * S.coordScale - 40 * S.coordScale);
+    S.y = seatBottomY(
+      { x: pm.work_x, y: pm.work_y, w: pm.work_w, h: pm.work_h },
+      layout, S.coordScale
+    );
+  }
+
+  await pushWindowRect(S.x, S.y, layout.W, layout.H);
+  log('boot: rect ' + S.x + ',' + S.y + ',' + layout.W + ',' + layout.H);
+  if (S.cfg.pet.action && engine.hasAction(S.cfg.pet.action)) {
+    engine.act = S.cfg.pet.action;
+    engine.prevAct = engine.act;
+    engine.actT0 = now();
+  }
+  await bridge.showPet(true);
+  log('boot: shown');
+  S.holdRing = document.getElementById('hold-ring');
+  bindEvents();
+  watchViewport();
+  await bridge.registerHotkey(S.cfg.pet.hide_key).catch(() => false);
+  if (bridge.isAndroid()) {
+    try {
+      const mod = await import('./panel.js');
+      const panelRoot = document.getElementById('panel-root');
+      panelRoot.hidden = false;
+      await mod.initPanel(panelRoot, { embedded: true });
+      panelRoot.hidden = true;
+    } catch (e) { console.error(e); }
+  }
+  S.ready = true;
+  setInterval(async () => {
+    try {
+      const l = await bridge.getLayout();
+      updateLayoutMeta(l);
+      if (l && !S.dragging && !S.slide && !S.phys && !rectInFlight && !rectPending) {
+        const lx = Math.round(l.x), ly = Math.round(l.y);
+        if (Math.abs(lx - S.x) > 1 || Math.abs(ly - S.y) > 1) {
+          S.x = lx;
+          S.y = ly;
+        }
+      }
+    } catch (e) { /* ignore */ }
+  }, 3000);
+  requestAnimationFrame(tick);
+}
+
+function availableKeys() {
+  return ACTIONS.map(a => a[0]);
+}
+
+function isLoopAction(key) {
+  return (S.cfg && S.cfg.pet && S.cfg.pet.loop.includes(key)) || !NO_LOOP.includes(key);
+}
+
+async function applyConfig(cfg, initial) {
+  const pet = cfg.pet;
+  const firstLoad = !S.cfg || initial;
+  const oldLay = layoutNow();
+  const oldScale = firstLoad ? (S.coordScale || 1) : currentScale();
+  S.cfg = cfg;
+  engine.setLoop(pet.loop, pet.action_order, pet.seq);
+  engine.setHip(pet.hip);
+  if (firstLoad || Math.abs(engine.scale - pet.scale) > 1e-4) {
+    engine.setScale(pet.scale);
+  }
+  engine.setLoop(pet.loop, pet.action_order, pet.seq);
+
+  if (!engine.sprites.size || engine.skin !== pet.skin
+    || engine.sockBlack !== !!pet.sock_black) {
+    const prev = engine.act;
+    try {
+      const applied = await engine.reload(pet.skin, !!pet.sock_black);
+      if (applied !== false) {
+        if (engine.hasAction(prev)) {
+          engine.act = prev;
+          engine.prevAct = prev;
+        } else {
+          engine.act = 'glance';
+          engine.prevAct = 'glance';
+          engine.dwellUntil = now() + 2.5;
+        }
+      }
+    } catch (err) {
+      showFatal(err);
+    }
+  }
+
+  if (!firstLoad) {
+    const newLay = layoutNow();
+    if (newLay.W !== oldLay.W || newLay.H !== oldLay.H
+      || Math.abs(newLay.anchorY - oldLay.anchorY) > 0.01) {
+      applyResizeKeepAnchor(oldLay, oldScale);
+    }
+  }
+
+  if (bridge.isAndroid() && S.panelOpen) dockPetForPanel(true);
+  if (S.fullscreen && pet.pin_topmost && S.autoHidden) {
+    S.autoHidden = false;
+    setHidden(false);
+  }
+}
+
+function showFatal(err) {
+  console.error(err);
+  log('FATAL ' + (err && (err.stack || err.message || err)));
+  bridge.showPet(true).catch(() => {});
+  const div = document.createElement('div');
+  div.className = 'fatal';
+  div.textContent = '启动失败：' + (err && err.message ? err.message : err);
+  document.body.appendChild(div);
+}
+
+function bindEvents() {
+  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointermove', onPointerMove);
+  canvas.addEventListener('pointerup', onPointerUp);
+  canvas.addEventListener('pointercancel', onPointerUp);
+  canvas.addEventListener('lostpointercapture', abortDrag);
+  window.addEventListener('blur', abortDrag);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) abortDrag(); });
+  canvas.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    if (!S.cfg || !S.cfg.pet.right_click) return;
+    bridge.openPanel('home');
+  });
+  canvas.addEventListener('dblclick', e => {
+    e.preventDefault();
+    if (S.remind) endRemind(true);
+  });
+  canvas.addEventListener('wheel', e => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    const dir = e.deltaY > 0 ? -1 : 1;
+    changeScale(dir);
+  }, { passive: false });
+
+  bridge.on('seat', onSeat);
+  bridge.on('hover', onHover);
+  bridge.on('key', onKey);
+  bridge.on('volume', onVolume);
+  bridge.on('audio', onAudio);
+  bridge.on('clip', onClip);
+  bridge.on('window-sync', p => {
+    if (!p) return;
+    if (p.scale) S.coordScale = p.scale;
+    if (!S.dragging && !S.slide && !S.phys && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+      S.x = Math.round(p.x);
+      S.y = Math.round(p.y);
+    }
+    bridge.getLayout().then(updateLayoutMeta).catch(() => {});
+  });
+  bridge.on('fullscreen', p => {
+    S.fullscreen = !!(p && p.on);
+    const pinTop = !!(S.cfg && S.cfg.pet && S.cfg.pet.pin_topmost);
+    if (S.fullscreen && !pinTop && !S.hidden && !S.panelOpen && !S.dragging) {
+      S.autoHidden = true;
+      setHidden(true);
+    } else if (!S.fullscreen && S.autoHidden) {
+      S.autoHidden = false;
+      setHidden(false);
+    } else if (S.fullscreen && pinTop && S.autoHidden) {
+      S.autoHidden = false;
+      setHidden(false);
+    }
+  });
+  bridge.on('panel-open', () => {
+    S.panelOpen = true;
+    S.followPausedUntil = 1e18;
+    if (bridge.isAndroid()) dockPetForPanel(true);
+  });
+  bridge.on('panel-close', () => {
+    S.panelOpen = false;
+    S.followPausedUntil = 0;
+    if (bridge.isAndroid()) {
+      dockPetForPanel(false);
+      const lay = layoutNow();
+      pushWindowRect(S.x, S.y, lay.W, lay.H);
+    }
+  });
+  bridge.on('panel-cmd', onPanelCmd);
+  bridge.on('hotkey', () => {
+    S.autoHidden = false;
+    setHidden(!S.hidden);
+  });
+  bridge.on('tray-open-panel', () => {
+    bridge.openPanel('home');
+  });
+}
+
+function setHidden(hidden) {
+  S.hidden = hidden;
+  bridge.showPet(!hidden);
+}
+
+function dockPetForPanel(on) {
+  if (!on) {
+    document.body.classList.remove('panel-open');
+    canvas.style.transform = '';
+    return;
+  }
+  document.body.classList.add('panel-open');
+  const lay = engine.layout();
+  const vw = window.innerWidth || 360, vh = window.innerHeight || 640;
+  const k = Math.min(1, (vw * 0.42) / Math.max(1, lay.W),
+    (vh * 0.38) / Math.max(1, lay.H));
+  canvas.style.transform = `scale(${k.toFixed(4)})`;
+}
+
+// ---------- 窗口位置 ----------
+function layoutNow() { return engine.layout(); }
+
+function moveWindow(x, y) {
+  const lay = layoutNow();
+  x = Math.round(x);
+  y = Math.round(y);
+  if (x === S.x && y === S.y) return;
+  S.x = x;
+  S.y = y;
+  pushWindowRect(x, y, lay.W, lay.H);
+}
+
+function glideTo(tx, ty) {
+  tx = Math.round(tx);
+  ty = Math.round(ty);
+  if (Math.abs(tx - S.x) < 2 && Math.abs(ty - S.y) < 2) {
+    S.slide = null;
+    moveWindow(tx, ty);
+    return;
+  }
+  S.slide = { x0: S.x, y0: S.y, x1: tx, y1: ty, t0: now(), dur: SLIDE_DUR };
+}
+
+function onSeat(rect) {
+  S.seat = rect;
+  if (!S.ready || !rect || S.dragging || S.phys || S.remind || S.panelOpen) return;
+  if (!S.cfg.pet.follow || S.cfg.pet.pin) return;
+  if (now() < S.followPausedUntil) return;
+  const lay = layoutNow();
+  const mon = monitorAt(rect.x, rect.y, rect.w, rect.h);
+  if (S.monitors && S.monitors.length > 1) {
+    const petMon = monitorAt(S.x, S.y, lay.W * (S.coordScale || 1), lay.H * (S.coordScale || 1));
+    if (petMon.x !== mon.x || petMon.y !== mon.y) return;
+  }
+  const work = rect.work || { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h };
+  const s = mon.scale || 1;
+  S.coordScale = s;
+  const W = Math.round(lay.W * s);
+  const anchorY = Math.round(lay.anchorY * s);
+  const headTopY = Math.round((lay.headTopY || 0) * s);
+  const bottom = seatBottomY(work, lay, s);
+
+  if (rect.is_taskbar) {
+    const x = clamp(S.x, work.x, Math.max(work.x, work.x + work.w - W));
+    glideTo(Math.round(x), bottom);
+    return;
+  }
+
+  const y0 = Math.round(rect.y - anchorY);
+  if (y0 + headTopY < Math.round(work.y) - Math.round(8 * s)) {
+    const x = clamp(S.x, work.x, Math.max(work.x, work.x + work.w - W));
+    glideTo(Math.round(x), bottom);
+    return;
+  }
+  const pad = Math.round(8 * s);
+  const xmin = rect.x + pad;
+  const xmax = rect.x + rect.w - W - pad;
+  const x = xmax < xmin ? rect.x + Math.round((rect.w - W) / 2)
+    : clamp(S.x, xmin, xmax);
+  glideTo(x, Math.min(y0, bottom));
+}
+
+function onHover(p) {
+  const inside = !!p.inside;
+  if (inside === S.hoverInside) return;
+  S.hoverInside = inside;
+  if (!inside) {
+    S.hoverT0 = 0;
+    if (S.shyActive && engine.act === 'shy') S.shyUntil = now() + SHY_HOLD - HOVER_DELAY;
+    return;
+  }
+  S.hoverT0 = now();
+}
+
+// ---------- 拖拽 / 抛飞 ----------
+function onPointerDown(e) {
+  if (e.button !== 0) return;
+  if (S.clipText) {
+    if (now() - S.clipAt <= CLIP_EXPIRE) {
+      openReminderWithClip();
+      return;
+    }
+    S.clipText = '';
+  }
+  startHold(e.clientX, e.clientY);
+  S.cfg.stat.touch = (S.cfg.stat.touch || 0) + 1;
+  S.dirty = true;
+  S.phys = null;
+  S.slide = null;
+  S.dragging = true;
+  S.dragSeq++;
+  S.dragGrab = null;
+  S.dragPolling = false;
+  S.dragSamples = [];
+  S.lastPtrAt = now();
+  S.dragPrev = isLoopAction(engine.act) ? engine.act : 'glance';
+  engine.dragging = true;
+  engine.dragShake = 0;
+  bridge.setDragging(true);
+  if (engine.sprites.has('struggle')) engine.setAction('struggle', now(), { dwell: 1e9 });
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+
+  if (bridge.isDesktop()) {
+    const seq = S.dragSeq;
+    const startX = S.x, startY = S.y;
+    const lay = layoutNow();
+    bridge.cursorPos().then(cur => {
+      if (!S.dragging || S.dragSeq !== seq || !cur) return;
+      const mon = monitorAt(cur[0], cur[1]);
+      const s = mon.scale || S.coordScale || 1;
+      S.coordScale = s;
+      const fx = clamp((lay.grabX || lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
+      const fy = clamp((lay.grabY || lay.H * 0.25) / Math.max(1, lay.H), 0, 1);
+      S.dragGrab = {
+        fx, fy, startX, startY, startCurX: cur[0], startCurY: cur[1], moved: false
+      };
+      const [nx, ny] = clampToVisibleMonitors(cur[0] - fx * lay.W * s, cur[1] - fy * lay.H * s, lay);
+      moveWindow(nx, ny);
+      S.dragSamples = [{ t: now(), x: cur[0], y: cur[1] }];
+    }).catch(() => {});
+  } else {
+    S.dragGrab = { startX: S.x, startY: S.y, screenX: e.screenX, screenY: e.screenY, moved: false };
+    S.dragSamples = [{ t: now(), x: e.screenX, y: e.screenY }];
+  }
+}
+
+function onPointerMove(e) {
+  if (S.holdStartAt) {
+    if (Math.hypot(e.clientX - S.holdX, e.clientY - S.holdY) > 10) cancelHold();
+  }
+  if (!S.dragging || bridge.isDesktop() || !S.dragGrab) return;
+  e.preventDefault();
+  const t = now();
+  S.lastPtrAt = t;
+  const last = S.dragSamples[S.dragSamples.length - 1];
+  if (last) {
+    const dtp = Math.max(0.008, t - last.t);
+    const speed = Math.hypot(e.screenX - last.x, e.screenY - last.y) / dtp;
+    engine.dragShake = Math.min(1, Math.max(engine.dragShake * 0.72, speed / 2400));
+  }
+  if (!S.dragGrab.moved && Math.hypot(e.screenX - S.dragGrab.screenX, e.screenY - S.dragGrab.screenY) >= 6) {
+    S.dragGrab.moved = true;
+  }
+  const rawX = S.dragGrab.startX + (e.screenX - S.dragGrab.screenX);
+  const rawY = S.dragGrab.startY + (e.screenY - S.dragGrab.screenY);
+  const [nx, ny] = clampToVisibleMonitors(rawX, rawY, layoutNow());
+  moveWindow(nx, ny);
+  S.dragSamples.push({ t, x: e.screenX, y: e.screenY });
+  S.dragSamples = S.dragSamples.filter(s => t - s.t < 0.25);
+}
+
+function pollDragCursor() {
+  if (!S.dragging || !S.dragGrab || S.dragPolling) return;
+  const seq = S.dragSeq;
+  S.dragPolling = true;
+  bridge.cursorPos().then(cur => {
+    S.dragPolling = false;
+    if (!S.dragging || S.dragSeq !== seq || !cur) return;
+    const t = now();
+    S.lastPtrAt = t;
+    const lay = layoutNow();
+    const mon = monitorAt(cur[0], cur[1]);
+    const s = mon.scale || S.coordScale || 1;
+    S.coordScale = s;
+    const last = S.dragSamples[S.dragSamples.length - 1];
+    if (last) {
+      const dtp = Math.max(0.008, t - last.t);
+      const speed = Math.hypot(cur[0] - last.x, cur[1] - last.y) / (dtp * Math.max(1, s));
+      engine.dragShake = Math.min(1, Math.max(engine.dragShake * 0.72, speed / 2400));
+    }
+    if (S.holdStartAt && Math.hypot(cur[0] - S.dragGrab.startCurX, cur[1] - S.dragGrab.startCurY) >= 10 * s) {
+      cancelHold();
+    }
+    if (!S.dragGrab.moved && Math.hypot(cur[0] - S.dragGrab.startCurX, cur[1] - S.dragGrab.startCurY) >= 6 * s) {
+      S.dragGrab.moved = true;
+    }
+    const ox = S.dragGrab.fx * lay.W * s;
+    const oy = S.dragGrab.fy * lay.H * s;
+    const [nx, ny] = clampToVisibleMonitors(cur[0] - ox, cur[1] - oy, lay);
+    moveWindow(nx, ny);
+    S.dragSamples.push({ t, x: cur[0], y: cur[1] });
+    S.dragSamples = S.dragSamples.filter(sp => t - sp.t < 0.25);
+  }).catch(() => { S.dragPolling = false; });
+}
+
+function onPointerUp() {
+  cancelHold();
+  if (!S.dragging) return;
+  const grab = S.dragGrab;
+  S.dragging = false;
+  S.dragSeq++;
+  S.dragGrab = null;
+  S.dragPolling = false;
+  engine.dragging = false;
+  bridge.setDragging(false);
+  const [vx, vy] = dragVelocity();
+  const speed = Math.hypot(vx, vy);
+  const s = currentScale();
+  if (engine.sprites.has('fall') && speed > THROW_MIN * s) {
+    startThrow(vx, vy);
+  } else {
+    if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
+      moveWindow(grab.startX, grab.startY);
+    }
+    engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
+    S.followPausedUntil = now() + 1.2;
+    S.cfg.pet.x = S.x;
+    S.cfg.pet.y = S.y;
+    S.dirty = true;
+    if (S.cfg.pet.follow && !S.cfg.pet.pin) bridge.requestSeat();
+  }
+}
+
+// 拖拽事件流被系统/长按打断时的兜底收尾
+function abortDrag() {
+  cancelHold();
+  if (!S.dragging) return;
+  const grab = S.dragGrab;
+  S.dragging = false;
+  S.dragSeq++;
+  S.dragGrab = null;
+  S.dragPolling = false;
+  engine.dragging = false;
+  bridge.setDragging(false);
+  S.dragSamples = [];
+  if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
+    moveWindow(grab.startX, grab.startY);
+  }
+  if (S.dragPrev && engine.hasAction(S.dragPrev)) {
+    engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
+  }
+  S.followPausedUntil = now() + 1.2;
+  S.cfg.pet.x = S.x;
+  S.cfg.pet.y = S.y;
+  S.dirty = true;
+  if (S.cfg.pet.follow && !S.cfg.pet.pin) bridge.requestSeat();
+  log('drag aborted');
+}
+
+const HOLD_DUR = 3.0, HOLD_RING_LEN = 138.23;
+
+function startHold(x, y) {
+  S.holdStartAt = now();
+  S.holdX = x; S.holdY = y;
+  if (S.holdRing) {
+    S.holdRing.hidden = false;
+    S.holdRing.style.left = (x - 28) + 'px';
+    S.holdRing.style.top = (y - 28) + 'px';
+    const fg = S.holdRing.querySelector('.fg');
+    if (fg) fg.style.strokeDashoffset = String(HOLD_RING_LEN);
+  }
+}
+
+function cancelHold() {
+  S.holdStartAt = 0;
+  if (S.holdRing) S.holdRing.hidden = true;
+}
+
+let viewW = 0, viewH = 0;
+async function relayoutViewport() {
+  if (!bridge.isAndroid()) return;
+  let lay = null;
+  try { lay = await bridge.getLayout(); } catch (e) { lay = null; }
+  updateLayoutMeta(lay);
+  const l = layoutNow();
+  const [nx, ny] = clampToVisibleMonitors(S.x, S.y, l);
+  S.x = nx; S.y = ny;
+  S.phys = null;
+  S.slide = null;
+  S.seat = null;
+  S.dragging = false;
+  await bridge.setWindowRect(S.x, S.y, l.W, l.H);
+  persist();
+}
+
+function watchViewport() {
+  if (!bridge.isAndroid()) return;
+  viewW = window.innerWidth;
+  viewH = window.innerHeight;
+  const onChange = () => {
+    if (window.innerWidth === viewW && window.innerHeight === viewH) return;
+    viewW = window.innerWidth;
+    viewH = window.innerHeight;
+    relayoutViewport();
+  };
+  window.addEventListener('resize', onChange);
+  window.addEventListener('orientationchange', () => setTimeout(onChange, 280));
+  window.__petViewportChanged = () => {
+    viewW = window.innerWidth;
+    viewH = window.innerHeight;
+    relayoutViewport();
+  };
+}
+
+function dragVelocity() {
+  const tr = S.dragSamples;
+  if (tr.length < 2) return [0, 0];
+  let a = tr[0], b = tr[tr.length - 1];
+  let dt = b.t - a.t;
+  if (dt < 0.016 && tr.length >= 3) {
+    a = tr[tr.length - 3];
+    dt = b.t - a.t;
+  }
+  if (dt < 0.016) return [0, 0];
+  return [(b.x - a.x) / dt, (b.y - a.y) / dt];
+}
+
+function startThrow(vx, vy) {
+  const t = now();
+  const s = currentScale();
+  const maxV = THROW_MAX * s;
+  S.phys = {
+    phase: 'fly', x: S.x, y: S.y,
+    vx: clamp(vx, -maxV, maxV),
+    vy: clamp(vy, -maxV, maxV),
+    last: t, t0: t, touch: t
+  };
+  engine.phys = true;
+  engine.setAction('fall', t, { dwell: 1e9 });
+}
+
+function updatePhysics(t) {
+  const p = S.phys;
+  if (!p) return;
+  let dt = t - p.last;
+  p.last = t;
+  dt = Math.min(Math.max(dt, 0), 0.05);
+  if (dt <= 0) return;
+
+  const lay = layoutNow();
+  const estS = S.coordScale || 1;
+  const mon = monitorAt(p.x + lay.W * estS * 0.5, p.y + lay.anchorY * estS - 1);
+  const s = mon.scale || 1;
+  S.coordScale = s;
+  const pw = lay.W * s;
+  const ph = lay.H * s;
+
+  p.vy += GRAVITY * s * dt;
+  p.x += p.vx * dt;
+  p.y += p.vy * dt;
+
+  const vOverlap = m => Math.min(p.y + ph, m.work_y + m.work_h) - Math.max(p.y, m.work_y) > 8;
+  const hasLeft = S.monitors.some(m =>
+    m.x + m.w <= mon.x + 2 && m.x + m.w >= mon.x - 40 && vOverlap(m));
+  const hasRight = S.monitors.some(m =>
+    m.x >= mon.x + mon.w - 2 && m.x <= mon.x + mon.w + 40 && vOverlap(m));
+
+  if (pw > mon.work_w) {
+    const cx = p.x + pw * 0.5;
+    if (!hasLeft && cx < mon.work_x) {
+      p.x = mon.work_x - pw * 0.5;
+      p.vx = Math.abs(p.vx) * 0.5;
+    } else if (!hasRight && cx > mon.work_x + mon.work_w) {
+      p.x = mon.work_x + mon.work_w - pw * 0.5;
+      p.vx = -Math.abs(p.vx) * 0.5;
+    }
+  } else if (!hasLeft && p.x < mon.work_x) {
+    p.x = mon.work_x;
+    p.vx = Math.abs(p.vx) * 0.5;
+  } else if (!hasRight && p.x + pw > mon.work_x + mon.work_w) {
+    p.x = mon.work_x + mon.work_w - pw;
+    p.vx = -Math.abs(p.vx) * 0.5;
+  }
+
+  const floor = seatBottomY(
+    { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h },
+    lay, s
+  );
+  if (p.y >= floor) {
+    p.y = floor;
+    if (p.vy > 0) {
+      if (p.phase === 'fly') {
+        const imp = p.vy;
+        p.phase = 'land';
+        p.t0 = t;
+        p.vy = -Math.min(imp, 700 * s) * 0.55;
+        p.vx *= 0.62;
+        p.touch = t;
+        const [fx, fy] = engine.feetPoint();
+        engine.addFx('dust', fx, fy);
+        if (engine.sprites.has('tumble')) {
+          engine.setAction('tumble', t, { dwell: 1e9 });
+        }
+      } else {
+        p.vy = -p.vy * BOUNCE_K;
+        p.vx *= THROW_FRICTION;
+        if (p.vy > -170 * s) p.vy = 0;
+        else p.touch = t;
+      }
+    }
+  }
+
+  S.x = Math.round(p.x);
+  S.y = Math.round(p.y);
+  pushWindowRect(S.x, S.y, lay.W, lay.H);
+  engine.squashK = p.phase === 'land'
+    ? 1 - 0.10 * Math.exp(-(t - p.touch) * 9) : 1;
+  if (p.phase === 'land') {
+    if (p.vy === 0) {
+      p.vx *= Math.exp(-dt * 6);
+      if (Math.abs(p.vx) < 25 * s) p.vx = 0;
+    }
+    if (t - p.t0 > TUMBLE_HOLD && ((p.y >= floor - 1 && p.vy === 0) || t - p.t0 > TUMBLE_HOLD + 0.6)) {
+      finishThrow();
+    }
+  }
+}
+
+function finishThrow() {
+  const lay = layoutNow();
+  const estS = S.coordScale || 1;
+  const mon = monitorAt(S.x + lay.W * estS * 0.5, S.y + lay.anchorY * estS - 1);
+  const s = mon.scale || 1;
+  S.coordScale = s;
+  const floor = seatBottomY(
+    { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h },
+    lay, s
+  );
+  S.y = floor;
+  pushWindowRect(S.x, S.y, lay.W, lay.H);
+  S.phys = null;
+  engine.phys = false;
+  engine.squashK = 1;
+  const prev = S.dragPrev && isLoopAction(S.dragPrev) ? S.dragPrev : engine.pickNext();
+  engine.setAction(prev, now(), { dwell: 2.5 });
+  S.cfg.pet.x = S.x;
+  S.cfg.pet.y = S.y;
+  S.dirty = true;
+  S.followPausedUntil = now() + 1.2;
+  S.hoverInside = false;
+}
+
+// ---------- 键盘 / 音量 / 听歌 / 剪贴板 ----------
+function onKey(p) {
+  if (!p || !p.ch || S.hidden) return;
+  if (S.cfg && S.cfg.pet && S.cfg.pet.key_log === 0) return;
+  if (S.panelOpen) return;
+  const t = now();
+  if (t - S.lastKey < KEY_COOLDOWN) return;
+  S.lastKey = t;
+  S.cfg.stat.keys = (S.cfg.stat.keys || 0) + 1;
+  S.dirty = true;
+  engine.addBubble(p.ch, t);
+  engine.tryBlink(t);
+  S.typingUntil = t + TYPING_HOLD;
+  if (!S.phys && !S.remind && !S.dragging) {
+    if (engine.act === 'typing') {
+      S.typingActive = true;
+    } else if (!engine.blend && engine.sprites.has('typing')) {
+      S.typingActive = true;
+      engine.setAction('typing', t, { dwell: 1e9 });
+    }
+  }
+}
+
+function onVolume(p) {
+  if (!p || S.hidden || S.dragging) return;
+  const pct = Math.round(p.pct);
+  if (S.lastVolume === null) {
+    S.lastVolume = pct;
+    return;
+  }
+  if (S.lastVolume === pct) return;
+  S.lastVolume = pct;
+  const t = now();
+  if (t - S.volAt < 0.35) return;
+  S.volAt = t;
+  engine.setOSD('vol', `音量 ${pct}%`, pct, 1.4);
+}
+
+function onAudio(p) {
+  const t = now();
+  S.audioAt = t;
+  if (!S.cfg || !S.cfg.pet.music || S.hidden || S.dragging || S.remind) return;
+  const peak = p && p.peak ? p.peak : 0;
+  if (peak > (S.cfg.pet.music_peak || 0.003)) {
+    if (!S.musicLoudT0) S.musicLoudT0 = t;
+    S.musicLoudLast = t;
+    if (!S.musicOn && t - S.musicLoudT0 >= MUSIC_START && engine.sprites.has('music')) {
+      S.musicOn = true;
+      engine.setAction('music', t, { dwell: 1e9 });
+      S.noteAt = 0;
+    }
+  } else if (S.musicOn && t - S.musicLoudLast >= MUSIC_STOP) {
+    stopMusic(t);
+  }
+  if (!S.musicOn && peak <= (S.cfg.pet.music_peak || 0.003)) S.musicLoudT0 = 0;
+}
+
+function stopMusic(t) {
+  S.musicOn = false;
+  S.musicLoudT0 = 0;
+  if (engine.act === 'music') {
+    engine.setAction(engine.pickNext(), t, { dwell: 3 });
+  }
+}
+
+function onClip(p) {
+  if (!S.cfg || !S.cfg.pet.clip || S.hidden) return;
+  if (!p || !p.text) return;
+  S.clipText = String(p.text).slice(0, 2000);
+  S.clipAt = now();
+  engine.setOSD('clip', '已复制，点我加提醒', 0, CLIP_EXPIRE);
+}
+
+function openReminderWithClip() {
+  const text = S.clipText;
+  S.clipText = '';
+  engine.clearOSD?.();
+  bridge.emit('panel-cmd', { cmd: 'prefill-remind', text });
+  bridge.openPanel('remind');
+}
+
+// ---------- 提醒 ----------
+function startRemind(r) {
+  if (S.remind) return;
+  S.remind = { id: r.id, text: r.text, daily: r.daily, phase: 'board', t0: now(), step: -1, stepT: 0 };
+  engine.remind = true;
+  engine.setBoard(r.text, REMIND_SHOW);
+  engine.setAction(engine.sprites.has('sign') ? 'sign' : engine.act, now(),
+    { dwell: 1e9 });
+  markReminderShown(r);
+}
+
+function markReminderShown(r) {
+  const idx = S.cfg.reminders.findIndex(x => x.id === r.id);
+  if (idx < 0) return;
+  if (r.daily) {
+    let due = S.cfg.reminders[idx].due + 86400;
+    const nowWall = wall();
+    if (due <= nowWall) due = nowWall + 86400;
+    S.cfg.reminders[idx].due = due;
+    S.cfg.reminders.sort((a, b) => a.due - b.due);
+  } else {
+    S.cfg.reminders.splice(idx, 1);
+  }
+  S.dirty = true;
+}
+
+function endRemind(cancelled) {
+  if (!S.remind) return;
+  S.remind = null;
+  engine.remind = false;
+  engine.clearBoard();
+  engine.squashK = 1;
+  engine.setAction(engine.pickNext(), now(), { dwell: 2.5 });
+  if (cancelled) bridge.sockHide();
+}
+
+function launchSock() {
+  if (!bridge.isDesktop()) return;
+  const lay = layoutNow();
+  const s = currentScale();
+  const x0 = S.x + lay.W * s * 0.26;
+  const y0 = S.y + lay.H * s * 0.28;
+  bridge.cursorPos().then(cur => {
+    if (!cur) return;
+    bridge.sockStart(x0, y0, cur[0], cur[1], engine.scale,
+      S.cfg.pet.skin, !!S.cfg.pet.sock_black);
+  }).catch(() => { /* 取不到光标就不飞 */ });
+}
+
+function updateRemind(t) {
+  const r = S.remind;
+  if (!r) {
+    for (const item of S.cfg.reminders) {
+      if (item.due <= wall()) { startRemind(item); break; }
+    }
+    return;
+  }
+  if (r.phase === 'board') {
+    if (t - r.t0 >= REMIND_SHOW) {
+      r.phase = 'sock';
+      r.step = -1;
+      r.stepT = t;
+    }
+    return;
+  }
+  if (r.step < 0) {
+    r.step = 0;
+    r.stepT = t;
+    if (engine.sprites.has(SOCK_STEPS[0][0])) {
+      engine.setAction(SOCK_STEPS[0][0], t, { dwell: 1e9 });
+    }
+    return;
+  }
+  if (t - r.stepT < SOCK_STEPS[r.step][1]) return;
+  if (r.step + 1 >= SOCK_STEPS.length) {
+    r.step = -1;
+    r.stepT = t;
+    return;
+  }
+  r.step++;
+  r.stepT = t;
+  const key = SOCK_STEPS[r.step][0];
+  if (engine.sprites.has(key)) engine.setAction(key, t, { dwell: 1e9 });
+  if (key === 'sock5') launchSock();
+}
+
+// ---------- 面板命令 ----------
+async function onPanelCmd(p) {
+  if (!p) return;
+  switch (p.cmd) {
+    case 'reload': {
+      const text = await bridge.loadConfig();
+      await applyConfig(loadConfig(text, availableKeys()), false);
+      break;
+    }
+    case 'preview':
+      if (p.action && engine.hasAction(p.action)) {
+        S.typingActive = false;
+        S.shyActive = false;
+        engine.setAction(p.action, now(), { dwell: 4 });
+      }
+      break;
+    case 'scale': {
+      const oldLay = layoutNow();
+      const oldScale = currentScale();
+      engine.setScale(S.cfg.pet.scale);
+      applyResizeKeepAnchor(oldLay, oldScale);
+      break;
+    }
+    case 'apply': {
+      const patch = p.patch || {};
+      if (patch.pet) {
+        for (const k of Object.keys(patch.pet)) {
+          if (k in S.cfg.pet) S.cfg.pet[k] = patch.pet[k];
+        }
+      }
+      if (Array.isArray(patch.reminders)) S.cfg.reminders = patch.reminders;
+      if (patch.nextRemindId) S.cfg.nextRemindId = patch.nextRemindId;
+      await applyConfig(S.cfg, false);
+      if (patch.pet && patch.pet.hide_key) {
+        bridge.registerHotkey(patch.pet.hide_key).catch(() => false);
+      }
+      if (patch.pet && 'autostart' in patch.pet) {
+        bridge.setAutostart(!!patch.pet.autostart).catch(() => false);
+      }
+      await persist();
+      bridge.emit('panel-cmd', { cmd: 'applied' });
+      break;
+    }
+    case 'set-hidden':
+      S.autoHidden = false;
+      setHidden(!!p.hidden);
+      break;
+    case 'quit':
+      await persist();
+      await bridge.quit();
+      break;
+  }
+}
+
+function changeScale(dir) {
+  const s = clamp(S.cfg.pet.scale * (dir > 0 ? 1 + 0.08 : 1 - 0.08), 0.15, 4);
+  const oldLay = layoutNow();
+  const oldScale = currentScale();
+  S.cfg.pet.scale = Math.round(s * 1000) / 1000;
+  engine.setScale(S.cfg.pet.scale);
+  applyResizeKeepAnchor(oldLay, oldScale);
+  S.dirty = true;
+}
+
+// ---------- 主循环 ----------
+let lastWall = wall();
+
+function tick() {
+  try {
+    tickInner();
+  } catch (e) {
+    if (!S.tickErr) {
+      S.tickErr = true;
+      log('TICK ERROR ' + (e && (e.stack || e.message || e)));
+    }
+  }
+  requestAnimationFrame(tick);
+}
+
+function maskChanged(data) {
+  if (!S.lastMask || S.lastMask.length !== data.length) return true;
+  for (let i = 0; i < data.length; i++) {
+    if (S.lastMask[i] !== data[i]) return true;
+  }
+  return false;
+}
+
+function tickInner() {
+  if (!S.ready) return;
+  if (!S.frameLogged) {
+    S.frameLogged = true;
+    log('tick: first frame');
+  }
+  const t = now();
+
+  if (S.clipText && t - S.clipAt > CLIP_EXPIRE) {
+    S.clipText = '';
+  }
+
+  if (S.dragging && bridge.isDesktop()) {
+    pollDragCursor();
+  }
+  if (S.dragging && t - (S.lastPtrAt || 0) > 8) abortDrag();
+
+  // 位置滑动
+  if (S.slide && !S.dragging) {
+    const p = (t - S.slide.t0) / S.slide.dur;
+    if (p >= 1) {
+      moveWindow(S.slide.x1, S.slide.y1);
+      S.slide = null;
+      S.cfg.pet.x = S.x;
+      S.cfg.pet.y = S.y;
+      S.dirty = true;
+    } else {
+      const e = p * p * (3 - 2 * p);
+      moveWindow(S.slide.x0 + (S.slide.x1 - S.slide.x0) * e,
+        S.slide.y0 + (S.slide.y1 - S.slide.y0) * e);
+    }
+  }
+
+  if (S.phys) updatePhysics(t);
+
+  // 动作自动切换
+  const busy = engine.blend || S.dragging || S.phys || S.remind;
+  if (!busy && t >= engine.dwellUntil && !S.musicOn) {
+    if (S.typingActive && engine.act === 'typing' && t < S.typingUntil) engine.dwellUntil = S.typingUntil + 0.1;
+    else if (S.shyActive && engine.act === 'shy' && t < S.shyUntil) engine.dwellUntil = S.shyUntil + 0.1;
+    else engine.setAction(engine.pickNext(), t, {});
+  }
+
+  // 悬停害羞
+  if (S.hoverInside && S.hoverT0 && t - S.hoverT0 >= HOVER_DELAY
+    && t >= S.typingUntil && !S.remind && !S.dragging) {
+    S.shyUntil = t + HOVER_KEEP;
+    if (engine.act === 'shy') {
+      S.shyActive = true;
+    } else if (!busy && engine.sprites.has('shy')) {
+      S.shyActive = true;
+      engine.setAction('shy', t, { dwell: 1e9 });
+    }
+    S.hoverT0 = t;
+  }
+
+  // 打字姿态维持
+  if (S.typingActive && t >= S.typingUntil && !busy) {
+    S.typingActive = false;
+    if (engine.act === 'typing') engine.setAction(engine.pickNext(), t, { dwell: 2.5 });
+  }
+  if (S.shyActive && t >= S.shyUntil && !busy && !S.hoverInside) {
+    S.shyActive = false;
+    if (engine.act === 'shy') {
+      if (S.musicOn && engine.sprites.has('music')) {
+        engine.setAction('music', t, { dwell: 1e9 });
+        S.noteAt = 0;
+      } else {
+        engine.setAction(engine.pickNext(), t, { dwell: 2.5 });
+      }
+    }
+  }
+
+  // 听歌音符（真实播放或动作轮播/预览进入 music 时都飘音符）
+  if (engine.act === 'music' && !busy) {
+    if (t >= S.noteAt) {
+      engine.addNote(t);
+      S.noteAt = t + NOTE_GAP[0] + Math.random() * (NOTE_GAP[1] - NOTE_GAP[0]);
+    }
+  }
+
+  updateRemind(t);
+  if (S.holdStartAt) {
+    const p = Math.min(1, (t - S.holdStartAt) / HOLD_DUR);
+    if (S.holdRing) {
+      const fg = S.holdRing.querySelector('.fg');
+      if (fg) fg.style.strokeDashoffset = String(HOLD_RING_LEN * (1 - p));
+    }
+    if (p >= 1) {
+      const grab = S.dragGrab;
+      cancelHold();
+      if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
+        moveWindow(grab.startX, grab.startY);
+      }
+      abortDrag();
+      bridge.openPanel('home');
+    }
+  }
+  if (S.musicOn && t - S.audioAt > AUDIO_LOST) stopMusic(t);
+
+  const highRate = !!(S.dragging || S.slide || S.phys || engine.blend);
+  let rendered = false;
+  if (!S.hidden && (highRate || t - S.lastRenderAt >= 1 / 30)) {
+    S.lastRenderAt = t;
+    engine.render(t);
+    rendered = true;
+  }
+
+  // 陪伴统计与跨天清零
+  rollDailyStatsIfNeeded();
+  const dw = wall() - lastWall;
+  lastWall = wall();
+  if (dw > 0 && dw < 3 && !S.hidden) {
+    S.cfg.stat.secs = (S.cfg.stat.secs || 0) + dw;
+    S.cfg.stat.total = (S.cfg.stat.total || 0) + dw;
+  }
+  if (wall() - S.statSaveAt > 20) { S.statSaveAt = wall(); S.dirty = true; }
+
+  // 命中掩膜（透明区域穿透，动作/缩放切换立即刷新，仅变化时上传）
+  if (!S.hidden && rendered && (engine.act !== S.lastMaskAct || engine.scale !== S.lastMaskScale || t - S.maskAt > 0.16)) {
+    S.maskAt = t;
+    S.lastMaskAct = engine.act;
+    S.lastMaskScale = engine.scale;
+    const m = engine.hitMask(96, 144);
+    if (maskChanged(m.data)) {
+      S.lastMask = new Uint8Array(m.data);
+      bridge.setHitMask(m.w, m.h, m.data);
+    }
+  }
+
+  // 配置落盘
+  if (S.dirty && t - S.saveAt > 1.2) {
+    S.saveAt = t;
+    S.dirty = false;
+    persist();
+  }
+}
+
+async function persist() {
+  S.cfg.pet.x = S.x;
+  S.cfg.pet.y = S.y;
+  S.cfg.pet.action = (S.dragging || S.phys || S.remind || !isLoopAction(engine.act))
+    ? (S.dragPrev || 'glance') : engine.act;
+  S.cfg.stat.date = S.cfg.stat.date || todayStr();
+  try {
+    await bridge.saveConfig(serializeConfig(S.cfg));
+  } catch (e) {
+    log('SAVE FAIL ' + e);
+  }
+}
+
+boot().catch(showFatal);

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>大壮</title>
+<link rel="stylesheet" href="css/pet.css">
+<link rel="stylesheet" href="css/panel.css">
+</head>
+<body>
+<canvas id="pet"></canvas>
+<!-- 长按倒计时圆环：3秒封闭触发设置，桌面+移动端都生效 -->
+<svg id="hold-ring" hidden>
+  <circle class="bg" />
+  <circle class="fg" />
+</svg>
+<div id="panel-root" class="embedded" hidden></div>
+<script type="module" src="js/petmain.js?v=3"></script>
+</body>
+</html>

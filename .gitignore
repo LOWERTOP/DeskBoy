@@ -1,0 +1,25 @@
+# 依赖与构建产物
+node_modules/
+src-tauri/target/
+src-tauri/gen/android/
+src-tauri/gen/apple/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+server/dist/
+tools/
+dist/
+build/
+__pycache__/
+*.pyc
+
+# 日志与本地配置
+*.log
+src-tauri/debug_out.log
+src-tauri/debug_err.log
+
+# 系统文件
+.DS_Store
+Thumbs.db
+desktop.ini

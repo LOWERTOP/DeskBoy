@@ -1,0 +1,96 @@
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+canvas#pet {
+  display: block;
+  cursor: grab;
+}
+
+canvas#pet:active {
+  cursor: grabbing;
+}
+
+.fatal {
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(180, 40, 40, 0.92);
+  color: #fff;
+  font: 12px/1.5 "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  word-break: break-all;
+  z-index: 999;
+}
+
+#panel-root.embedded {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+}
+
+/* hidden 属性默认会被 display:flex 覆盖，这里显式兜住 */
+#panel-root[hidden] { display: none !important; }
+
+/* 整页禁用了触摸手势（防止拖动桌宠时页面跟着滚动），
+   但内嵌设置面板必须能拖动滑杆、能上下滚动，否则配置项会“超出屏幕且拖不动” */
+#panel-root,
+#panel-root * {
+  touch-action: auto;
+}
+
+/* 安卓：面板打开时把桌宠浮到面板右下角，换装/调大小能实时看到效果。
+   尺寸由 JS 按屏幕比例用 transform 缩放，避免比例被拉伸；触摸放行给面板 */
+body.panel-open #pet {
+  position: fixed;
+  right: 10px;
+  bottom: 10px;
+  z-index: 200;
+  pointer-events: none;
+  transform-origin: bottom right;
+}
+
+#panel-root .content {
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* ---------- 长按倒计时圆环 ---------- */
+#hold-ring {
+  position: fixed;
+  width: 56px;
+  height: 56px;
+  pointer-events: none;
+  z-index: 600;
+}
+#hold-ring[hidden] { display: none; }
+#hold-ring circle {
+  cx: 28;
+  cy: 28;
+  r: 22;
+  fill: none;
+  stroke-width: 4;
+}
+#hold-ring .bg {
+  stroke: rgba(255, 255, 255, 0.28);
+}
+#hold-ring .fg {
+  stroke: rgba(255, 190, 70, 0.95);
+  stroke-linecap: round;
+  /* 周长 ≈ 2πr = 2*3.14159*22 ≈ 138.23 */
+  stroke-dasharray: 138.23;
+  stroke-dashoffset: 138.23;
+  transform: rotate(-90deg);
+  transform-origin: 28px 28px;
+  filter: drop-shadow(0 0 4px rgba(255, 160, 40, 0.6));
+}
