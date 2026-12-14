@@ -2,7 +2,7 @@
 import {
   FILES, ACTIONS, NO_LOOP, ONESHOT, HIP_RATIO, POSE_CANVAS, POSE_LAYOUT,
   STRUGGLE_GRAB, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, DWELL, SKIN_DIRS,
-  SKIN_FIXED_SOCKS
+  DEFAULT_SKIN, POSE_REF
 } from './config.js';
 import { buildClosedMap } from './eyes.js';
 
@@ -91,8 +91,7 @@ export class Engine {
     this.ps = DEFAULT_SCALE;
     this.scaleCache = new Map();
     this.hip = HIP_RATIO;
-    this.skin = 'base';
-    this.sockBlack = true;
+    this.skin = DEFAULT_SKIN;
     this.CW = POSE_CANVAS.W;
     this.CH = POSE_CANVAS.H;
     this.W = 226;
@@ -131,6 +130,10 @@ export class Engine {
     this.squashK = 1;
     // 拖拽晃动强度（0~1，由指针速度驱动）：越晃挣扎越剧烈，并出现头晕星星
     this.dragShake = 0;
+    // 鼠标摇晃驱动的物理晃动（0~1）+ 惯性摆动的位移/速度
+    this.mouseShake = 0;
+    this.swayX = 0;
+    this.swayVX = 0;
     // 打字流汗：最近按键时间戳 → 每秒按键数 → 汗量
     this.keyTimes = [];
     this.sweat = 0;
@@ -147,7 +150,7 @@ export class Engine {
     this.nextBlink = nowSec() + rand(2.2, 6.2);
   }
 
-  async load(skin, sockBlack, keepStyle) {
+  async load(skin, keepStyle) {
     // 换肤只换素材，不重置运行时状态：先把动作/节奏/气泡/音符等暂存下来，
     // 避免 resize() 把正在演出的东西清掉（原版换肤后听歌、打字、提醒状态都不丢）
     const kept = keepStyle ? {
@@ -157,19 +160,28 @@ export class Engine {
       bubbles: this.bubbles, notes: this.notes, fx: this.fx,
       scratchT0: this.scratchT0, scratchNext: this.scratchNext
     } : null;
-    const sub = SKIN_DIRS[skin] || '';
-    const useBlack = !!sockBlack && !SKIN_FIXED_SOCKS.has(skin);
-    // 袜子颜色直接走素材目录（black_socks），纯白版固定白袜不做切换
-    const dir = sub
-      ? (useBlack ? `${sub}/black_socks` : sub)
-      : (useBlack ? 'black_socks' : '');
+    const dir = SKIN_DIRS[skin] || SKIN_DIRS[DEFAULT_SKIN];
     const entries = await Promise.all(FILES.map(async ([key, prefix]) => {
-      const urls = [];
-      if (dir) urls.push(`assets/${dir}/${prefix}.png`);
-      if (sub) urls.push(`assets/${sub}/${prefix}.png`);
-      urls.push(`assets/${prefix}.png`);
-      const img = await loadImage(urls);
-      return img ? [key, img] : null;
+      const img = await loadImage([
+        `assets/${dir}/${prefix}.webp`,
+        `assets/${SKIN_DIRS[DEFAULT_SKIN]}/${prefix}.webp`
+      ]);
+      if (!img) return null;
+      const ref = POSE_REF[key];
+      if (!ref || (img.width === ref[0] && img.height === ref[1])) return [key, img];
+      // 高清素材尺寸与设计基准不一致：等比缩到基准框内再补透明边。
+      // 不能直接按基准框拉伸，否则宽高比不同的素材会被人为压扁/拉宽（人物显得很扁）
+      const rw = ref[0], rh = ref[1];
+      const k = Math.min(rw / img.width, rh / img.height);
+      const dw = Math.max(1, Math.round(img.width * k));
+      const dh = Math.max(1, Math.round(img.height * k));
+      const c = makeCanvas(rw, rh);
+      const cx = c.getContext('2d');
+      cx.imageSmoothingEnabled = true;
+      cx.imageSmoothingQuality = 'high';
+      cx.drawImage(img, 0, 0, img.width, img.height,
+        Math.round((rw - dw) / 2), Math.round((rh - dh) / 2), dw, dh);
+      return [key, c];
     }));
     const imgs = entries.filter(Boolean);
     if (!imgs.length) throw new Error('assets 目录缺少素材');
@@ -187,7 +199,6 @@ export class Engine {
     this.CW = POSE_CANVAS.W;
     this.CH = POSE_CANVAS.H;
     this.skin = skin;
-    this.sockBlack = !!sockBlack;
     this.sprites = new Map();
     this.closed = new Map();
     this.poseTransform = new Map();
@@ -240,12 +251,12 @@ export class Engine {
     }
   }
 
-  async reload(skin, sockBlack) {
+  async reload(skin) {
     // 串行化：连续快速换肤时按点击顺序依次生效，最终一定是最后一次选择，
     // 不会出现异步解码先后错位、皮肤与面板显示不一致
     const run = async () => {
       const snapshot = this._snapshotPet();
-      await this.load(skin, sockBlack, true);
+      await this.load(skin, true);
       // 与原版一致：只有交叉淡化，不动动作节奏（dwellUntil 保持，淡化期间自然阻塞切换）
       if (snapshot) this.blend = { snap: snapshot, t0: nowSec(), dur: 0.3 };
       return true;
@@ -833,6 +844,34 @@ export class Engine {
     return out;
   }
 
+  // 鼠标摇晃强度（0~1），由主进程按“光标来回晃动”的剧烈程度推送
+  setMouseShake(v) {
+    const n = clamp(Number(v) || 0, 0, 1);
+    if (n > this.mouseShake) this.mouseShake = n;
+  }
+
+  // 物理晃动：欠阻尼弹簧跟随正弦驱动，幅度与摇晃强度成正比，停手后自然回正
+  _swayStep(now, dt) {
+    const v = this.mouseShake;
+    const maxAmp = Math.max(2.2, 9 * this.ps);
+    if (v <= 0.004 && Math.abs(this.swayX) < 0.2 && Math.abs(this.swayVX) < 2) {
+      this.swayX = 0;
+      this.swayVX = 0;
+      return 0;
+    }
+    const amp = maxAmp * v;
+    const om = Math.PI * 2 * (3.0 + 3.6 * v);
+    const steps = Math.min(8, Math.max(1, Math.ceil(dt / 0.012)));
+    const h = dt / steps;
+    for (let i = 0; i < steps; i++) {
+      const target = Math.sin((now - dt + h * (i + 1)) * om) * amp;
+      const acc = (target - this.swayX) * 1600 - this.swayVX * 42;
+      this.swayVX = clamp(this.swayVX + acc * h, -maxAmp * 90, maxAmp * 90);
+      this.swayX = clamp(this.swayX + this.swayVX * h, -maxAmp * 1.6, maxAmp * 1.6);
+    }
+    return this.swayX;
+  }
+
   // ---------- 每帧合成 ----------
   render(now) {
     const ctx = this.ctx;
@@ -907,7 +946,20 @@ export class Engine {
     if (this.act === 'typing') this._handTap(now);
     if (this.act === 'shy') this._shyExtras(now);
     if (this.act === 'shy') this._blush(now);
-    ctx.drawImage(this.stage, 0, headroom);
+    // 鼠标摇晃 → 身体左右摆动 + 轻微倾角；摇晃越剧烈幅度越大
+    this.mouseShake *= Math.exp(-dt * 2.6);
+    if (this.mouseShake < 0.004) this.mouseShake = 0;
+    const sway = this.dragging ? 0 : this._swayStep(now, dt);
+    if (Math.abs(sway) > 0.2) {
+      const ay = this.hip * petH;
+      ctx.save();
+      ctx.translate(W * 0.5 + sway, headroom + ay);
+      ctx.rotate(sway * 0.0028);
+      ctx.drawImage(this.stage, -W * 0.5, -ay);
+      ctx.restore();
+    } else {
+      ctx.drawImage(this.stage, 0, headroom);
+    }
 
     // 拖拽晃动衰减 + 头晕星星
     if (this.dragging) {

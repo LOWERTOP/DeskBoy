@@ -279,8 +279,9 @@ fn request_seat(app: AppHandle, window: WebviewWindow) -> Option<serde_json::Val
     let pet_mr = pet_mon
         .as_ref()
         .map(|m| monitor_to_rect(m, primary.as_ref()))?;
-    let fg = platform::foreground_info();
-    let (rect, work, is_taskbar) = if let Some(info) = fg.filter(|i| fg_same_monitor(&window, i, &pet_mr)) {
+    let fg = platform::foreground_info()
+        .filter(|i| !i.is_fullscreen || fg_same_monitor(&window, i, &pet_mr));
+    let (rect, work, is_taskbar) = if let Some(info) = fg {
         (info.rect, fg_work_rect(&window, &info, Some(&pet_mr)), false)
     } else {
         let work = WorkRect {
@@ -415,7 +416,6 @@ fn sock_start(
     ty: f64,
     scale: f64,
     skin: String,
-    sock_black: bool,
 ) {
     let Some(sock) = app.get_webview_window("sock") else {
         return;
@@ -434,7 +434,7 @@ fn sock_start(
         "sock-fly",
         serde_json::json!({
             "x0": x0, "y0": y0, "tx": tx, "ty": ty,
-            "scale": scale, "skin": skin, "sock_black": sock_black
+            "scale": scale, "skin": skin
         }),
     );
 }
@@ -577,12 +577,13 @@ fn set_autostart(app: AppHandle, on: bool) -> bool {
     res.is_ok()
 }
 
+// 在线更新地址固定内置，不再暴露给用户配置
+const UPDATE_URL: &str = "https://kejiruanku.cc.cd/dazhuang/latest.json";
+
 #[tauri::command]
 fn check_update(state: State<AppState>) -> Result<Option<updater::UpdateInfo>, String> {
-    let text = config::read(&state.config_path);
-    let url = config::ini_get(&text, "pet", "update_url").unwrap_or_default();
     let current = env!("CARGO_PKG_VERSION");
-    let info = updater::check(&url, current)?;
+    let info = updater::check(UPDATE_URL, current)?;
     if let Ok(mut slot) = state.update.lock() {
         *slot = info.clone();
     }
@@ -638,6 +639,8 @@ fn spawn_poller(app: AppHandle) {
         let mut lbtn_prev = false;
         let mut press_inside = false;
         let mut z_tick: u32 = 0;
+        let mut shake_hist: Vec<(f64, f64)> = Vec::new();
+        let mut shake_lvl: i32 = -1;
         loop {
             std::thread::sleep(Duration::from_millis(33));
             let Some(win) = app.get_webview_window("pet") else {
@@ -694,6 +697,29 @@ fn spawn_poller(app: AppHandle) {
             let wy = pos.y as f64 / div;
             let ww = size.width as f64 / div;
             let wh = size.height as f64 / div;
+            // 鼠标摇晃强度：看最近几帧光标的“来回程度”（路程减去净位移），
+            // 晃得越剧烈值越大；离桌宠越远越弱，正面影响桌宠的物理摆动
+            shake_hist.push((cx, cy));
+            if shake_hist.len() > 8 {
+                shake_hist.remove(0);
+            }
+            let mut path = 0.0f64;
+            for i in 1..shake_hist.len() {
+                let dx = shake_hist[i].0 - shake_hist[i - 1].0;
+                let dy = shake_hist[i].1 - shake_hist[i - 1].1;
+                path += (dx * dx + dy * dy).sqrt();
+            }
+            let (sx0, sy0) = shake_hist[0];
+            let (sx1, sy1) = *shake_hist.last().unwrap_or(&(cx, cy));
+            let net = ((sx1 - sx0).powi(2) + (sy1 - sy0).powi(2)).sqrt();
+            let span = ((shake_hist.len().saturating_sub(1)) as f64 * 0.033).max(0.033);
+            let wasted = ((path - net) / span).max(0.0);
+            let near = (1.0 - dist_sq_to_rect(cx, cy, wx, wy, ww, wh).sqrt() / 900.0).clamp(0.0, 1.0);
+            let level = (((wasted - 260.0) / 2200.0).clamp(0.0, 1.0) * near * 20.0).round() as i32;
+            if level != shake_lvl {
+                shake_lvl = level;
+                let _ = app.emit("mouse-shake", serde_json::json!({ "v": level as f64 / 20.0 }));
+            }
             let lx = cx - wx;
             let ly = cy - wy;
             let inside = lx >= 0.0 && ly >= 0.0 && lx < ww && ly < wh;
@@ -809,7 +835,7 @@ fn spawn_follow(app: AppHandle) {
         let mut last: Option<SeatKey> = None;
         let mut fullscreen = false;
         loop {
-            std::thread::sleep(Duration::from_millis(350));
+            std::thread::sleep(Duration::from_millis(150));
             let Some(win) = app.get_webview_window("pet") else {
                 continue;
             };
@@ -852,7 +878,8 @@ fn spawn_follow(app: AppHandle) {
                 last = None;
                 continue;
             }
-            if fg.is_some() && !same_mon {
+            if fg.is_some() && !same_mon && fg.as_ref().map(|i| i.is_fullscreen).unwrap_or(false) {
+                // 另一块显示器上开着全屏应用时不跟过去，避免桌宠压到全屏游戏/视频上
                 last = None;
                 continue;
             }
@@ -970,6 +997,9 @@ fn spawn_audio(app: AppHandle) {
 fn spawn_audio(_app: AppHandle) {}
 
 pub fn run() {
+    // 没有 WebView2 运行库的电脑先给中文提示并自动安装，避免弹出 Tauri 的英文报错
+    #[cfg(windows)]
+    platform::ensure_webview2();
     let config_path = config::resolve();
     if let Some(dir) = config_path.parent() {
         let _ = std::fs::create_dir_all(dir);
