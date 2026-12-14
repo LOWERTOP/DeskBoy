@@ -5,6 +5,7 @@ import {
 import { BUILTIN_DAZHUANG, resolveAssetUrls } from './character.js';
 import { loadMediaFrames } from './anim_decoder.js';
 import { buildClosedMap } from './eyes.js';
+import { computeAutoFit } from './matting.js';
 
 // 动作切换与原版一致：直接硬切，不做交叉淡化（淡化会叠出两层身体残影）
 const SWITCH_FADE = 0;
@@ -273,13 +274,18 @@ export class Engine {
         const iw = sourceWidth(fe.source);
         const ih = sourceHeight(fe.source);
         let s = fe.s;
-        if (!Number.isFinite(s) || s <= 0) {
-          s = (iw > CW * 0.95 || ih > CH * 0.95)
-            ? Math.min((CW * 0.88) / iw, (CH * 0.88) / ih)
-            : 1.0;
+        let ax = fe.ax;
+        let ay = fe.ay;
+        if (!Number.isFinite(s) || s <= 0 || !Number.isFinite(ax) || !Number.isFinite(ay)) {
+          const fit = computeAutoFit(fe.source, { width: CW, height: CH, anchorY });
+          if (!Number.isFinite(s) || s <= 0) {
+            const bw = fit.bounds.w, bh = fit.bounds.h;
+            s = (iw > CW * 0.92 || ih > CH * 0.92 || (bw < CW * 0.22 && bh < CH * 0.22))
+              ? fit.s : 1.0;
+          }
+          if (!Number.isFinite(ax)) ax = fit.ax;
+          if (!Number.isFinite(ay)) ay = fit.ay;
         }
-        const ax = Number.isFinite(fe.ax) ? fe.ax : iw * 0.5;
-        const ay = Number.isFinite(fe.ay) ? fe.ay : ih * 0.85;
         const dw = iw * s;
         const dh = ih * s;
         const dx = Math.round(anchorX - ax * s);

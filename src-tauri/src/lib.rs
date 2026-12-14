@@ -791,6 +791,19 @@ fn save_character_manifest(
 }
 
 #[tauri::command]
+fn save_character_asset(
+    app: AppHandle,
+    state: State<AppState>,
+    char_id: String,
+    rel_path: String,
+    bytes: Vec<u8>,
+) -> Result<characters::CharacterEntry, String> {
+    let entry = characters::save_asset_bytes(&state.characters_dir, &char_id, &rel_path, &bytes)?;
+    let _ = app.emit("characters-changed", serde_json::json!({ "id": char_id }));
+    Ok(entry)
+}
+
+#[tauri::command]
 fn delete_character(app: AppHandle, state: State<AppState>, char_id: String) -> Result<(), String> {
     characters::delete_character(&state.characters_dir, &char_id)?;
     let _ = app.emit("characters-changed", serde_json::json!({ "deleted": char_id }));
@@ -1242,6 +1255,7 @@ pub fn run() {
             upsert_character_action,
             delete_character_action,
             save_character_manifest,
+            save_character_asset,
             delete_character,
             open_characters_dir,
             open_calibrator,

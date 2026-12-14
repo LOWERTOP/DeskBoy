@@ -958,6 +958,52 @@ pub fn save_manifest(
     Ok(read_entry(&char_dir, char_id))
 }
 
+pub fn save_asset_bytes(
+    root: &Path,
+    char_id: &str,
+    rel_path: &str,
+    bytes: &[u8],
+) -> Result<CharacterEntry, String> {
+    if !is_valid_id(char_id) || char_id == RESERVED_ID {
+        return Err("不允许直接修改内置角色素材".to_string());
+    }
+    if bytes.is_empty() || bytes.len() > 32 * 1024 * 1024 {
+        return Err("素材体积超出限制（最大 32MB）".to_string());
+    }
+    let base = root
+        .join(char_id)
+        .canonicalize()
+        .map_err(|_| "目标角色目录不存在".to_string())?;
+    let mut clean_rel = PathBuf::new();
+    for seg in rel_path.replace('\\', "/").split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return Err("非法素材路径".to_string());
+        }
+        clean_rel.push(seg);
+    }
+    if clean_rel.as_os_str().is_empty() || !has_allowed_ext(&clean_rel, IMAGE_EXTS) {
+        return Err("仅支持保存 PNG / GIF / WebP / JPG 图片".to_string());
+    }
+    let target = base.join(&clean_rel);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let parent_can = parent.canonicalize().map_err(|e| e.to_string())?;
+        if !parent_can.starts_with(&base) {
+            return Err("路径越界被拦截".to_string());
+        }
+    }
+    let tmp = target.with_extension(format!("tmp.{}", now_millis()));
+    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    if fs::rename(&tmp, &target).is_err() {
+        fs::write(&target, bytes).map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(read_entry(&base, char_id))
+}
+
 pub fn delete_character(root: &Path, char_id: &str) -> Result<(), String> {
     if !is_valid_id(char_id) || char_id == RESERVED_ID {
         return Err("内置角色不可删除".to_string());

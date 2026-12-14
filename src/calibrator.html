@@ -64,6 +64,11 @@
   button:disabled { opacity: 0.45; cursor: default; }
   input[type="number"] { width: 66px; cursor: text; padding: 4px 6px; text-align: center; }
   input[type="url"], input[type="text"] { cursor: text; user-select: text; }
+  input[type="range"] { accent-color: var(--accent); cursor: pointer; }
+  input[type="color"] {
+    width: 28px; height: 26px; padding: 1px; border: 1px solid var(--border);
+    border-radius: 6px; background: var(--panel-2); cursor: pointer;
+  }
 
   .source-bar {
     padding: 7px 14px;
@@ -81,7 +86,7 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 270px 1fr 420px;
+    grid-template-columns: 265px 1fr 415px;
   }
   aside {
     background: var(--panel);
@@ -129,8 +134,7 @@
   .pose-coord { font-size: 11px; color: var(--muted); font-family: Consolas, monospace; }
   .tag { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(56,189,248,0.16); color: #7dd3fc; }
   .tag.bind { background: rgba(34,197,94,0.16); color: #86efac; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); display: none; }
-  .pose-item.dirty .dot { display: inline-block; }
+  .tag.matte { background: rgba(251,191,36,0.18); color: #fde047; }
 
   .editor-pane {
     display: flex;
@@ -146,8 +150,19 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: 7px 10px;
   }
+  .matte-bar {
+    padding: 8px 12px;
+    background: #1b202b;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+  }
+  .matte-bar[hidden] { display: none; }
+  .slider-val { min-width: 36px; text-align: right; color: var(--text); font-family: Consolas, monospace; font-size: 11.5px; }
   .canvas-wrap {
     flex: 1;
     overflow: auto;
@@ -174,6 +189,7 @@
     box-shadow: 0 12px 36px rgba(0,0,0,0.55);
     border: 1px solid var(--border);
   }
+  #editCanvas.eyedropper { cursor: copy; }
   .statusbar {
     height: 30px;
     padding: 0 14px;
@@ -230,7 +246,7 @@
   }
   textarea {
     width: 100%;
-    height: 92px;
+    height: 84px;
     background: #111318;
     color: #cbd5e1;
     border: 1px solid var(--border);
@@ -249,6 +265,7 @@
   <div class="title">
     <span>DeskBoy · 形象与锚点校准器</span>
     <span class="badge" id="canvasBadge">600×712</span>
+    <span class="badge" id="imgSizeBadge" style="color:#cbd5e1;border-color:var(--border);background:var(--panel-2)">-</span>
   </div>
   <div class="toolbar-group">
     <input type="file" id="inDir" webkitdirectory multiple hidden>
@@ -263,18 +280,18 @@
 <div class="source-bar">
   <div class="field">
     <span>形象来源</span>
-    <select id="charSelect" style="min-width:170px"></select>
+    <select id="charSelect" style="min-width:165px"></select>
   </div>
   <div class="field">
     <span>变体</span>
-    <select id="varSelect" style="min-width:110px"></select>
+    <select id="varSelect" style="min-width:105px"></select>
   </div>
   <div class="field" id="sockWrap">
     <button id="btnSockBlack" class="active" title="切换大壮黑白袜">黑袜</button>
   </div>
   <div class="field" style="flex:1;min-width:240px">
     <span>在线 URL</span>
-    <input type="url" id="remoteUrl" style="flex:1;min-width:160px" placeholder="https://.../character.json">
+    <input type="url" id="remoteUrl" style="flex:1;min-width:150px" placeholder="https://.../character.json">
     <button id="btnLoadUrl">在线加载</button>
     <button id="btnLoadGithub" title="加载 GitHub main 分支上的大壮在线素材">GitHub 在线示例</button>
   </div>
@@ -295,11 +312,14 @@
 
   <section class="editor-pane">
     <div class="subbar">
-      <div class="field"><span>缩放</span>
-        <button data-zoom="0.75">0.75x</button>
-        <button data-zoom="1">1x</button>
-        <button data-zoom="1.5" class="active">1.5x</button>
-        <button data-zoom="2">2x</button>
+      <div class="field">
+        <span>视图</span>
+        <button id="btnZoomFit" title="自适应画布窗口大小">自适应</button>
+        <button id="btnZoomOut" title="缩小视图">-</button>
+        <input type="range" id="zoomRange" min="5" max="800" step="1" value="150" style="width:92px">
+        <button id="btnZoomIn" title="放大视图">+</button>
+        <input type="number" id="inZoomPct" min="5" max="1600" step="5" value="150" style="width:62px"><span>%</span>
+        <button id="btnZoom100">100%</button>
       </div>
       <div class="field" id="frameCtrl" style="display:none">
         <span>帧</span>
@@ -314,15 +334,68 @@
       </div>
       <div class="field">ax <input type="number" id="inAx" step="1"></div>
       <div class="field">ay <input type="number" id="inAy" step="1"></div>
-      <div class="field">s <input type="number" id="inS" step="0.01" min="0.1" max="5.0"></div>
+      <div class="field">
+        <span>体型 s</span>
+        <input type="range" id="inSRange" min="0.02" max="8" step="0.01" value="1" style="width:82px">
+        <input type="number" id="inS" step="0.01" min="0.01" max="20" style="width:64px">
+        <button id="btnAutoFitOne" title="根据非透明区域自动匹配当前动作大小与落脚点">自动适配</button>
+        <button id="btnAutoFitAll" title="为当前角色所有动作自动适配大小与落脚点">全部适配</button>
+      </div>
+      <button id="btnToggleMatte">智能抠图</button>
       <button id="btnResetOne">还原当前</button>
     </div>
+
+    <div class="matte-bar" id="matteBar" hidden>
+      <div class="field">
+        <span>模式</span>
+        <select id="matteMode">
+          <option value="flood">边缘泛洪（保留内部同色）</option>
+          <option value="global">全局去色</option>
+        </select>
+      </div>
+      <div class="field">
+        <span>背景色</span>
+        <input type="color" id="matteColor" value="#ffffff">
+        <button id="modeEyedropper" title="点击画布取色，在泛洪模式下可点击封闭镂空区域追加抠图起点">吸管/点选镂空</button>
+        <button id="btnSampleBg" title="从四角自动采样背景色">自动采样</button>
+        <button id="btnBgWhite">纯白</button>
+        <button id="btnBgGreen">绿幕</button>
+        <button id="btnClearSeeds" style="display:none">清除点选</button>
+      </div>
+      <div class="field">
+        <span>容差</span>
+        <input type="range" id="matteTol" min="0" max="140" step="1" value="32" style="width:82px">
+        <span class="slider-val" id="matteTolVal">32</span>
+      </div>
+      <div class="field">
+        <span>羽化</span>
+        <input type="range" id="matteFeather" min="0" max="20" step="0.5" value="2" style="width:82px">
+        <span class="slider-val" id="matteFeatherVal">2.0px</span>
+      </div>
+      <div class="field">
+        <span>收缩</span>
+        <input type="range" id="matteErode" min="0" max="6" step="1" value="0" style="width:62px">
+        <span class="slider-val" id="matteErodeVal">0px</span>
+      </div>
+      <div class="field">
+        <span>去杂边</span>
+        <input type="range" id="matteDefringe" min="0" max="100" step="5" value="70" style="width:66px">
+        <span class="slider-val" id="matteDefringeVal">70%</span>
+      </div>
+      <div class="toolbar-group">
+        <button id="btnMatteApplyOne" class="primary">应用到当前帧</button>
+        <button id="btnMatteApplyAll">批量抠全部</button>
+        <button id="btnMatteRestore">还原原图</button>
+        <button id="btnDownloadPng">下载当前PNG</button>
+      </div>
+    </div>
+
     <div class="canvas-wrap" id="canvasWrap">
       <canvas id="editCanvas" class="checker"></canvas>
     </div>
     <div class="statusbar">
       <span id="hoverInfo">鼠标坐标: -</span>
-      <span>点击/拖动定位 · 方向键 ±1px · Shift+方向键 ±5px · 支持拖入 PNG/GIF/WebP</span>
+      <span>滚轮缩放视图 · 点击/拖动定位 · 方向键 ±1px · Shift+方向键 ±5px · 拖入图片</span>
     </div>
   </section>
 
@@ -346,7 +419,8 @@
       <div class="export-actions">
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button id="btnSaveTauri" class="ok" style="display:none">保存到角色并热生效</button>
-          <button id="btnDownload" class="primary">下载 character.json</button>
+          <button id="btnExportZip">导出角色 ZIP</button>
+          <button id="btnDownload" class="primary">下载 JSON</button>
           <button id="btnCopy">复制 JSON</button>
         </div>
         <div style="display:flex;gap:6px">
@@ -355,7 +429,7 @@
         </div>
       </div>
       <textarea id="outBox" spellcheck="false" placeholder="实时生成的 character.json；也可粘贴 character.json 或旧版 POSE_LAYOUT 后点「导入文本」"></textarea>
-      <div class="toast" id="toast">已就绪：点击画布定位着地锚点，或从顶部选择/导入形象</div>
+      <div class="toast" id="toast">已就绪：支持自由缩放、智能抠图羽化与多方式导入形象</div>
     </div>
   </section>
 </main>

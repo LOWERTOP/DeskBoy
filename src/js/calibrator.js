@@ -1,17 +1,23 @@
-// 形象与锚点校准器：支持内置/已安装形象、远程在线 URL、本地文件夹 / ZIP / 拖拽图片导入
+// 形象与锚点校准器：自由视图缩放、宽范围体型适配、非破坏性智能抠图与羽化
 import { bridge } from './bridge.js';
 import {
   BUILTIN_DAZHUANG, BINDING_SLOTS, CharacterRegistry,
   normalizeManifest, resolveAssetUrls
 } from './character.js';
-import { loadMediaFrames, decodeBlobMedia } from './anim_decoder.js';
+import { loadMediaFrames } from './anim_decoder.js';
+import {
+  sourceToCanvas, computeAutoFit, sampleCornerBgColor,
+  removeBackground, canvasToPngBytes, buildZipBlob
+} from './matting.js';
 
 const GITHUB_ASSETS_BASE = 'https://raw.githubusercontent.com/LOWERTOP/DeskBoy/main/src/assets';
 const IMAGE_EXT_RE = /\.(png|gif|webp|jpg|jpeg)$/i;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 const registry = new CharacterRegistry();
 const sessionChars = new Map();
 const mediaCache = new Map();
+const editedAssets = new Map(); // relFile -> HTMLCanvasElement
 
 let curSpec = null;
 let curSessionKey = 'dazhuang';
@@ -21,7 +27,7 @@ let sockBlack = true;
 let curActId = 'glance';
 let curFrameIdx = 0;
 let zoom = 1.5;
-let editMode = 'anchor'; // 'anchor' | 'grab'
+let editMode = 'anchor'; // 'anchor' | 'grab' | 'eyedropper'
 let previewTab = 'seat'; // 'seat' | 'grid'
 let ghostOn = true;
 let animOn = true;
@@ -29,12 +35,37 @@ let cycleTimer = null;
 let draggingPt = false;
 let animTimer = 0;
 
+// 抠图实时状态
+let matteOpen = false;
+let matteState = {
+  mode: 'flood',
+  color: [255, 255, 255],
+  seeds: [],
+  tolerance: 32,
+  feather: 2.0,
+  erode: 0,
+  defringe: 0.7
+};
+let mattePreviewCache = { key: '', canvas: null };
+let matteScheduleTimer = 0;
+
 const $ = id => document.getElementById(id);
 
 function setToast(msg, isErr = false) {
   const el = $('toast');
   el.textContent = msg;
   el.style.color = isErr ? '#f87171' : '#4ade80';
+}
+
+function rgbToHex([r, g, b]) {
+  return '#' + [r, g, b].map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join('');
+}
+
+function hexToRgb(hex) {
+  const m = String(hex || '').match(/^#?([0-9a-f]{6})$/i);
+  if (!m) return [255, 255, 255];
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
 function sanitizeId(raw, fallback = 'char') {
@@ -82,14 +113,10 @@ async function parseZipBlob(blob) {
   const buf = await blob.arrayBuffer();
   const view = new DataView(buf);
   const bytes = new Uint8Array(buf);
-  // 查找 End of Central Directory (0x06054b50)
   let eocd = -1;
   const minOff = Math.max(0, bytes.length - 65557);
   for (let i = bytes.length - 22; i >= minOff; i--) {
-    if (view.getUint32(i, true) === 0x06054b50) {
-      eocd = i;
-      break;
-    }
+    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
   }
   if (eocd < 0) throw new Error('无效的 ZIP 文件（未找到中央目录）');
   const totalEntries = view.getUint16(eocd + 10, true);
@@ -107,19 +134,16 @@ async function parseZipBlob(blob) {
     const lfhOff = view.getUint32(ptr + 42, true);
     const name = utf8Dec.decode(bytes.subarray(ptr + 46, ptr + 46 + nameLen)).replace(/\\/g, '/');
     ptr += 46 + nameLen + extraLen + commentLen;
-
     if (name.endsWith('/') || name.startsWith('__MACOSX/') || name.includes('..')) continue;
     if (view.getUint32(lfhOff, true) !== 0x04034b50) continue;
     const lNameLen = view.getUint16(lfhOff + 26, true);
     const lExtraLen = view.getUint16(lfhOff + 28, true);
     const dataStart = lfhOff + 30 + lNameLen + lExtraLen;
     const compData = bytes.subarray(dataStart, dataStart + compSize);
-
     let rawData;
     if (method === 0) rawData = compData;
     else if (method === 8) rawData = await inflateRawBytes(compData);
     else continue;
-
     entries.push({ path: name, data: rawData });
   }
   return entries;
@@ -241,13 +265,13 @@ async function buildSpecFromVirtualFiles(rawFiles, sourceName) {
   });
 }
 
-// ---------------- 媒体缓存（支持多帧 & GIF/WebP 解码） ----------------
+// ---------------- 媒体加载（含已抠图替换 & 原始底图保留） ----------------
 function assetRootFor(spec) {
   if (spec.baseUrl) return spec.baseUrl;
   return location.pathname.includes('/scripts/') ? '../src/assets' : 'assets';
 }
 
-async function getActionMedia(spec, variantId, act) {
+async function getRawActionMedia(spec, variantId, act) {
   const out = [];
   for (let i = 0; i < act.frames.length; i++) {
     const f = act.frames[i];
@@ -271,16 +295,76 @@ async function getActionMedia(spec, variantId, act) {
         h: mf.source.naturalHeight || mf.source.height || 1,
         dur: mf.dur ?? f.dur ?? act.frameDur ?? 0.24,
         frameCfg: f,
-        isSubFrame: media.frames.length > 1
+        relFile: f.file
       });
     }
   }
   return out;
 }
 
+function matteCacheKey(relFile, frameIdx) {
+  return JSON.stringify({
+    relFile,
+    frameIdx,
+    mode: matteState.mode,
+    color: matteState.color,
+    seeds: matteState.seeds,
+    tol: matteState.tolerance,
+    feather: matteState.feather,
+    erode: matteState.erode,
+    defringe: matteState.defringe
+  });
+}
+
+async function getActionMedia(spec, variantId, act, allowLiveMatte = true) {
+  const rawList = await getRawActionMedia(spec, variantId, act);
+  return rawList.map((m, idx) => {
+    const edited = editedAssets.get(m.relFile);
+    let src = edited || m.source;
+    if (allowLiveMatte && matteOpen && act.id === curActId && idx === curFrameIdx && !edited) {
+      const mk = matteCacheKey(m.relFile, idx);
+      if (mattePreviewCache.key !== mk || !mattePreviewCache.canvas) {
+        mattePreviewCache = { key: mk, canvas: removeBackground(m.source, matteState) };
+      }
+      src = mattePreviewCache.canvas;
+    }
+    return {
+      ...m,
+      source: src,
+      w: src.naturalWidth || src.width || m.w,
+      h: src.naturalHeight || src.height || m.h
+    };
+  });
+}
+
 function effectiveFrameParams(act, frameIdx) {
-  const f = act.frames[Math.min(frameIdx, act.frames.length - 1)] || act.frames[0];
-  return f;
+  return act.frames[Math.min(frameIdx, act.frames.length - 1)] || act.frames[0];
+}
+
+// ---------------- 视图自由缩放 ----------------
+function applyZoomUI() {
+  const pct = Math.round(zoom * 100);
+  $('inZoomPct').value = pct;
+  $('zoomRange').value = clamp(pct, 5, 800);
+}
+
+function setZoom(nextZoom) {
+  zoom = clamp(Number(nextZoom) || 1, 0.05, 16);
+  applyZoomUI();
+  drawEditor();
+}
+
+async function fitZoomToView() {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act) return;
+  const media = await getActionMedia(curSpec, curVariant, act);
+  const mf = media[Math.min(curFrameIdx, media.length - 1)];
+  if (!mf) return;
+  const wrap = $('canvasWrap');
+  const availW = Math.max(120, wrap.clientWidth - 48);
+  const availH = Math.max(120, wrap.clientHeight - 48);
+  const fit = Math.min(availW / mf.w, availH / mf.h);
+  setZoom(clamp(Math.round(fit * 100) / 100, 0.05, 8));
 }
 
 function syncCanvasInputs() {
@@ -393,9 +477,10 @@ function renderActionList() {
       baseUrl: curSpec.baseUrl
     })[0] || '';
     const binds = actionBindingBadges(act.id);
+    const hasEdited = act.frames.some(fr => editedAssets.has(fr.file));
     const axStr = Number.isFinite(f0.ax) ? f0.ax : 'auto';
     const ayStr = Number.isFinite(f0.ay) ? f0.ay : 'auto';
-    const sStr = Number.isFinite(f0.s) ? f0.s.toFixed(2) : '1.00';
+    const sStr = Number.isFinite(f0.s) ? f0.s.toFixed(2) : 'auto';
     item.innerHTML = `
       <img src="${thumb}" alt="">
       <div class="pose-meta">
@@ -403,6 +488,7 @@ function renderActionList() {
           <span>${act.label}</span>
           <span style="color:var(--muted);font-weight:400;font-size:11px">${act.id}</span>
           ${act.frames.length > 1 ? `<span class="tag">${act.frames.length}帧</span>` : ''}
+          ${hasEdited ? '<span class="tag matte">已抠图</span>' : ''}
           ${binds.map(b => `<span class="tag bind">${b}</span>`).join('')}
         </div>
         <div class="pose-coord">(${axStr}, ${ayStr}) · s=${sStr}</div>
@@ -419,16 +505,17 @@ function refreshListRow(actId) {
   const f = effectiveFrameParams(act, curFrameIdx);
   const axStr = Number.isFinite(f.ax) ? f.ax : 'auto';
   const ayStr = Number.isFinite(f.ay) ? f.ay : 'auto';
-  const sStr = Number.isFinite(f.s) ? f.s.toFixed(2) : '1.00';
+  const sStr = Number.isFinite(f.s) ? f.s.toFixed(2) : 'auto';
   item.querySelector('.pose-coord').textContent = `(${axStr}, ${ayStr}) · s=${sStr}`;
 }
 
-async function selectAction(actId) {
+async function selectAction(actId, fitView = false) {
   if (!curSpec.actionMap.has(actId)) {
     actId = curSpec.actions[0] ? curSpec.actions[0].id : '';
   }
   curActId = actId;
   curFrameIdx = 0;
+  mattePreviewCache = { key: '', canvas: null };
   document.querySelectorAll('.pose-item').forEach(el => el.classList.toggle('active', el.dataset.key === actId));
   const act = curSpec.actionMap.get(curActId);
   if (!act) return;
@@ -446,11 +533,14 @@ async function selectAction(actId) {
     fc.style.display = 'none';
   }
 
-  if (actId === curSpec.bindings.drag && !act.grabPoint) {
-    editMode = 'anchor';
+  if (matteOpen && media[0]) {
+    matteState.color = sampleCornerBgColor(media[0].source);
+    $('matteColor').value = rgbToHex(matteState.color);
   }
+
   await syncInputs();
-  await drawEditor();
+  if (fitView) await fitZoomToView();
+  else await drawEditor();
   drawPreviews();
 }
 
@@ -458,9 +548,11 @@ function setEditMode(m) {
   editMode = m;
   $('modeAnchor').classList.toggle('active', m === 'anchor');
   $('modeGrab').classList.toggle('active', m === 'grab');
+  $('modeEyedropper').classList.toggle('active', m === 'eyedropper');
+  $('editCanvas').classList.toggle('eyedropper', m === 'eyedropper');
   const act = curSpec.actionMap.get(curActId);
-  $('btnClearGrab').style.display = (m === 'grab' && act && act.grabPoint) ? 'inline-block' : 'none';
-  syncInputs();
+  $('btnClearGrab').style.display = (act && act.grabPoint) ? 'inline-block' : 'none';
+  if (m !== 'eyedropper') syncInputs();
 }
 
 async function syncInputs() {
@@ -469,14 +561,24 @@ async function syncInputs() {
   const f = effectiveFrameParams(act, curFrameIdx);
   const media = await getActionMedia(curSpec, curVariant, act);
   const mf = media[Math.min(curFrameIdx, media.length - 1)];
-  const defAx = mf ? Math.round(mf.w * 0.5) : 150;
-  const defAy = mf ? Math.round(mf.h * 0.85) : 300;
-  if (!Number.isFinite(f.ax)) f.ax = defAx;
-  if (!Number.isFinite(f.ay)) f.ay = defAy;
+  if (mf) $('imgSizeBadge').textContent = `原图 ${mf.w}×${mf.h}`;
+
+  if ((!Number.isFinite(f.ax) || !Number.isFinite(f.ay) || !Number.isFinite(f.s)) && mf) {
+    const fit = computeAutoFit(mf.source, curSpec.canvas);
+    if (!Number.isFinite(f.ax)) f.ax = fit.ax;
+    if (!Number.isFinite(f.ay)) f.ay = fit.ay;
+    if (!Number.isFinite(f.s)) {
+      const cw = curSpec.canvas.width, ch = curSpec.canvas.height;
+      f.s = (mf.w > cw * 0.92 || mf.h > ch * 0.92 || (fit.bounds.w < cw * 0.22 && fit.bounds.h < ch * 0.22))
+        ? fit.s : 1.0;
+    }
+  }
+  if (!Number.isFinite(f.ax)) f.ax = 150;
+  if (!Number.isFinite(f.ay)) f.ay = 300;
   if (!Number.isFinite(f.s)) f.s = 1.0;
 
   if (editMode === 'grab') {
-    if (!act.grabPoint) act.grabPoint = { x: Math.round(defAx), y: 12 };
+    if (!act.grabPoint) act.grabPoint = { x: Math.round(f.ax), y: 12 };
     $('inAx').value = Math.round(act.grabPoint.x);
     $('inAy').value = Math.round(act.grabPoint.y);
   } else {
@@ -484,7 +586,8 @@ async function syncInputs() {
     $('inAy').value = Math.round(f.ay);
   }
   $('inS').value = f.s.toFixed(2);
-  $('btnClearGrab').style.display = (act.grabPoint) ? 'inline-block' : 'none';
+  $('inSRange').value = clamp(f.s, 0.02, 8);
+  $('btnClearGrab').style.display = act.grabPoint ? 'inline-block' : 'none';
   updateExportBox();
 }
 
@@ -525,6 +628,7 @@ async function drawEditor() {
   const media = await getActionMedia(curSpec, curVariant, act);
   const mf = media[Math.min(curFrameIdx, media.length - 1)];
   if (!mf) return;
+  $('imgSizeBadge').textContent = `原图 ${mf.w}×${mf.h}`;
   const c = $('editCanvas');
   c.width = Math.max(1, Math.round(mf.w * zoom));
   c.height = Math.max(1, Math.round(mf.h * zoom));
@@ -540,6 +644,19 @@ async function drawEditor() {
   if (act.grabPoint) {
     drawCrosshair(ctx, act.grabPoint.x * zoom, act.grabPoint.y * zoom, '#39ff14',
       `抓点 (${act.grabPoint.x}, ${act.grabPoint.y})`);
+  }
+  if (matteOpen && matteState.seeds.length) {
+    ctx.save();
+    for (const [sx, sy] of matteState.seeds) {
+      ctx.fillStyle = '#fbbf24';
+      ctx.strokeStyle = '#111827';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(sx * zoom, sy * zoom, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 }
 
@@ -669,6 +786,8 @@ function drawPreviews() {
 }
 
 function loadCharacterSpec(spec, labelInSession = null, sessionKey = null) {
+  editedAssets.clear();
+  mattePreviewCache = { key: '', canvas: null };
   curSpec = normalizeManifest(JSON.parse(JSON.stringify(spec.raw || spec)), {
     id: spec.id,
     rev: spec.rev || 0,
@@ -685,16 +804,15 @@ function loadCharacterSpec(spec, labelInSession = null, sessionKey = null) {
   renderSourceSelectors();
   syncCanvasInputs();
   renderActionList();
-  selectAction(curActId);
+  selectAction(curActId, true);
 }
 
 async function appendPickedImageFiles(fileList) {
   const files = Array.from(fileList || []).filter(f => IMAGE_EXT_RE.test(f.name));
   if (!files.length) return setToast('未识别到 PNG / GIF / WebP / JPG 图片', true);
   if (curSpec.builtin) {
-    // 若当前是内置大壮，自动新建一个临时可编辑角色，避免污染内置资产
     const spec = await buildSpecFromVirtualFiles(files.map(f => ({ path: f.name, file: f })), 'custom_pet');
-    loadCharacterSpec(spec, `${spec.name}（本地图片）`);
+    loadCharacterSpec(spec, `${spec.name}（本地图片）`, spec.id);
     setToast(`已创建新角色「${spec.name}」并载入 ${files.length} 张素材`);
     return;
   }
@@ -711,7 +829,7 @@ async function appendPickedImageFiles(fileList) {
     const url = URL.createObjectURL(f);
     curSpec.blobMap.set(rel, url);
     curSpec.blobMap.set(rel.toLowerCase(), url);
-    frames.push({ file: rel, ax: null, ay: null, s: 1.0, dur: null });
+    frames.push({ file: rel, ax: null, ay: null, s: null, dur: null });
   }
   const act = {
     id: aid, label: baseRaw, category: 'idle', playback: 'loop',
@@ -721,14 +839,99 @@ async function appendPickedImageFiles(fileList) {
   curSpec.actions.push(act);
   curSpec.actionMap.set(aid, act);
   renderActionList();
-  await selectAction(aid);
+  await selectAction(aid, true);
   setToast(`已追加动作「${act.label}」（${frames.length} 帧）`);
 }
 
+// ---------------- 抠图交互与批量应用 ----------------
+function ensurePngExt(relPath) {
+  return String(relPath).replace(/\.(jpe?g)$/i, '.png');
+}
+
+function updateActionFileRef(oldRel, newRel, blobUrl) {
+  if (curSpec.blobMap instanceof Map) {
+    curSpec.blobMap.set(newRel, blobUrl);
+    curSpec.blobMap.set(newRel.toLowerCase(), blobUrl);
+  }
+  if (oldRel === newRel) return;
+  if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
+  for (const a of curSpec.actions) {
+    for (const f of a.frames) {
+      if (f.file === oldRel) f.file = newRel;
+    }
+    if (a.blink && a.blink.closedFile === oldRel) a.blink.closedFile = newRel;
+    if (a.projectile && a.projectile.file === oldRel) a.projectile.file = newRel;
+  }
+}
+
+async function applyMatteToFrame(act, fIdx) {
+  const f = effectiveFrameParams(act, fIdx);
+  const rawList = await getRawActionMedia(curSpec, curVariant, act);
+  const rawItem = rawList[Math.min(fIdx, rawList.length - 1)];
+  if (!rawItem) return null;
+  const matted = removeBackground(rawItem.source, matteState);
+  const oldRel = f.file;
+  const newRel = ensurePngExt(oldRel);
+  const pngBytes = await canvasToPngBytes(matted);
+  const url = URL.createObjectURL(new Blob([pngBytes], { type: 'image/png' }));
+  editedAssets.set(newRel, matted);
+  updateActionFileRef(oldRel, newRel, url);
+  // 抠图后自动贴合新的非透明脚底锚点与缩放
+  const fit = computeAutoFit(matted, curSpec.canvas);
+  f.ax = fit.ax;
+  f.ay = fit.ay;
+  const cw = curSpec.canvas.width, ch = curSpec.canvas.height;
+  if (matted.width > cw * 0.92 || matted.height > ch * 0.92 || (fit.bounds.w < cw * 0.22 && fit.bounds.h < ch * 0.22)) {
+    f.s = fit.s;
+  }
+  return matted;
+}
+
+function scheduleMattePreview() {
+  clearTimeout(matteScheduleTimer);
+  matteScheduleTimer = setTimeout(async () => {
+    mattePreviewCache = { key: '', canvas: null };
+    await drawEditor();
+    drawPreviews();
+  }, 40);
+}
+
+function syncMatteLabels() {
+  $('matteTolVal').textContent = String(matteState.tolerance);
+  $('matteFeatherVal').textContent = `${Number(matteState.feather).toFixed(1)}px`;
+  $('matteErodeVal').textContent = `${matteState.erode}px`;
+  $('matteDefringeVal').textContent = `${Math.round(matteState.defringe * 100)}%`;
+  $('btnClearSeeds').style.display = matteState.seeds.length ? 'inline-block' : 'none';
+  $('btnClearSeeds').textContent = `清除加洞点(${matteState.seeds.length})`;
+}
+
 // ---------------- 交互事件绑定 ----------------
-function applyPointDelta(px, py) {
+async function applyPointClick(px, py, isDown) {
   const act = curSpec.actionMap.get(curActId);
   if (!act) return;
+  if (editMode === 'eyedropper') {
+    if (!isDown) return;
+    const rawList = await getRawActionMedia(curSpec, curVariant, act);
+    const rawItem = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+    if (!rawItem) return;
+    const rc = sourceToCanvas(rawItem.source);
+    const ix = clamp(Math.round(px), 0, rc.width - 1);
+    const iy = clamp(Math.round(py), 0, rc.height - 1);
+    const d = rc.getContext('2d', { willReadFrequently: true }).getImageData(ix, iy, 1, 1).data;
+    matteState.color = [d[0], d[1], d[2]];
+    $('matteColor').value = rgbToHex(matteState.color);
+    if (matteState.mode === 'flood') {
+      matteState.seeds.push([ix, iy]);
+      syncMatteLabels();
+    }
+    matteOpen = true;
+    $('matteBar').hidden = false;
+    $('btnToggleMatte').classList.add('active');
+    scheduleMattePreview();
+    setToast(`已取色 rgb(${d[0]}, ${d[1]}, ${d[2]})${matteState.mode === 'flood' ? ' 并追加泛洪点' : ''}`);
+    return;
+  }
+
   if (editMode === 'grab') {
     act.grabPoint = { x: Math.round(px), y: Math.round(py) };
   } else {
@@ -736,7 +939,7 @@ function applyPointDelta(px, py) {
     f.ax = Math.round(px);
     f.ay = Math.round(py);
   }
-  syncInputs();
+  await syncInputs();
   refreshListRow(curActId);
   drawEditor();
   drawPreviews();
@@ -751,16 +954,30 @@ function eventToImgPt(ev) {
 $('editCanvas').addEventListener('pointerdown', ev => {
   if (ev.button !== 0) return;
   draggingPt = true;
-  $('editCanvas').setPointerCapture(ev.pointerId);
+  if (editMode !== 'eyedropper') $('editCanvas').setPointerCapture(ev.pointerId);
   const [x, y] = eventToImgPt(ev);
-  applyPointDelta(x, y);
+  applyPointClick(x, y, true);
 });
 $('editCanvas').addEventListener('pointermove', ev => {
   const [x, y] = eventToImgPt(ev);
   $('hoverInfo').textContent = `鼠标坐标: (${Math.round(x)}, ${Math.round(y)})`;
-  if (draggingPt) applyPointDelta(x, y);
+  if (draggingPt && editMode !== 'eyedropper') applyPointClick(x, y, false);
 });
-$('editCanvas').addEventListener('pointerup', () => { draggingPt = false; });
+window.addEventListener('pointerup', () => { draggingPt = false; });
+
+$('canvasWrap').addEventListener('wheel', ev => {
+  if (!curSpec) return;
+  ev.preventDefault();
+  const factor = ev.deltaY < 0 ? 1.12 : 1 / 1.12;
+  setZoom(zoom * factor);
+}, { passive: false });
+
+$('btnZoomFit').onclick = () => fitZoomToView();
+$('btnZoom100').onclick = () => setZoom(1);
+$('btnZoomOut').onclick = () => setZoom(zoom / 1.25);
+$('btnZoomIn').onclick = () => setZoom(zoom * 1.25);
+$('zoomRange').oninput = () => setZoom(parseFloat($('zoomRange').value) / 100);
+$('inZoomPct').onchange = () => setZoom((parseFloat($('inZoomPct').value) || 100) / 100);
 
 for (const [id, key] of [['cW', 'width'], ['cH', 'height'], ['cAx', 'anchorX'], ['cAy', 'anchorY'], ['cHead', 'headTopY'], ['cFeet', 'feetY']]) {
   $(id).addEventListener('input', () => {
@@ -799,25 +1016,150 @@ $('inAy').addEventListener('input', () => {
   refreshListRow(curActId); updateExportBox(); drawEditor(); drawPreviews();
 });
 
+function setBodyScale(val) {
+  const v = clamp(Math.round(val * 100) / 100, 0.01, 20);
+  const act = curSpec.actionMap.get(curActId);
+  if (!act) return;
+  effectiveFrameParams(act, curFrameIdx).s = v;
+  $('inS').value = v.toFixed(2);
+  $('inSRange').value = clamp(v, 0.02, 8);
+  refreshListRow(curActId); updateExportBox(); drawEditor(); drawPreviews();
+}
+
 $('inS').addEventListener('input', () => {
   const v = parseFloat($('inS').value);
+  if (Number.isFinite(v) && v >= 0.01 && v <= 20) setBodyScale(v);
+});
+$('inSRange').addEventListener('input', () => {
+  const v = parseFloat($('inSRange').value);
+  if (Number.isFinite(v)) setBodyScale(v);
+});
+
+$('btnAutoFitOne').onclick = async () => {
   const act = curSpec.actionMap.get(curActId);
-  if (!Number.isFinite(v) || v < 0.1 || v > 5 || !act) return;
-  effectiveFrameParams(act, curFrameIdx).s = Math.round(v * 100) / 100;
-  refreshListRow(curActId); updateExportBox(); drawEditor(); drawPreviews();
-});
+  if (!act) return;
+  const media = await getActionMedia(curSpec, curVariant, act);
+  const mf = media[Math.min(curFrameIdx, media.length - 1)];
+  if (!mf) return;
+  const fit = computeAutoFit(mf.source, curSpec.canvas);
+  const f = effectiveFrameParams(act, curFrameIdx);
+  f.ax = fit.ax; f.ay = fit.ay; f.s = fit.s;
+  await syncInputs(); refreshListRow(curActId); await drawEditor(); drawPreviews();
+  setToast(`已自动适配「${act.label}」：s=${fit.s.toFixed(2)}, 锚点=(${fit.ax}, ${fit.ay})`);
+};
 
-document.querySelectorAll('[data-zoom]').forEach(btn => {
-  btn.onclick = () => {
-    zoom = parseFloat(btn.dataset.zoom);
-    document.querySelectorAll('[data-zoom]').forEach(b => b.classList.toggle('active', b === btn));
-    drawEditor();
-  };
-});
+$('btnAutoFitAll').onclick = async () => {
+  for (const act of curSpec.actions) {
+    const media = await getActionMedia(curSpec, curVariant, act, false);
+    for (let i = 0; i < act.frames.length; i++) {
+      const mf = media[Math.min(i, media.length - 1)];
+      if (!mf) continue;
+      const fit = computeAutoFit(mf.source, curSpec.canvas);
+      act.frames[i].ax = fit.ax;
+      act.frames[i].ay = fit.ay;
+      act.frames[i].s = fit.s;
+    }
+  }
+  renderActionList(); await syncInputs(); await drawEditor(); drawPreviews();
+  setToast(`已为全部 ${curSpec.actions.length} 个动作自动匹配最佳大小与落脚点`);
+};
 
-$('frameSelect').onchange = () => {
+$('btnToggleMatte').onclick = async () => {
+  matteOpen = !matteOpen;
+  $('matteBar').hidden = !matteOpen;
+  $('btnToggleMatte').classList.toggle('active', matteOpen);
+  if (matteOpen) {
+    const act = curSpec.actionMap.get(curActId);
+    const media = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
+    const mf = media[Math.min(curFrameIdx, media.length - 1)];
+    if (mf) {
+      matteState.color = sampleCornerBgColor(mf.source);
+      $('matteColor').value = rgbToHex(matteState.color);
+    }
+    syncMatteLabels();
+    scheduleMattePreview();
+  } else {
+    if (editMode === 'eyedropper') setEditMode('anchor');
+    await drawEditor();
+    drawPreviews();
+  }
+};
+
+$('matteMode').onchange = () => { matteState.mode = $('matteMode').value; scheduleMattePreview(); };
+$('matteColor').oninput = () => { matteState.color = hexToRgb($('matteColor').value); scheduleMattePreview(); };
+$('modeEyedropper').onclick = () => setEditMode(editMode === 'eyedropper' ? 'anchor' : 'eyedropper');
+$('btnSampleBg').onclick = async () => {
+  const act = curSpec.actionMap.get(curActId);
+  const media = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
+  const mf = media[Math.min(curFrameIdx, media.length - 1)];
+  if (!mf) return;
+  matteState.color = sampleCornerBgColor(mf.source);
+  $('matteColor').value = rgbToHex(matteState.color);
+  scheduleMattePreview();
+};
+$('btnBgWhite').onclick = () => { matteState.color = [255, 255, 255]; $('matteColor').value = '#ffffff'; scheduleMattePreview(); };
+$('btnBgGreen').onclick = () => { matteState.color = [0, 255, 0]; $('matteColor').value = '#00ff00'; scheduleMattePreview(); };
+$('btnClearSeeds').onclick = () => { matteState.seeds = []; syncMatteLabels(); scheduleMattePreview(); };
+$('matteTol').oninput = () => { matteState.tolerance = Number($('matteTol').value); syncMatteLabels(); scheduleMattePreview(); };
+$('matteFeather').oninput = () => { matteState.feather = Number($('matteFeather').value); syncMatteLabels(); scheduleMattePreview(); };
+$('matteErode').oninput = () => { matteState.erode = Number($('matteErode').value); syncMatteLabels(); scheduleMattePreview(); };
+$('matteDefringe').oninput = () => { matteState.defringe = Number($('matteDefringe').value) / 100; syncMatteLabels(); scheduleMattePreview(); };
+
+$('btnMatteApplyOne').onclick = async () => {
+  const act = curSpec.actionMap.get(curActId);
+  if (!act) return;
+  await applyMatteToFrame(act, curFrameIdx);
+  mattePreviewCache = { key: '', canvas: null };
+  if (editMode === 'eyedropper') setEditMode('anchor');
+  renderActionList(); await syncInputs(); await drawEditor(); drawPreviews();
+  setToast(`已将抠图结果应用到「${act.label}」`);
+};
+
+$('btnMatteApplyAll').onclick = async () => {
+  let count = 0;
+  for (const act of curSpec.actions) {
+    for (let i = 0; i < act.frames.length; i++) {
+      if (await applyMatteToFrame(act, i)) count++;
+    }
+  }
+  mattePreviewCache = { key: '', canvas: null };
+  if (editMode === 'eyedropper') setEditMode('anchor');
+  renderActionList(); await syncInputs(); await drawEditor(); drawPreviews();
+  setToast(`已批量完成 ${count} 帧抠图并自动适配锚点`);
+};
+
+$('btnMatteRestore').onclick = async () => {
+  const act = curSpec.actionMap.get(curActId);
+  if (!act) return;
+  const f = effectiveFrameParams(act, curFrameIdx);
+  editedAssets.delete(f.file);
+  matteState.seeds = [];
+  mattePreviewCache = { key: '', canvas: null };
+  syncMatteLabels();
+  renderActionList(); await syncInputs(); await drawEditor(); drawPreviews();
+  setToast('已还原当前帧原图');
+};
+
+$('btnDownloadPng').onclick = async () => {
+  const act = curSpec.actionMap.get(curActId);
+  if (!act) return;
+  const media = await getActionMedia(curSpec, curVariant, act, true);
+  const mf = media[Math.min(curFrameIdx, media.length - 1)];
+  if (!mf) return;
+  const c = sourceToCanvas(mf.source);
+  const bytes = await canvasToPngBytes(c);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+  a.download = `${act.id}_${curFrameIdx + 1}_matted.png`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  setToast('已下载透明底 PNG');
+};
+
+$('frameSelect').onchange = async () => {
   curFrameIdx = parseInt($('frameSelect').value, 10) || 0;
-  syncInputs(); drawEditor(); drawPreviews();
+  mattePreviewCache = { key: '', canvas: null };
+  await syncInputs(); await drawEditor(); drawPreviews();
 };
 
 $('btnSyncFrames').onclick = () => {
@@ -918,7 +1260,7 @@ $('inDir').onchange = async e => {
       files.map(f => ({ path: f.webkitRelativePath || f.name, file: f })),
       folderName
     );
-    loadCharacterSpec(spec, `${spec.name}（本地目录）`);
+    loadCharacterSpec(spec, `${spec.name}（本地目录）`, spec.id);
     setToast(`已载入本地目录「${spec.name}」（${spec.actions.length} 个动作）`);
   } catch (err) {
     setToast('导入目录失败：' + err.message, true);
@@ -934,7 +1276,7 @@ $('inZip').onchange = async e => {
     const entries = await parseZipBlob(file);
     const name = file.name.replace(/\.(zip|deskboy)$/i, '');
     const spec = await buildSpecFromVirtualFiles(entries, name);
-    loadCharacterSpec(spec, `${spec.name}（ZIP）`);
+    loadCharacterSpec(spec, `${spec.name}（ZIP）`, spec.id);
     setToast(`已载入 ZIP「${spec.name}」（${spec.actions.length} 个动作）`);
   } catch (err) {
     setToast('解析 ZIP 失败：' + err.message, true);
@@ -970,7 +1312,7 @@ async function loadFromRemoteUrl(url) {
     const baseUrl = new URL('.', clean).href;
     const spec = normalizeManifest(json, { id: json.id || 'online_char', baseUrl });
     if (!spec.actions.length) throw new Error('清单中缺少动作');
-    loadCharacterSpec(spec, `${spec.name}（在线）`);
+    loadCharacterSpec(spec, `${spec.name}（在线）`, spec.id);
     setToast(`已在线加载「${spec.name}」（${spec.actions.length} 个动作）`);
   } catch (err) {
     setToast('在线加载失败：' + err.message, true);
@@ -989,13 +1331,70 @@ $('btnLoadGithub').onclick = () => {
 
 $('btnSaveTauri').onclick = async () => {
   try {
+    for (const [relPath, canvas] of editedAssets) {
+      const pngBytes = await canvasToPngBytes(canvas);
+      await bridge.saveCharacterAsset(curSpec.id, relPath, pngBytes);
+    }
     const manifest = buildExportManifest();
     await bridge.saveCharacterManifest(curSpec.id, manifest);
+    editedAssets.clear();
+    mediaCache.clear();
     await registry.refresh();
     initialSpecJson = JSON.stringify(manifest);
-    setToast(`已保存「${curSpec.name}」并同步热刷新桌宠！`);
+    renderActionList();
+    setToast(`已保存「${curSpec.name}」图像与配置并同步热刷新桌宠！`);
   } catch (err) {
     setToast('保存失败：' + err, true);
+  }
+};
+
+$('btnExportZip').onclick = async () => {
+  try {
+    const manifest = buildExportManifest();
+    const entries = [{ path: 'character.json', data: JSON.stringify(manifest, null, 2) }];
+    const added = new Set(['character.json']);
+
+    const pushAsset = async (rel, canvasFallback = null) => {
+      if (!rel || added.has(rel)) return;
+      added.add(rel);
+      if (editedAssets.has(rel)) {
+        entries.push({ path: rel, data: await canvasToPngBytes(editedAssets.get(rel)) });
+        return;
+      }
+      if (canvasFallback) {
+        entries.push({ path: rel, data: await canvasToPngBytes(canvasFallback) });
+        return;
+      }
+      const urls = resolveAssetUrls(curSpec, curVariant, rel, {
+        sockBlack, assetRoot: assetRootFor(curSpec), baseUrl: curSpec.baseUrl
+      });
+      if (urls[0]) {
+        const resp = await fetch(urls[0]);
+        if (resp.ok) entries.push({ path: rel, data: new Uint8Array(await resp.arrayBuffer()) });
+      }
+    };
+
+    if (curSpec.avatar) await pushAsset(curSpec.avatar);
+    for (const act of curSpec.actions) {
+      const media = await getActionMedia(curSpec, curVariant, act, false);
+      for (let i = 0; i < act.frames.length; i++) {
+        const rel = act.frames[i].file;
+        const mf = media[Math.min(i, media.length - 1)];
+        await pushAsset(rel, mf ? sourceToCanvas(mf.source) : null);
+      }
+      if (act.blink && act.blink.closedFile) await pushAsset(act.blink.closedFile);
+      if (act.projectile && act.projectile.file) await pushAsset(act.projectile.file);
+    }
+
+    const blob = buildZipBlob(entries);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${curSpec.id || 'character'}.zip`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    setToast(`已导出完整角色包 ${curSpec.id}.zip（${entries.length} 个文件）`);
+  } catch (err) {
+    setToast('导出 ZIP 失败：' + err.message, true);
   }
 };
 
@@ -1023,7 +1422,6 @@ $('btnImportText').onclick = () => {
   try {
     const parsed = JSON.parse($('outBox').value.trim());
     if (parsed.POSE_LAYOUT) {
-      // 兼容旧版 anchor_picker 导出的 POSE_LAYOUT JSON
       for (const act of curSpec.actions) {
         const hit = parsed.POSE_LAYOUT[act.id];
         if (hit && Number.isFinite(hit.ax) && Number.isFinite(hit.ay)) {
@@ -1047,7 +1445,7 @@ $('btnImportText').onclick = () => {
       baseUrl: curSpec.baseUrl,
       blobMap: curSpec.blobMap
     });
-    loadCharacterSpec(spec);
+    loadCharacterSpec(spec, null, curSessionKey);
     setToast('已导入 character.json');
   } catch (err) {
     setToast('JSON 解析失败：' + err.message, true);
@@ -1059,6 +1457,7 @@ $('btnResetOne').onclick = () => {
   const origAct = (orig.actions || []).find(a => a.id === curActId);
   const curAct = curSpec.actionMap.get(curActId);
   if (!origAct || !curAct) return;
+  for (const fr of curAct.frames) editedAssets.delete(fr.file);
   curAct.frames = origAct.frames;
   curAct.grabPoint = origAct.grabPoint || null;
   refreshListRow(curActId); syncInputs(); drawEditor(); drawPreviews();
@@ -1073,7 +1472,7 @@ $('btnResetAll').onclick = () => {
     baseUrl: curSpec.baseUrl,
     blobMap: curSpec.blobMap
   });
-  loadCharacterSpec(spec);
+  loadCharacterSpec(spec, null, curSessionKey);
   setToast('已恢复初始参数');
 };
 
@@ -1106,12 +1505,12 @@ async function boot() {
   await registry.refresh();
   const params = new URLSearchParams(location.search);
   const reqId = params.get('char') || 'dazhuang';
-  loadCharacterSpec(registry.get(reqId));
+  loadCharacterSpec(registry.get(reqId), null, reqId);
 
   bridge.on('calibrator-open', async p => {
     await registry.refresh();
     const target = p && p.charId ? registry.get(p.charId) : curSpec;
-    loadCharacterSpec(target);
+    loadCharacterSpec(target, null, target.id);
   });
   bridge.on('characters-changed', async () => {
     await registry.refresh();
