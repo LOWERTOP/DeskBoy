@@ -54,7 +54,7 @@
     font: inherit;
     outline: none;
   }
-  button, select { cursor: pointer; }
+  button, select { cursor: pointer; white-space: nowrap; }
   button:hover, select:hover { border-color: var(--accent); }
   button.primary { background: #0284c7; border-color: #0ea5e9; color: #fff; font-weight: 600; }
   button.primary:hover { background: #0369a1; }
@@ -124,7 +124,15 @@
   .pose-item.active { background: rgba(56,189,248,0.14); border-color: var(--accent); }
   .pose-item img {
     width: 34px; height: 38px; object-fit: contain;
-    background: #2f333e; border-radius: 4px; flex-shrink: 0;
+    background-image:
+      linear-gradient(45deg, #2b303a 25%, transparent 25%),
+      linear-gradient(-45deg, #2b303a 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #2b303a 75%),
+      linear-gradient(-45deg, transparent 75%, #2b303a 75%);
+    background-size: 10px 10px;
+    background-position: 0 0, 0 5px, 5px -5px, -5px 0;
+    background-color: #20242c;
+    border-radius: 4px; flex-shrink: 0;
   }
   .pose-meta { flex: 1; min-width: 0; }
   .pose-name { font-weight: 600; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
@@ -180,6 +188,10 @@
     background-position: 0 0, 0 10px, 10px -10px, -10px 0;
     background-color: #21242c;
   }
+  .bg-dark { background: #1c1f26; }
+  .bg-white { background: #ffffff; }
+  .bg-black { background: #000000; }
+  .bg-magenta { background: #ff00ff; }
   #editCanvas {
     display: block;
     cursor: crosshair;
@@ -187,14 +199,17 @@
     border: 1px solid var(--border);
   }
   #editCanvas.eyedropper { cursor: copy; }
+  #editCanvas.hole { cursor: cell; }
   .statusbar {
-    height: 30px;
-    padding: 0 14px;
+    min-height: 28px;
+    padding: 4px 14px;
     background: var(--panel);
     border-top: 1px solid var(--border);
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 4px 12px;
     font-size: 12px;
     color: var(--muted);
   }
@@ -343,6 +358,7 @@
     </div>
 
     <div class="matte-bar" id="matteBar" hidden>
+      <span class="tag matte" id="matteStatusBadge">预览中</span>
       <div class="field">
         <span>模式</span>
         <select id="matteMode">
@@ -350,14 +366,26 @@
           <option value="global">全局去色</option>
         </select>
       </div>
+      <label class="field" title="关闭后仅使用点选镂空或擦除笔，适合原本已有透明背景的素材">
+        <input type="checkbox" id="matteEdges" checked> 去除边缘底色
+      </label>
       <div class="field">
         <span>背景色</span>
         <input type="color" id="matteColor" value="#ffffff">
-        <button id="modeEyedropper">吸管/点选镂空</button>
-        <button id="btnSampleBg">自动采样</button>
+        <button id="modeEyedropper" title="点击画布采样背景色">吸管取色</button>
+        <button id="modeHole" title="在泛洪模式下点击内部封闭背景区镂空（不改主背景色，右键点可取消）">点选镂空</button>
+        <button id="modeErase" title="涂抹手动擦除残留背景">擦除笔</button>
+        <button id="modeRestore" title="涂抹恢复误抠的主体区域">恢复笔</button>
+        <button id="btnSampleBg" title="从四角与边缘自动采样背景色">自动采样</button>
         <button id="btnBgWhite">纯白</button>
         <button id="btnBgGreen">绿幕</button>
-        <button id="btnClearSeeds" style="display:none">清除点选</button>
+        <button id="btnMatteUndo" style="display:none">撤销</button>
+        <button id="btnClearSeeds" style="display:none">清除选区</button>
+      </div>
+      <div class="field" id="brushSizeWrap" style="display:none">
+        <span>画笔</span>
+        <input type="range" id="matteBrush" min="4" max="80" step="2" value="18" style="width:72px">
+        <span class="slider-val" id="matteBrushVal">18px</span>
       </div>
       <div class="field">
         <span>容差</span>
@@ -378,6 +406,19 @@
         <span>去杂边</span>
         <input type="range" id="matteDefringe" min="0" max="100" step="5" value="70" style="width:66px">
         <span class="slider-val" id="matteDefringeVal">70%</span>
+      </div>
+      <div class="field">
+        <select id="matteBgPreview" title="切换画布底色检查边缘白边或黑边">
+          <option value="checker">底色: 棋盘格</option>
+          <option value="dark">底色: 深灰</option>
+          <option value="white">底色: 纯白</option>
+          <option value="black">底色: 纯黑</option>
+          <option value="magenta">底色: 品红查边</option>
+        </select>
+        <button id="btnMatteCompare" title="切换显示未抠图原图进行前后对比">对比原图</button>
+        <label class="field" title="应用抠图后自动按透明包围盒调整锚点与体型倍率">
+          <input type="checkbox" id="matteAutoFit" checked> 应用后自动适配
+        </label>
       </div>
       <div class="toolbar-group">
         <button id="btnMatteApplyOne" class="primary">应用到当前帧</button>
@@ -463,7 +504,7 @@
     sign: { ax: 195, ay: 378, s: 1.08, file: 'sign.png', label: '举牌提醒' }
   };
 
-  // ---------------- 内联智能抠图与自动适配 ----------------
+  // ---------------- 内联智能抠图与自动适配（与 matting.js 保持一致） ----------------
   function sourceToCanvas(source) {
     const w = source.naturalWidth || source.videoWidth || source.width || 1;
     const h = source.naturalHeight || source.videoHeight || source.height || 1;
@@ -473,18 +514,36 @@
     return c;
   }
 
-  function computeOpaqueBounds(source, alphaThreshold = 10) {
+  function getImageDataFromSource(source) {
+    if (source && source.data && Number.isFinite(source.width) && Number.isFinite(source.height)) return source;
     const c = sourceToCanvas(source);
-    const { data, width: w, height: h } = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
+    try {
+      return c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
+    } catch (err) {
+      if (err && (err.name === 'SecurityError' || /tainted|cross-origin/i.test(err.message || ''))) {
+        throw new Error('TAINTED_CANVAS: 当前图片受跨域或 file:// 限制，无法读取像素，请通过导入本地文件夹/ZIP/追加图片或本地服务打开');
+      }
+      throw err;
+    }
+  }
+
+  function computeOpaqueBounds(source, alphaThreshold = 10) {
+    let img;
+    try { img = getImageDataFromSource(source); } catch (err) {
+      if (/TAINTED_CANVAS/.test(err && err.message)) {
+        const w = source.naturalWidth || source.videoWidth || source.width || 1;
+        const h = source.naturalHeight || source.videoHeight || source.height || 1;
+        return { minX: 0, minY: 0, maxX: w - 1, maxY: h - 1, w, h, cx: w * 0.5, bottomY: h * 0.85, empty: false, tainted: true };
+      }
+      throw err;
+    }
+    const { data, width: w, height: h } = img;
     let minX = w, minY = h, maxX = -1, maxY = -1;
     for (let y = 0; y < h; y++) {
       const row = y * w * 4;
       for (let x = 0; x < w; x++) {
         if (data[row + x * 4 + 3] > alphaThreshold) {
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
+          if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
         }
       }
     }
@@ -495,38 +554,44 @@
 
   function computeAutoFit(source, canvasCfg) {
     const b = computeOpaqueBounds(source);
-    const cw = Math.max(64, Number(canvasCfg.width) || 600);
-    const ch = Math.max(64, Number(canvasCfg.height) || 600);
+    const cw = Math.max(64, Number(canvasCfg.width) || 600), ch = Math.max(64, Number(canvasCfg.height) || 600);
     const anchorY = Number.isFinite(Number(canvasCfg.anchorY)) ? Number(canvasCfg.anchorY) : ch * 0.8;
-    const targetW = cw * 0.76;
-    const targetH = Math.min(ch * 0.72, Math.max(ch * 0.45, anchorY * 0.90));
-    const rawS = Math.min(targetW / Math.max(1, b.w), targetH / Math.max(1, b.h));
-    const s = clamp(Math.round(rawS * 100) / 100, 0.01, 20);
-    return { s, ax: Math.round(b.cx), ay: Math.round(b.bottomY), bounds: b };
+    const rawS = Math.min((cw * 0.76) / Math.max(1, b.w), Math.min(ch * 0.72, Math.max(ch * 0.45, anchorY * 0.90)) / Math.max(1, b.h));
+    return { s: clamp(Math.round(rawS * 100) / 100, 0.01, 20), ax: Math.round(b.cx), ay: Math.round(b.bottomY), bounds: b };
   }
 
-  function sampleCornerBgColor(source) {
-    const c = sourceToCanvas(source);
-    const w = c.width, h = c.height;
-    const data = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+  function analyzeBackground(source) {
+    let img;
+    try { img = getImageDataFromSource(source); } catch (err) {
+      if (/TAINTED_CANVAS/.test(err && err.message)) return { hasOpaqueBg: true, opaqueEdgeRatio: 1, color: [255, 255, 255], tainted: true };
+      throw err;
+    }
+    const { data, width: w, height: h } = img;
     const pts = [
       [0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1],
-      [Math.floor(w / 2), 0], [Math.floor(w / 2), h - 1],
-      [0, Math.floor(h / 2)], [w - 1, Math.floor(h / 2)]
+      [Math.min(w - 1, 2), Math.min(h - 1, 2)], [Math.max(0, w - 3), Math.min(h - 1, 2)],
+      [Math.min(w - 1, 2), Math.max(0, h - 3)], [Math.max(0, w - 3), Math.max(0, h - 3)]
     ];
-    const buckets = new Map();
+    for (let i = 1; i <= 7; i++) {
+      const x = Math.min(w - 1, Math.floor((w - 1) * i / 8)), y = Math.min(h - 1, Math.floor((h - 1) * i / 8));
+      pts.push([x, 0], [x, h - 1], [0, y], [w - 1, y]);
+    }
+    const buckets = new Map(); let opaqueCount = 0;
     for (const [x, y] of pts) {
       const i = (y * w + x) * 4;
       if (data[i + 3] < 128) continue;
-      const r = data[i], g = data[i + 1], b = data[i + 2];
-      const key = `${r >> 4},${g >> 4},${b >> 4}`;
+      opaqueCount++;
+      const r = data[i], g = data[i + 1], b = data[i + 2], key = `${r >> 4},${g >> 4},${b >> 4}`;
       const e = buckets.get(key) || { count: 0, sr: 0, sg: 0, sb: 0 };
-      e.count++; e.sr += r; e.sg += g; e.sb += b;
-      buckets.set(key, e);
+      e.count++; e.sr += r; e.sg += g; e.sb += b; buckets.set(key, e);
     }
     let best = null;
     for (const e of buckets.values()) if (!best || e.count > best.count) best = e;
-    return best ? [Math.round(best.sr / best.count), Math.round(best.sg / best.count), Math.round(best.sb / best.count)] : [255, 255, 255];
+    return {
+      hasOpaqueBg: (pts.length ? opaqueCount / pts.length : 0) >= 0.25,
+      opaqueEdgeRatio: pts.length ? opaqueCount / pts.length : 0,
+      color: best ? [Math.round(best.sr / best.count), Math.round(best.sg / best.count), Math.round(best.sb / best.count)] : [255, 255, 255]
+    };
   }
 
   function colorDist(r, g, b, tr, tg, tb) {
@@ -534,116 +599,216 @@
     return Math.sqrt(2 * dr * dr + 4 * dg * dg + 3 * db * db) / 3;
   }
 
-  function separableErode(alpha, w, h, radius) {
-    const tmp = new Uint8Array(w * h), out = new Uint8Array(w * h);
-    for (let y = 0; y < h; y++) {
-      const row = y * w;
-      for (let x = 0; x < w; x++) {
-        let m = 255;
-        for (let xx = Math.max(0, x - radius); xx <= Math.min(w - 1, x + radius); xx++) if (alpha[row + xx] < m) m = alpha[row + xx];
-        tmp[row + x] = m;
-      }
-    }
-    for (let y = 0; y < h; y++) {
-      const row = y * w;
-      for (let x = 0; x < w; x++) {
-        let m = 255;
-        for (let yy = Math.max(0, y - radius); yy <= Math.min(h - 1, y + radius); yy++) if (tmp[yy * w + x] < m) m = tmp[yy * w + x];
-        out[row + x] = m;
-      }
-    }
-    return out;
-  }
-
-  function boxBlurPass(src, dst, w, h, r) {
-    const horiz = new Float32Array(w * h), win = r * 2 + 1;
-    for (let y = 0; y < h; y++) {
-      const row = y * w; let sum = 0;
-      for (let k = -r; k <= r; k++) sum += src[row + clamp(k, 0, w - 1)];
-      for (let x = 0; x < w; x++) {
-        horiz[row + x] = sum / win;
-        sum += src[row + clamp(x + r + 1, 0, w - 1)] - src[row + clamp(x - r, 0, w - 1)];
-      }
-    }
+  function computeDistanceSqToZero(alpha, w, h) {
+    const n = w * h; let hasZero = false;
+    for (let i = 0; i < n; i++) if (alpha[i] === 0) { hasZero = true; break; }
+    if (!hasZero) return null;
+    const INF = w + h + 4, g = new Int32Array(n);
     for (let x = 0; x < w; x++) {
-      let sum = 0;
-      for (let k = -r; k <= r; k++) sum += horiz[clamp(k, 0, h - 1) * w + x];
-      for (let y = 0; y < h; y++) {
-        dst[y * w + x] = sum / win;
-        sum += horiz[clamp(y + r + 1, 0, h - 1) * w + x] - horiz[clamp(y - r, 0, h - 1) * w + x];
+      g[x] = alpha[x] === 0 ? 0 : INF;
+      for (let y = 1; y < h; y++) { const idx = y * w + x; g[idx] = alpha[idx] === 0 ? 0 : g[idx - w] + 1; }
+      for (let y = h - 2; y >= 0; y--) { const idx = y * w + x, b = g[idx + w] + 1; if (b < g[idx]) g[idx] = b; }
+    }
+    const distSq = new Float32Array(n), s = new Int32Array(w), t = new Int32Array(w);
+    for (let y = 0; y < h; y++) {
+      const row = y * w; let q = -1;
+      for (let u = 0; u < w; u++) {
+        const gu = g[row + u]; if (gu >= INF) continue;
+        if (q < 0) { q = 0; s[0] = u; t[0] = 0; continue; }
+        const fu = gu * gu;
+        while (q >= 0) {
+          const sq = s[q], x = t[q], fsq = g[row + sq] * g[row + sq];
+          if ((x - sq) * (x - sq) + fsq > (x - u) * (x - u) + fu) q--; else break;
+        }
+        if (q < 0) { q = 0; s[0] = u; t[0] = 0; }
+        else {
+          const sq = s[q], fsq = g[row + sq] * g[row + sq];
+          const nw = Math.floor((u * u - sq * sq + fu - fsq) / (2 * (u - sq))) + 1;
+          if (nw < w) { q++; s[q] = u; t[q] = nw; }
+        }
       }
+      for (let u = w - 1; u >= 0; u--) {
+        const sq = s[q], dx = u - sq, dy = g[row + sq];
+        distSq[row + u] = dx * dx + dy * dy;
+        if (u === t[q] && q > 0) q--;
+      }
+    }
+    return distSq;
+  }
+
+  function pointSegDistSq(px, py, ax, ay, bx, by) {
+    const vx = bx - ax, vy = by - ay, lenSq = vx * vx + vy * vy;
+    const t = lenSq > 1e-6 ? clamp(((px - ax) * vx + (py - ay) * vy) / lenSq, 0, 1) : 0;
+    const dx = px - (ax + vx * t), dy = py - (ay + vy * t);
+    return dx * dx + dy * dy;
+  }
+
+  function strokeMaskEval(st, x, y) {
+    const pts = st.points || []; if (!pts.length) return 0;
+    const r = Math.max(1, Number(st.radius) || 12); let m2 = Infinity;
+    if (pts.length === 1) { m2 = (x - pts[0][0]) ** 2 + (y - pts[0][1]) ** 2; }
+    else for (let i = 1; i < pts.length; i++) { const d = pointSegDistSq(x, y, pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]); if (d < m2) m2 = d; }
+    if (m2 >= r * r) return 0;
+    const d = Math.sqrt(m2), inner = r * (1 - clamp(Number(st.softness ?? 0.35), 0.05, 0.9));
+    if (d <= inner) return 1;
+    const t = clamp((r - d) / Math.max(0.5, r - inner), 0, 1);
+    return t * t * (3 - 2 * t);
+  }
+
+  function applyStrokeBounds(strokes, w, h, fn) {
+    for (const st of strokes) {
+      const pts = st?.points || []; if (!pts.length) continue;
+      const r = Math.max(1, Number(st.radius) || 12);
+      let x0 = w, y0 = h, x1 = -1, y1 = -1;
+      for (const p of pts) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
+      x0 = clamp(Math.floor(x0 - r - 1), 0, w - 1); y0 = clamp(Math.floor(y0 - r - 1), 0, h - 1);
+      x1 = clamp(Math.ceil(x1 + r + 1), 0, w - 1); y1 = clamp(Math.ceil(y1 + r + 1), 0, h - 1);
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const g = strokeMaskEval(st, x, y); if (g > 0) fn(y * w + x, g); }
     }
   }
 
-  function removeBackground(source, opts) {
-    const c = sourceToCanvas(source);
-    const w = c.width, h = c.height, n = w * h;
-    const ctx = c.getContext('2d', { willReadFrequently: true });
-    const img = ctx.getImageData(0, 0, w, h), src = img.data;
-    const out = new Uint8ClampedArray(src);
-    const [tr, tg, tb] = opts.color || [255, 255, 255];
-    const tol = clamp(Number(opts.tolerance) || 32, 0, 160);
-    const feather = clamp(Number(opts.feather) || 0, 0, 20);
-    const erode = clamp(Math.round(Number(opts.erode) || 0), 0, 6);
-    const defringe = clamp(Number(opts.defringe ?? 0.7), 0, 1);
-    const softBand = Math.max(6, tol * 0.35), maxDist = tol + softBand;
-    const origAlpha = new Uint8Array(n);
-    for (let i = 0; i < n; i++) origAlpha[i] = src[i * 4 + 3];
-    let alpha = new Uint8Array(n);
-
-    if (opts.mode !== 'global') {
-      const visited = new Uint8Array(n), queue = new Int32Array(n);
-      let head = 0, tail = 0;
-      const tryPush = idx => {
-        if (visited[idx]) return;
-        const p = idx * 4;
-        if (origAlpha[idx] < 16 || colorDist(src[p], src[p + 1], src[p + 2], tr, tg, tb) <= maxDist) {
-          visited[idx] = 1; queue[tail++] = idx;
-        }
-      };
-      for (let x = 0; x < w; x++) { tryPush(x); tryPush((h - 1) * w + x); }
-      for (let y = 1; y < h - 1; y++) { tryPush(y * w); tryPush(y * w + w - 1); }
-      for (const s of (opts.seeds || [])) {
-        tryPush(clamp(Math.round(s[1]), 0, h - 1) * w + clamp(Math.round(s[0]), 0, w - 1));
-      }
-      while (head < tail) {
-        const idx = queue[head++], x = idx % w, y = (idx / w) | 0;
-        if (x > 0) tryPush(idx - 1); if (x + 1 < w) tryPush(idx + 1);
-        if (y > 0) tryPush(idx - w); if (y + 1 < h) tryPush(idx + w);
-      }
-      for (let i = 0; i < n; i++) {
-        if (!visited[i]) alpha[i] = origAlpha[i];
-        else {
-          const p = i * 4, d = colorDist(src[p], src[p + 1], src[p + 2], tr, tg, tb);
-          alpha[i] = Math.round(origAlpha[i] * clamp((d - tol) / softBand, 0, 1));
-        }
-      }
-    } else {
-      for (let i = 0; i < n; i++) {
-        const p = i * 4, d = colorDist(src[p], src[p + 1], src[p + 2], tr, tg, tb);
-        alpha[i] = Math.round(origAlpha[i] * clamp((d - tol) / softBand, 0, 1));
-      }
+  function decontaminateForeground(src, out, alpha, preFeatherAlpha, preDistSq, w, h, defringe) {
+    const n = w * h; let hasFringe = false;
+    for (let i = 0; i < n; i++) if (alpha[i] > 0 && (preFeatherAlpha[i] < 245 || (preDistSq && preDistSq[i] <= 6.25))) { hasFringe = true; break; }
+    if (!hasFringe) return;
+    let fgR = new Float32Array(n), fgG = new Float32Array(n), fgB = new Float32Array(n), fgW = new Float32Array(n);
+    for (let i = 0; i < n; i++) if (preFeatherAlpha[i] >= 240 && (!preDistSq || preDistSq[i] >= 4.0)) {
+      const p = i * 4; fgR[i] = src[p]; fgG[i] = src[p + 1]; fgB[i] = src[p + 2]; fgW[i] = 1;
     }
-    if (erode > 0) alpha = separableErode(alpha, w, h, erode);
-    if (feather > 0.05) {
-      const r = Math.max(1, Math.round(feather)), fSrc = new Float32Array(n), fDst = new Float32Array(n);
-      for (let i = 0; i < n; i++) fSrc[i] = alpha[i];
-      boxBlurPass(fSrc, fDst, w, h, r);
-      boxBlurPass(fDst, fSrc, w, h, Math.max(1, Math.round(r * 0.6)));
-      for (let i = 0; i < n; i++) alpha[i] = Math.min(alpha[i], clamp(Math.round(fSrc[i]), 0, 255));
+    let nxR = new Float32Array(n), nxG = new Float32Array(n), nxB = new Float32Array(n), nxW = new Float32Array(n);
+    for (let pass = 0; pass < 4; pass++) {
+      nxR.set(fgR); nxG.set(fgG); nxB.set(fgB); nxW.set(fgW);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const idx = y * w + x; if (fgW[idx] > 0) continue;
+        let sr = 0, sg = 0, sb = 0, sw = 0;
+        for (let yy = Math.max(0, y - 1); yy <= Math.min(h - 1, y + 1); yy++) {
+          for (let xx = Math.max(0, x - 1); xx <= Math.min(w - 1, x + 1); xx++) {
+            const ni = yy * w + xx, wgt = fgW[ni];
+            if (wgt > 0) { sr += fgR[ni] * wgt; sg += fgG[ni] * wgt; sb += fgB[ni] * wgt; sw += wgt; }
+          }
+        }
+        if (sw > 0) { nxR[idx] = sr / sw; nxG[idx] = sg / sw; nxB[idx] = sb / sw; nxW[idx] = 1; }
+      }
+      [fgR, nxR] = [nxR, fgR]; [fgG, nxG] = [nxG, fgG]; [fgB, nxB] = [nxB, fgB]; [fgW, nxW] = [nxW, fgW];
     }
     for (let i = 0; i < n; i++) {
-      const a = alpha[i], p = i * 4;
-      out[p + 3] = a;
-      if (defringe > 0 && a > 0 && a < 245) {
-        const mix = clamp((1 - a / 255) * defringe, 0, 0.90), inv = 1 - mix;
-        out[p] = clamp(Math.round((out[p] - tr * mix) / inv), 0, 255);
-        out[p + 1] = clamp(Math.round((out[p + 1] - tg * mix) / inv), 0, 255);
-        out[p + 2] = clamp(Math.round((out[p + 2] - tb * mix) / inv), 0, 255);
+      if (alpha[i] <= 0 || fgW[i] <= 0) continue;
+      const preA = preFeatherAlpha[i], dist = preDistSq ? Math.sqrt(preDistSq[i]) : 99;
+      if (preA < 245 || dist <= 2.5) {
+        const spill = preA < 245 ? (1 - preA / 255) : clamp(1 - (dist - 1) / 1.5, 0, 1);
+        const mix = clamp(spill * defringe, 0, 0.95), inv = 1 - mix, p = i * 4;
+        out[p] = clamp(Math.round(src[p] * inv + fgR[i] * mix), 0, 255);
+        out[p + 1] = clamp(Math.round(src[p + 1] * inv + fgG[i] * mix), 0, 255);
+        out[p + 2] = clamp(Math.round(src[p + 2] * inv + fgB[i] * mix), 0, 255);
       }
     }
-    ctx.putImageData(new ImageData(out, w, h), 0, 0);
+  }
+
+  function removeBackground(source, opts = {}) {
+    const img = getImageDataFromSource(source);
+    const w = img.width, h = img.height, n = w * h, src = img.data, out = new Uint8ClampedArray(src);
+    const mode = opts.mode === 'global' ? 'global' : 'flood';
+    const [tr, tg, tb] = Array.isArray(opts.color) && opts.color.length >= 3 ? opts.color : [255, 255, 255];
+    const tol = Number.isFinite(Number(opts.tolerance)) ? clamp(Number(opts.tolerance), 0, 160) : 32;
+    const feather = Number.isFinite(Number(opts.feather)) ? clamp(Number(opts.feather), 0, 20) : 0;
+    const erode = Number.isFinite(Number(opts.erode)) ? clamp(Math.round(Number(opts.erode)), 0, 6) : 0;
+    const defringe = Number.isFinite(Number(opts.defringe)) ? clamp(Number(opts.defringe), 0, 1) : 0.7;
+    const includeEdges = opts.includeEdges !== false;
+    const seeds = Array.isArray(opts.seeds) ? opts.seeds : [], strokes = Array.isArray(opts.strokes) ? opts.strokes : [];
+    const softBand = tol <= 0 ? 0 : Math.max(5, tol * 0.35), maxDist = tol + softBand;
+    const origAlpha = new Uint8Array(n); for (let i = 0; i < n; i++) origAlpha[i] = src[i * 4 + 3];
+    const alpha = new Uint8Array(origAlpha);
+
+    if (mode === 'flood') {
+      const visited = new Uint8Array(n), queue = new Int32Array(n);
+      const floodRemove = (starts, tc) => {
+        const [cr, cg, cb] = tc; visited.fill(0); let head = 0, tail = 0;
+        const push = idx => {
+          if (visited[idx]) return; const p = idx * 4;
+          if (origAlpha[idx] < 16 || colorDist(src[p], src[p + 1], src[p + 2], cr, cg, cb) <= tol) { visited[idx] = 1; queue[tail++] = idx; }
+        };
+        for (const si of starts) push(si);
+        while (head < tail) {
+          const idx = queue[head++], x = idx % w, y = (idx / w) | 0;
+          if (x > 0) push(idx - 1); if (x + 1 < w) push(idx + 1); if (y > 0) push(idx - w); if (y + 1 < h) push(idx + w);
+        }
+        for (let k = 0; k < tail; k++) {
+          const idx = queue[k]; alpha[idx] = 0;
+          if (softBand > 0) {
+            const x = idx % w, y = (idx / w) | 0, nbs = [];
+            if (x > 0) nbs.push(idx - 1); if (x + 1 < w) nbs.push(idx + 1); if (y > 0) nbs.push(idx - w); if (y + 1 < h) nbs.push(idx + w);
+            for (const nb of nbs) if (!visited[nb] && alpha[nb] > 0) {
+              const p = nb * 4, d = colorDist(src[p], src[p + 1], src[p + 2], cr, cg, cb);
+              if (d <= maxDist) alpha[nb] = Math.min(alpha[nb], Math.round(origAlpha[nb] * clamp((d - tol) / softBand, 0, 1)));
+            }
+          }
+        }
+      };
+      if (includeEdges) {
+        const bd = []; for (let x = 0; x < w; x++) { bd.push(x); if (h > 1) bd.push((h - 1) * w + x); }
+        for (let y = 1; y < h - 1; y++) { bd.push(y * w); if (w > 1) bd.push(y * w + w - 1); }
+        floodRemove(bd, [tr, tg, tb]);
+      }
+      for (const s of seeds) {
+        const sx = clamp(Math.round(Array.isArray(s) ? s[0] : s.x), 0, w - 1);
+        const sy = clamp(Math.round(Array.isArray(s) ? s[1] : s.y), 0, h - 1);
+        floodRemove([sy * w + sx], Array.isArray(s.color) ? s.color : [tr, tg, tb]);
+      }
+    } else if (includeEdges) {
+      for (let i = 0; i < n; i++) {
+        const p = i * 4, d = colorDist(src[p], src[p + 1], src[p + 2], tr, tg, tb);
+        alpha[i] = Math.round(origAlpha[i] * (softBand <= 0 ? (d <= 0.5 ? 0 : 1) : clamp((d - tol) / softBand, 0, 1)));
+      }
+    }
+
+    const eraseSt = strokes.filter(s => s?.type === 'erase');
+    if (eraseSt.length) applyStrokeBounds(eraseSt, w, h, (i, g) => { alpha[i] = Math.min(alpha[i], Math.round(alpha[i] * (1 - g))); });
+
+    const preFeatherAlpha = new Uint8Array(alpha);
+    let distSq = computeDistanceSqToZero(alpha, w, h);
+    if (erode > 0 && distSq) {
+      const eSq = erode * erode;
+      for (let i = 0; i < n; i++) if (distSq[i] <= eSq) alpha[i] = 0;
+      if (feather > 0.05) distSq = computeDistanceSqToZero(alpha, w, h);
+    }
+    const preDistSq = erode > 0 ? computeDistanceSqToZero(preFeatherAlpha, w, h) : distSq;
+    if (feather > 0.05 && distSq) {
+      const denom = feather + 0.5;
+      for (let i = 0; i < n; i++) if (alpha[i] > 0) {
+        const d = Math.sqrt(distSq[i]);
+        if (d < feather + 1.0) { const t = clamp((d - 0.5) / denom, 0, 1); alpha[i] = Math.round(alpha[i] * t * t * (3 - 2 * t)); }
+      }
+    }
+    if (defringe > 0 && preDistSq) decontaminateForeground(src, out, alpha, preFeatherAlpha, preDistSq, w, h, defringe);
+
+    const restoreSt = strokes.filter(s => s?.type === 'restore');
+    if (restoreSt.length) applyStrokeBounds(restoreSt, w, h, (i, g) => {
+      alpha[i] = Math.max(alpha[i], Math.round(alpha[i] * (1 - g) + origAlpha[i] * g));
+      const p = i * 4;
+      out[p] = clamp(Math.round(out[p] * (1 - g) + src[p] * g), 0, 255);
+      out[p + 1] = clamp(Math.round(out[p + 1] * (1 - g) + src[p + 1] * g), 0, 255);
+      out[p + 2] = clamp(Math.round(out[p + 2] * (1 - g) + src[p + 2] * g), 0, 255);
+    });
+    for (let i = 0; i < n; i++) out[i * 4 + 3] = alpha[i];
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    c.getContext('2d', { willReadFrequently: true }).putImageData(new ImageData(out, w, h), 0, 0);
     return c;
+  }
+
+  function removeBackgroundPreview(source, opts = {}, maxDim = 960) {
+    const w = source.naturalWidth || source.videoWidth || source.width || 1;
+    const h = source.naturalHeight || source.videoHeight || source.height || 1;
+    const peak = Math.max(w, h); if (peak <= maxDim) return removeBackground(source, opts);
+    const sc = maxDim / peak, pw = Math.max(1, Math.round(w * sc)), ph = Math.max(1, Math.round(h * sc));
+    const tmp = document.createElement('canvas'); tmp.width = pw; tmp.height = ph;
+    const ctx = tmp.getContext('2d', { willReadFrequently: true }); ctx.imageSmoothingEnabled = true; ctx.drawImage(source, 0, 0, pw, ph);
+    return removeBackground(tmp, {
+      ...opts,
+      feather: (Number(opts.feather) || 0) * sc,
+      erode: Math.round((Number(opts.erode) || 0) * sc),
+      seeds: (opts.seeds || []).map(s => Array.isArray(s) ? [s[0] * sc, s[1] * sc] : { ...s, x: s.x * sc, y: s.y * sc }),
+      strokes: (opts.strokes || []).map(st => ({ ...st, radius: Math.max(1, (Number(st.radius) || 12) * sc), points: (st.points || []).map(p => [p[0] * sc, p[1] * sc]) }))
+    });
   }
 
   async function canvasToPngBytes(canvas) {
@@ -792,6 +957,8 @@
   const sessionChars = new Map();
   const mediaCache = new Map();
   const editedAssets = new Map();
+  const rawSourceBackup = new Map();
+  const frameMatteMap = new Map();
 
   let curSpec = null;
   let curSessionKey = 'dazhuang';
@@ -807,11 +974,27 @@
   let animOn = true;
   let cycleTimer = null;
   let draggingPt = false;
+  let editorRenderSeq = 0;
 
   let matteOpen = false;
-  let matteState = { mode: 'flood', color: [255, 255, 255], seeds: [], tolerance: 32, feather: 2.0, erode: 0, defringe: 0.7 };
+  let compareOriginal = false;
+  let matteBgStyle = 'checker';
+  let brushSize = 18;
+  let curStroke = null;
+  let lastHoverPt = null;
+  let matteVersion = 1;
+  let hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+  let matteState = {
+    mode: 'flood', color: [255, 255, 255], includeEdges: true,
+    seeds: [], strokes: [], undoStack: [],
+    tolerance: 32, feather: 2.0, erode: 0, defringe: 0.7,
+    previewActive: false, dirty: false
+  };
   let mattePreviewCache = { key: '', canvas: null };
   let matteScheduleTimer = 0;
+  const assetKey = (v, r) => `${v}::${String(r || '').replace(/\\/g, '/')}`;
+  const frameKey = (v, a, i) => `${v}::${a}::${i}`;
+  const ensurePngExt = p => String(p).replace(/\.(jpe?g|gif|webp)$/i, '.png');
 
   function setToast(msg, isErr = false) {
     const el = $('toast'); el.textContent = msg; el.style.color = isErr ? '#f87171' : '#4ade80';
@@ -904,28 +1087,87 @@
   async function getRawActionMedia(spec, variantId, act) {
     const out = [];
     for (const f of act.frames) {
+      const ak = assetKey(variantId, f.file), bk = rawSourceBackup.get(ak);
+      if (bk && bk.frames?.length) {
+        for (const bf of bk.frames) out.push({ ...bf, dur: bf.dur ?? f.dur ?? act.frameDur ?? 0.24, frameCfg: f, relFile: f.file, origRel: bk.origRel || f.file, loadedUrl: '' });
+        continue;
+      }
       const urls = resolveUrls(spec, variantId, f.file);
       const key = `${spec.id}|${variantId}|${sockBlack ? 1 : 0}|${urls[0] || f.file}`;
       let list = mediaCache.get(key);
       if (!list) { list = await decodeMedia(urls, f.file); if (list.length) mediaCache.set(key, list); }
-      for (const m of list) out.push({ ...m, dur: m.dur ?? f.dur ?? act.frameDur ?? 0.24, frameCfg: f, relFile: f.file });
+      for (const m of list) out.push({ ...m, dur: m.dur ?? f.dur ?? act.frameDur ?? 0.24, frameCfg: f, relFile: f.file, origRel: f.file, loadedUrl: urls[0] || '' });
     }
     return out;
+  }
+
+  function getMatteConfigForFrame(variantId, actId, fIdx, fallbackRawSource = null) {
+    const fk = frameKey(variantId, actId, fIdx);
+    if (frameMatteMap.has(fk)) return frameMatteMap.get(fk);
+    const bg = fallbackRawSource ? analyzeBackground(fallbackRawSource) : { hasOpaqueBg: true, color: [255, 255, 255] };
+    return {
+      mode: matteState.mode, color: bg.color.slice(), includeEdges: bg.hasOpaqueBg,
+      seeds: [], strokes: [], undoStack: [],
+      tolerance: matteState.tolerance, feather: matteState.feather, erode: matteState.erode, defringe: matteState.defringe,
+      previewActive: false, dirty: false
+    };
+  }
+
+  function saveCurrentMatteStateToMap() {
+    if (!curSpec || !curActId) return;
+    frameMatteMap.set(frameKey(curVariant, curActId, curFrameIdx), {
+      mode: matteState.mode, color: matteState.color.slice(), includeEdges: matteState.includeEdges,
+      seeds: matteState.seeds.map(s => Array.isArray(s) ? s.slice() : { ...s, color: s.color ? s.color.slice() : null }),
+      strokes: matteState.strokes.map(st => ({ ...st, points: st.points.map(p => p.slice()) })),
+      undoStack: matteState.undoStack.slice(),
+      tolerance: matteState.tolerance, feather: matteState.feather, erode: matteState.erode, defringe: matteState.defringe,
+      previewActive: matteState.previewActive, dirty: matteState.dirty
+    });
+  }
+
+  function loadMatteStateForCurrentFrame(rawSource, forcePreviewWhenUnedited = false) {
+    const existing = frameMatteMap.get(frameKey(curVariant, curActId, curFrameIdx));
+    const act = curSpec?.actionMap.get(curActId), f = act ? effectiveFrame(act, curFrameIdx) : null;
+    const isEdited = !!(f && editedAssets.has(assetKey(curVariant, f.file)));
+    if (existing) {
+      matteState = {
+        mode: existing.mode, color: existing.color.slice(), includeEdges: existing.includeEdges,
+        seeds: existing.seeds.map(s => Array.isArray(s) ? s.slice() : { ...s, color: s.color ? s.color.slice() : null }),
+        strokes: existing.strokes.map(st => ({ ...st, points: st.points.map(p => p.slice()) })),
+        undoStack: existing.undoStack.slice(),
+        tolerance: existing.tolerance, feather: existing.feather, erode: existing.erode, defringe: existing.defringe,
+        previewActive: existing.previewActive || (forcePreviewWhenUnedited && !isEdited),
+        dirty: existing.dirty || (forcePreviewWhenUnedited && !isEdited)
+      };
+    } else {
+      const bg = rawSource ? analyzeBackground(rawSource) : { hasOpaqueBg: true, color: [255, 255, 255], tainted: false };
+      const shouldPreview = forcePreviewWhenUnedited && !isEdited;
+      matteState = {
+        mode: matteState.mode, color: bg.color.slice(), includeEdges: bg.hasOpaqueBg,
+        seeds: [], strokes: [], undoStack: [],
+        tolerance: matteState.tolerance, feather: matteState.feather, erode: matteState.erode, defringe: matteState.defringe,
+        previewActive: shouldPreview, dirty: shouldPreview
+      };
+      if (bg.tainted) setToast('当前图源受跨域或 file:// 限制无法读取像素，请改用本地文件夹/ZIP 导入', true);
+      else if (shouldPreview && !bg.hasOpaqueBg) setToast('检测到当前素材原本为透明底：已关闭边缘去底，可用「羽化/点选镂空/擦除笔」修边');
+    }
+    syncMatteControlsUI();
   }
 
   async function getActionMedia(spec, variantId, act, allowLiveMatte = true) {
     const rawList = await getRawActionMedia(spec, variantId, act);
     return rawList.map((m, idx) => {
-      const edited = editedAssets.get(m.relFile);
-      let src = edited || m.source;
-      if (allowLiveMatte && matteOpen && act.id === curActId && idx === curFrameIdx && !edited) {
-        const mk = JSON.stringify([m.relFile, idx, matteState]);
+      const edited = editedAssets.get(assetKey(variantId, m.relFile));
+      let src = (compareOriginal && act.id === curActId && idx === curFrameIdx) ? m.source : (edited ? edited.canvas : m.source);
+      if (allowLiveMatte && matteOpen && !compareOriginal && matteState.previewActive && act.id === curActId && idx === curFrameIdx) {
+        const mk = `${matteVersion}|${variantId}|${m.relFile}|${idx}`;
         if (mattePreviewCache.key !== mk || !mattePreviewCache.canvas) {
-          mattePreviewCache = { key: mk, canvas: removeBackground(m.source, matteState) };
+          try { mattePreviewCache = { key: mk, canvas: removeBackgroundPreview(m.source, matteState, 960) }; }
+          catch (err) { setToast(err.message || '抠图预览失败', true); mattePreviewCache = { key: mk, canvas: null }; }
         }
-        src = mattePreviewCache.canvas;
+        if (mattePreviewCache.canvas) src = mattePreviewCache.canvas;
       }
-      return { ...m, source: src, w: src.naturalWidth || src.width || m.w, h: src.naturalHeight || src.height || m.h };
+      return { ...m, source: src, w: m.w, h: m.h };
     });
   }
 
@@ -1080,9 +1322,11 @@
   function renderActionList() {
     const list = $('poseList'); list.innerHTML = '';
     for (const act of curSpec.actions) {
-      const f0 = act.frames[0], thumb = resolveUrls(curSpec, curVariant, f0.file)[0] || '';
+      const f0 = act.frames[0];
+      const ed0 = editedAssets.get(assetKey(curVariant, f0.file));
+      const thumb = ed0 ? ed0.thumbUrl : (resolveUrls(curSpec, curVariant, f0.file)[0] || '');
       const binds = Object.entries(curSpec.bindings).filter(([, v]) => v === act.id).map(([k]) => BINDING_LABELS[k] || k);
-      const hasEdited = act.frames.some(fr => editedAssets.has(fr.file));
+      const hasEdited = act.frames.some(fr => editedAssets.has(assetKey(curVariant, fr.file)));
       const item = document.createElement('div');
       item.className = 'pose-item' + (act.id === curActId ? ' active' : ''); item.dataset.key = act.id;
       item.innerHTML = `
@@ -1111,18 +1355,21 @@
 
   async function selectAction(actId, fitView = false) {
     if (!curSpec.actionMap.has(actId)) actId = curSpec.actions[0]?.id || '';
-    curActId = actId; curFrameIdx = 0; mattePreviewCache = { key: '', canvas: null };
+    curActId = actId; curFrameIdx = 0; compareOriginal = false; curStroke = null;
+    hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+    mattePreviewCache = { key: '', canvas: null };
     document.querySelectorAll('.pose-item').forEach(el => el.classList.toggle('active', el.dataset.key === actId));
     const act = curSpec.actionMap.get(curActId); if (!act) return;
-    const media = await getActionMedia(curSpec, curVariant, act);
+    const rawList = await getRawActionMedia(curSpec, curVariant, act);
     const fc = $('frameCtrl');
-    if (act.frames.length > 1 || media.length > 1) {
-      const cnt = Math.max(act.frames.length, media.length);
+    if (act.frames.length > 1 || rawList.length > 1) {
+      const cnt = Math.max(act.frames.length, rawList.length);
       fc.style.display = 'flex';
       $('frameSelect').innerHTML = Array.from({ length: cnt }, (_, i) => `<option value="${i}">帧 ${i + 1}/${cnt}</option>`).join('');
       $('frameSelect').value = '0';
     } else fc.style.display = 'none';
-    if (matteOpen && media[0]) { matteState.color = sampleCornerBgColor(media[0].source); $('matteColor').value = rgbToHex(matteState.color); }
+    if (matteOpen) loadMatteStateForCurrentFrame(rawList[0]?.source || null, true);
+    else syncMatteStatusBadge();
     await syncInputs();
     if (fitView) await fitZoomToView(); else await drawEditor();
     drawPreviews();
@@ -1133,8 +1380,14 @@
     $('modeAnchor').classList.toggle('active', m === 'anchor');
     $('modeGrab').classList.toggle('active', m === 'grab');
     $('modeEyedropper').classList.toggle('active', m === 'eyedropper');
-    $('editCanvas').classList.toggle('eyedropper', m === 'eyedropper');
-    if (m !== 'eyedropper') syncInputs();
+    $('modeHole').classList.toggle('active', m === 'hole');
+    $('modeErase').classList.toggle('active', m === 'erase');
+    $('modeRestore').classList.toggle('active', m === 'restore');
+    $('brushSizeWrap').style.display = (m === 'erase' || m === 'restore') ? 'flex' : 'none';
+    const c = $('editCanvas');
+    c.classList.toggle('eyedropper', m === 'eyedropper');
+    c.classList.toggle('hole', m === 'hole');
+    if (!['eyedropper', 'hole', 'erase', 'restore'].includes(m)) syncInputs();
   }
 
   async function syncInputs() {
@@ -1178,11 +1431,20 @@
     ctx.fillStyle = color; ctx.fillText(label, lx, ly); ctx.restore();
   }
 
+  function applyCanvasBgClass() {
+    const c = $('editCanvas');
+    c.classList.remove('checker', 'bg-dark', 'bg-white', 'bg-black', 'bg-magenta');
+    c.classList.add(matteBgStyle === 'checker' ? 'checker' : `bg-${matteBgStyle}`);
+  }
+
   async function drawEditor() {
+    const seq = ++editorRenderSeq;
     const act = curSpec.actionMap.get(curActId); if (!act) return;
     const media = await getActionMedia(curSpec, curVariant, act);
+    if (seq !== editorRenderSeq) return;
     const mf = media[Math.min(curFrameIdx, media.length - 1)]; if (!mf) return;
     $('imgSizeBadge').textContent = `原图 ${mf.w}×${mf.h}`;
+    applyCanvasBgClass();
     const c = $('editCanvas');
     c.width = Math.max(1, Math.round(mf.w * zoom)); c.height = Math.max(1, Math.round(mf.h * zoom));
     const ctx = c.getContext('2d');
@@ -1194,10 +1456,17 @@
     if (act.grabPoint) drawCrosshair(ctx, act.grabPoint.x * zoom, act.grabPoint.y * zoom, '#39ff14', `抓点 (${act.grabPoint.x}, ${act.grabPoint.y})`);
     if (matteOpen && matteState.seeds.length) {
       ctx.save();
-      for (const [sx, sy] of matteState.seeds) {
+      for (const s of matteState.seeds) {
+        const sx = Array.isArray(s) ? s[0] : s.x, sy = Array.isArray(s) ? s[1] : s.y;
         ctx.fillStyle = '#fbbf24'; ctx.strokeStyle = '#111827'; ctx.lineWidth = 2;
         ctx.beginPath(); ctx.arc(sx * zoom, sy * zoom, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       }
+      ctx.restore();
+    }
+    if (matteOpen && (editMode === 'erase' || editMode === 'restore') && lastHoverPt) {
+      ctx.save();
+      ctx.strokeStyle = editMode === 'erase' ? '#f87171' : '#4ade80'; ctx.lineWidth = 1.6; ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.arc(lastHoverPt[0] * zoom, lastHoverPt[1] * zoom, Math.max(2, brushSize * zoom), 0, Math.PI * 2); ctx.stroke();
       ctx.restore();
     }
   }
@@ -1223,14 +1492,14 @@
     const act = curSpec.actionMap.get(curActId);
     if (act) {
       const media = await getActionMedia(curSpec, curVariant, act);
-      let mf = media[Math.min(curFrameIdx, media.length - 1)];
+      let pickedIdx = Math.min(curFrameIdx, media.length - 1), mf = media[pickedIdx];
       if (animOn && media.length > 1) {
         const durs = media.map(m => Math.max(0.03, m.dur || act.frameDur || 0.24));
         let t = (performance.now() / 1000) % durs.reduce((a, b) => a + b, 0);
-        for (let i = 0; i < media.length; i++) { if (t < durs[i] || i === media.length - 1) { mf = media[i]; break; } t -= durs[i]; }
+        for (let i = 0; i < media.length; i++) { if (t < durs[i] || i === media.length - 1) { mf = media[i]; pickedIdx = i; break; } t -= durs[i]; }
       }
       if (mf) {
-        const f = effectiveFrame(act, curFrameIdx), fs = f.s || 1;
+        const f = mf.frameCfg || effectiveFrame(act, pickedIdx), fs = f.s || 1;
         ctx.drawImage(mf.source, (cv.anchorX - f.ax * fs) * scale, (cv.anchorY - f.ay * fs) * scale, mf.w * fs * scale, mf.h * fs * scale);
       }
     }
@@ -1260,8 +1529,15 @@
 
   function drawPreviews() { previewTab === 'seat' ? drawSeatPreview() : drawGridPreview(); }
 
+  function clearEditingCaches() {
+    for (const item of editedAssets.values()) if (item?.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
+    editedAssets.clear(); rawSourceBackup.clear(); frameMatteMap.clear();
+    hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+    mattePreviewCache = { key: '', canvas: null }; compareOriginal = false; curStroke = null;
+  }
+
   function loadSpec(spec, label, key) {
-    editedAssets.clear(); mattePreviewCache = { key: '', canvas: null };
+    clearEditingCaches();
     curSpec = normalizeManifest(JSON.parse(JSON.stringify(spec)), { id: spec.id, baseUrl: spec.baseUrl, blobMap: spec.blobMap });
     initialSpecJson = JSON.stringify(buildExportManifest());
     curSessionKey = key || curSpec.id;
@@ -1271,64 +1547,144 @@
     renderSelectors(); syncCanvasInputs(); renderActionList(); selectAction(curActId, true);
   }
 
-  function updateActionFileRef(oldRel, newRel, blobUrl) {
-    if (curSpec.blobMap instanceof Map) { curSpec.blobMap.set(newRel, blobUrl); curSpec.blobMap.set(newRel.toLowerCase(), blobUrl); }
-    if (oldRel === newRel) return;
-    if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
-    for (const a of curSpec.actions) {
-      for (const f of a.frames) if (f.file === oldRel) f.file = newRel;
-      if (a.blink?.closedFile === oldRel) a.blink.closedFile = newRel;
-      if (a.projectile?.file === oldRel) a.projectile.file = newRel;
+  async function ensureExpandedGifFrames(act, variantId, rawList) {
+    if (act.frames.length !== 1 || rawList.length <= 1) return rawList;
+    const baseFrame = act.frames[0], stem = ensurePngExt(baseFrame.file).replace(/\.png$/i, '');
+    if (!(curSpec.blobMap instanceof Map)) curSpec.blobMap = new Map();
+    const newFrames = [];
+    for (let i = 0; i < rawList.length; i++) {
+      const mf = rawList[i], rel = `${stem}_f${i + 1}.png`;
+      const dur = mf.dur ?? baseFrame.dur ?? act.frameDur ?? 0.24;
+      rawSourceBackup.set(assetKey(variantId, rel), { origRel: baseFrame.file, frames: [{ source: mf.source, w: mf.w, h: mf.h, dur }] });
+      const pngBytes = await canvasToPngBytes(sourceToCanvas(mf.source));
+      const url = URL.createObjectURL(new Blob([pngBytes], { type: 'image/png' }));
+      curSpec.blobMap.set(rel, url); curSpec.blobMap.set(rel.toLowerCase(), url);
+      newFrames.push({ file: rel, ax: baseFrame.ax, ay: baseFrame.ay, s: baseFrame.s, dur });
     }
+    act.frames = newFrames;
+    if (curSpec.avatar === baseFrame.file && newFrames[0]) curSpec.avatar = newFrames[0].file;
+    $('frameSelect').innerHTML = newFrames.map((_, i) => `<option value="${i}">帧 ${i + 1}/${newFrames.length}</option>`).join('');
+    $('frameSelect').value = String(clamp(curFrameIdx, 0, newFrames.length - 1));
+    return await getRawActionMedia(curSpec, variantId, act);
   }
 
-  async function applyMatteToFrame(act, fIdx) {
-    const f = effectiveFrame(act, fIdx);
-    const rawList = await getRawActionMedia(curSpec, curVariant, act);
-    const rawItem = rawList[Math.min(fIdx, rawList.length - 1)];
-    if (!rawItem) return null;
-    const matted = removeBackground(rawItem.source, matteState);
-    const oldRel = f.file, newRel = String(oldRel).replace(/\.(jpe?g)$/i, '.png');
-    const url = URL.createObjectURL(new Blob([await canvasToPngBytes(matted)], { type: 'image/png' }));
-    editedAssets.set(newRel, matted);
-    updateActionFileRef(oldRel, newRel, url);
-    const fit = computeAutoFit(matted, curSpec.canvas);
-    f.ax = fit.ax; f.ay = fit.ay;
-    const cw = curSpec.canvas.width, ch = curSpec.canvas.height;
-    if (matted.width > cw * 0.92 || matted.height > ch * 0.92 || (fit.bounds.w < cw * 0.22 && fit.bounds.h < ch * 0.22)) f.s = fit.s;
-    return matted;
+  async function applyMatteToFrame(act, fIdx, opts = {}) {
+    let rawList = await getRawActionMedia(curSpec, curVariant, act);
+    if (!rawList.length) return { ok: false, reason: 'missing' };
+    if (act.frames.length === 1 && rawList.length > 1) rawList = await ensureExpandedGifFrames(act, curVariant, rawList);
+    const safeIdx = Math.min(fIdx, act.frames.length - 1), f = act.frames[safeIdx], rawItem = rawList[Math.min(safeIdx, rawList.length - 1)];
+    if (!rawItem) return { ok: false, reason: 'missing' };
+    const oldRel = f.file, origRel = rawItem.origRel || oldRel, newRel = ensurePngExt(oldRel);
+    const bk = { origRel, frames: [{ source: rawItem.source, w: rawItem.w, h: rawItem.h, dur: rawItem.dur }] };
+    rawSourceBackup.set(assetKey(curVariant, origRel), bk);
+    rawSourceBackup.set(assetKey(curVariant, oldRel), bk);
+    rawSourceBackup.set(assetKey(curVariant, newRel), bk);
+
+    const frameOpts = opts.matteOpts || getMatteConfigForFrame(curVariant, act.id, safeIdx, rawItem.source);
+    const matted = removeBackground(rawItem.source, frameOpts);
+    const bounds = computeOpaqueBounds(matted);
+    if (bounds.empty) return { ok: false, reason: 'empty' };
+    const pngBytes = await canvasToPngBytes(matted), url = URL.createObjectURL(new Blob([pngBytes], { type: 'image/png' }));
+    const prevEd = editedAssets.get(assetKey(curVariant, oldRel)); if (prevEd?.thumbUrl) URL.revokeObjectURL(prevEd.thumbUrl);
+    if (oldRel !== newRel) editedAssets.delete(assetKey(curVariant, oldRel));
+    editedAssets.set(assetKey(curVariant, newRel), { relFile: newRel, origRel, canvas: matted, thumbUrl: url, pngBytes });
+    if (oldRel !== newRel) {
+      f.file = newRel; if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
+      if (curSpec.blobMap instanceof Map) { curSpec.blobMap.set(newRel, url); curSpec.blobMap.set(newRel.toLowerCase(), url); }
+    }
+    if (!opts.skipAutoFit) {
+      const fit = computeAutoFit(matted, curSpec.canvas), cw = curSpec.canvas.width, ch = curSpec.canvas.height;
+      f.ax = fit.ax; f.ay = fit.ay;
+      if (!Number.isFinite(f.s) || matted.width > cw * 0.92 || matted.height > ch * 0.92 || (fit.bounds.w < cw * 0.22 && fit.bounds.h < ch * 0.22)) f.s = fit.s;
+    }
+    if (act.id === curActId && safeIdx === curFrameIdx) { matteState.dirty = false; matteState.previewActive = false; compareOriginal = false; saveCurrentMatteStateToMap(); }
+    return { ok: true, canvas: matted };
   }
 
+  function bumpMattePreview() {
+    matteVersion++; matteState.previewActive = true; matteState.dirty = true; compareOriginal = false;
+    saveCurrentMatteStateToMap(); syncMatteControlsUI(); scheduleMattePreview();
+  }
   function scheduleMattePreview() {
     clearTimeout(matteScheduleTimer);
-    matteScheduleTimer = setTimeout(async () => {
-      mattePreviewCache = { key: '', canvas: null };
-      await drawEditor(); drawPreviews();
-    }, 40);
+    matteScheduleTimer = setTimeout(async () => { mattePreviewCache = { key: '', canvas: null }; await drawEditor(); drawPreviews(); }, 35);
   }
-  function syncMatteLabels() {
+  function syncMatteStatusBadge() {
+    const b = $('matteStatusBadge'), act = curSpec?.actionMap.get(curActId), f = act ? effectiveFrame(act, curFrameIdx) : null;
+    const isEd = !!(f && editedAssets.has(assetKey(curVariant, f.file)));
+    $('btnMatteCompare').classList.toggle('active', compareOriginal);
+    if (compareOriginal) { b.textContent = '对比原图'; b.style.color = '#38bdf8'; }
+    else if (matteOpen && matteState.previewActive && matteState.dirty) {
+      b.textContent = !matteState.includeEdges && !matteState.seeds.length && !matteState.strokes.length ? '透明底修边' : '预览中（未应用）';
+      b.style.color = '#fde047';
+    } else if (isEd) { b.textContent = '已应用'; b.style.color = '#4ade80'; }
+    else { b.textContent = '原图'; b.style.color = '#cbd5e1'; }
+  }
+  function syncMatteControlsUI() {
+    $('matteMode').value = matteState.mode; $('matteColor').value = rgbToHex(matteState.color);
+    $('matteEdges').checked = !!matteState.includeEdges;
+    $('matteTol').value = String(matteState.tolerance); $('matteFeather').value = String(matteState.feather);
+    $('matteErode').value = String(matteState.erode); $('matteDefringe').value = String(Math.round(matteState.defringe * 100));
     $('matteTolVal').textContent = String(matteState.tolerance);
     $('matteFeatherVal').textContent = `${Number(matteState.feather).toFixed(1)}px`;
     $('matteErodeVal').textContent = `${matteState.erode}px`;
     $('matteDefringeVal').textContent = `${Math.round(matteState.defringe * 100)}%`;
-    $('btnClearSeeds').style.display = matteState.seeds.length ? 'inline-block' : 'none';
-    $('btnClearSeeds').textContent = `清除点选(${matteState.seeds.length})`;
+    $('matteBrushVal').textContent = `${brushSize}px`;
+    const cnt = matteState.seeds.length + matteState.strokes.length;
+    $('btnClearSeeds').style.display = cnt ? 'inline-block' : 'none';
+    $('btnClearSeeds').textContent = `清除选区(${cnt})`;
+    $('btnMatteUndo').style.display = matteState.undoStack.length ? 'inline-block' : 'none';
+    syncMatteStatusBadge();
+  }
+
+  async function getRawSampleForCurrentFrame() {
+    const act = curSpec?.actionMap.get(curActId); if (!act) return null;
+    const rawList = await getRawActionMedia(curSpec, curVariant, act), rawItem = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+    if (!rawItem) return null;
+    const key = `${curVariant}|${act.id}|${curFrameIdx}|${rawItem.relFile}`;
+    if (hoverSample.key !== key) {
+      try {
+        const c = sourceToCanvas(rawItem.source), img = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
+        hoverSample = { key, canvas: c, data: img.data, w: c.width, h: c.height };
+      } catch (_) { return null; }
+    }
+    return hoverSample;
   }
 
   async function applyPt(px, py, isDown) {
     const act = curSpec.actionMap.get(curActId); if (!act) return;
     if (editMode === 'eyedropper') {
       if (!isDown) return;
-      const rawList = await getRawActionMedia(curSpec, curVariant, act);
-      const rawItem = rawList[Math.min(curFrameIdx, rawList.length - 1)]; if (!rawItem) return;
-      const rc = sourceToCanvas(rawItem.source);
-      const ix = clamp(Math.round(px), 0, rc.width - 1), iy = clamp(Math.round(py), 0, rc.height - 1);
-      const d = rc.getContext('2d', { willReadFrequently: true }).getImageData(ix, iy, 1, 1).data;
-      matteState.color = [d[0], d[1], d[2]]; $('matteColor').value = rgbToHex(matteState.color);
-      if (matteState.mode === 'flood') { matteState.seeds.push([ix, iy]); syncMatteLabels(); }
+      const sample = await getRawSampleForCurrentFrame(); if (!sample) return setToast('无法读取像素（受跨域限制）', true);
+      const ix = clamp(Math.round(px), 0, sample.w - 1), iy = clamp(Math.round(py), 0, sample.h - 1), p = (iy * sample.w + ix) * 4;
+      if (sample.data[p + 3] < 16) return setToast('点击位置原本就是透明像素，请点击有颜色的背景区域', true);
+      matteState.color = [sample.data[p], sample.data[p + 1], sample.data[p + 2]]; matteState.includeEdges = true;
       matteOpen = true; $('matteBar').hidden = false; $('btnToggleMatte').classList.add('active');
-      scheduleMattePreview();
-      return setToast(`已取色 rgb(${d[0]}, ${d[1]}, ${d[2]})`);
+      bumpMattePreview(); return setToast(`已采样背景色 rgb(${matteState.color.join(', ')})`);
+    }
+    if (editMode === 'hole') {
+      if (!isDown) return;
+      const sample = await getRawSampleForCurrentFrame(); if (!sample) return setToast('无法读取像素', true);
+      const ix = clamp(Math.round(px), 0, sample.w - 1), iy = clamp(Math.round(py), 0, sample.h - 1), p = (iy * sample.w + ix) * 4;
+      if (sample.data[p + 3] < 16) return setToast('该位置原本已经是透明区域', true);
+      matteState.mode = 'flood';
+      matteState.seeds.push({ x: ix, y: iy, color: [sample.data[p], sample.data[p + 1], sample.data[p + 2]] });
+      matteState.undoStack.push('seed'); matteOpen = true; $('matteBar').hidden = false; $('btnToggleMatte').classList.add('active');
+      bumpMattePreview(); return setToast(`已添加封闭镂空点 (${ix}, ${iy})（右键黄点可取消）`);
+    }
+    if (editMode === 'erase' || editMode === 'restore') {
+      const sample = await getRawSampleForCurrentFrame(), w = sample ? sample.w : 2000, h = sample ? sample.h : 2000;
+      const ix = clamp(Math.round(px), 0, w - 1), iy = clamp(Math.round(py), 0, h - 1);
+      if (isDown) {
+        curStroke = { type: editMode, radius: brushSize, softness: 0.35, points: [[ix, iy]] };
+        matteState.strokes.push(curStroke); matteState.undoStack.push('stroke'); bumpMattePreview();
+      } else if (curStroke) {
+        const last = curStroke.points[curStroke.points.length - 1];
+        if ((ix - last[0]) ** 2 + (iy - last[1]) ** 2 >= Math.max(4, brushSize * brushSize * 0.04)) {
+          curStroke.points.push([ix, iy]); bumpMattePreview();
+        }
+      }
+      return;
     }
     if (editMode === 'grab') act.grabPoint = { x: Math.round(px), y: Math.round(py) };
     else { const f = effectiveFrame(act, curFrameIdx); f.ax = Math.round(px); f.ay = Math.round(py); }
@@ -1337,17 +1693,38 @@
 
   $('editCanvas').addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
-    draggingPt = true; if (editMode !== 'eyedropper') $('editCanvas').setPointerCapture(e.pointerId);
-    const r = $('editCanvas').getBoundingClientRect();
-    applyPt((e.clientX - r.left) / zoom, (e.clientY - r.top) / zoom, true);
-  });
-  $('editCanvas').addEventListener('pointermove', e => {
+    draggingPt = true; if (!['eyedropper', 'hole'].includes(editMode)) $('editCanvas').setPointerCapture(e.pointerId);
     const r = $('editCanvas').getBoundingClientRect();
     const x = (e.clientX - r.left) / zoom, y = (e.clientY - r.top) / zoom;
-    $('hoverInfo').textContent = `鼠标坐标: (${Math.round(x)}, ${Math.round(y)})`;
-    if (draggingPt && editMode !== 'eyedropper') applyPt(x, y, false);
+    lastHoverPt = [x, y]; applyPt(x, y, true);
   });
-  window.addEventListener('pointerup', () => { draggingPt = false; });
+  $('editCanvas').addEventListener('pointermove', async e => {
+    const r = $('editCanvas').getBoundingClientRect(), x = (e.clientX - r.left) / zoom, y = (e.clientY - r.top) / zoom;
+    lastHoverPt = [x, y]; const ix = Math.round(x), iy = Math.round(y);
+    let info = `鼠标坐标: (${ix}, ${iy})`;
+    if (matteOpen) {
+      const s = await getRawSampleForCurrentFrame();
+      if (s && ix >= 0 && iy >= 0 && ix < s.w && iy < s.h) {
+        const p = (iy * s.w + ix) * 4;
+        info += ` · 原图 ${rgbToHex([s.data[p], s.data[p + 1], s.data[p + 2]])} α=${s.data[p + 3]}`;
+      }
+    }
+    $('hoverInfo').textContent = info;
+    if (draggingPt && !['eyedropper', 'hole'].includes(editMode)) applyPt(x, y, false);
+    else if (matteOpen && (editMode === 'erase' || editMode === 'restore')) drawEditor();
+  });
+  $('editCanvas').addEventListener('pointerleave', () => { lastHoverPt = null; if (matteOpen && (editMode === 'erase' || editMode === 'restore')) drawEditor(); });
+  $('editCanvas').addEventListener('contextmenu', e => {
+    if (!matteOpen || !matteState.seeds.length) return; e.preventDefault();
+    const r = $('editCanvas').getBoundingClientRect(), x = (e.clientX - r.left) / zoom, y = (e.clientY - r.top) / zoom;
+    const thr = 14 / zoom; let best = -1, bestD2 = thr * thr;
+    matteState.seeds.forEach((s, i) => {
+      const sx = Array.isArray(s) ? s[0] : s.x, sy = Array.isArray(s) ? s[1] : s.y, d2 = (sx - x) ** 2 + (sy - y) ** 2;
+      if (d2 <= bestD2) { bestD2 = d2; best = i; }
+    });
+    if (best >= 0) { matteState.seeds.splice(best, 1); bumpMattePreview(); setToast('已移除该镂空点'); }
+  });
+  window.addEventListener('pointerup', () => { draggingPt = false; curStroke = null; });
   $('canvasWrap').addEventListener('wheel', e => {
     if (!curSpec) return; e.preventDefault(); setZoom(zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12));
   }, { passive: false });
@@ -1414,58 +1791,114 @@
   $('btnToggleMatte').onclick = async () => {
     matteOpen = !matteOpen; $('matteBar').hidden = !matteOpen; $('btnToggleMatte').classList.toggle('active', matteOpen);
     if (matteOpen) {
-      const act = curSpec.actionMap.get(curActId), media = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
-      const mf = media[Math.min(curFrameIdx, media.length - 1)];
-      if (mf) { matteState.color = sampleCornerBgColor(mf.source); $('matteColor').value = rgbToHex(matteState.color); }
-      syncMatteLabels(); scheduleMattePreview();
-    } else { if (editMode === 'eyedropper') setEditMode('anchor'); await drawEditor(); drawPreviews(); }
+      const act = curSpec.actionMap.get(curActId), rawList = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
+      const mf = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+      loadMatteStateForCurrentFrame(mf ? mf.source : null, true);
+      if (matteState.previewActive) { matteVersion++; mattePreviewCache = { key: '', canvas: null }; }
+      await drawEditor(); drawPreviews();
+    } else {
+      compareOriginal = false;
+      if (['eyedropper', 'hole', 'erase', 'restore'].includes(editMode)) setEditMode('anchor');
+      syncMatteStatusBadge(); await drawEditor(); drawPreviews();
+    }
   };
-  $('matteMode').onchange = () => { matteState.mode = $('matteMode').value; scheduleMattePreview(); };
-  $('matteColor').oninput = () => { matteState.color = hexToRgb($('matteColor').value); scheduleMattePreview(); };
+  $('matteMode').onchange = () => { matteState.mode = $('matteMode').value; bumpMattePreview(); };
+  $('matteEdges').onchange = () => { matteState.includeEdges = $('matteEdges').checked; bumpMattePreview(); };
+  $('matteColor').oninput = () => { matteState.color = hexToRgb($('matteColor').value); matteState.includeEdges = true; bumpMattePreview(); };
   $('modeEyedropper').onclick = () => setEditMode(editMode === 'eyedropper' ? 'anchor' : 'eyedropper');
+  $('modeHole').onclick = () => setEditMode(editMode === 'hole' ? 'anchor' : 'hole');
+  $('modeErase').onclick = () => setEditMode(editMode === 'erase' ? 'anchor' : 'erase');
+  $('modeRestore').onclick = () => setEditMode(editMode === 'restore' ? 'anchor' : 'restore');
+  $('matteBrush').oninput = () => { brushSize = Number($('matteBrush').value) || 18; $('matteBrushVal').textContent = `${brushSize}px`; if (editMode === 'erase' || editMode === 'restore') drawEditor(); };
   $('btnSampleBg').onclick = async () => {
-    const act = curSpec.actionMap.get(curActId), media = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
-    const mf = media[Math.min(curFrameIdx, media.length - 1)]; if (!mf) return;
-    matteState.color = sampleCornerBgColor(mf.source); $('matteColor').value = rgbToHex(matteState.color); scheduleMattePreview();
+    const act = curSpec.actionMap.get(curActId), rawList = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
+    const mf = rawList[Math.min(curFrameIdx, rawList.length - 1)]; if (!mf) return;
+    const bg = analyzeBackground(mf.source); matteState.color = bg.color; matteState.includeEdges = bg.hasOpaqueBg;
+    bumpMattePreview();
+    setToast(bg.hasOpaqueBg ? `已采样背景色 rgb(${bg.color.join(', ')})` : '四周已是透明底：已关闭边缘去底，仅保留镂空与画笔修边');
   };
-  $('btnBgWhite').onclick = () => { matteState.color = [255, 255, 255]; $('matteColor').value = '#ffffff'; scheduleMattePreview(); };
-  $('btnBgGreen').onclick = () => { matteState.color = [0, 255, 0]; $('matteColor').value = '#00ff00'; scheduleMattePreview(); };
-  $('btnClearSeeds').onclick = () => { matteState.seeds = []; syncMatteLabels(); scheduleMattePreview(); };
-  $('matteTol').oninput = () => { matteState.tolerance = Number($('matteTol').value); syncMatteLabels(); scheduleMattePreview(); };
-  $('matteFeather').oninput = () => { matteState.feather = Number($('matteFeather').value); syncMatteLabels(); scheduleMattePreview(); };
-  $('matteErode').oninput = () => { matteState.erode = Number($('matteErode').value); syncMatteLabels(); scheduleMattePreview(); };
-  $('matteDefringe').oninput = () => { matteState.defringe = Number($('matteDefringe').value) / 100; syncMatteLabels(); scheduleMattePreview(); };
+  $('btnBgWhite').onclick = () => { matteState.color = [255, 255, 255]; matteState.includeEdges = true; bumpMattePreview(); };
+  $('btnBgGreen').onclick = () => { matteState.color = [0, 255, 0]; matteState.includeEdges = true; bumpMattePreview(); };
+  $('btnMatteUndo').onclick = () => { const t = matteState.undoStack.pop(); if (!t) return; if (t === 'seed') matteState.seeds.pop(); else matteState.strokes.pop(); bumpMattePreview(); };
+  $('btnClearSeeds').onclick = () => { matteState.seeds = []; matteState.strokes = []; matteState.undoStack = []; bumpMattePreview(); };
+  $('matteTol').oninput = () => { matteState.tolerance = Number($('matteTol').value); bumpMattePreview(); };
+  $('matteFeather').oninput = () => { matteState.feather = Number($('matteFeather').value); bumpMattePreview(); };
+  $('matteErode').oninput = () => { matteState.erode = Number($('matteErode').value); bumpMattePreview(); };
+  $('matteDefringe').oninput = () => { matteState.defringe = Number($('matteDefringe').value) / 100; bumpMattePreview(); };
+  $('matteBgPreview').onchange = () => { matteBgStyle = $('matteBgPreview').value || 'checker'; applyCanvasBgClass(); };
+  $('btnMatteCompare').onclick = async () => { compareOriginal = !compareOriginal; syncMatteStatusBadge(); await drawEditor(); drawPreviews(); };
 
   $('btnMatteApplyOne').onclick = async () => {
     const act = curSpec.actionMap.get(curActId); if (!act) return;
-    await applyMatteToFrame(act, curFrameIdx); mattePreviewCache = { key: '', canvas: null };
-    if (editMode === 'eyedropper') setEditMode('anchor');
-    renderActionList(); await syncInputs(); await drawEditor(); drawPreviews();
-    setToast(`已将抠图结果应用到「${act.label}」`);
+    try {
+      const res = await applyMatteToFrame(act, curFrameIdx, { matteOpts: matteState, skipAutoFit: !$('matteAutoFit').checked });
+      if (!res.ok) return setToast('抠图结果全透明，已取消应用（请减小容差或关闭边缘去底）', true);
+      mattePreviewCache = { key: '', canvas: null };
+      if (['eyedropper', 'hole', 'erase', 'restore'].includes(editMode)) setEditMode('anchor');
+      renderActionList(); syncMatteControlsUI(); await syncInputs(); await drawEditor(); drawPreviews();
+      setToast(`已将抠图结果应用到「${act.label}」（后续仍可继续调羽化/容差覆盖）`);
+    } catch (err) { setToast('应用抠图失败：' + (err.message || err), true); }
   };
   $('btnMatteApplyAll').onclick = async () => {
-    let cnt = 0;
-    for (const act of curSpec.actions) for (let i = 0; i < act.frames.length; i++) if (await applyMatteToFrame(act, i)) cnt++;
-    mattePreviewCache = { key: '', canvas: null }; if (editMode === 'eyedropper') setEditMode('anchor');
-    renderActionList(); await syncInputs(); await drawEditor(); drawPreviews();
-    setToast(`已批量完成 ${cnt} 帧抠图并自动适配锚点`);
+    let cnt = 0, skipped = 0; const skipFit = !$('matteAutoFit').checked;
+    const preset = { mode: matteState.mode, tolerance: matteState.tolerance, feather: matteState.feather, erode: matteState.erode, defringe: matteState.defringe };
+    try {
+      for (const act of curSpec.actions) {
+        let rawList = await getRawActionMedia(curSpec, curVariant, act);
+        if (act.frames.length === 1 && rawList.length > 1) rawList = await ensureExpandedGifFrames(act, curVariant, rawList);
+        for (let i = 0; i < act.frames.length; i++) {
+          const mf = rawList[Math.min(i, rawList.length - 1)]; if (!mf) continue;
+          const fk = frameKey(curVariant, act.id, i);
+          let fOpts;
+          if (act.id === curActId && i === curFrameIdx) fOpts = { ...matteState };
+          else if (frameMatteMap.has(fk)) fOpts = { ...frameMatteMap.get(fk), ...preset };
+          else { const bg = analyzeBackground(mf.source); fOpts = { ...preset, color: bg.color, includeEdges: bg.hasOpaqueBg, seeds: [], strokes: [] }; }
+          const res = await applyMatteToFrame(act, i, { matteOpts: fOpts, skipAutoFit: skipFit });
+          if (res.ok) cnt++; else skipped++;
+        }
+      }
+      mattePreviewCache = { key: '', canvas: null };
+      if (['eyedropper', 'hole', 'erase', 'restore'].includes(editMode)) setEditMode('anchor');
+      renderActionList(); syncMatteControlsUI(); await syncInputs(); await drawEditor(); drawPreviews();
+      setToast(skipped ? `已完成 ${cnt} 帧抠图，${skipped} 帧因全透明已跳过` : `已批量完成 ${cnt} 帧智能抠图`, cnt === 0);
+    } catch (err) { setToast('批量抠图失败：' + (err.message || err), true); }
   };
   $('btnMatteRestore').onclick = async () => {
     const act = curSpec.actionMap.get(curActId); if (!act) return;
-    editedAssets.delete(effectiveFrame(act, curFrameIdx).file);
-    matteState.seeds = []; mattePreviewCache = { key: '', canvas: null }; syncMatteLabels();
-    renderActionList(); await syncInputs(); await drawEditor(); drawPreviews(); setToast('已还原当前帧原图');
+    const f = effectiveFrame(act, curFrameIdx), ak = assetKey(curVariant, f.file);
+    const prev = editedAssets.get(ak); if (prev) { if (prev.thumbUrl) URL.revokeObjectURL(prev.thumbUrl); editedAssets.delete(ak); }
+    const bk = rawSourceBackup.get(ak);
+    if (bk?.origRel && bk.origRel !== f.file && ensurePngExt(bk.origRel) === f.file) {
+      const oldRel = f.file; f.file = bk.origRel; if (curSpec.avatar === oldRel) curSpec.avatar = bk.origRel;
+    }
+    frameMatteMap.delete(frameKey(curVariant, curActId, curFrameIdx)); compareOriginal = false; curStroke = null; mattePreviewCache = { key: '', canvas: null };
+    const rawList = await getRawActionMedia(curSpec, curVariant, act);
+    loadMatteStateForCurrentFrame(rawList[Math.min(curFrameIdx, rawList.length - 1)]?.source || null, false);
+    renderActionList(); await syncInputs(); await drawEditor(); drawPreviews(); setToast('已还原当前帧未抠图原图');
   };
   $('btnDownloadPng').onclick = async () => {
     const act = curSpec.actionMap.get(curActId); if (!act) return;
-    const media = await getActionMedia(curSpec, curVariant, act, true);
+    const wasCmp = compareOriginal; compareOriginal = false;
+    const media = await getActionMedia(curSpec, curVariant, act, true); compareOriginal = wasCmp;
     const mf = media[Math.min(curFrameIdx, media.length - 1)]; if (!mf) return;
-    const bytes = await canvasToPngBytes(sourceToCanvas(mf.source));
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
-    a.download = `${act.id}_${curFrameIdx + 1}_matted.png`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    try {
+      const bytes = await canvasToPngBytes(sourceToCanvas(mf.source));
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+      a.download = `${act.id}_${curFrameIdx + 1}_matted.png`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      setToast('已下载透明底 PNG');
+    } catch (err) { setToast('导出 PNG 失败：' + (err.message || err), true); }
   };
 
-  $('frameSelect').onchange = async () => { curFrameIdx = parseInt($('frameSelect').value, 10) || 0; mattePreviewCache = { key: '', canvas: null }; await syncInputs(); await drawEditor(); drawPreviews(); };
+  $('frameSelect').onchange = async () => {
+    curFrameIdx = parseInt($('frameSelect').value, 10) || 0;
+    compareOriginal = false; curStroke = null; hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+    mattePreviewCache = { key: '', canvas: null };
+    if (matteOpen) {
+      const act = curSpec.actionMap.get(curActId), rawList = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
+      loadMatteStateForCurrentFrame(rawList[Math.min(curFrameIdx, rawList.length - 1)]?.source || null, true);
+    }
+    await syncInputs(); await drawEditor(); drawPreviews();
+  };
   $('btnSyncFrames').onclick = () => {
     const act = curSpec.actionMap.get(curActId); if (!act) return;
     const f = effectiveFrame(act, curFrameIdx);
@@ -1485,7 +1918,10 @@
     cycleTimer = setInterval(() => { const i = (curSpec.actions.findIndex(a => a.id === curActId) + 1) % curSpec.actions.length; selectAction(curSpec.actions[i].id); }, 950);
   };
   $('charSelect').onchange = () => { const k = $('charSelect').value; if (sessionChars.has(k)) loadSpec(sessionChars.get(k).spec, null, k); };
-  $('varSelect').onchange = () => { curVariant = $('varSelect').value; renderActionList(); drawEditor(); drawPreviews(); };
+  $('varSelect').onchange = async () => {
+    curVariant = $('varSelect').value; compareOriginal = false; mattePreviewCache = { key: '', canvas: null };
+    hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 }; renderActionList(); await selectAction(curActId, false);
+  };
   $('btnSockBlack').onclick = () => { sockBlack = !sockBlack; $('btnSockBlack').classList.toggle('active', sockBlack); $('btnSockBlack').textContent = sockBlack ? '黑袜' : '白袜'; renderActionList(); drawEditor(); drawPreviews(); };
   $('btnPickDir').onclick = () => $('inDir').click();
   $('inDir').onchange = async e => {
@@ -1545,11 +1981,15 @@
     try {
       const manifest = buildExportManifest(), entries = [{ path: 'character.json', data: JSON.stringify(manifest, null, 2) }], added = new Set(['character.json']);
       const pushAsset = async (rel, fb = null) => {
-        if (!rel || added.has(rel)) return; added.add(rel);
-        if (editedAssets.has(rel)) { entries.push({ path: rel, data: await canvasToPngBytes(editedAssets.get(rel)) }); return; }
-        if (fb) { entries.push({ path: rel, data: await canvasToPngBytes(fb) }); return; }
+        if (!rel) return;
+        const ed = editedAssets.get(assetKey(curVariant, rel)), path = ed ? ed.relFile : rel;
+        if (added.has(path)) return; added.add(path);
+        if (ed) { entries.push({ path, data: ed.pngBytes || await canvasToPngBytes(ed.canvas) }); return; }
         const urls = resolveUrls(curSpec, curVariant, rel);
-        if (urls[0]) { const r = await fetch(urls[0]); if (r.ok) entries.push({ path: rel, data: new Uint8Array(await r.arrayBuffer()) }); }
+        if (urls[0]) {
+          try { const r = await fetch(urls[0]); if (r.ok) { entries.push({ path, data: new Uint8Array(await r.arrayBuffer()) }); return; } } catch (_) {}
+        }
+        if (fb) entries.push({ path, data: await canvasToPngBytes(fb) });
       };
       if (curSpec.avatar) await pushAsset(curSpec.avatar);
       for (const act of curSpec.actions) {
@@ -1594,12 +2034,19 @@
       setToast('已导入 character.json');
     } catch (err) { setToast('JSON 解析失败：' + err.message, true); }
   };
-  $('btnResetOne').onclick = () => {
-    const orig = JSON.parse(initialSpecJson).actions.find(a => a.id === curActId), cur = curSpec.actionMap.get(curActId);
+  $('btnResetOne').onclick = async () => {
+    const origObj = JSON.parse(initialSpecJson), orig = origObj.actions.find(a => a.id === curActId), cur = curSpec.actionMap.get(curActId);
     if (!orig || !cur) return;
-    for (const fr of cur.frames) editedAssets.delete(fr.file);
-    cur.frames = orig.frames; cur.grabPoint = orig.grabPoint || null;
-    refreshRow(curActId); syncInputs(); drawEditor(); drawPreviews(); setToast(`已还原 ${curActId}`);
+    for (let i = 0; i < cur.frames.length; i++) {
+      const ak = assetKey(curVariant, cur.frames[i].file), ed = editedAssets.get(ak);
+      if (ed?.thumbUrl) URL.revokeObjectURL(ed.thumbUrl);
+      editedAssets.delete(ak); frameMatteMap.delete(frameKey(curVariant, curActId, i));
+    }
+    const normOrig = normalizeManifest({ actions: [orig] }).actions[0];
+    if (origObj.avatar) curSpec.avatar = origObj.avatar;
+    cur.frames = normOrig.frames; cur.grabPoint = normOrig.grabPoint || null;
+    curFrameIdx = 0; compareOriginal = false; mattePreviewCache = { key: '', canvas: null };
+    renderActionList(); await selectAction(curActId, false); setToast(`已还原 ${curActId}`);
   };
   $('btnResetAll').onclick = () => {
     loadSpec(normalizeManifest(JSON.parse(initialSpecJson), { id: curSpec.id, baseUrl: curSpec.baseUrl, blobMap: curSpec.blobMap }), null, curSessionKey);

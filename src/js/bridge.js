@@ -296,10 +296,10 @@ export const bridge = {
     return null;
   },
 
-  async saveCharacterAsset(charId, relPath, bytes) {
+  async saveCharacterAsset(charId, relPath, bytes, emitEvent = true) {
     if (hasTauri) {
       const arr = bytes instanceof Uint8Array ? Array.from(bytes) : Array.from(new Uint8Array(bytes));
-      return await TAURI.core.invoke('save_character_asset', { charId, relPath, bytes: arr });
+      return await TAURI.core.invoke('save_character_asset', { charId, relPath, bytes: arr, emitEvent: !!emitEvent });
     }
     return null;
   },

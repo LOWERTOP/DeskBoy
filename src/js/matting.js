@@ -13,7 +13,14 @@ function getImageDataFromSource(source) {
   c.height = h;
   const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(source, 0, 0, w, h);
-  return ctx.getImageData(0, 0, w, h);
+  try {
+    return ctx.getImageData(0, 0, w, h);
+  } catch (err) {
+    if (err && (err.name === 'SecurityError' || /tainted|cross-origin/i.test(err.message || ''))) {
+      throw new Error('TAINTED_CANVAS: 当前图片受跨域或 file:// 限制，无法读取像素，请通过导入本地文件夹/ZIP/追加图片或本地服务打开');
+    }
+    throw err;
+  }
 }
 
 export function sourceToCanvas(source) {
@@ -30,7 +37,20 @@ export function sourceToCanvas(source) {
  * 计算非透明像素包围盒与默认落脚锚点
  */
 export function computeOpaqueBounds(source, alphaThreshold = 10) {
-  const img = getImageDataFromSource(source);
+  let img;
+  try {
+    img = getImageDataFromSource(source);
+  } catch (err) {
+    if (/TAINTED_CANVAS/.test(err && err.message)) {
+      const w = source.naturalWidth || source.videoWidth || source.width || 1;
+      const h = source.naturalHeight || source.videoHeight || source.height || 1;
+      return {
+        minX: 0, minY: 0, maxX: w - 1, maxY: h - 1,
+        w, h, cx: w * 0.5, bottomY: h * 0.85, empty: false, tainted: true
+      };
+    }
+    throw err;
+  }
   const { data, width: w, height: h } = img;
   let minX = w, minY = h, maxX = -1, maxY = -1;
   for (let y = 0; y < h; y++) {
@@ -82,22 +102,37 @@ export function computeAutoFit(source, canvasCfg = {}) {
 }
 
 /**
- * 从图像四角与四边采样主导背景色
+ * 分析四周与边角是否已有透明底，并提取主导背景色
  */
-export function sampleCornerBgColor(source) {
-  const img = getImageDataFromSource(source);
+export function analyzeBackground(source) {
+  let img;
+  try {
+    img = getImageDataFromSource(source);
+  } catch (err) {
+    if (/TAINTED_CANVAS/.test(err && err.message)) {
+      return { hasOpaqueBg: true, opaqueEdgeRatio: 1, color: [255, 255, 255], tainted: true };
+    }
+    throw err;
+  }
   const { data, width: w, height: h } = img;
   const pts = [
     [0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1],
-    [Math.floor(w / 2), 0], [Math.floor(w / 2), h - 1],
-    [0, Math.floor(h / 2)], [w - 1, Math.floor(h / 2)],
     [Math.min(w - 1, 2), Math.min(h - 1, 2)],
-    [Math.max(0, w - 3), Math.min(h - 1, 2)]
+    [Math.max(0, w - 3), Math.min(h - 1, 2)],
+    [Math.min(w - 1, 2), Math.max(0, h - 3)],
+    [Math.max(0, w - 3), Math.max(0, h - 3)]
   ];
+  for (let i = 1; i <= 7; i++) {
+    const x = Math.min(w - 1, Math.floor((w - 1) * i / 8));
+    const y = Math.min(h - 1, Math.floor((h - 1) * i / 8));
+    pts.push([x, 0], [x, h - 1], [0, y], [w - 1, y]);
+  }
   const buckets = new Map();
+  let opaqueCount = 0;
   for (const [x, y] of pts) {
     const i = (y * w + x) * 4;
     if (data[i + 3] < 128) continue;
+    opaqueCount++;
     const r = data[i], g = data[i + 1], b = data[i + 2];
     const key = `${r >> 4},${g >> 4},${b >> 4}`;
     const entry = buckets.get(key) || { count: 0, sr: 0, sg: 0, sb: 0 };
@@ -105,16 +140,26 @@ export function sampleCornerBgColor(source) {
     entry.sr += r; entry.sg += g; entry.sb += b;
     buckets.set(key, entry);
   }
+  const opaqueEdgeRatio = pts.length ? opaqueCount / pts.length : 0;
   let best = null;
   for (const e of buckets.values()) {
     if (!best || e.count > best.count) best = e;
   }
-  if (!best) return [255, 255, 255];
-  return [
-    Math.round(best.sr / best.count),
-    Math.round(best.sg / best.count),
-    Math.round(best.sb / best.count)
-  ];
+  const color = best
+    ? [Math.round(best.sr / best.count), Math.round(best.sg / best.count), Math.round(best.sb / best.count)]
+    : [255, 255, 255];
+  return {
+    hasOpaqueBg: opaqueEdgeRatio >= 0.25,
+    opaqueEdgeRatio,
+    color
+  };
+}
+
+/**
+ * 从图像四角与四边采样主导背景色
+ */
+export function sampleCornerBgColor(source) {
+  return analyzeBackground(source).color;
 }
 
 function colorDist(r, g, b, tr, tg, tb) {
@@ -122,59 +167,225 @@ function colorDist(r, g, b, tr, tg, tb) {
   return Math.sqrt(2 * dr * dr + 4 * dg * dg + 3 * db * db) / 3;
 }
 
-function separableErode(alpha, w, h, radius) {
-  if (radius <= 0) return alpha;
-  const tmp = new Uint8Array(w * h);
-  const out = new Uint8Array(w * h);
-  for (let y = 0; y < h; y++) {
-    const row = y * w;
-    for (let x = 0; x < w; x++) {
-      let m = 255;
-      const x0 = Math.max(0, x - radius), x1 = Math.min(w - 1, x + radius);
-      for (let xx = x0; xx <= x1; xx++) {
-        const v = alpha[row + xx];
-        if (v < m) m = v;
-      }
-      tmp[row + x] = m;
+/**
+ * O(W*H) 精确二维欧氏距离变换（Meijster 2-Pass EDT），返回到最近 alpha===0 像素的平方距离
+ */
+function computeDistanceSqToZero(alpha, w, h) {
+  const n = w * h;
+  let hasZero = false;
+  for (let i = 0; i < n; i++) {
+    if (alpha[i] === 0) { hasZero = true; break; }
+  }
+  if (!hasZero) return null;
+
+  const INF = w + h + 4;
+  const g = new Int32Array(n);
+  for (let x = 0; x < w; x++) {
+    g[x] = alpha[x] === 0 ? 0 : INF;
+    for (let y = 1; y < h; y++) {
+      const idx = y * w + x;
+      g[idx] = alpha[idx] === 0 ? 0 : g[idx - w] + 1;
+    }
+    for (let y = h - 2; y >= 0; y--) {
+      const idx = y * w + x;
+      const below = g[idx + w] + 1;
+      if (below < g[idx]) g[idx] = below;
     }
   }
+
+  const distSq = new Float32Array(n);
+  const s = new Int32Array(w);
+  const t = new Int32Array(w);
   for (let y = 0; y < h; y++) {
     const row = y * w;
-    for (let x = 0; x < w; x++) {
-      let m = 255;
-      const y0 = Math.max(0, y - radius), y1 = Math.min(h - 1, y + radius);
-      for (let yy = y0; yy <= y1; yy++) {
-        const v = tmp[yy * w + x];
-        if (v < m) m = v;
+    let q = -1;
+    for (let u = 0; u < w; u++) {
+      const gu = g[row + u];
+      if (gu >= INF) continue;
+      if (q < 0) {
+        q = 0;
+        s[0] = u;
+        t[0] = 0;
+        continue;
       }
-      out[row + x] = m;
+      const fu = gu * gu;
+      while (q >= 0) {
+        const sq = s[q];
+        const x = t[q];
+        const fsq = g[row + sq] * g[row + sq];
+        const ds = (x - sq) * (x - sq) + fsq;
+        const du = (x - u) * (x - u) + fu;
+        if (ds > du) q--;
+        else break;
+      }
+      if (q < 0) {
+        q = 0;
+        s[0] = u;
+        t[0] = 0;
+      } else {
+        const sq = s[q];
+        const fsq = g[row + sq] * g[row + sq];
+        const sep = Math.floor((u * u - sq * sq + fu - fsq) / (2 * (u - sq)));
+        const nw = sep + 1;
+        if (nw < w) {
+          q++;
+          s[q] = u;
+          t[q] = nw;
+        }
+      }
+    }
+    for (let u = w - 1; u >= 0; u--) {
+      const sq = s[q];
+      const dx = u - sq;
+      const dy = g[row + sq];
+      distSq[row + u] = dx * dx + dy * dy;
+      if (u === t[q] && q > 0) q--;
     }
   }
-  return out;
+  return distSq;
 }
 
-function boxBlurPass(src, dst, w, h, r) {
-  const horiz = new Float32Array(w * h);
-  const win = r * 2 + 1;
-  for (let y = 0; y < h; y++) {
-    const row = y * w;
-    let sum = 0;
-    for (let k = -r; k <= r; k++) {
-      sum += src[row + clamp(k, 0, w - 1)];
-    }
-    for (let x = 0; x < w; x++) {
-      horiz[row + x] = sum / win;
-      sum += src[row + clamp(x + r + 1, 0, w - 1)] - src[row + clamp(x - r, 0, w - 1)];
+function pointSegDistSq(px, py, ax, ay, bx, by) {
+  const vx = bx - ax, vy = by - ay;
+  const wx = px - ax, wy = py - ay;
+  const lenSq = vx * vx + vy * vy;
+  const t = lenSq > 1e-6 ? clamp((wx * vx + wy * vy) / lenSq, 0, 1) : 0;
+  const dx = px - (ax + vx * t);
+  const dy = py - (ay + vy * t);
+  return dx * dx + dy * dy;
+}
+
+function strokeMaskEval(stroke, x, y) {
+  const pts = stroke.points || [];
+  if (!pts.length) return 0;
+  const r = Math.max(1, Number(stroke.radius) || 12);
+  const rSq = r * r;
+  let minDistSq = Infinity;
+  if (pts.length === 1) {
+    const dx = x - pts[0][0], dy = y - pts[0][1];
+    minDistSq = dx * dx + dy * dy;
+  } else {
+    for (let i = 1; i < pts.length; i++) {
+      const d = pointSegDistSq(x, y, pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
+      if (d < minDistSq) minDistSq = d;
     }
   }
-  for (let x = 0; x < w; x++) {
-    let sum = 0;
-    for (let k = -r; k <= r; k++) {
-      sum += horiz[clamp(k, 0, h - 1) * w + x];
+  if (minDistSq >= rSq) return 0;
+  const d = Math.sqrt(minDistSq);
+  const soft = clamp(Number(stroke.softness ?? 0.35), 0.05, 0.9);
+  const inner = r * (1 - soft);
+  if (d <= inner) return 1;
+  const t = clamp((r - d) / Math.max(0.5, r - inner), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function applyStrokeBounds(strokes, w, h, fn) {
+  for (const st of strokes) {
+    const pts = st && Array.isArray(st.points) ? st.points : [];
+    if (!pts.length) continue;
+    const r = Math.max(1, Number(st.radius) || 12);
+    let minX = w, minY = h, maxX = -1, maxY = -1;
+    for (const pt of pts) {
+      if (pt[0] < minX) minX = pt[0];
+      if (pt[0] > maxX) maxX = pt[0];
+      if (pt[1] < minY) minY = pt[1];
+      if (pt[1] > maxY) maxY = pt[1];
     }
+    const x0 = clamp(Math.floor(minX - r - 1), 0, w - 1);
+    const y0 = clamp(Math.floor(minY - r - 1), 0, h - 1);
+    const x1 = clamp(Math.ceil(maxX + r + 1), 0, w - 1);
+    const y1 = clamp(Math.ceil(maxY + r + 1), 0, h - 1);
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const wgt = strokeMaskEval(st, x, y);
+        if (wgt > 0) fn(y * w + x, wgt);
+      }
+    }
+  }
+}
+
+function decontaminateForeground(src, out, alpha, preFeatherAlpha, preDistSq, w, h, defringe) {
+  const n = w * h;
+  let hasFringe = false;
+  for (let i = 0; i < n; i++) {
+    if (alpha[i] > 0 && (preFeatherAlpha[i] < 245 || (preDistSq && preDistSq[i] <= 6.25))) {
+      hasFringe = true;
+      break;
+    }
+  }
+  if (!hasFringe) return;
+
+  let fgR = new Float32Array(n);
+  let fgG = new Float32Array(n);
+  let fgB = new Float32Array(n);
+  let fgW = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const inside = preFeatherAlpha[i] >= 240 && (!preDistSq || preDistSq[i] >= 4.0);
+    if (inside) {
+      const p = i * 4;
+      fgR[i] = src[p];
+      fgG[i] = src[p + 1];
+      fgB[i] = src[p + 2];
+      fgW[i] = 1;
+    }
+  }
+
+  let nxR = new Float32Array(n);
+  let nxG = new Float32Array(n);
+  let nxB = new Float32Array(n);
+  let nxW = new Float32Array(n);
+  for (let pass = 0; pass < 4; pass++) {
+    nxR.set(fgR); nxG.set(fgG); nxB.set(fgB); nxW.set(fgW);
     for (let y = 0; y < h; y++) {
-      dst[y * w + x] = sum / win;
-      sum += horiz[clamp(y + r + 1, 0, h - 1) * w + x] - horiz[clamp(y - r, 0, h - 1) * w + x];
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        const idx = row + x;
+        if (fgW[idx] > 0) continue;
+        let sr = 0, sg = 0, sb = 0, sw = 0;
+        const y0 = Math.max(0, y - 1), y1 = Math.min(h - 1, y + 1);
+        const x0 = Math.max(0, x - 1), x1 = Math.min(w - 1, x + 1);
+        for (let yy = y0; yy <= y1; yy++) {
+          const rOff = yy * w;
+          for (let xx = x0; xx <= x1; xx++) {
+            const ni = rOff + xx;
+            const wgt = fgW[ni];
+            if (wgt > 0) {
+              sr += fgR[ni] * wgt;
+              sg += fgG[ni] * wgt;
+              sb += fgB[ni] * wgt;
+              sw += wgt;
+            }
+          }
+        }
+        if (sw > 0) {
+          nxR[idx] = sr / sw;
+          nxG[idx] = sg / sw;
+          nxB[idx] = sb / sw;
+          nxW[idx] = 1;
+        }
+      }
+    }
+    [fgR, nxR] = [nxR, fgR];
+    [fgG, nxG] = [nxG, fgG];
+    [fgB, nxB] = [nxB, fgB];
+    [fgW, nxW] = [nxW, fgW];
+  }
+
+  for (let i = 0; i < n; i++) {
+    const a = alpha[i];
+    if (a <= 0 || fgW[i] <= 0) continue;
+    const preA = preFeatherAlpha[i];
+    const dist = preDistSq ? Math.sqrt(preDistSq[i]) : 99;
+    if (preA < 245 || dist <= 2.5) {
+      const spill = preA < 245
+        ? (1 - preA / 255)
+        : clamp(1 - (dist - 1) / 1.5, 0, 1);
+      const mix = clamp(spill * defringe, 0, 0.95);
+      const inv = 1 - mix;
+      const p = i * 4;
+      out[p] = clamp(Math.round(src[p] * inv + fgR[i] * mix), 0, 255);
+      out[p + 1] = clamp(Math.round(src[p + 1] * inv + fgG[i] * mix), 0, 255);
+      out[p + 2] = clamp(Math.round(src[p + 2] * inv + fgB[i] * mix), 0, 255);
     }
   }
 }
@@ -192,103 +403,158 @@ export function removeBackgroundData(imgData, opts = {}) {
   const color = Array.isArray(opts.color) && opts.color.length >= 3
     ? opts.color : sampleCornerBgColor(imgData);
   const [tr, tg, tb] = color;
-  const tolerance = clamp(Number(opts.tolerance) || 32, 0, 160);
-  const feather = clamp(Number(opts.feather) || 0, 0, 20);
-  const erode = clamp(Math.round(Number(opts.erode) || 0), 0, 6);
-  const defringe = clamp(Number(opts.defringe ?? 0.7), 0, 1);
+  const tolerance = Number.isFinite(Number(opts.tolerance))
+    ? clamp(Number(opts.tolerance), 0, 160) : 32;
+  const feather = Number.isFinite(Number(opts.feather))
+    ? clamp(Number(opts.feather), 0, 20) : 0;
+  const erode = Number.isFinite(Number(opts.erode))
+    ? clamp(Math.round(Number(opts.erode)), 0, 6) : 0;
+  const defringe = Number.isFinite(Number(opts.defringe))
+    ? clamp(Number(opts.defringe), 0, 1) : 0.7;
   const includeEdges = opts.includeEdges !== false;
   const seeds = Array.isArray(opts.seeds) ? opts.seeds : [];
-  const softBand = Math.max(6, tolerance * 0.35);
+  const strokes = Array.isArray(opts.strokes) ? opts.strokes : [];
+  const softBand = tolerance <= 0 ? 0 : Math.max(5, tolerance * 0.35);
   const maxDist = tolerance + softBand;
 
   const origAlpha = new Uint8Array(n);
   for (let i = 0; i < n; i++) origAlpha[i] = src[i * 4 + 3];
-
-  let alpha = new Uint8Array(n);
+  const alpha = new Uint8Array(origAlpha);
 
   if (mode === 'flood') {
     const visited = new Uint8Array(n);
     const queue = new Int32Array(n);
-    let head = 0, tail = 0;
-    const tryPush = idx => {
-      if (visited[idx]) return;
-      const p = idx * 4;
-      if (origAlpha[idx] < 16 || colorDist(src[p], src[p + 1], src[p + 2], tr, tg, tb) <= maxDist) {
-        visited[idx] = 1;
-        queue[tail++] = idx;
+
+    const floodRemove = (startList, targetColor) => {
+      const [cr, cg, cb] = targetColor;
+      visited.fill(0);
+      let head = 0, tail = 0;
+      const tryPush = idx => {
+        if (visited[idx]) return;
+        const p = idx * 4;
+        if (origAlpha[idx] < 16 || colorDist(src[p], src[p + 1], src[p + 2], cr, cg, cb) <= tolerance) {
+          visited[idx] = 1;
+          queue[tail++] = idx;
+        }
+      };
+      for (const sIdx of startList) tryPush(sIdx);
+      while (head < tail) {
+        const idx = queue[head++];
+        const x = idx % w, y = (idx / w) | 0;
+        if (x > 0) tryPush(idx - 1);
+        if (x + 1 < w) tryPush(idx + 1);
+        if (y > 0) tryPush(idx - w);
+        if (y + 1 < h) tryPush(idx + w);
+      }
+      for (let k = 0; k < tail; k++) {
+        const idx = queue[k];
+        alpha[idx] = 0;
+        if (softBand > 0) {
+          const x = idx % w, y = (idx / w) | 0;
+          const nbs = [];
+          if (x > 0) nbs.push(idx - 1);
+          if (x + 1 < w) nbs.push(idx + 1);
+          if (y > 0) nbs.push(idx - w);
+          if (y + 1 < h) nbs.push(idx + w);
+          for (const nb of nbs) {
+            if (visited[nb] || alpha[nb] === 0) continue;
+            const p = nb * 4;
+            const d = colorDist(src[p], src[p + 1], src[p + 2], cr, cg, cb);
+            if (d <= maxDist) {
+              const ka = clamp((d - tolerance) / softBand, 0, 1);
+              alpha[nb] = Math.min(alpha[nb], Math.round(origAlpha[nb] * ka));
+            }
+          }
+        }
       }
     };
+
     if (includeEdges) {
+      const border = [];
       for (let x = 0; x < w; x++) {
-        tryPush(x);
-        tryPush((h - 1) * w + x);
+        border.push(x);
+        if (h > 1) border.push((h - 1) * w + x);
       }
       for (let y = 1; y < h - 1; y++) {
-        tryPush(y * w);
-        tryPush(y * w + (w - 1));
+        border.push(y * w);
+        if (w > 1) border.push(y * w + (w - 1));
       }
+      floodRemove(border, color);
     }
     for (const s of seeds) {
-      if (!Array.isArray(s) || s.length < 2) continue;
-      const sx = clamp(Math.round(s[0]), 0, w - 1);
-      const sy = clamp(Math.round(s[1]), 0, h - 1);
-      tryPush(sy * w + sx);
+      let sx, sy, sc = color;
+      if (Array.isArray(s) && s.length >= 2) {
+        sx = clamp(Math.round(s[0]), 0, w - 1);
+        sy = clamp(Math.round(s[1]), 0, h - 1);
+      } else if (s && Number.isFinite(s.x) && Number.isFinite(s.y)) {
+        sx = clamp(Math.round(s.x), 0, w - 1);
+        sy = clamp(Math.round(s.y), 0, h - 1);
+        if (Array.isArray(s.color) && s.color.length >= 3) sc = s.color;
+      } else continue;
+      floodRemove([sy * w + sx], sc);
     }
-    while (head < tail) {
-      const idx = queue[head++];
-      const x = idx % w, y = (idx / w) | 0;
-      if (x > 0) tryPush(idx - 1);
-      if (x + 1 < w) tryPush(idx + 1);
-      if (y > 0) tryPush(idx - w);
-      if (y + 1 < h) tryPush(idx + w);
-    }
-    for (let i = 0; i < n; i++) {
-      if (!visited[i]) {
-        alpha[i] = origAlpha[i];
-      } else {
-        const p = i * 4;
-        const d = colorDist(src[p], src[p + 1], src[p + 2], tr, tg, tb);
-        const k = clamp((d - tolerance) / softBand, 0, 1);
-        alpha[i] = Math.round(origAlpha[i] * k);
-      }
-    }
-  } else {
+  } else if (includeEdges) {
     for (let i = 0; i < n; i++) {
       const p = i * 4;
       const d = colorDist(src[p], src[p + 1], src[p + 2], tr, tg, tb);
-      const k = clamp((d - tolerance) / softBand, 0, 1);
+      const k = softBand <= 0 ? (d <= 0.5 ? 0 : 1) : clamp((d - tolerance) / softBand, 0, 1);
       alpha[i] = Math.round(origAlpha[i] * k);
     }
   }
 
-  if (erode > 0) {
-    alpha = separableErode(alpha, w, h, erode);
+  // 手动擦除笔先于腐蚀和羽化生效
+  const eraseStrokes = strokes.filter(s => s && s.type === 'erase');
+  if (eraseStrokes.length) {
+    applyStrokeBounds(eraseStrokes, w, h, (idx, wgt) => {
+      alpha[idx] = Math.min(alpha[idx], Math.round(alpha[idx] * (1 - wgt)));
+    });
   }
 
-  if (feather > 0.05) {
-    const r = Math.max(1, Math.round(feather));
-    const fSrc = new Float32Array(n);
-    const fDst = new Float32Array(n);
-    for (let i = 0; i < n; i++) fSrc[i] = alpha[i];
-    boxBlurPass(fSrc, fDst, w, h, r);
-    boxBlurPass(fDst, fSrc, w, h, Math.max(1, Math.round(r * 0.6)));
+  const preFeatherAlpha = new Uint8Array(alpha);
+  let distSq = computeDistanceSqToZero(alpha, w, h);
+
+  if (erode > 0 && distSq) {
+    const erodeSq = erode * erode;
     for (let i = 0; i < n; i++) {
-      // 单向内收羽化：保证已抠除的透明背景不会反渗半透明白边
-      alpha[i] = Math.min(alpha[i], clamp(Math.round(fSrc[i]), 0, 255));
+      if (distSq[i] <= erodeSq) alpha[i] = 0;
     }
+    if (feather > 0.05) distSq = computeDistanceSqToZero(alpha, w, h);
+  }
+
+  const preDistSq = erode > 0 ? computeDistanceSqToZero(preFeatherAlpha, w, h) : distSq;
+
+  if (feather > 0.05 && distSq) {
+    const denom = feather + 0.5;
+    for (let i = 0; i < n; i++) {
+      const a = alpha[i];
+      if (a === 0) continue;
+      const d = Math.sqrt(distSq[i]);
+      if (d < feather + 1.0) {
+        const t = clamp((d - 0.5) / denom, 0, 1);
+        const wgt = t * t * (3 - 2 * t);
+        alpha[i] = Math.round(a * wgt);
+      }
+    }
+  }
+
+  if (defringe > 0 && preDistSq) {
+    decontaminateForeground(src, out, alpha, preFeatherAlpha, preDistSq, w, h, defringe);
+  }
+
+  // 手动恢复笔在最后生效，直接还原原始颜色与透明度
+  const restoreStrokes = strokes.filter(s => s && s.type === 'restore');
+  if (restoreStrokes.length) {
+    applyStrokeBounds(restoreStrokes, w, h, (idx, wgt) => {
+      alpha[idx] = Math.max(alpha[idx], Math.round(alpha[idx] * (1 - wgt) + origAlpha[idx] * wgt));
+      const p = idx * 4;
+      out[p] = clamp(Math.round(out[p] * (1 - wgt) + src[p] * wgt), 0, 255);
+      out[p + 1] = clamp(Math.round(out[p + 1] * (1 - wgt) + src[p + 1] * wgt), 0, 255);
+      out[p + 2] = clamp(Math.round(out[p + 2] * (1 - wgt) + src[p + 2] * wgt), 0, 255);
+    });
   }
 
   for (let i = 0; i < n; i++) {
-    const a = alpha[i];
-    const p = i * 4;
-    out[p + 3] = a;
-    if (defringe > 0 && a > 0 && a < 245) {
-      const mix = clamp((1 - a / 255) * defringe, 0, 0.90);
-      const inv = 1 - mix;
-      out[p] = clamp(Math.round((out[p] - tr * mix) / inv), 0, 255);
-      out[p + 1] = clamp(Math.round((out[p + 1] - tg * mix) / inv), 0, 255);
-      out[p + 2] = clamp(Math.round((out[p + 2] - tb * mix) / inv), 0, 255);
-    }
+    out[i * 4 + 3] = alpha[i];
   }
   return { width: w, height: h, data: out };
 }
@@ -302,6 +568,41 @@ export function removeBackground(source, opts = {}) {
   const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.putImageData(new ImageData(res.data, res.width, res.height), 0, 0);
   return c;
+}
+
+/**
+ * 超大图实时编辑预览加速版（超过 maxDim 时按比例降采样计算）
+ */
+export function removeBackgroundPreview(source, opts = {}, maxDim = 960) {
+  const w = source.naturalWidth || source.videoWidth || source.width || 1;
+  const h = source.naturalHeight || source.videoHeight || source.height || 1;
+  const peak = Math.max(w, h);
+  if (peak <= maxDim) return removeBackground(source, opts);
+
+  const sc = maxDim / peak;
+  const pw = Math.max(1, Math.round(w * sc));
+  const ph = Math.max(1, Math.round(h * sc));
+  const tmp = document.createElement('canvas');
+  tmp.width = pw;
+  tmp.height = ph;
+  const ctx = tmp.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(source, 0, 0, pw, ph);
+
+  const scaledOpts = {
+    ...opts,
+    feather: (Number(opts.feather) || 0) * sc,
+    erode: Math.round((Number(opts.erode) || 0) * sc),
+    seeds: (opts.seeds || []).map(s => (Array.isArray(s)
+      ? [s[0] * sc, s[1] * sc]
+      : { ...s, x: s.x * sc, y: s.y * sc })),
+    strokes: (opts.strokes || []).map(st => ({
+      ...st,
+      radius: Math.max(1, (Number(st.radius) || 12) * sc),
+      points: (st.points || []).map(pt => [pt[0] * sc, pt[1] * sc])
+    }))
+  };
+  return removeBackground(tmp, scaledOpts);
 }
 
 export async function canvasToPngBytes(canvas) {

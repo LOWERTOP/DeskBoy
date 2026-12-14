@@ -54,7 +54,7 @@
     font: inherit;
     outline: none;
   }
-  button, select { cursor: pointer; }
+  button, select { cursor: pointer; white-space: nowrap; }
   button:hover, select:hover { border-color: var(--accent); }
   button.primary { background: #0284c7; border-color: #0ea5e9; color: #fff; font-weight: 600; }
   button.primary:hover { background: #0369a1; }
@@ -127,7 +127,15 @@
   .pose-item.active { background: rgba(56,189,248,0.14); border-color: var(--accent); }
   .pose-item img {
     width: 34px; height: 38px; object-fit: contain;
-    background: #2f333e; border-radius: 4px; flex-shrink: 0;
+    background-image:
+      linear-gradient(45deg, #2b303a 25%, transparent 25%),
+      linear-gradient(-45deg, #2b303a 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #2b303a 75%),
+      linear-gradient(-45deg, transparent 75%, #2b303a 75%);
+    background-size: 10px 10px;
+    background-position: 0 0, 0 5px, 5px -5px, -5px 0;
+    background-color: #20242c;
+    border-radius: 4px; flex-shrink: 0;
   }
   .pose-meta { flex: 1; min-width: 0; }
   .pose-name { font-weight: 600; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
@@ -183,6 +191,10 @@
     background-position: 0 0, 0 10px, 10px -10px, -10px 0;
     background-color: #21242c;
   }
+  .bg-dark { background: #1c1f26; }
+  .bg-white { background: #ffffff; }
+  .bg-black { background: #000000; }
+  .bg-magenta { background: #ff00ff; }
   #editCanvas {
     display: block;
     cursor: crosshair;
@@ -190,14 +202,17 @@
     border: 1px solid var(--border);
   }
   #editCanvas.eyedropper { cursor: copy; }
+  #editCanvas.hole { cursor: cell; }
   .statusbar {
-    height: 30px;
-    padding: 0 14px;
+    min-height: 28px;
+    padding: 4px 14px;
     background: var(--panel);
     border-top: 1px solid var(--border);
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 4px 12px;
     font-size: 12px;
     color: var(--muted);
   }
@@ -346,6 +361,7 @@
     </div>
 
     <div class="matte-bar" id="matteBar" hidden>
+      <span class="tag matte" id="matteStatusBadge">预览中</span>
       <div class="field">
         <span>模式</span>
         <select id="matteMode">
@@ -353,14 +369,26 @@
           <option value="global">全局去色</option>
         </select>
       </div>
+      <label class="field" title="关闭后仅使用点选镂空或擦除笔，适合原本已有透明背景的素材">
+        <input type="checkbox" id="matteEdges" checked> 去除边缘底色
+      </label>
       <div class="field">
         <span>背景色</span>
         <input type="color" id="matteColor" value="#ffffff">
-        <button id="modeEyedropper" title="点击画布取色，在泛洪模式下可点击封闭镂空区域追加抠图起点">吸管/点选镂空</button>
-        <button id="btnSampleBg" title="从四角自动采样背景色">自动采样</button>
+        <button id="modeEyedropper" title="点击画布采样背景色">吸管取色</button>
+        <button id="modeHole" title="在泛洪模式下点击内部封闭背景区镂空（不改主背景色，右键点可取消）">点选镂空</button>
+        <button id="modeErase" title="涂抹手动擦除残留背景">擦除笔</button>
+        <button id="modeRestore" title="涂抹恢复误抠的主体区域">恢复笔</button>
+        <button id="btnSampleBg" title="从四角与边缘自动采样背景色">自动采样</button>
         <button id="btnBgWhite">纯白</button>
         <button id="btnBgGreen">绿幕</button>
-        <button id="btnClearSeeds" style="display:none">清除点选</button>
+        <button id="btnMatteUndo" style="display:none">撤销</button>
+        <button id="btnClearSeeds" style="display:none">清除选区</button>
+      </div>
+      <div class="field" id="brushSizeWrap" style="display:none">
+        <span>画笔</span>
+        <input type="range" id="matteBrush" min="4" max="80" step="2" value="18" style="width:72px">
+        <span class="slider-val" id="matteBrushVal">18px</span>
       </div>
       <div class="field">
         <span>容差</span>
@@ -381,6 +409,19 @@
         <span>去杂边</span>
         <input type="range" id="matteDefringe" min="0" max="100" step="5" value="70" style="width:66px">
         <span class="slider-val" id="matteDefringeVal">70%</span>
+      </div>
+      <div class="field">
+        <select id="matteBgPreview" title="切换画布底色检查边缘白边或黑边">
+          <option value="checker">底色: 棋盘格</option>
+          <option value="dark">底色: 深灰</option>
+          <option value="white">底色: 纯白</option>
+          <option value="black">底色: 纯黑</option>
+          <option value="magenta">底色: 品红查边</option>
+        </select>
+        <button id="btnMatteCompare" title="切换显示未抠图原图进行前后对比">对比原图</button>
+        <label class="field" title="应用抠图后自动按透明包围盒调整锚点与体型倍率">
+          <input type="checkbox" id="matteAutoFit" checked> 应用后自动适配
+        </label>
       </div>
       <div class="toolbar-group">
         <button id="btnMatteApplyOne" class="primary">应用到当前帧</button>

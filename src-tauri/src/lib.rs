@@ -797,9 +797,12 @@ fn save_character_asset(
     char_id: String,
     rel_path: String,
     bytes: Vec<u8>,
+    emit_event: Option<bool>,
 ) -> Result<characters::CharacterEntry, String> {
     let entry = characters::save_asset_bytes(&state.characters_dir, &char_id, &rel_path, &bytes)?;
-    let _ = app.emit("characters-changed", serde_json::json!({ "id": char_id }));
+    if emit_event.unwrap_or(true) {
+        let _ = app.emit("characters-changed", serde_json::json!({ "id": char_id }));
+    }
     Ok(entry)
 }
 

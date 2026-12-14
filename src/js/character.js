@@ -257,6 +257,7 @@ export function normalizeManifest(raw, meta = {}) {
     author: String(src.author || ''),
     version: String(src.version || '1.0.0'),
     builtin: !!src.builtin || id === 'dazhuang',
+    installed: !!(meta.installed || src.installed),
     avatar: String(src.avatar || (actions[0] ? actions[0].frames[0].file : '')).replace(/\\/g, '/'),
     defaultScale: Number.isFinite(Number(src.defaultScale)) ? Number(src.defaultScale) : 0.35,
     defaultAction,
@@ -379,7 +380,7 @@ export class CharacterRegistry {
             this.errors.push({ id: item.id, error: item.error || '清单无效' });
             continue;
           }
-          const spec = normalizeManifest(item.manifest, { id: item.id, rev: item.rev || 0 });
+          const spec = normalizeManifest(item.manifest, { id: item.id, rev: item.rev || 0, installed: true });
           if (spec.actions.length) {
             this.map.set(spec.id, spec);
           } else {
