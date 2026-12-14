@@ -1354,6 +1354,7 @@ pub fn run() {
                     let _ = window.app_handle().emit("panel-close", serde_json::json!({}));
                 } else if window.label() == "calibrator" {
                     api.prevent_close();
+                    let _ = window.app_handle().emit("calibrator-hide", serde_json::json!({}));
                     let _ = window.hide();
                 }
             }

@@ -966,9 +966,7 @@ pub fn save_manifest(
         return Err("不允许直接覆盖内置角色".to_string());
     }
     let char_dir = root.join(char_id);
-    if !char_dir.is_dir() {
-        return Err("目标角色不存在".to_string());
-    }
+    fs::create_dir_all(&char_dir).map_err(|e| e.to_string())?;
     if let Some(obj) = manifest.as_object_mut() {
         obj.insert("id".to_string(), serde_json::Value::String(char_id.to_string()));
     }
@@ -989,8 +987,9 @@ pub fn save_asset_bytes(
     if bytes.is_empty() || bytes.len() > 32 * 1024 * 1024 {
         return Err("素材体积超出限制（最大 32MB）".to_string());
     }
-    let base = root
-        .join(char_id)
+    let raw_char_dir = root.join(char_id);
+    fs::create_dir_all(&raw_char_dir).map_err(|e| e.to_string())?;
+    let base = raw_char_dir
         .canonicalize()
         .map_err(|_| "目标角色目录不存在".to_string())?;
     let mut clean_rel = PathBuf::new();

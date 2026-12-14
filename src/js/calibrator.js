@@ -38,6 +38,13 @@ let cycleTimer = null;
 let draggingPt = false;
 let animTimer = 0;
 let editorRenderSeq = 0;
+let lastSavedManifestJson = '';
+let saveInFlight = false;
+let savePromise = null;
+let saveQueued = false;
+let autoSaveTimer = 0;
+let autoSaveEnabled = true;
+let userTouchedSinceLoad = false;
 
 // 抠图实时状态
 let matteOpen = false;
@@ -581,6 +588,219 @@ function updateExportBox() {
   $('outBox').value = JSON.stringify(buildExportManifest(), null, 2);
 }
 
+function isDesktopWritable() {
+  return bridge.isDesktop() && !!curSpec && !curSpec.builtin && !curSpec.baseUrl;
+}
+
+function isDirty() {
+  if (!curSpec) return false;
+  if (JSON.stringify(buildExportManifest()) !== lastSavedManifestJson) return true;
+  if (pendingRawBlobs.size > 0) return true;
+  const desk = isDesktopWritable();
+  for (const item of editedAssets.values()) {
+    if (!item) continue;
+    if (desk ? !item.savedToDisk : !item.savedDraft) return true;
+  }
+  return false;
+}
+
+function canAutoSaveNow() {
+  if (!curSpec) return false;
+  if (bridge.isDesktop()) {
+    return (isDesktopWritable() && !!curSpec.installed) || curSpec.builtin || !!curSpec.baseUrl;
+  }
+  return true;
+}
+
+function updateSaveUI(mode = null) {
+  const badge = $('saveStatusBadge');
+  const topBtn = $('btnSaveTop');
+  const bottomBtn = $('btnSaveTauri');
+  const desktopCustom = isDesktopWritable();
+  if (topBtn) {
+    topBtn.textContent = desktopCustom
+      ? (curSpec.installed ? '保存修改' : '保存并安装')
+      : '保存草稿';
+  }
+  if (bottomBtn) {
+    bottomBtn.style.display = desktopCustom ? 'inline-block' : 'none';
+    bottomBtn.textContent = curSpec && curSpec.installed ? '保存到角色并热生效' : '保存并安装到桌宠';
+  }
+  if (!badge) return;
+  if (mode === 'saving') {
+    badge.textContent = '保存中…';
+    badge.style.color = '#38bdf8';
+  } else if (mode === 'error') {
+    badge.textContent = '保存失败';
+    badge.style.color = '#f87171';
+  } else if (isDirty()) {
+    badge.textContent = '未保存 *';
+    badge.style.color = '#fbbf24';
+  } else {
+    badge.textContent = '已保存';
+    badge.style.color = '#4ade80';
+  }
+}
+
+async function saveAllChanges({ manual = false, silent = false } = {}) {
+  if (!curSpec) return false;
+  clearTimeout(autoSaveTimer);
+  if (saveInFlight) {
+    saveQueued = true;
+    return savePromise;
+  }
+  saveInFlight = true;
+  savePromise = (async () => {
+    const topBtn = $('btnSaveTop');
+    const bottomBtn = $('btnSaveTauri');
+    if (manual && topBtn) topBtn.disabled = true;
+    if (manual && bottomBtn) bottomBtn.disabled = true;
+    try {
+      do {
+        saveQueued = false;
+        if (manual && matteOpen && matteState.previewActive && matteState.dirty) {
+          const curAct = curSpec.actionMap.get(curActId);
+          if (curAct) {
+            const skipAutoFit = !$('matteAutoFit').checked;
+            const res = await applyMatteToFrame(curAct, curFrameIdx, {
+              matteOpts: matteState,
+              skipAutoFit
+            });
+            if (!res.ok) {
+              updateSaveUI('error');
+              setToast('当前抠图结果全透明，已中止保存', true);
+              return false;
+            }
+            renderActionList();
+            syncMatteControlsUI();
+          }
+        }
+
+        updateSaveUI('saving');
+        const manifest = buildExportManifest();
+        const manifestJson = JSON.stringify(manifest);
+
+        if (isDesktopWritable()) {
+          if (!curSpec.installed && !manual) {
+            try { localStorage.setItem('deskboy.calibrator.draft.' + curSessionKey, manifestJson); } catch (_) {}
+            for (const item of editedAssets.values()) if (item) item.savedDraft = true;
+            lastSavedManifestJson = manifestJson;
+            updateSaveUI();
+            continue;
+          }
+
+          if (!curSpec.installed) {
+            const uploadedRels = new Set();
+            const uploadIfNeeded = async rel => {
+              if (!rel) return;
+              const ak = assetKey(curVariant, rel);
+              const ed = editedAssets.get(ak);
+              const diskRel = ed ? (ed.diskRelPath || resolveDiskRelPath(curSpec, curVariant, rel)) : resolveDiskRelPath(curSpec, curVariant, rel);
+              if (uploadedRels.has(diskRel)) return;
+              uploadedRels.add(diskRel);
+              if (ed) {
+                const bytes = ed.pngBytes || await canvasToPngBytes(ed.canvas);
+                await bridge.saveCharacterAsset(curSpec.id, diskRel, bytes, false);
+                ed.savedToDisk = true;
+                return;
+              }
+              if (pendingRawBlobs.has(diskRel)) {
+                await bridge.saveCharacterAsset(curSpec.id, diskRel, pendingRawBlobs.get(diskRel), false);
+                pendingRawBlobs.delete(diskRel);
+                return;
+              }
+              const urls = resolveAssetUrls(curSpec, curVariant, rel, {
+                sockBlack, assetRoot: assetRootFor(curSpec), baseUrl: curSpec.baseUrl
+              });
+              if (urls[0]) {
+                const resp = await fetch(urls[0]);
+                if (resp.ok) {
+                  await bridge.saveCharacterAsset(curSpec.id, diskRel, new Uint8Array(await resp.arrayBuffer()), false);
+                }
+              }
+            };
+            if (curSpec.avatar) await uploadIfNeeded(curSpec.avatar);
+            for (const a of curSpec.actions) {
+              for (const fr of a.frames) await uploadIfNeeded(fr.file);
+              if (a.blink && a.blink.closedFile) await uploadIfNeeded(a.blink.closedFile);
+              if (a.projectile && a.projectile.file) await uploadIfNeeded(a.projectile.file);
+            }
+          } else {
+            for (const [diskRel, bytes] of Array.from(pendingRawBlobs.entries())) {
+              await bridge.saveCharacterAsset(curSpec.id, diskRel, bytes, false);
+              pendingRawBlobs.delete(diskRel);
+            }
+            for (const item of editedAssets.values()) {
+              if (item && !item.savedToDisk) {
+                const pngBytes = item.pngBytes || await canvasToPngBytes(item.canvas);
+                await bridge.saveCharacterAsset(curSpec.id, item.diskRelPath || item.relFile, pngBytes, false);
+                item.savedToDisk = true;
+              }
+            }
+          }
+
+          const entry = await bridge.saveCharacterManifest(curSpec.id, manifest);
+          curSpec.installed = true;
+          curSpec.rev = (entry && entry.rev) || (curSpec.rev + 1);
+          lastSavedManifestJson = manifestJson;
+          initialSpecJson = manifestJson;
+          mediaCache.clear();
+          await registry.refresh();
+          renderSourceSelectors();
+          updateExportBox();
+          updateSaveUI();
+          if (!silent) {
+            setToast(`已保存「${curSpec.name}」的锚点、体型与素材并热生效！`);
+          }
+        } else {
+          try {
+            localStorage.setItem('deskboy.calibrator.draft.' + curSessionKey, manifestJson);
+          } catch (_) {}
+          for (const item of editedAssets.values()) if (item) item.savedDraft = true;
+          lastSavedManifestJson = manifestJson;
+          updateExportBox();
+          updateSaveUI();
+          if (manual) {
+            const tip = curSpec.builtin
+              ? '内置「大壮」不可直接覆盖安装，已暂存草稿（可点「导出角色 ZIP」或「下载 JSON」）'
+              : (bridge.isDesktop()
+                ? '在线 URL 角色已暂存草稿，请先导入为本地角色后再直接热保存'
+                : '已保存配置草稿（浏览器预览模式请点「导出角色 ZIP」或「下载 JSON」落盘）');
+            setToast(tip);
+          }
+        }
+      } while (saveQueued);
+      return true;
+    } catch (err) {
+      updateSaveUI('error');
+      if (!silent) setToast('保存失败：' + (err.message || err), true);
+      return false;
+    } finally {
+      saveInFlight = false;
+      if (manual && topBtn) topBtn.disabled = false;
+      if (manual && bottomBtn) bottomBtn.disabled = false;
+    }
+  })();
+  return savePromise;
+}
+
+function markDirtyAndScheduleAutoSave({ immediate = false } = {}) {
+  userTouchedSinceLoad = true;
+  updateExportBox();
+  updateSaveUI('dirty');
+  clearTimeout(autoSaveTimer);
+  if (!autoSaveEnabled || !canAutoSaveNow()) return;
+  if (immediate) {
+    saveAllChanges({ manual: false, silent: true });
+  } else {
+    autoSaveTimer = setTimeout(() => {
+      if (autoSaveEnabled && canAutoSaveNow() && isDirty()) {
+        saveAllChanges({ manual: false, silent: true });
+      }
+    }, 500);
+  }
+}
+
 function actionBindingBadges(actId) {
   const out = [];
   for (const s of BINDING_SLOTS) {
@@ -620,9 +840,7 @@ function renderSourceSelectors() {
   const isDazhuang = curSpec && curSpec.id === 'dazhuang';
   $('sockWrap').style.display = isDazhuang ? 'flex' : 'none';
 
-  const canSaveTauri = bridge.isDesktop() && curSpec && !curSpec.builtin && !curSpec.baseUrl
-    && (curSpec.installed || !curSpec.blobMap);
-  $('btnSaveTauri').style.display = canSaveTauri ? 'inline-block' : 'none';
+  updateSaveUI();
 }
 
 function renderActionList() {
@@ -998,7 +1216,9 @@ function clearEditingCaches() {
 }
 
 function loadCharacterSpec(spec, labelInSession = null, sessionKey = null, preserveState = null) {
+  clearTimeout(autoSaveTimer);
   clearEditingCaches();
+  userTouchedSinceLoad = false;
   curSpec = normalizeManifest(JSON.parse(JSON.stringify(spec.raw || spec)), {
     id: spec.id,
     rev: spec.rev || 0,
@@ -1007,6 +1227,7 @@ function loadCharacterSpec(spec, labelInSession = null, sessionKey = null, prese
     blobMap: spec.blobMap || null
   });
   initialSpecJson = JSON.stringify(buildExportManifest());
+  lastSavedManifestJson = initialSpecJson;
   curSessionKey = sessionKey || curSpec.id;
   if (labelInSession) {
     sessionChars.set(curSessionKey, { spec: curSpec, label: labelInSession });
@@ -1021,14 +1242,20 @@ function loadCharacterSpec(spec, labelInSession = null, sessionKey = null, prese
   renderSourceSelectors();
   syncCanvasInputs();
   renderActionList();
-  selectAction(curActId, !preserveState).then(() => {
+  selectAction(curActId, !preserveState).then(async () => {
     if (preserveState && preserveState.frameIdx > 0) {
       const act = curSpec.actionMap.get(curActId);
       if (act && preserveState.frameIdx < act.frames.length) {
         curFrameIdx = preserveState.frameIdx;
         $('frameSelect').value = String(curFrameIdx);
-        syncInputs().then(() => { drawEditor(); drawPreviews(); });
+        await syncInputs();
+        await drawEditor();
+        drawPreviews();
       }
+    }
+    if (!userTouchedSinceLoad) {
+      lastSavedManifestJson = JSON.stringify(buildExportManifest());
+      updateSaveUI();
     }
   });
 }
@@ -1070,6 +1297,7 @@ async function appendPickedImageFiles(fileList) {
   renderSourceSelectors();
   renderActionList();
   await selectAction(aid, true);
+  markDirtyAndScheduleAutoSave();
   setToast(`已追加动作「${act.label}」（${frames.length} 帧）`);
 }
 
@@ -1171,7 +1399,9 @@ async function applyMatteToFrame(act, fIdx, opts = {}) {
     origRel,
     canvas: matted,
     thumbUrl: url,
-    pngBytes
+    pngBytes,
+    savedToDisk: false,
+    savedDraft: false
   });
 
   if (oldRel !== newRel) {
@@ -1366,6 +1596,7 @@ async function applyPointClick(px, py, isDown) {
   refreshListRow(curActId);
   drawEditor();
   drawPreviews();
+  markDirtyAndScheduleAutoSave();
 }
 
 function eventToImgPt(ev) {
@@ -1429,8 +1660,12 @@ $('editCanvas').addEventListener('contextmenu', ev => {
 });
 
 window.addEventListener('pointerup', () => {
+  const wasDragging = draggingPt;
   draggingPt = false;
   curStroke = null;
+  if (wasDragging && ['anchor', 'grab'].includes(editMode) && autoSaveEnabled && canAutoSaveNow() && isDirty()) {
+    saveAllChanges({ manual: false, silent: true });
+  }
 });
 
 $('canvasWrap').addEventListener('wheel', ev => {
@@ -1453,8 +1688,11 @@ for (const [id, key] of [['cW', 'width'], ['cH', 'height'], ['cAx', 'anchorX'], 
     if (!Number.isFinite(v)) return;
     curSpec.canvas[key] = v;
     $('canvasBadge').textContent = `${curSpec.canvas.width}×${curSpec.canvas.height}`;
-    updateExportBox();
     drawPreviews();
+    markDirtyAndScheduleAutoSave();
+  });
+  $(id).addEventListener('change', () => {
+    if (autoSaveEnabled && canAutoSaveNow() && isDirty()) saveAllChanges({ manual: false, silent: true });
   });
 }
 
@@ -1468,7 +1706,10 @@ $('inAx').addEventListener('input', () => {
   } else {
     effectiveFrameParams(act, curFrameIdx).ax = v;
   }
-  refreshListRow(curActId); updateExportBox(); drawEditor(); drawPreviews();
+  refreshListRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
+});
+$('inAx').addEventListener('change', () => {
+  if (autoSaveEnabled && canAutoSaveNow() && isDirty()) saveAllChanges({ manual: false, silent: true });
 });
 
 $('inAy').addEventListener('input', () => {
@@ -1481,26 +1722,48 @@ $('inAy').addEventListener('input', () => {
   } else {
     effectiveFrameParams(act, curFrameIdx).ay = v;
   }
-  refreshListRow(curActId); updateExportBox(); drawEditor(); drawPreviews();
+  refreshListRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
+});
+$('inAy').addEventListener('change', () => {
+  if (autoSaveEnabled && canAutoSaveNow() && isDirty()) saveAllChanges({ manual: false, silent: true });
 });
 
-function setBodyScale(val) {
+function setBodyScale(val, { syncNumberInput = true } = {}) {
   const v = clamp(Math.round(val * 100) / 100, 0.01, 20);
   const act = curSpec.actionMap.get(curActId);
   if (!act) return;
   effectiveFrameParams(act, curFrameIdx).s = v;
-  $('inS').value = v.toFixed(2);
+  if (syncNumberInput) $('inS').value = v.toFixed(2);
   $('inSRange').value = clamp(v, 0.02, 8);
-  refreshListRow(curActId); updateExportBox(); drawEditor(); drawPreviews();
+  refreshListRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
 }
 
 $('inS').addEventListener('input', () => {
   const v = parseFloat($('inS').value);
-  if (Number.isFinite(v) && v >= 0.01 && v <= 20) setBodyScale(v);
+  if (Number.isFinite(v) && v >= 0.01 && v <= 20) {
+    setBodyScale(v, { syncNumberInput: false });
+  }
 });
+const commitBodyScaleInput = () => {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  const v = parseFloat($('inS').value);
+  if (Number.isFinite(v)) {
+    setBodyScale(v, { syncNumberInput: true });
+  } else if (act) {
+    const f = effectiveFrameParams(act, curFrameIdx);
+    $('inS').value = (Number.isFinite(f.s) ? f.s : 1).toFixed(2);
+  }
+  if (autoSaveEnabled && canAutoSaveNow() && isDirty()) saveAllChanges({ manual: false, silent: true });
+};
+$('inS').addEventListener('change', commitBodyScaleInput);
+$('inS').addEventListener('blur', commitBodyScaleInput);
+
 $('inSRange').addEventListener('input', () => {
   const v = parseFloat($('inSRange').value);
-  if (Number.isFinite(v)) setBodyScale(v);
+  if (Number.isFinite(v)) setBodyScale(v, { syncNumberInput: true });
+});
+$('inSRange').addEventListener('change', () => {
+  if (autoSaveEnabled && canAutoSaveNow() && isDirty()) saveAllChanges({ manual: false, silent: true });
 });
 
 $('btnAutoFitOne').onclick = async () => {
@@ -1513,6 +1776,7 @@ $('btnAutoFitOne').onclick = async () => {
   const f = effectiveFrameParams(act, curFrameIdx);
   f.ax = fit.ax; f.ay = fit.ay; f.s = fit.s;
   await syncInputs(); refreshListRow(curActId); await drawEditor(); drawPreviews();
+  markDirtyAndScheduleAutoSave();
   setToast(`已自动适配「${act.label}」：s=${fit.s.toFixed(2)}, 锚点=(${fit.ax}, ${fit.ay})`);
 };
 
@@ -1529,6 +1793,7 @@ $('btnAutoFitAll').onclick = async () => {
     }
   }
   renderActionList(); await syncInputs(); await drawEditor(); drawPreviews();
+  markDirtyAndScheduleAutoSave();
   setToast(`已为全部 ${curSpec.actions.length} 个动作自动匹配最佳大小与落脚点`);
 };
 
@@ -1641,6 +1906,7 @@ $('btnMatteApplyOne').onclick = async () => {
     await syncInputs();
     await drawEditor();
     drawPreviews();
+    markDirtyAndScheduleAutoSave();
     setToast(`已将抠图结果应用到「${act.label}」（后续仍可继续调整羽化/容差覆盖）`);
   } catch (err) {
     setToast('应用抠图失败：' + (err.message || err), true);
@@ -1695,6 +1961,7 @@ $('btnMatteApplyAll').onclick = async () => {
     await syncInputs();
     await drawEditor();
     drawPreviews();
+    markDirtyAndScheduleAutoSave();
     if (skipped > 0) {
       setToast(`已完成 ${count} 帧抠图，另有 ${skipped} 帧因结果全透明已自动跳过`, count === 0);
     } else {
@@ -1734,6 +2001,7 @@ $('btnMatteRestore').onclick = async () => {
   await syncInputs();
   await drawEditor();
   drawPreviews();
+  markDirtyAndScheduleAutoSave();
   setToast('已还原当前帧未抠图原图');
 };
 
@@ -1784,7 +2052,7 @@ $('btnSyncFrames').onclick = () => {
   for (const fr of act.frames) {
     fr.ax = f.ax; fr.ay = f.ay; fr.s = f.s;
   }
-  updateExportBox();
+  markDirtyAndScheduleAutoSave();
   setToast('已把当前帧定位同步到本动作全部帧');
 };
 
@@ -1796,6 +2064,7 @@ $('btnClearGrab').onclick = () => {
     act.grabPoint = null;
     setEditMode('anchor');
     drawEditor();
+    markDirtyAndScheduleAutoSave();
     setToast('已清除抓点');
   }
 };
@@ -1842,8 +2111,11 @@ $('btnCycle').onclick = () => {
   }, 950);
 };
 
-$('charSelect').onchange = () => {
+$('charSelect').onchange = async () => {
   const id = $('charSelect').value;
+  if (isDirty() && canAutoSaveNow()) {
+    await saveAllChanges({ manual: false, silent: true });
+  }
   if (sessionChars.has(id)) {
     loadCharacterSpec(sessionChars.get(id).spec, null, id);
   } else {
@@ -1948,46 +2220,12 @@ $('btnLoadGithub').onclick = () => {
   setToast('已切换到 GitHub main 分支在线素材源');
 };
 
-$('btnSaveTauri').onclick = async () => {
-  const btn = $('btnSaveTauri');
-  btn.disabled = true;
-  try {
-    if (matteOpen && matteState.previewActive && matteState.dirty) {
-      const act = curSpec.actionMap.get(curActId);
-      if (act) {
-        const res = await applyMatteToFrame(act, curFrameIdx, {
-          matteOpts: matteState,
-          skipAutoFit: !$('matteAutoFit').checked
-        });
-        if (!res.ok) {
-          btn.disabled = false;
-          return setToast('当前抠图结果全透明，已中止保存', true);
-        }
-      }
-    }
-
-    for (const [diskRel, bytes] of pendingRawBlobs) {
-      await bridge.saveCharacterAsset(curSpec.id, diskRel, bytes, false);
-    }
-    for (const item of editedAssets.values()) {
-      const pngBytes = item.pngBytes || await canvasToPngBytes(item.canvas);
-      await bridge.saveCharacterAsset(curSpec.id, item.diskRelPath || item.relFile, pngBytes, false);
-    }
-    const manifest = buildExportManifest();
-    await bridge.saveCharacterManifest(curSpec.id, manifest);
-    mediaCache.clear();
-    await registry.refresh();
-    const updated = registry.get(curSpec.id);
-    loadCharacterSpec(updated, null, curSpec.id, {
-      variant: curVariant,
-      actId: curActId,
-      frameIdx: curFrameIdx
-    });
-    setToast(`已保存「${curSpec.name}」图像与配置并同步热刷新桌宠！`);
-  } catch (err) {
-    setToast('保存失败：' + (err.message || err), true);
-  } finally {
-    btn.disabled = false;
+$('btnSaveTop').onclick = () => saveAllChanges({ manual: true });
+$('btnSaveTauri').onclick = () => saveAllChanges({ manual: true });
+$('chkAutoSave').onchange = () => {
+  autoSaveEnabled = !!$('chkAutoSave').checked;
+  if (autoSaveEnabled && canAutoSaveNow() && isDirty()) {
+    saveAllChanges({ manual: false, silent: true });
   }
 };
 
@@ -2132,10 +2370,12 @@ $('btnResetOne').onclick = async () => {
   mattePreviewCache = { key: '', canvas: null };
   renderActionList();
   await selectAction(curActId, false);
+  markDirtyAndScheduleAutoSave();
   setToast(`已还原动作「${curAct.label}」`);
 };
 
 $('btnResetAll').onclick = () => {
+  try { localStorage.removeItem('deskboy.calibrator.draft.' + curSessionKey); } catch (_) {}
   const orig = JSON.parse(initialSpecJson);
   const spec = normalizeManifest(orig, {
     id: curSpec.id,
@@ -2149,6 +2389,11 @@ $('btnResetAll').onclick = () => {
 };
 
 window.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    saveAllChanges({ manual: true });
+    return;
+  }
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
   const step = e.shiftKey ? 5 : 1;
   let dx = 0, dy = 0;
@@ -2169,7 +2414,7 @@ window.addEventListener('keydown', e => {
     f.ax = (f.ax || 0) + dx;
     f.ay = (f.ay || 0) + dy;
   }
-  syncInputs(); refreshListRow(curActId); drawEditor(); drawPreviews();
+  syncInputs(); refreshListRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
 });
 
 async function boot() {
@@ -2181,12 +2426,39 @@ async function boot() {
 
   bridge.on('calibrator-open', async p => {
     await registry.refresh();
-    const target = p && p.charId ? registry.get(p.charId) : curSpec;
+    const reqChar = p && p.charId;
+    if (!reqChar || (curSpec && curSpec.id === reqChar)) {
+      const target = reqChar ? registry.get(reqChar) : curSpec;
+      if (target && !isDirty() && target.rev !== curSpec.rev) {
+        loadCharacterSpec(target, null, target.id, {
+          variant: curVariant, actId: curActId, frameIdx: curFrameIdx
+        });
+      } else {
+        renderSourceSelectors();
+        updateSaveUI();
+      }
+      return;
+    }
+    if (isDirty() && canAutoSaveNow()) {
+      await saveAllChanges({ manual: false, silent: true });
+    }
+    const target = registry.get(reqChar);
     loadCharacterSpec(target, null, target.id);
+  });
+  bridge.on('calibrator-hide', () => {
+    if (isDirty() && canAutoSaveNow()) {
+      saveAllChanges({ manual: false, silent: true });
+    }
   });
   bridge.on('characters-changed', async () => {
     await registry.refresh();
     renderSourceSelectors();
+  });
+  window.addEventListener('pagehide', () => {
+    if (isDirty() && canAutoSaveNow()) saveAllChanges({ manual: false, silent: true });
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && isDirty() && canAutoSaveNow()) saveAllChanges({ manual: false, silent: true });
   });
 
   clearInterval(animTimer);

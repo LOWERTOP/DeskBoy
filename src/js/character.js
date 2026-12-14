@@ -155,6 +155,11 @@ function buildBuiltinDazhuangRaw() {
   };
 }
 
+const numOrNull = v => (
+  v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v))
+    ? Number(v) : null
+);
+
 export function normalizeManifest(raw, meta = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const id = String(meta.id || src.id || 'custom').trim() || 'custom';
@@ -162,10 +167,14 @@ export function normalizeManifest(raw, meta = {}) {
   const c = src.canvas && typeof src.canvas === 'object' ? src.canvas : {};
   const width = Math.max(64, Number(c.width) || 600);
   const height = Math.max(64, Number(c.height) || 600);
-  const anchorX = Number.isFinite(Number(c.anchorX)) ? Number(c.anchorX) : Math.round(width * 0.5);
-  const anchorY = Number.isFinite(Number(c.anchorY)) ? Number(c.anchorY) : Math.round(height * 0.8);
-  const headTopY = Number.isFinite(Number(c.headTopY)) ? Number(c.headTopY) : Math.round(height * 0.14);
-  const feetY = Number.isFinite(Number(c.feetY)) ? Number(c.feetY) : Math.round(height * 0.9);
+  const axN = numOrNull(c.anchorX);
+  const ayN = numOrNull(c.anchorY);
+  const headN = numOrNull(c.headTopY);
+  const feetN = numOrNull(c.feetY);
+  const anchorX = axN !== null ? axN : Math.round(width * 0.5);
+  const anchorY = ayN !== null ? ayN : Math.round(height * 0.8);
+  const headTopY = headN !== null ? headN : Math.round(height * 0.14);
+  const feetY = feetN !== null ? feetN : Math.round(height * 0.9);
 
   const variantsRaw = Array.isArray(src.variants) && src.variants.length
     ? src.variants
@@ -190,13 +199,17 @@ export function normalizeManifest(raw, meta = {}) {
       : (a.file ? [{ file: a.file, ax: a.ax, ay: a.ay, s: a.s }] : []);
     const frames = framesRaw
       .filter(f => f && f.file)
-      .map(f => ({
-        file: String(f.file).replace(/\\/g, '/'),
-        ax: Number.isFinite(Number(f.ax)) ? Number(f.ax) : null,
-        ay: Number.isFinite(Number(f.ay)) ? Number(f.ay) : null,
-        s: Number.isFinite(Number(f.s)) && Number(f.s) > 0 ? Number(f.s) : null,
-        dur: Number.isFinite(Number(f.dur)) && Number(f.dur) > 0 ? Number(f.dur) : null
-      }));
+      .map(f => {
+        const sN = numOrNull(f.s);
+        const durN = numOrNull(f.dur);
+        return {
+          file: String(f.file).replace(/\\/g, '/'),
+          ax: numOrNull(f.ax),
+          ay: numOrNull(f.ay),
+          s: sN !== null && sN > 0 ? sN : null,
+          dur: durN !== null && durN > 0 ? durN : null
+        };
+      });
     if (!frames.length) continue;
     const category = ['idle', 'oneshot', 'trigger'].includes(a.category) ? a.category : 'idle';
     const playback = ['loop', 'pingpong', 'once'].includes(a.playback) ? a.playback : 'loop';
@@ -207,9 +220,9 @@ export function normalizeManifest(raw, meta = {}) {
     const blink = a.blink && typeof a.blink === 'object'
       ? { ...a.blink, mode: a.blink.mode || (a.blink.closedFile ? 'frame' : 'none') }
       : { mode: 'none' };
-    const grabPoint = a.grabPoint && Number.isFinite(Number(a.grabPoint.x)) && Number.isFinite(Number(a.grabPoint.y))
-      ? { x: Number(a.grabPoint.x), y: Number(a.grabPoint.y) }
-      : null;
+    const gx = a.grabPoint ? numOrNull(a.grabPoint.x) : null;
+    const gy = a.grabPoint ? numOrNull(a.grabPoint.y) : null;
+    const grabPoint = (gx !== null && gy !== null) ? { x: gx, y: gy } : null;
     const projectile = a.projectile && a.projectile.file
       ? {
           file: String(a.projectile.file).replace(/\\/g, '/'),
@@ -249,6 +262,7 @@ export function normalizeManifest(raw, meta = {}) {
       ? bindings.default
       : (actions[0] ? actions[0].id : '');
   if (!bindings.default && defaultAction) bindings.default = defaultAction;
+  const defScaleN = numOrNull(src.defaultScale);
 
   return {
     schemaVersion: Number(src.schemaVersion) || 1,
@@ -259,7 +273,7 @@ export function normalizeManifest(raw, meta = {}) {
     builtin: !!src.builtin || id === 'dazhuang',
     installed: !!(meta.installed || src.installed),
     avatar: String(src.avatar || (actions[0] ? actions[0].frames[0].file : '')).replace(/\\/g, '/'),
-    defaultScale: Number.isFinite(Number(src.defaultScale)) ? Number(src.defaultScale) : 0.35,
+    defaultScale: defScaleN !== null && defScaleN > 0 ? defScaleN : 0.35,
     defaultAction,
     canvas: { width, height, anchorX, anchorY, headTopY, feetY },
     variants,

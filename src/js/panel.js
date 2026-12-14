@@ -26,6 +26,7 @@ let updateState = '';
 let updateProgressPct = 0;
 let remindPrefill = '';
 let saveTimer = 0;
+let savePending = false;
 let toastTimer = 0;
 let captureHotkey = false;
 let hotkeyHandler = null;
@@ -141,12 +142,15 @@ export async function initPanel(container, opts = {}) {
   });
   bridge.on('panel-close', () => {
     cancelHotkeyCapture();
+    if (savePending) saveNow();
     const dlg = document.getElementById('panel-modal');
     if (dlg && dlg.open) dlg.close('');
     if (embedded) rootEl.hidden = true;
   });
-  bridge.on('characters-changed', () => {
-    reload().then(render);
+  bridge.on('characters-changed', async () => {
+    if (savePending) await save();
+    await reload();
+    await render();
   });
   bridge.on('panel-cmd', p => {
     if (!p) return;
@@ -210,12 +214,14 @@ function toast(msg) {
 }
 
 function scheduleSave() {
+  savePending = true;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(save, 350);
 }
 
 // 换肤/换袜子这类“原版点了就立刻变”的操作跳过防抖，立即下发
 function saveNow() {
+  savePending = true;
   clearTimeout(saveTimer);
   save();
 }
@@ -228,6 +234,8 @@ function waitApplied(timeout = 2500) {
 }
 
 async function save() {
+  savePending = false;
+  clearTimeout(saveTimer);
   try {
     const keep = ['character', 'scale', 'loop', 'action_order', 'seq', 'follow', 'pin', 'clip',
       'music', 'remember', 'skin', 'sock_black', 'hide_key',
@@ -330,8 +338,9 @@ function bindScaleRow(scope, id) {
     const sc = Number(range.value) / 100;
     cfg.pet.scale = sc;
     setActiveCharState(cfg, activeChar, { scale: sc });
+    scheduleSave();
   });
-  range.addEventListener('change', () => save());
+  range.addEventListener('change', () => saveNow());
 }
 
 function renderHome() {

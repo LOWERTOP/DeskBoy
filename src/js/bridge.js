@@ -60,7 +60,7 @@ export const bridge = {
         'fullscreen', 'panel-open', 'panel-close', 'update-progress',
         'panel-cmd', 'hotkey', 'drag-state', 'window-sync',
         'tray-open-panel', 'download-done', 'download-failed',
-        'characters-changed', 'calibrator-open']) {
+        'characters-changed', 'calibrator-open', 'calibrator-hide']) {
         await TAURI.event.listen(ev, e => dispatch(ev, e.payload));
       }
     } else if (platform === 'android') {
