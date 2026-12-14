@@ -35,12 +35,13 @@ const S = {
   musicOn: false, musicLoudT0: 0, musicLoudLast: 0, noteAt: 0, audioAt: 0,
   remind: null, lastKey: 0, hidden: false, autoHidden: false,
   clipText: '', clipAt: 0, followPausedUntil: 0,
-  seat: null, statSaveAt: 0, maskAt: 0, lastMask: null,
+  seat: null, seatDirty: false, statSaveAt: 0, maskAt: 0, lastMask: null,
   lastMaskAct: '', lastMaskScale: 0,
   lastRenderAt: 0, saveAt: 0, dirty: false,
   panelOpen: false, volAt: 0, lastVolume: null,
   fullscreen: false,
-  holdStartAt: 0, holdX: 0, holdY: 0, holdRing: null, lastPtrAt: 0
+  holdStartAt: 0, holdX: 0, holdY: 0, holdRing: null, lastPtrAt: 0,
+  lastTapAt: 0
 };
 
 const wall = () => Date.now() / 1000;
@@ -326,15 +327,12 @@ async function applyConfig(cfg, initial) {
   const needReload = !engine.actionFrames.size
     || engine.charId !== charSpec.id
     || engine.variantId !== cs.variant
-    || engine.sockBlack !== !!cs.sock_black
     || engine.charRev !== (charSpec.rev || 0);
 
   if (needReload) {
     const prev = engine.act;
     try {
-      const applied = await engine.reloadCharacter(charSpec, cs.variant, {
-        sockBlack: !!cs.sock_black
-      });
+      const applied = await engine.reloadCharacter(charSpec, cs.variant);
       if (applied !== false) {
         if (engine.hasAction(prev)) {
           engine.act = prev;
@@ -407,6 +405,7 @@ function bindEvents() {
   }, { passive: false });
 
   bridge.on('seat', onSeat);
+  bridge.on('mouse-shake', p => engine.setMouseShake(p && p.v));
   bridge.on('hover', onHover);
   bridge.on('key', onKey);
   bridge.on('volume', onVolume);
@@ -509,42 +508,73 @@ function glideTo(tx, ty) {
 }
 
 function onSeat(rect) {
+  if (!rect) return;
   S.seat = rect;
-  if (!S.ready || !rect || S.dragging || S.phys || S.remind || S.panelOpen) return;
+  S.seatDirty = true;
+  applySeat();
+}
+
+// 吸附执行：被拖拽 / 抛飞 / 滑动 / 提醒 / 面板挡住时保留目标（seatDirty），
+// 状态一解除立刻补上；以前是直接丢弃，于是"拖完再选窗口桌宠不回来"
+function applySeat() {
+  const rect = S.seat;
+  if (!S.seatDirty || !rect || !S.ready || !S.cfg) return;
+  if (S.dragging || S.phys || S.remind || S.panelOpen) return;
   if (!S.cfg.pet.follow || S.cfg.pet.pin) return;
   if (now() < S.followPausedUntil) return;
+  S.seatDirty = false;
+
   const lay = layoutNow();
   const mon = monitorAt(rect.x, rect.y, rect.w, rect.h);
-  if (S.monitors && S.monitors.length > 1) {
-    const petMon = monitorAt(S.x, S.y, lay.W * (S.coordScale || 1), lay.H * (S.coordScale || 1));
-    if (petMon.x !== mon.x || petMon.y !== mon.y) return;
-  }
-  const work = rect.work || { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h };
   const s = mon.scale || 1;
+  const petMon = monitorAt(S.x, S.y, lay.W * (S.coordScale || 1), lay.H * (S.coordScale || 1));
+  const cross = petMon.x !== mon.x || petMon.y !== mon.y;
   S.coordScale = s;
   const W = Math.round(lay.W * s);
   const anchorY = Math.round(lay.anchorY * s);
   const headTopY = Math.round((lay.headTopY || 0) * s);
+  const work = rect.work || { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h };
   const bottom = seatBottomY(work, lay, s);
 
-  if (rect.is_taskbar) {
-    const x = clamp(S.x, work.x, Math.max(work.x, work.x + work.w - W));
-    glideTo(Math.round(x), bottom);
+  let tx = S.x;
+  let ty = bottom;
+  if (!rect.is_taskbar) {
+    const y0 = Math.round(rect.y - anchorY);
+    if (y0 + headTopY >= Math.round(work.y) - Math.round(8 * s)) {
+      const pad = Math.round(8 * s);
+      const xmin = rect.x + pad;
+      const xmax = rect.x + rect.w - W - pad;
+      tx = xmax < xmin ? rect.x + Math.round((rect.w - W) / 2) : clamp(S.x, xmin, xmax);
+      ty = Math.min(y0, bottom);
+    }
+  }
+  if (ty >= bottom - 1) {
+    // 落地到工作区底部（任务栏 / 最大化窗口）时水平方向限制在工作区内
+    tx = clamp(tx, work.x, Math.max(work.x, work.x + work.w - W));
+  }
+
+  // 窗口最大化时窗口顶边在屏幕外，桌宠只能落回地面：这里走自由落体 + 落地翻滚，
+  // 不再用匀速平移，视觉上和"松手抛出"一致
+  const flyAct = engine.resolveBinding('throwFly');
+  if (!cross && ty - S.y > 60 * s && Math.abs(ty - bottom) < 2 && flyAct && engine.hasAction(flyAct)) {
+    S.slide = null;
+    S.x = Math.round(tx);
+    S.phys = {
+      phase: 'fly', x: S.x, y: S.y, vx: 0, vy: 0,
+      last: now(), t0: now(), touch: now()
+    };
+    engine.phys = true;
+    engine.setAction(flyAct, now(), { dwell: 1e9 });
     return;
   }
 
-  const y0 = Math.round(rect.y - anchorY);
-  if (y0 + headTopY < Math.round(work.y) - Math.round(8 * s)) {
-    const x = clamp(S.x, work.x, Math.max(work.x, work.x + work.w - W));
-    glideTo(Math.round(x), bottom);
-    return;
+  // 跨屏跟随：换显示器（可能不同缩放）直接跳过去，避免横穿两块屏幕的滑行
+  if (cross) {
+    S.slide = null;
+    moveWindow(Math.round(tx), Math.round(ty));
+  } else {
+    glideTo(tx, ty);
   }
-  const pad = Math.round(8 * s);
-  const xmin = rect.x + pad;
-  const xmax = rect.x + rect.w - W - pad;
-  const x = xmax < xmin ? rect.x + Math.round((rect.w - W) / 2)
-    : clamp(S.x, xmin, xmax);
-  glideTo(x, Math.min(y0, bottom));
 }
 
 function onHover(p) {
@@ -584,8 +614,10 @@ function onPointerDown(e) {
   engine.dragging = true;
   engine.dragShake = 0;
   bridge.setDragging(true);
+  // 提醒展示中（举牌 / 扔袜子）按住不切成挣扎姿势：动作和点击区域保持稳定，
+  // 否则两次点击之间人物轮廓变了，第二次点击可能落到透明区，双击就收不到
   const dragAct = engine.resolveBinding('drag');
-  if (dragAct) engine.setAction(dragAct, now(), { dwell: 1e9 });
+  if (!S.remind && dragAct) engine.setAction(dragAct, now(), { dwell: 1e9 });
   try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
 
   if (bridge.isDesktop()) {
@@ -691,12 +723,25 @@ function onPointerUp() {
     if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
       moveWindow(grab.startX, grab.startY);
     }
-    engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
-    S.followPausedUntil = now() + 1.2;
+    if (grab && !grab.moved) noteTap();
+    if (!S.remind) engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
+    S.followPausedUntil = now() + 0.35;
     S.cfg.pet.x = S.x;
     S.cfg.pet.y = S.y;
     S.dirty = true;
     if (S.cfg.pet.follow && !S.cfg.pet.pin) bridge.requestSeat();
+  }
+}
+
+// 双击取消提醒：桌宠窗口在点击后会重新吸附/换动作，浏览器 dblclick 经常被吞掉，
+// 这里自己按两次点击的间隔判定双击，保证「双击人物」一定能取消举牌提醒和扔袜子
+function noteTap() {
+  const t = now();
+  if (t - S.lastTapAt <= 0.5) {
+    S.lastTapAt = 0;
+    if (S.remind) endRemind(true);
+  } else {
+    S.lastTapAt = t;
   }
 }
 
@@ -715,10 +760,10 @@ function abortDrag() {
   if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
     moveWindow(grab.startX, grab.startY);
   }
-  if (S.dragPrev && engine.hasAction(S.dragPrev)) {
+  if (!S.remind && S.dragPrev && engine.hasAction(S.dragPrev)) {
     engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
   }
-  S.followPausedUntil = now() + 1.2;
+  S.followPausedUntil = now() + 0.35;
   S.cfg.pet.x = S.x;
   S.cfg.pet.y = S.y;
   S.dirty = true;
@@ -798,10 +843,24 @@ function startThrow(vx, vy) {
   const t = now();
   const s = currentScale();
   const maxV = THROW_MAX * s;
+  const lay = layoutNow();
+  const mon = monitorAt(S.x + lay.W * s * 0.5, S.y + lay.anchorY * s - 1);
+  const floor = seatBottomY(
+    { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h }, lay, s
+  );
+  let y = S.y;
+  let vyy = clamp(vy, -maxV, maxV);
+  // 坐在最大化窗口 / 任务栏上时桌宠本来就贴着着地线，原来的落地判定（y >= floor）
+  // 会在松手的第一帧就命中，直接跳到落地翻滚，看不到“松手飞出”。
+  // 这里把起点对齐到着地线并补一个上抛初速，保证先有完整的抛飞弧线再落地翻滚。
+  if (y >= floor - 1 && vyy > -THROW_MIN * 0.5 * s) {
+    y = floor;
+    vyy = -Math.max(THROW_MIN, Math.abs(vy) * 0.55) * s;
+  }
   S.phys = {
-    phase: 'fly', x: S.x, y: S.y,
+    phase: 'fly', x: S.x, y,
     vx: clamp(vx, -maxV, maxV),
-    vy: clamp(vy, -maxV, maxV),
+    vy: vyy,
     last: t, t0: t, touch: t
   };
   engine.phys = true;
@@ -917,7 +976,7 @@ function finishThrow() {
   S.cfg.pet.x = S.x;
   S.cfg.pet.y = S.y;
   S.dirty = true;
-  S.followPausedUntil = now() + 1.2;
+  S.followPausedUntil = now() + 0.35;
   S.hoverInside = false;
 }
 
@@ -1043,6 +1102,7 @@ function endRemind(cancelled) {
 
 function launchProjectile(throwMeta) {
   if (!bridge.isDesktop()) return;
+  const rid = S.remind && S.remind.id;
   const proj = throwMeta && throwMeta.projectile;
   const origin = (proj && Array.isArray(proj.origin)) ? proj.origin : [0.26, 0.28];
   const lay = layoutNow();
@@ -1050,12 +1110,14 @@ function launchProjectile(throwMeta) {
   const x0 = S.x + lay.W * s * origin[0];
   const y0 = S.y + lay.H * s * origin[1];
   const spriteUrl = (proj && proj.file)
-    ? (resolveAssetUrls(S.charSpec, engine.variantId, proj.file, { sockBlack: !!S.cfg.pet.sock_black })[0] || '')
+    ? (resolveAssetUrls(S.charSpec, engine.variantId, proj.file)[0] || '')
     : '';
   bridge.cursorPos().then(cur => {
     if (!cur) return;
+    // 取光标是异步的：期间提醒可能已被双击取消，取消后不再飞出一只
+    if (!S.remind || S.remind.id !== rid) return;
     bridge.sockStart(x0, y0, cur[0], cur[1], engine.scale,
-      engine.variantId || S.cfg.pet.skin, !!S.cfg.pet.sock_black, spriteUrl);
+      engine.variantId || S.cfg.pet.skin, spriteUrl);
   }).catch(() => { /* 取不到光标就不飞 */ });
 }
 
@@ -1245,6 +1307,9 @@ function tickInner() {
         S.slide.y0 + (S.slide.y1 - S.slide.y0) * e);
     }
   }
+
+  // 有新的吸附目标就补一次（拖拽/抛飞/滑行结束后自动恢复跟随）
+  applySeat();
 
   if (S.phys) updatePhysics(t);
 

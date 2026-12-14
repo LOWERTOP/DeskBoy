@@ -2,7 +2,7 @@
 import { bridge } from './bridge.js';
 import {
   loadConfig, ACTIONS, NO_LOOP, actionLabel, fmtDuration,
-  SKINS, SKIN_FIXED_SOCKS, todayStr
+  SKINS, SKIN_DIRS, todayStr
 } from './config.js';
 
 const PAGES = [
@@ -152,8 +152,8 @@ function waitApplied(timeout = 2500) {
 async function save() {
   try {
     const keep = ['scale', 'loop', 'action_order', 'seq', 'follow', 'pin', 'clip',
-      'music', 'remember', 'skin', 'sock_black', 'hide_key',
-      'update_url', 'autostart', 'backlight', 'music_peak', 'right_click',
+      'music', 'remember', 'skin', 'hide_key',
+      'autostart', 'backlight', 'music_peak', 'right_click',
       'key_log', 'pin_topmost'];
     const pet = {};
     for (const k of keep) pet[k] = cfg.pet[k];
@@ -303,7 +303,6 @@ function renderHome() {
         <div class="section-title">快捷操作</div>
         <div class="btn-row">
           <button class="btn" id="btn-hide">隐藏桌宠</button>
-          <button class="btn" id="btn-update">检查更新</button>
           <button class="btn danger" id="btn-quit">退出程序</button>
         </div>
       </div>`;
@@ -324,7 +323,6 @@ function renderHome() {
         toast(embedded ? '已隐藏，可在 APP 首页重新显示' : `已隐藏，按快捷键 ${cfg.pet.hide_key || 'Ctrl+Alt+H'} 唤回`);
         setTimeout(() => bridge.closePanel(), 250);
       });
-      scope.querySelector('#btn-update').addEventListener('click', () => switchPage('setup'));
       scope.querySelector('#btn-quit').addEventListener('click', async () => {
         await save();
         await bridge.emit('panel-cmd', { cmd: 'quit' });
@@ -437,11 +435,7 @@ function renderLook() {
         <div class="section-title">皮肤</div>
         <div class="skin-cards">
           ${SKINS.map(([k, name]) => {
-            const thumb = SKIN_FIXED_SOCKS.has(k)
-              ? `assets/${k}/e444b9ae.png`
-              : (k === 'summer'
-                ? `assets/${p.sock_black ? 'summer/black_socks/' : 'summer/'}e444b9ae.png`
-                : `assets/${p.sock_black ? 'black_socks/' : ''}e444b9ae.png`);
+            const thumb = `assets/${SKIN_DIRS[k]}/e444b9ae.webp`;
             return `
             <div class="skin-card ${p.skin === k ? 'active' : ''}" data-skin="${k}">
               <img src="${thumb}" alt="">
@@ -449,17 +443,6 @@ function renderLook() {
             </div>`;
           }).join('')}
         </div>
-      </div>
-      <div class="section">
-        <div class="section-title">袜子颜色</div>
-        ${SKIN_FIXED_SOCKS.has(p.skin)
-          ? '<div class="hint">纯白版固定搭配白色低腰三角泳裤与白色袜子；切换到原版或清凉版可自由切换黑白袜子。</div>'
-          : `<div class="row"><div class="grow"><div class="label">颜色</div></div>
-          <div class="seg" id="sock-seg">
-            <button data-v="0" class="${p.sock_black ? '' : 'active'}">白色</button>
-            <button data-v="1" class="${p.sock_black ? 'active' : ''}">黑色</button>
-          </div>
-        </div>`}
       </div>
       <div class="section">
         <div class="section-title">大小</div>
@@ -472,15 +455,6 @@ function renderLook() {
         el.addEventListener('click', () => {
           if (cfg.pet.skin === el.dataset.skin) return;   // 同皮肤直接忽略，与原版一致
           cfg.pet.skin = el.dataset.skin;
-          saveNow();
-          render();
-        });
-      });
-      scope.querySelectorAll('#sock-seg button').forEach(el => {
-        el.addEventListener('click', () => {
-          const v = Number(el.dataset.v);
-          if (!!cfg.pet.sock_black === !!v) return;
-          cfg.pet.sock_black = v;
           saveNow();
           render();
         });
@@ -517,9 +491,6 @@ function renderRemind() {
           </label>
           <button class="btn primary" id="rem-add">添加</button>
         </div>`;
-  const batchTime = mob
-    ? `<input class="input" type="text" id="batch-time" inputmode="numeric" value="10:00" style="flex:1">`
-    : `<input class="input" type="time" id="batch-time" value="10:00" style="flex:1">`;
   return {
     html() {
       const list = cfg.reminders.slice().sort((a, b) => a.due - b.due);
@@ -540,16 +511,6 @@ function renderRemind() {
               <button class="icon-btn" data-del="${r.id}" title="删除">✕</button>
             </div>`).join('') : '<div class="hint">暂无提醒。到点后大壮会举牌提醒，超时会扔袜子。</div>'}
         </div>
-      </div>
-      <div class="section">
-        <div class="section-title">批量添加</div>
-        <textarea class="input" id="batch-text"
-          placeholder="每行一条，可用 | ｜ , ， 追加时间，例如：&#10;喝水 | 10:30&#10;开会 | 14:00&#10;站起来活动"></textarea>
-        <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
-          ${batchTime}
-          <button class="btn" id="batch-add">批量添加（最多 10 条）</button>
-        </div>
-        <div class="hint">未写时间的行使用左侧默认时间；已过时间的行顺延到明天。</div>
       </div>`;
     },
     bind(scope) {
@@ -589,36 +550,6 @@ function renderRemind() {
           cfg.reminders = cfg.reminders.filter(r => r.id !== el.dataset.del);
           save().then(render);
         });
-      });
-      scope.querySelector('#batch-add').addEventListener('click', () => {
-        const raw = scope.querySelector('#batch-text').value || '';
-        const fallback = scope.querySelector('#batch-time').value || '10:00';
-        let added = 0;
-        for (const line of raw.split(/\r?\n/)) {
-          if (added >= 10) break;
-          const row = line.trim();
-          if (!row) continue;
-          const parts = row.split(/[|｜,，]/).map(s => s.trim()).filter(Boolean);
-          let text = row, timeStr = fallback;
-          if (parts.length >= 2) {
-            const last = parts[parts.length - 1];
-            if (/^\d{1,2}:\d{2}$/.test(last) ||
-              /^\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}$/.test(last)) {
-              timeStr = last;
-              text = parts.slice(0, -1).join('，');
-            }
-          }
-          const due = parseTimeText(timeStr);
-          if (!Number.isFinite(due)) continue;
-          addReminder(text, due, false);
-          added++;
-        }
-        if (added) {
-          save().then(render);
-          toast(`已添加 ${added} 条提醒`);
-        } else {
-          toast('没有可添加的内容');
-        }
       });
     }
   };
@@ -668,7 +599,7 @@ function renderSetup() {
         <div class="section-title">在线更新</div>
         <div class="row"><div class="grow">
           <div class="label">当前版本 v${v}</div>
-          <div class="desc" id="up-status">${updateState || '配置更新地址后可检查新版本'}</div>
+          <div class="desc" id="up-status">${updateState || '点击右侧按钮检查是否有新版本'}</div>
         </div>
           <button class="btn primary" id="up-check">检查更新</button>
         </div>
@@ -676,12 +607,6 @@ function renderSetup() {
           <i id="up-bar" style="width:${updateProgressPct}%"></i>
         </div>
         <div id="up-actions" style="display:flex;gap:8px;margin-top:8px"></div>
-        <div class="row" style="margin-top:8px">
-          <div class="grow"><div class="label">更新地址</div>
-            <div class="desc">自建服务器上的 latest.json 地址</div></div>
-        </div>
-        <input class="input left" id="up-url" placeholder="https://your-server.com/dazhuang/latest.json"
-          value="${esc(p.update_url || '')}">
       </div>
       ${bridge.isAndroid() ? '' : `
       <div class="section">
@@ -693,34 +618,15 @@ function renderSetup() {
         </div>
       </div>`}
       <div class="section">
-        <div class="section-title">系统</div>
-        ${bridge.isAndroid() ? '' : `<div class="row"><div class="grow"><div class="label">开机自启</div></div>${switchHtml(!!p.autostart, 'autostart')}</div>`}
-        <div class="row"><div class="grow"><div class="label">退出程序</div>
-          <div class="desc">关闭后会保存所有设置与提醒</div></div>
-          <button class="btn danger" id="btn-quit">退出</button></div>
-      </div>
-      <div class="section">
         <div class="section-title">配置文件</div>
         <div class="hint">所有设置、统计与提醒统一保存在单个 pet.ini 中，可随程序一起拷贝迁移。</div>
       </div>`;
     },
     bind(scope) {
-      bindSwitches(scope, (tag, val) => {
-        cfg.pet[tag] = val ? 1 : 0;
-        bridge.setAutostart(val);
-        scheduleSave();
-      });
-      const url = scope.querySelector('#up-url');
-      url.addEventListener('change', () => {
-        cfg.pet.update_url = url.value.trim();
-        save();
-      });
       const status = scope.querySelector('#up-status');
       const actions = scope.querySelector('#up-actions');
       const bar = scope.querySelector('#up-progress');
       scope.querySelector('#up-check').addEventListener('click', async () => {
-        cfg.pet.update_url = url.value.trim();
-        await save();
         updateState = '正在检查更新…';
         updateProgressPct = 0;
         status.textContent = updateState;
@@ -804,10 +710,6 @@ function renderSetup() {
         };
         hotkeyHandler = onKey;
         document.addEventListener('keydown', onKey, true);
-      });
-      scope.querySelector('#btn-quit').addEventListener('click', async () => {
-        await save();
-        await bridge.emit('panel-cmd', { cmd: 'quit' });
       });
     }
   };

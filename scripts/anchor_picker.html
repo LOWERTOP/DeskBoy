@@ -300,9 +300,6 @@
     <span>变体</span>
     <select id="varSelect" style="min-width:105px"></select>
   </div>
-  <div class="field" id="sockWrap">
-    <button id="btnSockBlack" class="active">黑袜</button>
-  </div>
   <div class="field" style="flex:1;min-width:240px">
     <span>在线 URL</span>
     <input type="url" id="remoteUrl" style="flex:1;min-width:150px" placeholder="https://.../character.json">
@@ -491,24 +488,35 @@
     typing: '打字互动', hover: '悬停互动', music: '听歌检测', remindBoard: '提醒举牌', remindThrow: '超时投掷'
   };
 
+  const POSE_REF = {
+    glance: [356, 518], doze: [330, 518], sad: [337, 518], phone: [344, 518],
+    bored: [353, 518], blank: [337, 518], surprise: [383, 518], stretch: [340, 518],
+    yawn: [364, 518], laugh: [471, 517], laugh2: [471, 517], typing: [344, 518],
+    shy: [373, 518], struggle: [391, 441], fall: [297, 520], tumble: [472, 221],
+    sign: [394, 525],
+    sock1: [426, 517], sock2: [426, 517], sock3: [426, 517],
+    sock4: [394, 525], sock5: [394, 525],
+    music: [412, 525], music2: [412, 525], music3: [412, 525]
+  };
+
   const DAZHUANG_LAYOUT = {
-    glance: { ax: 184, ay: 385, s: 1.00, file: 'e444b9ae.png', label: '张望' },
-    doze: { ax: 157, ay: 385, s: 1.00, file: 'e1abd8e0.png', label: '犯困托腮' },
-    sad: { ax: 157, ay: 390, s: 0.99, file: '090bc39e.png', label: '睡着' },
-    phone: { ax: 143, ay: 376, s: 1.00, file: '37f477e0.png', label: '玩手机' },
-    bored: { ax: 144, ay: 376, s: 1.00, file: '1664efa8.png', label: '刺眼' },
-    blank: { ax: 137, ay: 373, s: 1.00, file: 'e5af3c2c.png', label: '发呆' },
-    surprise: { ax: 151, ay: 373, s: 1.00, file: '09f322d8.png', label: '惊讶' },
-    stretch: { ax: 127, ay: 386, s: 1.18, file: 'c0613087.png', label: '伸懒腰' },
-    yawn: { ax: 140, ay: 367, s: 1.00, file: '260bbadc.png', label: '打哈欠' },
-    laugh: { ax: 179, ay: 380, s: 1.00, file: '51eae148.png', label: '开心大笑' },
-    laugh2: { ax: 173, ay: 379, s: 1.00, file: 'd92d4e0e.png', label: '大笑 B' },
-    typing: { ax: 147, ay: 376, s: 1.00, file: 'typing.png', label: '敲键盘' },
-    shy: { ax: 203, ay: 387, s: 0.98, file: 'shy.png', label: '害羞挠头' },
-    struggle: { ax: 144, ay: 283, s: 1.23, file: 'struggle.png', label: '拎起挣扎', grab: { x: 169, y: 4 } },
-    fall: { ax: 160, ay: 352, s: 1.19, file: 'fall.png', label: '松手飞出' },
-    tumble: { ax: 215, ay: 166, s: 1.16, file: 'tumble.png', label: '落地翻滚' },
-    sign: { ax: 195, ay: 378, s: 1.08, file: 'sign.png', label: '举牌提醒' }
+    glance: { ax: 184, ay: 385, s: 1.00, file: 'e444b9ae.webp', label: '张望' },
+    doze: { ax: 157, ay: 385, s: 1.00, file: 'e1abd8e0.webp', label: '犯困托腮' },
+    sad: { ax: 157, ay: 390, s: 0.99, file: '090bc39e.webp', label: '睡着' },
+    phone: { ax: 143, ay: 376, s: 1.00, file: '37f477e0.webp', label: '玩手机' },
+    bored: { ax: 144, ay: 376, s: 1.00, file: '1664efa8.webp', label: '刺眼' },
+    blank: { ax: 137, ay: 373, s: 1.00, file: 'e5af3c2c.webp', label: '发呆' },
+    surprise: { ax: 151, ay: 373, s: 1.00, file: '09f322d8.webp', label: '惊讶' },
+    stretch: { ax: 127, ay: 386, s: 1.18, file: 'c0613087.webp', label: '伸懒腰' },
+    yawn: { ax: 140, ay: 367, s: 1.00, file: '260bbadc.webp', label: '打哈欠' },
+    laugh: { ax: 179, ay: 380, s: 1.00, file: '51eae148.webp', label: '开心大笑' },
+    laugh2: { ax: 173, ay: 379, s: 1.00, file: 'd92d4e0e.webp', label: '大笑 B' },
+    typing: { ax: 147, ay: 376, s: 1.00, file: 'typing.webp', label: '敲键盘' },
+    shy: { ax: 203, ay: 387, s: 0.98, file: 'shy.webp', label: '害羞挠头' },
+    struggle: { ax: 144, ay: 283, s: 1.23, file: 'struggle.webp', label: '拎起挣扎', grab: { x: 169, y: 4 } },
+    fall: { ax: 160, ay: 352, s: 1.19, file: 'fall.webp', label: '松手飞出' },
+    tumble: { ax: 215, ay: 166, s: 1.16, file: 'tumble.webp', label: '落地翻滚' },
+    sign: { ax: 195, ay: 378, s: 1.08, file: 'sign.webp', label: '举牌提醒' }
   };
 
   // ---------------- 内联智能抠图与自动适配（与 matting.js 保持一致） ----------------
@@ -868,37 +876,40 @@
       category: ['typing', 'shy', 'struggle', 'fall', 'tumble', 'sign'].includes(id) ? 'trigger'
         : (['laugh', 'surprise', 'yawn', 'stretch'].includes(id) ? 'oneshot' : 'idle'),
       playback: 'loop', frameDur: 0.24, dwell: [8, 18],
-      frames: [{ file: v.file, ax: v.ax, ay: v.ay, s: v.s }],
+      frames: [{ file: v.file, ax: v.ax, ay: v.ay, s: v.s, ...(POSE_REF[id] ? { refSize: POSE_REF[id].slice() } : {}) }],
       grabPoint: v.grab ? { ...v.grab } : null
     }));
     actions.push({
       id: 'sock', label: '扔袜子', category: 'trigger', playback: 'once', frameDur: 0.45, dwell: [8, 18],
       frames: [
-        { file: 'sock1.png', ax: 269, ay: 348, s: 1.07, dur: 0.46 },
-        { file: 'sock2.png', ax: 177, ay: 346, s: 1.10, dur: 0.46 },
-        { file: 'sock3.png', ax: 243, ay: 351, s: 1.09, dur: 0.42 },
-        { file: 'sock4.png', ax: 147, ay: 346, s: 1.08, dur: 0.52 },
-        { file: 'sock5.png', ax: 171, ay: 334, s: 1.09, dur: 0.62 }
+        { file: 'sock1.webp', ax: 269, ay: 348, s: 1.07, dur: 0.46, refSize: POSE_REF.sock1.slice() },
+        { file: 'sock2.webp', ax: 177, ay: 346, s: 1.10, dur: 0.46, refSize: POSE_REF.sock2.slice() },
+        { file: 'sock3.webp', ax: 243, ay: 351, s: 1.09, dur: 0.42, refSize: POSE_REF.sock3.slice() },
+        { file: 'sock4.webp', ax: 147, ay: 346, s: 1.08, dur: 0.52, refSize: POSE_REF.sock4.slice() },
+        { file: 'sock5.webp', ax: 171, ay: 334, s: 1.09, dur: 0.62, refSize: POSE_REF.sock5.slice() }
       ],
-      projectile: { file: 'sockfly.png', launchFrame: 4, origin: [0.26, 0.28] }
+      projectile: { file: 'sockfly.webp', launchFrame: 4, origin: [0.26, 0.28] }
     });
     actions.push({
       id: 'music', label: '戴耳机听歌', category: 'trigger', playback: 'loop', frameDur: 0.24, dwell: [8, 18],
       frames: [
-        { file: 'hp1.png', ax: 199, ay: 408, s: 0.96, dur: 0.24 },
-        { file: 'hp2.png', ax: 199, ay: 409, s: 0.96, dur: 0.24 },
-        { file: 'hp3.png', ax: 200, ay: 410, s: 0.96, dur: 0.24 },
-        { file: 'hp2.png', ax: 199, ay: 409, s: 0.96, dur: 0.24 }
+        { file: 'hp1.webp', ax: 199, ay: 408, s: 0.96, dur: 0.24, refSize: POSE_REF.music.slice() },
+        { file: 'hp2.webp', ax: 199, ay: 409, s: 0.96, dur: 0.24, refSize: POSE_REF.music2.slice() },
+        { file: 'hp3.webp', ax: 200, ay: 410, s: 0.96, dur: 0.24, refSize: POSE_REF.music3.slice() },
+        { file: 'hp2.webp', ax: 199, ay: 409, s: 0.96, dur: 0.24, refSize: POSE_REF.music2.slice() }
       ]
     });
     return normalizeManifest({
-      schemaVersion: 1, id: 'dazhuang', name: '大壮', version: '2.2.2', builtin: true,
+      schemaVersion: 1, id: 'dazhuang', name: '大壮', version: '2.2.5', builtin: true,
       defaultScale: 0.3, defaultAction: 'glance',
       canvas: { width: 600, height: 712, anchorX: 284, anchorY: 496, headTopY: 125, feetY: 605 },
       variants: [
-        { id: 'white', name: '纯白版', dir: 'white', fixedSocks: true },
-        { id: 'summer', name: '清凉版', dir: 'summer', fixedSocks: false },
-        { id: 'base', name: '原版', dir: '', fixedSocks: false }
+        { id: 'std_black', name: '正装 · 黑袜', dir: 'standard/black_socks' },
+        { id: 'std_white', name: '正装 · 白袜', dir: 'standard/white_socks' },
+        { id: 'summer_black_socks', name: '清凉 · 黑袜', dir: 'summer/P_black_socks' },
+        { id: 'summer_white_socks', name: '清凉 · 白袜', dir: 'summer/P_white_socks' },
+        { id: 'summer_black_shorts', name: '清凉 · 黑短裤', dir: 'summer/S_black_shorts' },
+        { id: 'summer_white_shorts', name: '清凉 · 白短裤', dir: 'summer/S_white_shorts' }
       ],
       bindings: {
         default: 'glance', drag: 'struggle', throwFly: 'fall', throwLand: 'tumble',
@@ -934,10 +945,13 @@
         .filter(f => f && f.file)
         .map(f => {
           const sN = numOrNull(f.s), durN = numOrNull(f.dur);
+          const refW = Array.isArray(f.refSize) && f.refSize.length >= 2 ? numOrNull(f.refSize[0]) : null;
+          const refH = Array.isArray(f.refSize) && f.refSize.length >= 2 ? numOrNull(f.refSize[1]) : null;
           return {
             file: String(f.file).replace(/\\/g, '/'),
             ax: numOrNull(f.ax), ay: numOrNull(f.ay),
-            s: sN !== null && sN > 0 ? sN : null, dur: durN !== null && durN > 0 ? durN : null
+            s: sN !== null && sN > 0 ? sN : null, dur: durN !== null && durN > 0 ? durN : null,
+            refSize: (refW !== null && refW > 0 && refH !== null && refH > 0) ? [Math.round(refW), Math.round(refH)] : null
           };
         });
       if (!frames.length) continue;
@@ -976,8 +990,7 @@
   let curSpec = null;
   let curSessionKey = 'dazhuang';
   let initialSpecJson = '';
-  let curVariant = 'white';
-  let sockBlack = true;
+  let curVariant = 'std_black';
   let curActId = 'glance';
   let curFrameIdx = 0;
   let zoom = 1.5;
@@ -1075,14 +1088,12 @@
     if (/^(https?:|blob:|data:)/i.test(clean)) return [clean];
     if (spec.builtin && spec.id === 'dazhuang') {
       const v = spec.variants.find(x => x.id === variantId) || spec.variants[0];
-      const sub = v ? v.dir : '', useBlack = sockBlack && !(v && v.fixedSocks);
-      const dir = sub ? (useBlack ? `${sub}/black_socks` : sub) : (useBlack ? 'black_socks' : '');
+      const dir = (v && v.dir) || 'standard/black_socks';
       const roots = spec.baseUrl ? [spec.baseUrl] : [LOCAL_ASSETS, GITHUB_ASSETS];
       const urls = [];
       for (const root of roots) {
-        if (dir) urls.push(`${root}/${dir}/${clean}`);
-        if (sub) urls.push(`${root}/${sub}/${clean}`);
-        urls.push(`${root}/${clean}`);
+        urls.push(`${root}/${dir}/${clean}`);
+        if (dir !== 'standard/black_socks') urls.push(`${root}/standard/black_socks/${clean}`);
       }
       return urls;
     }
@@ -1099,12 +1110,29 @@
     return cands.map(c => `${base}/${c}`);
   }
 
-  async function decodeMedia(urls, hintName = '') {
+  function normalizeRefCanvas(src, refSize) {
+    if (!Array.isArray(refSize) || refSize.length < 2) return src;
+    const rw = Math.round(Number(refSize[0]) || 0), rh = Math.round(Number(refSize[1]) || 0);
+    if (rw <= 0 || rh <= 0) return src;
+    const iw = src.naturalWidth || src.videoWidth || src.width || 1;
+    const ih = src.naturalHeight || src.videoHeight || src.height || 1;
+    if (iw === rw && ih === rh) return src;
+    const k = Math.min(rw / iw, rh / ih);
+    const dw = Math.max(1, Math.round(iw * k)), dh = Math.max(1, Math.round(ih * k));
+    const c = document.createElement('canvas'); c.width = rw; c.height = rh;
+    const cx = c.getContext('2d', { willReadFrequently: true });
+    cx.imageSmoothingEnabled = true; cx.imageSmoothingQuality = 'high';
+    cx.drawImage(src, 0, 0, iw, ih, Math.round((rw - dw) / 2), Math.round((rh - dh) / 2), dw, dh);
+    return c;
+  }
+
+  async function decodeMedia(urls, hintName = '', opts = {}) {
+    const staticOnly = !!(opts && opts.staticOnly);
     for (const url of urls) {
       const ext = (url.split(/[?#]/)[0].match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase()
         || (String(hintName).match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase() || '';
       const mime = ANIM_MIME[ext];
-      if (mime && typeof ImageDecoder !== 'undefined' && !url.startsWith('file:')) {
+      if (!staticOnly && mime && typeof ImageDecoder !== 'undefined' && !url.startsWith('file:')) {
         try {
           const resp = await fetch(url);
           if (resp.ok) {
@@ -1141,6 +1169,7 @@
   }
 
   async function getRawActionMedia(spec, variantId, act) {
+    const staticOnly = !!(spec && spec.builtin);
     const out = [];
     for (const f of act.frames) {
       const ak = assetKey(variantId, f.file), bk = rawSourceBackup.get(ak);
@@ -1149,10 +1178,20 @@
         continue;
       }
       const urls = resolveUrls(spec, variantId, f.file);
-      const key = `${spec.id}|${variantId}|${sockBlack ? 1 : 0}|${urls[0] || f.file}`;
+      const key = `${spec.id}|${variantId}|${urls[0] || f.file}`;
       let list = mediaCache.get(key);
-      if (!list) { list = await decodeMedia(urls, f.file); if (list.length) mediaCache.set(key, list); }
-      for (const m of list) out.push({ ...m, dur: m.dur ?? f.dur ?? act.frameDur ?? 0.24, frameCfg: f, relFile: f.file, origRel: f.file, loadedUrl: urls[0] || '' });
+      if (!list) { list = await decodeMedia(urls, f.file, { staticOnly }); if (list.length) mediaCache.set(key, list); }
+      for (const m of list) {
+        const src = normalizeRefCanvas(m.source, f.refSize);
+        out.push({
+          ...m,
+          source: src,
+          w: src.naturalWidth || src.width || m.w,
+          h: src.naturalHeight || src.height || m.h,
+          dur: m.dur ?? f.dur ?? act.frameDur ?? 0.24,
+          frameCfg: f, relFile: f.file, origRel: f.file, loadedUrl: urls[0] || ''
+        });
+      }
     }
     return out;
   }
@@ -1365,7 +1404,6 @@
     vs.innerHTML = curSpec.variants.map(v => `<option value="${v.id}">${v.name}</option>`).join('');
     if (!curSpec.variants.some(v => v.id === curVariant)) curVariant = curSpec.variants[0].id;
     vs.value = curVariant;
-    $('sockWrap').style.display = curSpec.id === 'dazhuang' ? 'flex' : 'none';
   }
 
   function syncCanvasInputs() {
@@ -2005,7 +2043,6 @@
     curVariant = $('varSelect').value; compareOriginal = false; mattePreviewCache = { key: '', canvas: null };
     hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 }; renderActionList(); await selectAction(curActId, false);
   };
-  $('btnSockBlack').onclick = () => { sockBlack = !sockBlack; $('btnSockBlack').classList.toggle('active', sockBlack); $('btnSockBlack').textContent = sockBlack ? '黑袜' : '白袜'; renderActionList(); drawEditor(); drawPreviews(); };
   $('btnPickDir').onclick = () => $('inDir').click();
   $('inDir').onchange = async e => {
     const files = Array.from(e.target.files || []); e.target.value = ''; if (!files.length) return;

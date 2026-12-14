@@ -101,13 +101,14 @@ export async function decodeBlobMedia(blob, fileName = '') {
  * 按候选 URL 列表依次尝试加载图片或动态 GIF/WebP。
  * 返回 { animated, width, height, url, frames: [{ source, dur }] } 或 null。
  */
-export async function loadMediaFrames(urls, hintName = '') {
+export async function loadMediaFrames(urls, hintName = '', opts = {}) {
   const list = Array.isArray(urls) ? urls.filter(Boolean) : [urls].filter(Boolean);
+  const staticOnly = !!(opts && opts.staticOnly);
   for (const url of list) {
     const ext = extOf(url) || extOf(hintName);
     const animMime = ANIM_EXT_MIME[ext];
-    // 只有对 .gif / .webp / .apng 且支持 ImageDecoder 时尝试 fetch 多帧解码
-    if (animMime && typeof ImageDecoder !== 'undefined' && !url.startsWith('file:')) {
+    // 只有对 .gif / .webp / .apng 且支持 ImageDecoder（且非静态资源）时尝试 fetch 多帧解码
+    if (!staticOnly && animMime && typeof ImageDecoder !== 'undefined' && !url.startsWith('file:')) {
       try {
         const resp = await fetch(url);
         if (resp.ok) {

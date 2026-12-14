@@ -387,10 +387,13 @@ textarea.input {
 
 .list-item .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.skin-cards { display: flex; flex-wrap: wrap; gap: 10px; }
+.skin-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
 
 .skin-card {
-  flex: 1 1 110px;
   min-width: 0;
   border: 1.5px solid rgba(var(--line), 1);
   border-radius: 12px;
@@ -655,6 +658,9 @@ body.panel-page .toast { bottom: 54px; }
 /* ---------- 移动端 / 小窗口自适应 ---------- */
 /* 目标：不同屏宽、不同 DPR、横屏都不出现挤压、错位、横向溢出 */
 @media (max-width: 460px) {
+  /* 6 套服装在窄屏排成两列，避免卡片被压扁 */
+  .skin-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
   /* 安卓设置页现在是整屏 Activity（非 embedded），去掉外边距和圆角，贴满屏幕 */
   #panel-root { padding: 0; }
   #panel-root.embedded { padding: 0; }
@@ -724,6 +730,7 @@ body.panel-page .toast { bottom: 54px; }
   .list-item { flex-wrap: wrap; }
   .btn { padding: 7px 12px; }
   .skin-card { padding: 8px 4px; font-size: 11px; }
+  .skin-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .skin-card img { width: 48px; height: 48px; }
 }
 

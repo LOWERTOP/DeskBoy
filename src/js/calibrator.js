@@ -1,5 +1,6 @@
 // 形象与锚点校准器：自由视图缩放、宽范围体型适配、非破坏性智能抠图与羽化
 import { bridge } from './bridge.js';
+import { DEFAULT_SKIN } from './config.js';
 import {
   BUILTIN_DAZHUANG, BINDING_SLOTS, CharacterRegistry,
   normalizeManifest, resolveAssetUrls
@@ -25,8 +26,7 @@ const frameMatteMap = new Map(); // frameKey -> state
 let curSpec = null;
 let curSessionKey = 'dazhuang';
 let initialSpecJson = '';
-let curVariant = 'base';
-let sockBlack = true;
+let curVariant = DEFAULT_SKIN;
 let curActId = 'glance';
 let curFrameIdx = 0;
 let zoom = 1.5;
@@ -320,7 +320,29 @@ function assetRootFor(spec) {
   return location.pathname.includes('/scripts/') ? '../src/assets' : 'assets';
 }
 
+function normalizeRefCanvas(src, refSize) {
+  if (!Array.isArray(refSize) || refSize.length < 2) return src;
+  const rw = Math.round(Number(refSize[0]) || 0);
+  const rh = Math.round(Number(refSize[1]) || 0);
+  if (rw <= 0 || rh <= 0) return src;
+  const iw = src.naturalWidth || src.videoWidth || src.width || 1;
+  const ih = src.naturalHeight || src.videoHeight || src.height || 1;
+  if (iw === rw && ih === rh) return src;
+  const k = Math.min(rw / iw, rh / ih);
+  const dw = Math.max(1, Math.round(iw * k));
+  const dh = Math.max(1, Math.round(ih * k));
+  const c = document.createElement('canvas');
+  c.width = rw;
+  c.height = rh;
+  const cx = c.getContext('2d', { willReadFrequently: true });
+  cx.imageSmoothingEnabled = true;
+  cx.imageSmoothingQuality = 'high';
+  cx.drawImage(src, 0, 0, iw, ih, Math.round((rw - dw) / 2), Math.round((rh - dh) / 2), dw, dh);
+  return c;
+}
+
 async function getRawActionMedia(spec, variantId, act) {
+  const staticOnly = !!(spec && spec.builtin);
   const out = [];
   for (let i = 0; i < act.frames.length; i++) {
     const f = act.frames[i];
@@ -344,24 +366,24 @@ async function getRawActionMedia(spec, variantId, act) {
     }
 
     const urls = resolveAssetUrls(spec, variantId, f.file, {
-      sockBlack,
       assetRoot: assetRootFor(spec),
       baseUrl: spec.baseUrl
     });
-    const key = `${spec.id}|${variantId}|${sockBlack ? 1 : 0}|${spec.rev || 0}|${urls[0] || f.file}`;
+    const key = `${spec.id}|${variantId}|${spec.rev || 0}|${urls[0] || f.file}`;
     let media = mediaCache.get(key);
     if (!media) {
-      media = await loadMediaFrames(urls, f.file);
+      media = await loadMediaFrames(urls, f.file, { staticOnly });
       if (media) mediaCache.set(key, media);
     }
     if (!media) continue;
     const diskRelPath = resolveDiskRelPath(spec, variantId, f.file, media.url || urls[0] || '');
     for (let mi = 0; mi < media.frames.length; mi++) {
       const mf = media.frames[mi];
+      const src = normalizeRefCanvas(mf.source, f.refSize);
       out.push({
-        source: mf.source,
-        w: mf.source.naturalWidth || mf.source.width || 1,
-        h: mf.source.naturalHeight || mf.source.height || 1,
+        source: src,
+        w: src.naturalWidth || src.width || 1,
+        h: src.naturalHeight || src.height || 1,
         dur: mf.dur ?? f.dur ?? act.frameDur ?? 0.24,
         frameCfg: f,
         relFile: f.file,
@@ -710,7 +732,7 @@ async function saveAllChanges({ manual = false, silent = false } = {}) {
                 return;
               }
               const urls = resolveAssetUrls(curSpec, curVariant, rel, {
-                sockBlack, assetRoot: assetRootFor(curSpec), baseUrl: curSpec.baseUrl
+                assetRoot: assetRootFor(curSpec), baseUrl: curSpec.baseUrl
               });
               if (urls[0]) {
                 const resp = await fetch(urls[0]);
@@ -837,9 +859,6 @@ function renderSourceSelectors() {
   if (!vars.some(v => v.id === curVariant)) curVariant = vars[0].id;
   vSel.value = curVariant;
 
-  const isDazhuang = curSpec && curSpec.id === 'dazhuang';
-  $('sockWrap').style.display = isDazhuang ? 'flex' : 'none';
-
   updateSaveUI();
 }
 
@@ -853,7 +872,6 @@ function renderActionList() {
     const f0 = act.frames[0] || {};
     const edited0 = editedAssets.get(assetKey(curVariant, f0.file));
     const thumb = edited0 ? edited0.thumbUrl : (resolveAssetUrls(curSpec, curVariant, f0.file, {
-      sockBlack,
       assetRoot: assetRootFor(curSpec),
       baseUrl: curSpec.baseUrl
     })[0] || '');
@@ -2132,13 +2150,6 @@ $('varSelect').onchange = async () => {
   await selectAction(curActId, false);
 };
 
-$('btnSockBlack').onclick = () => {
-  sockBlack = !sockBlack;
-  $('btnSockBlack').classList.toggle('active', sockBlack);
-  $('btnSockBlack').textContent = sockBlack ? '黑袜' : '白袜';
-  renderActionList(); drawEditor(); drawPreviews();
-};
-
 $('btnPickDir').onclick = () => $('inDir').click();
 $('inDir').onchange = async e => {
   const files = Array.from(e.target.files || []);
@@ -2253,7 +2264,7 @@ $('btnExportZip').onclick = async () => {
         return;
       }
       const urls = resolveAssetUrls(curSpec, curVariant, rel, {
-        sockBlack, assetRoot: assetRootFor(curSpec), baseUrl: curSpec.baseUrl
+        assetRoot: assetRootFor(curSpec), baseUrl: curSpec.baseUrl
       });
       if (urls[0]) {
         try {
