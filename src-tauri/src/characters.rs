@@ -3,7 +3,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static LAST_REV: AtomicU64 = AtomicU64::new(0);
 
 const RESERVED_ID: &str = "dazhuang";
 const MAX_ZIP_FILES: usize = 2000;
@@ -89,6 +92,21 @@ fn file_rev(path: &Path) -> u64 {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64)
         .unwrap_or_else(now_millis)
+}
+
+fn monotonic_rev(base: u64, bump: bool) -> u64 {
+    let mut cur = LAST_REV.load(Ordering::Relaxed);
+    loop {
+        let next = if bump {
+            base.max(cur.saturating_add(1))
+        } else {
+            base.max(cur)
+        };
+        match LAST_REV.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(actual) => cur = actual,
+        }
+    }
 }
 
 fn percent_decode(input: &str) -> String {
@@ -198,7 +216,7 @@ pub fn serve_protocol(
 
 fn read_entry(dir: &Path, id: &str) -> CharacterEntry {
     let manifest_path = dir.join("character.json");
-    let rev = file_rev(&manifest_path);
+    let rev = monotonic_rev(file_rev(&manifest_path), false);
     let dir_str = dir.to_string_lossy().to_string();
     match fs::read_to_string(&manifest_path) {
         Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
@@ -955,6 +973,7 @@ pub fn save_manifest(
         obj.insert("id".to_string(), serde_json::Value::String(char_id.to_string()));
     }
     atomic_write_json(&char_dir.join("character.json"), &manifest)?;
+    monotonic_rev(now_millis(), true);
     Ok(read_entry(&char_dir, char_id))
 }
 
@@ -1001,6 +1020,7 @@ pub fn save_asset_bytes(
         fs::write(&target, bytes).map_err(|e| e.to_string())?;
         let _ = fs::remove_file(&tmp);
     }
+    monotonic_rev(now_millis(), true);
     Ok(read_entry(&base, char_id))
 }
 

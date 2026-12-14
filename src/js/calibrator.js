@@ -6,8 +6,8 @@ import {
 } from './character.js';
 import { loadMediaFrames } from './anim_decoder.js';
 import {
-  sourceToCanvas, computeAutoFit, sampleCornerBgColor,
-  removeBackground, canvasToPngBytes, buildZipBlob
+  sourceToCanvas, computeOpaqueBounds, computeAutoFit, analyzeBackground,
+  removeBackground, removeBackgroundPreview, canvasToPngBytes, buildZipBlob
 } from './matting.js';
 
 const GITHUB_ASSETS_BASE = 'https://raw.githubusercontent.com/LOWERTOP/DeskBoy/main/src/assets';
@@ -17,7 +17,10 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const registry = new CharacterRegistry();
 const sessionChars = new Map();
 const mediaCache = new Map();
-const editedAssets = new Map(); // relFile -> HTMLCanvasElement
+const editedAssets = new Map(); // assetKey -> { relFile, diskRelPath, origRel, canvas, thumbUrl, pngBytes }
+const rawSourceBackup = new Map(); // assetKey -> { origRel, diskRelPath, frames: [{ source, w, h, dur }] }
+const pendingRawBlobs = new Map(); // diskRelPath -> Uint8Array
+const frameMatteMap = new Map(); // frameKey -> state
 
 let curSpec = null;
 let curSessionKey = 'dazhuang';
@@ -27,24 +30,38 @@ let sockBlack = true;
 let curActId = 'glance';
 let curFrameIdx = 0;
 let zoom = 1.5;
-let editMode = 'anchor'; // 'anchor' | 'grab' | 'eyedropper'
+let editMode = 'anchor'; // 'anchor' | 'grab' | 'eyedropper' | 'hole' | 'erase' | 'restore'
 let previewTab = 'seat'; // 'seat' | 'grid'
 let ghostOn = true;
 let animOn = true;
 let cycleTimer = null;
 let draggingPt = false;
 let animTimer = 0;
+let editorRenderSeq = 0;
 
 // 抠图实时状态
 let matteOpen = false;
+let compareOriginal = false;
+let matteBgStyle = 'checker';
+let brushSize = 18;
+let curStroke = null;
+let lastHoverPt = null;
+let matteVersion = 1;
+let hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+
 let matteState = {
   mode: 'flood',
   color: [255, 255, 255],
+  includeEdges: true,
   seeds: [],
+  strokes: [],
+  undoStack: [],
   tolerance: 32,
   feather: 2.0,
   erode: 0,
-  defringe: 0.7
+  defringe: 0.7,
+  previewActive: false,
+  dirty: false
 };
 let mattePreviewCache = { key: '', canvas: null };
 let matteScheduleTimer = 0;
@@ -66,6 +83,31 @@ function hexToRgb(hex) {
   if (!m) return [255, 255, 255];
   const n = parseInt(m[1], 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function assetKey(variantId, relFile) {
+  return `${variantId}::${String(relFile || '').replace(/\\/g, '/')}`;
+}
+
+function frameKey(variantId, actId, fIdx) {
+  return `${variantId}::${actId}::${fIdx}`;
+}
+
+function getVariantObj(spec, variantId) {
+  return (spec && spec.variants || []).find(v => v.id === variantId) || null;
+}
+
+function resolveDiskRelPath(spec, variantId, relFile, loadedUrl = '') {
+  const clean = String(relFile || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const v = getVariantObj(spec, variantId);
+  const vDir = v && v.dir ? v.dir.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : '';
+  if (!vDir || clean.startsWith(vDir + '/')) return clean;
+  if (loadedUrl && loadedUrl.includes(`/${vDir}/`)) {
+    const fname = clean.split('/').pop();
+    if (loadedUrl.includes(`/${vDir}/${clean}`)) return `${vDir}/${clean}`;
+    return `${vDir}/${fname}`;
+  }
+  return clean;
 }
 
 function sanitizeId(raw, fallback = 'char') {
@@ -265,7 +307,7 @@ async function buildSpecFromVirtualFiles(rawFiles, sourceName) {
   });
 }
 
-// ---------------- 媒体加载（含已抠图替换 & 原始底图保留） ----------------
+// ---------------- 媒体加载（原图不可变备份 + 已抠图缓存 + 实时预览） ----------------
 function assetRootFor(spec) {
   if (spec.baseUrl) return spec.baseUrl;
   return location.pathname.includes('/scripts/') ? '../src/assets' : 'assets';
@@ -275,6 +317,25 @@ async function getRawActionMedia(spec, variantId, act) {
   const out = [];
   for (let i = 0; i < act.frames.length; i++) {
     const f = act.frames[i];
+    const ak = assetKey(variantId, f.file);
+    const backup = rawSourceBackup.get(ak);
+    if (backup && backup.frames && backup.frames.length) {
+      for (const bf of backup.frames) {
+        out.push({
+          source: bf.source,
+          w: bf.w,
+          h: bf.h,
+          dur: bf.dur ?? f.dur ?? act.frameDur ?? 0.24,
+          frameCfg: f,
+          relFile: f.file,
+          origRel: backup.origRel || f.file,
+          diskRelPath: backup.diskRelPath || resolveDiskRelPath(spec, variantId, f.file),
+          loadedUrl: ''
+        });
+      }
+      continue;
+    }
+
     const urls = resolveAssetUrls(spec, variantId, f.file, {
       sockBlack,
       assetRoot: assetRootFor(spec),
@@ -287,6 +348,7 @@ async function getRawActionMedia(spec, variantId, act) {
       if (media) mediaCache.set(key, media);
     }
     if (!media) continue;
+    const diskRelPath = resolveDiskRelPath(spec, variantId, f.file, media.url || urls[0] || '');
     for (let mi = 0; mi < media.frames.length; mi++) {
       const mf = media.frames[mi];
       out.push({
@@ -295,44 +357,143 @@ async function getRawActionMedia(spec, variantId, act) {
         h: mf.source.naturalHeight || mf.source.height || 1,
         dur: mf.dur ?? f.dur ?? act.frameDur ?? 0.24,
         frameCfg: f,
-        relFile: f.file
+        relFile: f.file,
+        origRel: f.file,
+        diskRelPath,
+        loadedUrl: media.url || urls[0] || ''
       });
     }
   }
   return out;
 }
 
-function matteCacheKey(relFile, frameIdx) {
-  return JSON.stringify({
-    relFile,
-    frameIdx,
+function getMatteConfigForFrame(variantId, actId, fIdx, fallbackRawSource = null) {
+  const fk = frameKey(variantId, actId, fIdx);
+  if (frameMatteMap.has(fk)) return frameMatteMap.get(fk);
+  const bg = fallbackRawSource
+    ? analyzeBackground(fallbackRawSource)
+    : { hasOpaqueBg: true, color: [255, 255, 255] };
+  return {
     mode: matteState.mode,
-    color: matteState.color,
-    seeds: matteState.seeds,
-    tol: matteState.tolerance,
+    color: bg.color.slice(),
+    includeEdges: bg.hasOpaqueBg,
+    seeds: [],
+    strokes: [],
+    undoStack: [],
+    tolerance: matteState.tolerance,
     feather: matteState.feather,
     erode: matteState.erode,
-    defringe: matteState.defringe
+    defringe: matteState.defringe,
+    previewActive: false,
+    dirty: false
+  };
+}
+
+function saveCurrentMatteStateToMap() {
+  if (!curSpec || !curActId) return;
+  frameMatteMap.set(frameKey(curVariant, curActId, curFrameIdx), {
+    mode: matteState.mode,
+    color: matteState.color.slice(),
+    includeEdges: matteState.includeEdges,
+    seeds: matteState.seeds.map(s => (Array.isArray(s) ? s.slice() : { ...s, color: s.color ? s.color.slice() : null })),
+    strokes: matteState.strokes.map(st => ({ ...st, points: st.points.map(p => p.slice()) })),
+    undoStack: matteState.undoStack.slice(),
+    tolerance: matteState.tolerance,
+    feather: matteState.feather,
+    erode: matteState.erode,
+    defringe: matteState.defringe,
+    previewActive: matteState.previewActive,
+    dirty: matteState.dirty
   });
+}
+
+function loadMatteStateForCurrentFrame(rawSource, forcePreviewWhenUnedited = false) {
+  const fk = frameKey(curVariant, curActId, curFrameIdx);
+  const existing = frameMatteMap.get(fk);
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  const f = act ? effectiveFrameParams(act, curFrameIdx) : null;
+  const isEdited = !!(f && editedAssets.has(assetKey(curVariant, f.file)));
+
+  if (existing) {
+    matteState = {
+      mode: existing.mode,
+      color: existing.color.slice(),
+      includeEdges: existing.includeEdges,
+      seeds: existing.seeds.map(s => (Array.isArray(s) ? s.slice() : { ...s, color: s.color ? s.color.slice() : null })),
+      strokes: existing.strokes.map(st => ({ ...st, points: st.points.map(p => p.slice()) })),
+      undoStack: existing.undoStack.slice(),
+      tolerance: existing.tolerance,
+      feather: existing.feather,
+      erode: existing.erode,
+      defringe: existing.defringe,
+      previewActive: existing.previewActive || (forcePreviewWhenUnedited && !isEdited),
+      dirty: existing.dirty || (forcePreviewWhenUnedited && !isEdited)
+    };
+  } else {
+    const bg = rawSource
+      ? analyzeBackground(rawSource)
+      : { hasOpaqueBg: true, color: [255, 255, 255], tainted: false };
+    const shouldPreview = forcePreviewWhenUnedited && !isEdited;
+    matteState = {
+      mode: matteState.mode,
+      color: bg.color.slice(),
+      includeEdges: bg.hasOpaqueBg,
+      seeds: [],
+      strokes: [],
+      undoStack: [],
+      tolerance: matteState.tolerance,
+      feather: matteState.feather,
+      erode: matteState.erode,
+      defringe: matteState.defringe,
+      previewActive: shouldPreview,
+      dirty: shouldPreview
+    };
+    if (bg.tainted) {
+      setToast('当前图源受跨域限制无法读取像素，请点击「导出 ZIP」前改用本地导入或本地服务', true);
+    } else if (forcePreviewWhenUnedited && !isEdited && !bg.hasOpaqueBg) {
+      setToast('检测到当前素材原本为透明底：已关闭边缘去底以防误伤白色衣服，可用「羽化 / 收缩 / 点选镂空 / 擦除笔」修边');
+    }
+  }
+  syncMatteControlsUI();
+}
+
+function matteCacheKey(relFile, frameIdx) {
+  return `${matteVersion}|${curVariant}|${relFile}|${frameIdx}`;
 }
 
 async function getActionMedia(spec, variantId, act, allowLiveMatte = true) {
   const rawList = await getRawActionMedia(spec, variantId, act);
   return rawList.map((m, idx) => {
-    const edited = editedAssets.get(m.relFile);
-    let src = edited || m.source;
-    if (allowLiveMatte && matteOpen && act.id === curActId && idx === curFrameIdx && !edited) {
+    const edited = editedAssets.get(assetKey(variantId, m.relFile));
+    let src = (compareOriginal && act.id === curActId && idx === curFrameIdx)
+      ? m.source
+      : (edited ? edited.canvas : m.source);
+
+    if (
+      allowLiveMatte
+      && matteOpen
+      && !compareOriginal
+      && matteState.previewActive
+      && act.id === curActId
+      && idx === curFrameIdx
+    ) {
       const mk = matteCacheKey(m.relFile, idx);
       if (mattePreviewCache.key !== mk || !mattePreviewCache.canvas) {
-        mattePreviewCache = { key: mk, canvas: removeBackground(m.source, matteState) };
+        try {
+          mattePreviewCache = { key: mk, canvas: removeBackgroundPreview(m.source, matteState, 960) };
+        } catch (err) {
+          setToast(err.message || '抠图预览失败', true);
+          mattePreviewCache = { key: mk, canvas: null };
+        }
       }
-      src = mattePreviewCache.canvas;
+      if (mattePreviewCache.canvas) src = mattePreviewCache.canvas;
     }
+
     return {
       ...m,
       source: src,
-      w: src.naturalWidth || src.width || m.w,
-      h: src.naturalHeight || src.height || m.h
+      w: m.w,
+      h: m.h
     };
   });
 }
@@ -459,7 +620,8 @@ function renderSourceSelectors() {
   const isDazhuang = curSpec && curSpec.id === 'dazhuang';
   $('sockWrap').style.display = isDazhuang ? 'flex' : 'none';
 
-  const canSaveTauri = bridge.isDesktop() && curSpec && !curSpec.builtin && !curSpec.blobMap && !curSpec.baseUrl;
+  const canSaveTauri = bridge.isDesktop() && curSpec && !curSpec.builtin && !curSpec.baseUrl
+    && (curSpec.installed || !curSpec.blobMap);
   $('btnSaveTauri').style.display = canSaveTauri ? 'inline-block' : 'none';
 }
 
@@ -471,13 +633,14 @@ function renderActionList() {
     item.className = 'pose-item' + (act.id === curActId ? ' active' : '');
     item.dataset.key = act.id;
     const f0 = act.frames[0] || {};
-    const thumb = resolveAssetUrls(curSpec, curVariant, f0.file, {
+    const edited0 = editedAssets.get(assetKey(curVariant, f0.file));
+    const thumb = edited0 ? edited0.thumbUrl : (resolveAssetUrls(curSpec, curVariant, f0.file, {
       sockBlack,
       assetRoot: assetRootFor(curSpec),
       baseUrl: curSpec.baseUrl
-    })[0] || '';
+    })[0] || '');
     const binds = actionBindingBadges(act.id);
-    const hasEdited = act.frames.some(fr => editedAssets.has(fr.file));
+    const hasEdited = act.frames.some(fr => editedAssets.has(assetKey(curVariant, fr.file)));
     const axStr = Number.isFinite(f0.ax) ? f0.ax : 'auto';
     const ayStr = Number.isFinite(f0.ay) ? f0.ay : 'auto';
     const sStr = Number.isFinite(f0.s) ? f0.s.toFixed(2) : 'auto';
@@ -515,17 +678,20 @@ async function selectAction(actId, fitView = false) {
   }
   curActId = actId;
   curFrameIdx = 0;
+  compareOriginal = false;
+  curStroke = null;
+  hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
   mattePreviewCache = { key: '', canvas: null };
   document.querySelectorAll('.pose-item').forEach(el => el.classList.toggle('active', el.dataset.key === actId));
   const act = curSpec.actionMap.get(curActId);
   if (!act) return;
 
-  const media = await getActionMedia(curSpec, curVariant, act);
+  const rawList = await getRawActionMedia(curSpec, curVariant, act);
   const fc = $('frameCtrl');
-  if (act.frames.length > 1 || media.length > 1) {
+  if (act.frames.length > 1 || rawList.length > 1) {
     fc.style.display = 'flex';
     const sel = $('frameSelect');
-    const count = Math.max(act.frames.length, media.length);
+    const count = Math.max(act.frames.length, rawList.length);
     sel.innerHTML = Array.from({ length: count }, (_, i) =>
       `<option value="${i}">帧 ${i + 1}/${count}</option>`).join('');
     sel.value = '0';
@@ -533,9 +699,11 @@ async function selectAction(actId, fitView = false) {
     fc.style.display = 'none';
   }
 
-  if (matteOpen && media[0]) {
-    matteState.color = sampleCornerBgColor(media[0].source);
-    $('matteColor').value = rgbToHex(matteState.color);
+  if (matteOpen) {
+    const rawItem = rawList[0];
+    loadMatteStateForCurrentFrame(rawItem ? rawItem.source : null, true);
+  } else {
+    syncMatteStatusBadge();
   }
 
   await syncInputs();
@@ -549,10 +717,16 @@ function setEditMode(m) {
   $('modeAnchor').classList.toggle('active', m === 'anchor');
   $('modeGrab').classList.toggle('active', m === 'grab');
   $('modeEyedropper').classList.toggle('active', m === 'eyedropper');
-  $('editCanvas').classList.toggle('eyedropper', m === 'eyedropper');
-  const act = curSpec.actionMap.get(curActId);
+  $('modeHole').classList.toggle('active', m === 'hole');
+  $('modeErase').classList.toggle('active', m === 'erase');
+  $('modeRestore').classList.toggle('active', m === 'restore');
+  $('brushSizeWrap').style.display = (m === 'erase' || m === 'restore') ? 'flex' : 'none';
+  const c = $('editCanvas');
+  c.classList.toggle('eyedropper', m === 'eyedropper');
+  c.classList.toggle('hole', m === 'hole');
+  const act = curSpec && curSpec.actionMap.get(curActId);
   $('btnClearGrab').style.display = (act && act.grabPoint) ? 'inline-block' : 'none';
-  if (m !== 'eyedropper') syncInputs();
+  if (!['eyedropper', 'hole', 'erase', 'restore'].includes(m)) syncInputs();
 }
 
 async function syncInputs() {
@@ -622,13 +796,23 @@ function drawCrosshair(ctx, x, y, color, label) {
   ctx.restore();
 }
 
+function applyCanvasBgClass() {
+  const c = $('editCanvas');
+  c.classList.remove('checker', 'bg-dark', 'bg-white', 'bg-black', 'bg-magenta');
+  c.classList.add(matteBgStyle === 'checker' ? 'checker' : `bg-${matteBgStyle}`);
+}
+
 async function drawEditor() {
-  const act = curSpec.actionMap.get(curActId);
+  const seq = ++editorRenderSeq;
+  const act = curSpec && curSpec.actionMap.get(curActId);
   if (!act) return;
   const media = await getActionMedia(curSpec, curVariant, act);
+  if (seq !== editorRenderSeq) return;
   const mf = media[Math.min(curFrameIdx, media.length - 1)];
   if (!mf) return;
+
   $('imgSizeBadge').textContent = `原图 ${mf.w}×${mf.h}`;
+  applyCanvasBgClass();
   const c = $('editCanvas');
   c.width = Math.max(1, Math.round(mf.w * zoom));
   c.height = Math.max(1, Math.round(mf.h * zoom));
@@ -647,7 +831,9 @@ async function drawEditor() {
   }
   if (matteOpen && matteState.seeds.length) {
     ctx.save();
-    for (const [sx, sy] of matteState.seeds) {
+    for (const s of matteState.seeds) {
+      const sx = Array.isArray(s) ? s[0] : s.x;
+      const sy = Array.isArray(s) ? s[1] : s.y;
       ctx.fillStyle = '#fbbf24';
       ctx.strokeStyle = '#111827';
       ctx.lineWidth = 2;
@@ -658,21 +844,32 @@ async function drawEditor() {
     }
     ctx.restore();
   }
+  if (matteOpen && (editMode === 'erase' || editMode === 'restore') && lastHoverPt) {
+    ctx.save();
+    ctx.strokeStyle = editMode === 'erase' ? '#f87171' : '#4ade80';
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.arc(lastHoverPt[0] * zoom, lastHoverPt[1] * zoom, Math.max(2, brushSize * zoom), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 }
 
 function pickAnimFrame(media, act, tSec) {
   if (!media.length) return null;
   if (media.length === 1 || !animOn) {
-    return media[Math.min(curFrameIdx, media.length - 1)];
+    const idx = Math.min(curFrameIdx, media.length - 1);
+    return { item: media[idx], idx };
   }
   const durs = media.map(m => Math.max(0.03, m.dur || act.frameDur || 0.24));
   const total = durs.reduce((a, b) => a + b, 0);
   let t = tSec % total;
   for (let i = 0; i < media.length; i++) {
-    if (t < durs[i] || i === media.length - 1) return media[i];
+    if (t < durs[i] || i === media.length - 1) return { item: media[i], idx: i };
     t -= durs[i];
   }
-  return media[0];
+  return { item: media[0], idx: 0 };
 }
 
 async function drawSeatPreview() {
@@ -715,9 +912,10 @@ async function drawSeatPreview() {
   const act = curSpec.actionMap.get(curActId);
   if (act) {
     const media = await getActionMedia(curSpec, curVariant, act);
-    const mf = pickAnimFrame(media, act, performance.now() / 1000);
-    if (mf) {
-      const f = effectiveFrameParams(act, curFrameIdx);
+    const picked = pickAnimFrame(media, act, performance.now() / 1000);
+    if (picked && picked.item) {
+      const mf = picked.item;
+      const f = mf.frameCfg || effectiveFrameParams(act, picked.idx);
       const fax = Number.isFinite(f.ax) ? f.ax : mf.w * 0.5;
       const fay = Number.isFinite(f.ay) ? f.ay : mf.h * 0.85;
       const fs = Number.isFinite(f.s) ? f.s : 1;
@@ -785,12 +983,26 @@ function drawPreviews() {
   else drawGridPreview();
 }
 
-function loadCharacterSpec(spec, labelInSession = null, sessionKey = null) {
+function clearEditingCaches() {
+  for (const item of editedAssets.values()) {
+    if (item && item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
+  }
   editedAssets.clear();
+  rawSourceBackup.clear();
+  pendingRawBlobs.clear();
+  frameMatteMap.clear();
+  hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
   mattePreviewCache = { key: '', canvas: null };
+  compareOriginal = false;
+  curStroke = null;
+}
+
+function loadCharacterSpec(spec, labelInSession = null, sessionKey = null, preserveState = null) {
+  clearEditingCaches();
   curSpec = normalizeManifest(JSON.parse(JSON.stringify(spec.raw || spec)), {
     id: spec.id,
     rev: spec.rev || 0,
+    installed: !!spec.installed,
     baseUrl: spec.baseUrl || '',
     blobMap: spec.blobMap || null
   });
@@ -799,12 +1011,26 @@ function loadCharacterSpec(spec, labelInSession = null, sessionKey = null) {
   if (labelInSession) {
     sessionChars.set(curSessionKey, { spec: curSpec, label: labelInSession });
   }
-  curVariant = (curSpec.variants[0] && curSpec.variants[0].id) || 'default';
-  curActId = curSpec.defaultAction || (curSpec.actions[0] && curSpec.actions[0].id) || '';
+  curVariant = (preserveState && preserveState.variant && curSpec.variants.some(v => v.id === preserveState.variant))
+    ? preserveState.variant
+    : ((curSpec.variants[0] && curSpec.variants[0].id) || 'default');
+  curActId = (preserveState && preserveState.actId && curSpec.actionMap.has(preserveState.actId))
+    ? preserveState.actId
+    : (curSpec.defaultAction || (curSpec.actions[0] && curSpec.actions[0].id) || '');
+
   renderSourceSelectors();
   syncCanvasInputs();
   renderActionList();
-  selectAction(curActId, true);
+  selectAction(curActId, !preserveState).then(() => {
+    if (preserveState && preserveState.frameIdx > 0) {
+      const act = curSpec.actionMap.get(curActId);
+      if (act && preserveState.frameIdx < act.frames.length) {
+        curFrameIdx = preserveState.frameIdx;
+        $('frameSelect').value = String(curFrameIdx);
+        syncInputs().then(() => { drawEditor(); drawPreviews(); });
+      }
+    }
+  });
 }
 
 async function appendPickedImageFiles(fileList) {
@@ -829,6 +1055,9 @@ async function appendPickedImageFiles(fileList) {
     const url = URL.createObjectURL(f);
     curSpec.blobMap.set(rel, url);
     curSpec.blobMap.set(rel.toLowerCase(), url);
+    if (curSpec.installed) {
+      pendingRawBlobs.set(resolveDiskRelPath(curSpec, curVariant, rel), new Uint8Array(await f.arrayBuffer()));
+    }
     frames.push({ file: rel, ax: null, ay: null, s: null, dur: null });
   }
   const act = {
@@ -838,53 +1067,150 @@ async function appendPickedImageFiles(fileList) {
   };
   curSpec.actions.push(act);
   curSpec.actionMap.set(aid, act);
+  renderSourceSelectors();
   renderActionList();
   await selectAction(aid, true);
   setToast(`已追加动作「${act.label}」（${frames.length} 帧）`);
 }
 
-// ---------------- 抠图交互与批量应用 ----------------
+// ---------------- 抠图交互、多帧 GIF 展开与批量应用 ----------------
 function ensurePngExt(relPath) {
-  return String(relPath).replace(/\.(jpe?g)$/i, '.png');
+  return String(relPath).replace(/\.(jpe?g|gif|webp)$/i, '.png');
 }
 
-function updateActionFileRef(oldRel, newRel, blobUrl) {
-  if (curSpec.blobMap instanceof Map) {
-    curSpec.blobMap.set(newRel, blobUrl);
-    curSpec.blobMap.set(newRel.toLowerCase(), blobUrl);
-  }
-  if (oldRel === newRel) return;
-  if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
-  for (const a of curSpec.actions) {
-    for (const f of a.frames) {
-      if (f.file === oldRel) f.file = newRel;
-    }
-    if (a.blink && a.blink.closedFile === oldRel) a.blink.closedFile = newRel;
-    if (a.projectile && a.projectile.file === oldRel) a.projectile.file = newRel;
-  }
+function blobUrlFromBytes(bytes) {
+  return URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
 }
 
-async function applyMatteToFrame(act, fIdx) {
-  const f = effectiveFrameParams(act, fIdx);
-  const rawList = await getRawActionMedia(curSpec, curVariant, act);
-  const rawItem = rawList[Math.min(fIdx, rawList.length - 1)];
-  if (!rawItem) return null;
-  const matted = removeBackground(rawItem.source, matteState);
+async function ensureExpandedGifFrames(act, variantId, rawList) {
+  if (act.frames.length !== 1 || rawList.length <= 1) return rawList;
+  const baseFrame = act.frames[0];
+  const stem = ensurePngExt(baseFrame.file).replace(/\.png$/i, '');
+  const diskBase = resolveDiskRelPath(curSpec, variantId, baseFrame.file, rawList[0].loadedUrl || '');
+  const diskStem = ensurePngExt(diskBase).replace(/\.png$/i, '');
+  if (!(curSpec.blobMap instanceof Map)) curSpec.blobMap = new Map();
+
+  const newFrames = [];
+  for (let i = 0; i < rawList.length; i++) {
+    const mf = rawList[i];
+    const rel = `${stem}_f${i + 1}.png`;
+    const diskRel = `${diskStem}_f${i + 1}.png`;
+    const frameObj = {
+      file: rel,
+      ax: baseFrame.ax,
+      ay: baseFrame.ay,
+      s: baseFrame.s,
+      dur: mf.dur ?? baseFrame.dur ?? act.frameDur ?? 0.24
+    };
+    rawSourceBackup.set(assetKey(variantId, rel), {
+      origRel: baseFrame.file,
+      diskRelPath: diskRel,
+      frames: [{ source: mf.source, w: mf.w, h: mf.h, dur: frameObj.dur }]
+    });
+    const pngBytes = await canvasToPngBytes(sourceToCanvas(mf.source));
+    const url = blobUrlFromBytes(pngBytes);
+    curSpec.blobMap.set(rel, url);
+    curSpec.blobMap.set(rel.toLowerCase(), url);
+    if (curSpec.installed) pendingRawBlobs.set(diskRel, pngBytes);
+    newFrames.push(frameObj);
+  }
+  act.frames = newFrames;
+  if (curSpec.avatar === baseFrame.file && newFrames[0]) {
+    curSpec.avatar = newFrames[0].file;
+  }
+  const sel = $('frameSelect');
+  if (sel) {
+    sel.innerHTML = newFrames.map((_, i) => `<option value="${i}">帧 ${i + 1}/${newFrames.length}</option>`).join('');
+    sel.value = String(clamp(curFrameIdx, 0, newFrames.length - 1));
+  }
+  return await getRawActionMedia(curSpec, variantId, act);
+}
+
+async function applyMatteToFrame(act, fIdx, opts = {}) {
+  let rawList = await getRawActionMedia(curSpec, curVariant, act);
+  if (!rawList.length) return { ok: false, reason: 'missing' };
+  if (act.frames.length === 1 && rawList.length > 1) {
+    rawList = await ensureExpandedGifFrames(act, curVariant, rawList);
+  }
+  const safeIdx = Math.min(fIdx, act.frames.length - 1);
+  const f = act.frames[safeIdx];
+  const rawItem = rawList[Math.min(safeIdx, rawList.length - 1)];
+  if (!rawItem) return { ok: false, reason: 'missing' };
+
   const oldRel = f.file;
+  const origRel = rawItem.origRel || oldRel;
   const newRel = ensurePngExt(oldRel);
-  const pngBytes = await canvasToPngBytes(matted);
-  const url = URL.createObjectURL(new Blob([pngBytes], { type: 'image/png' }));
-  editedAssets.set(newRel, matted);
-  updateActionFileRef(oldRel, newRel, url);
-  // 抠图后自动贴合新的非透明脚底锚点与缩放
-  const fit = computeAutoFit(matted, curSpec.canvas);
-  f.ax = fit.ax;
-  f.ay = fit.ay;
-  const cw = curSpec.canvas.width, ch = curSpec.canvas.height;
-  if (matted.width > cw * 0.92 || matted.height > ch * 0.92 || (fit.bounds.w < cw * 0.22 && fit.bounds.h < ch * 0.22)) {
-    f.s = fit.s;
+  const diskOld = rawItem.diskRelPath || resolveDiskRelPath(curSpec, curVariant, oldRel, rawItem.loadedUrl);
+  const diskNew = ensurePngExt(diskOld);
+
+  const backupPayload = {
+    origRel: rawItem.origRel || origRel,
+    diskRelPath: diskOld,
+    frames: [{ source: rawItem.source, w: rawItem.w, h: rawItem.h, dur: rawItem.dur }]
+  };
+  rawSourceBackup.set(assetKey(curVariant, origRel), backupPayload);
+  rawSourceBackup.set(assetKey(curVariant, oldRel), backupPayload);
+  rawSourceBackup.set(assetKey(curVariant, newRel), { ...backupPayload, diskRelPath: diskNew });
+
+  const frameOpts = opts.matteOpts || getMatteConfigForFrame(curVariant, act.id, safeIdx, rawItem.source);
+  const matted = removeBackground(rawItem.source, frameOpts);
+  const bounds = computeOpaqueBounds(matted);
+  if (bounds.empty) {
+    return { ok: false, reason: 'empty' };
   }
-  return matted;
+
+  const pngBytes = await canvasToPngBytes(matted);
+  const url = blobUrlFromBytes(pngBytes);
+  const prevEdited = editedAssets.get(assetKey(curVariant, oldRel));
+  if (prevEdited && prevEdited.thumbUrl) URL.revokeObjectURL(prevEdited.thumbUrl);
+  if (oldRel !== newRel) editedAssets.delete(assetKey(curVariant, oldRel));
+
+  editedAssets.set(assetKey(curVariant, newRel), {
+    relFile: newRel,
+    diskRelPath: diskNew,
+    origRel,
+    canvas: matted,
+    thumbUrl: url,
+    pngBytes
+  });
+
+  if (oldRel !== newRel) {
+    f.file = newRel;
+    if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
+    if (curSpec.blobMap instanceof Map) {
+      curSpec.blobMap.set(newRel, url);
+      curSpec.blobMap.set(newRel.toLowerCase(), url);
+    }
+  }
+
+  if (!opts.skipAutoFit) {
+    const fit = computeAutoFit(matted, curSpec.canvas);
+    f.ax = fit.ax;
+    f.ay = fit.ay;
+    const cw = curSpec.canvas.width, ch = curSpec.canvas.height;
+    if (!Number.isFinite(f.s) || matted.width > cw * 0.92 || matted.height > ch * 0.92
+      || (fit.bounds.w < cw * 0.22 && fit.bounds.h < ch * 0.22)) {
+      f.s = fit.s;
+    }
+  }
+
+  if (act.id === curActId && safeIdx === curFrameIdx) {
+    matteState.dirty = false;
+    matteState.previewActive = false;
+    compareOriginal = false;
+    saveCurrentMatteStateToMap();
+  }
+  return { ok: true, canvas: matted };
+}
+
+function bumpMattePreview() {
+  matteVersion++;
+  matteState.previewActive = true;
+  matteState.dirty = true;
+  compareOriginal = false;
+  saveCurrentMatteStateToMap();
+  syncMatteControlsUI();
+  scheduleMattePreview();
 }
 
 function scheduleMattePreview() {
@@ -893,42 +1219,139 @@ function scheduleMattePreview() {
     mattePreviewCache = { key: '', canvas: null };
     await drawEditor();
     drawPreviews();
-  }, 40);
+  }, 35);
 }
 
-function syncMatteLabels() {
+function syncMatteStatusBadge() {
+  const badge = $('matteStatusBadge');
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  const f = act ? effectiveFrameParams(act, curFrameIdx) : null;
+  const isEdited = !!(f && editedAssets.has(assetKey(curVariant, f.file)));
+  $('btnMatteCompare').classList.toggle('active', compareOriginal);
+
+  if (compareOriginal) {
+    badge.textContent = '对比原图';
+    badge.style.color = '#38bdf8';
+  } else if (matteOpen && matteState.previewActive && matteState.dirty) {
+    badge.textContent = !matteState.includeEdges && !matteState.seeds.length && !matteState.strokes.length
+      ? '透明底修边' : '预览中（未应用）';
+    badge.style.color = '#fde047';
+  } else if (isEdited) {
+    badge.textContent = '已应用';
+    badge.style.color = '#4ade80';
+  } else {
+    badge.textContent = '原图';
+    badge.style.color = '#cbd5e1';
+  }
+}
+
+function syncMatteControlsUI() {
+  $('matteMode').value = matteState.mode;
+  $('matteColor').value = rgbToHex(matteState.color);
+  $('matteEdges').checked = !!matteState.includeEdges;
+  $('matteTol').value = String(matteState.tolerance);
+  $('matteFeather').value = String(matteState.feather);
+  $('matteErode').value = String(matteState.erode);
+  $('matteDefringe').value = String(Math.round(matteState.defringe * 100));
   $('matteTolVal').textContent = String(matteState.tolerance);
   $('matteFeatherVal').textContent = `${Number(matteState.feather).toFixed(1)}px`;
   $('matteErodeVal').textContent = `${matteState.erode}px`;
   $('matteDefringeVal').textContent = `${Math.round(matteState.defringe * 100)}%`;
-  $('btnClearSeeds').style.display = matteState.seeds.length ? 'inline-block' : 'none';
-  $('btnClearSeeds').textContent = `清除加洞点(${matteState.seeds.length})`;
+  $('matteBrushVal').textContent = `${brushSize}px`;
+
+  const hasSelections = matteState.seeds.length > 0 || matteState.strokes.length > 0;
+  $('btnClearSeeds').style.display = hasSelections ? 'inline-block' : 'none';
+  $('btnClearSeeds').textContent = `清除选区(${matteState.seeds.length + matteState.strokes.length})`;
+  $('btnMatteUndo').style.display = matteState.undoStack.length ? 'inline-block' : 'none';
+  syncMatteStatusBadge();
 }
 
-// ---------------- 交互事件绑定 ----------------
+// ---------------- 鼠标画布取色、点选镂空、画笔擦除与恢复 ----------------
+async function getRawSampleForCurrentFrame() {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act) return null;
+  const rawList = await getRawActionMedia(curSpec, curVariant, act);
+  const rawItem = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+  if (!rawItem) return null;
+  const key = `${curVariant}|${act.id}|${curFrameIdx}|${rawItem.relFile}`;
+  if (hoverSample.key !== key) {
+    try {
+      const c = sourceToCanvas(rawItem.source);
+      const img = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
+      hoverSample = { key, canvas: c, data: img.data, w: c.width, h: c.height };
+    } catch (_) {
+      return null;
+    }
+  }
+  return hoverSample;
+}
+
 async function applyPointClick(px, py, isDown) {
-  const act = curSpec.actionMap.get(curActId);
+  const act = curSpec && curSpec.actionMap.get(curActId);
   if (!act) return;
+
   if (editMode === 'eyedropper') {
     if (!isDown) return;
-    const rawList = await getRawActionMedia(curSpec, curVariant, act);
-    const rawItem = rawList[Math.min(curFrameIdx, rawList.length - 1)];
-    if (!rawItem) return;
-    const rc = sourceToCanvas(rawItem.source);
-    const ix = clamp(Math.round(px), 0, rc.width - 1);
-    const iy = clamp(Math.round(py), 0, rc.height - 1);
-    const d = rc.getContext('2d', { willReadFrequently: true }).getImageData(ix, iy, 1, 1).data;
-    matteState.color = [d[0], d[1], d[2]];
-    $('matteColor').value = rgbToHex(matteState.color);
-    if (matteState.mode === 'flood') {
-      matteState.seeds.push([ix, iy]);
-      syncMatteLabels();
+    const sample = await getRawSampleForCurrentFrame();
+    if (!sample) return setToast('无法读取当前图片像素（可能受跨域限制）', true);
+    const ix = clamp(Math.round(px), 0, sample.w - 1);
+    const iy = clamp(Math.round(py), 0, sample.h - 1);
+    const p = (iy * sample.w + ix) * 4;
+    const r = sample.data[p], g = sample.data[p + 1], b = sample.data[p + 2], a = sample.data[p + 3];
+    if (a < 16) {
+      return setToast('点击位置原本就是透明像素，请点击有颜色的背景区域', true);
     }
+    matteState.color = [r, g, b];
+    matteState.includeEdges = true;
     matteOpen = true;
     $('matteBar').hidden = false;
     $('btnToggleMatte').classList.add('active');
-    scheduleMattePreview();
-    setToast(`已取色 rgb(${d[0]}, ${d[1]}, ${d[2]})${matteState.mode === 'flood' ? ' 并追加泛洪点' : ''}`);
+    bumpMattePreview();
+    setToast(`已采样背景色 rgb(${r}, ${g}, ${b})`);
+    return;
+  }
+
+  if (editMode === 'hole') {
+    if (!isDown) return;
+    const sample = await getRawSampleForCurrentFrame();
+    if (!sample) return setToast('无法读取当前图片像素', true);
+    const ix = clamp(Math.round(px), 0, sample.w - 1);
+    const iy = clamp(Math.round(py), 0, sample.h - 1);
+    const p = (iy * sample.w + ix) * 4;
+    const r = sample.data[p], g = sample.data[p + 1], b = sample.data[p + 2], a = sample.data[p + 3];
+    if (a < 16) {
+      return setToast('该位置原本已经是透明区域', true);
+    }
+    matteState.mode = 'flood';
+    matteState.seeds.push({ x: ix, y: iy, color: [r, g, b] });
+    matteState.undoStack.push('seed');
+    matteOpen = true;
+    $('matteBar').hidden = false;
+    $('btnToggleMatte').classList.add('active');
+    bumpMattePreview();
+    setToast(`已添加封闭镂空点 (${ix}, ${iy}) · rgb(${r}, ${g}, ${b})（右键黄点可取消）`);
+    return;
+  }
+
+  if (editMode === 'erase' || editMode === 'restore') {
+    const sample = await getRawSampleForCurrentFrame();
+    const w = sample ? sample.w : 2000;
+    const h = sample ? sample.h : 2000;
+    const ix = clamp(Math.round(px), 0, w - 1);
+    const iy = clamp(Math.round(py), 0, h - 1);
+    if (isDown) {
+      curStroke = { type: editMode, radius: brushSize, softness: 0.35, points: [[ix, iy]] };
+      matteState.strokes.push(curStroke);
+      matteState.undoStack.push('stroke');
+      bumpMattePreview();
+    } else if (curStroke) {
+      const last = curStroke.points[curStroke.points.length - 1];
+      const dx = ix - last[0], dy = iy - last[1];
+      if (dx * dx + dy * dy >= Math.max(4, brushSize * brushSize * 0.04)) {
+        curStroke.points.push([ix, iy]);
+        bumpMattePreview();
+      }
+    }
     return;
   }
 
@@ -954,16 +1377,61 @@ function eventToImgPt(ev) {
 $('editCanvas').addEventListener('pointerdown', ev => {
   if (ev.button !== 0) return;
   draggingPt = true;
-  if (editMode !== 'eyedropper') $('editCanvas').setPointerCapture(ev.pointerId);
+  if (!['eyedropper', 'hole'].includes(editMode)) $('editCanvas').setPointerCapture(ev.pointerId);
   const [x, y] = eventToImgPt(ev);
+  lastHoverPt = [x, y];
   applyPointClick(x, y, true);
 });
-$('editCanvas').addEventListener('pointermove', ev => {
+
+$('editCanvas').addEventListener('pointermove', async ev => {
   const [x, y] = eventToImgPt(ev);
-  $('hoverInfo').textContent = `鼠标坐标: (${Math.round(x)}, ${Math.round(y)})`;
-  if (draggingPt && editMode !== 'eyedropper') applyPointClick(x, y, false);
+  lastHoverPt = [x, y];
+  const ix = Math.round(x), iy = Math.round(y);
+  let info = `鼠标坐标: (${ix}, ${iy})`;
+  if (matteOpen) {
+    const sample = await getRawSampleForCurrentFrame();
+    if (sample && ix >= 0 && iy >= 0 && ix < sample.w && iy < sample.h) {
+      const p = (iy * sample.w + ix) * 4;
+      const hex = rgbToHex([sample.data[p], sample.data[p + 1], sample.data[p + 2]]);
+      info += ` · 原图 ${hex} α=${sample.data[p + 3]}`;
+    }
+  }
+  $('hoverInfo').textContent = info;
+  if (draggingPt && !['eyedropper', 'hole'].includes(editMode)) {
+    applyPointClick(x, y, false);
+  } else if (matteOpen && (editMode === 'erase' || editMode === 'restore')) {
+    drawEditor();
+  }
 });
-window.addEventListener('pointerup', () => { draggingPt = false; });
+
+$('editCanvas').addEventListener('pointerleave', () => {
+  lastHoverPt = null;
+  if (matteOpen && (editMode === 'erase' || editMode === 'restore')) drawEditor();
+});
+
+$('editCanvas').addEventListener('contextmenu', ev => {
+  if (!matteOpen || !matteState.seeds.length) return;
+  ev.preventDefault();
+  const [x, y] = eventToImgPt(ev);
+  const thresh = 14 / zoom;
+  let bestIdx = -1, bestDist = thresh * thresh;
+  matteState.seeds.forEach((s, i) => {
+    const sx = Array.isArray(s) ? s[0] : s.x;
+    const sy = Array.isArray(s) ? s[1] : s.y;
+    const d2 = (sx - x) * (sx - x) + (sy - y) * (sy - y);
+    if (d2 <= bestDist) { bestDist = d2; bestIdx = i; }
+  });
+  if (bestIdx >= 0) {
+    matteState.seeds.splice(bestIdx, 1);
+    bumpMattePreview();
+    setToast('已移除该镂空点');
+  }
+});
+
+window.addEventListener('pointerup', () => {
+  draggingPt = false;
+  curStroke = null;
+});
 
 $('canvasWrap').addEventListener('wheel', ev => {
   if (!curSpec) return;
@@ -1070,96 +1538,243 @@ $('btnToggleMatte').onclick = async () => {
   $('btnToggleMatte').classList.toggle('active', matteOpen);
   if (matteOpen) {
     const act = curSpec.actionMap.get(curActId);
-    const media = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
-    const mf = media[Math.min(curFrameIdx, media.length - 1)];
-    if (mf) {
-      matteState.color = sampleCornerBgColor(mf.source);
-      $('matteColor').value = rgbToHex(matteState.color);
+    const rawList = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
+    const mf = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+    loadMatteStateForCurrentFrame(mf ? mf.source : null, true);
+    if (matteState.previewActive) {
+      matteVersion++;
+      mattePreviewCache = { key: '', canvas: null };
     }
-    syncMatteLabels();
-    scheduleMattePreview();
+    await drawEditor();
+    drawPreviews();
   } else {
-    if (editMode === 'eyedropper') setEditMode('anchor');
+    compareOriginal = false;
+    if (['eyedropper', 'hole', 'erase', 'restore'].includes(editMode)) setEditMode('anchor');
+    syncMatteStatusBadge();
     await drawEditor();
     drawPreviews();
   }
 };
 
-$('matteMode').onchange = () => { matteState.mode = $('matteMode').value; scheduleMattePreview(); };
-$('matteColor').oninput = () => { matteState.color = hexToRgb($('matteColor').value); scheduleMattePreview(); };
+$('matteMode').onchange = () => { matteState.mode = $('matteMode').value; bumpMattePreview(); };
+$('matteEdges').onchange = () => { matteState.includeEdges = $('matteEdges').checked; bumpMattePreview(); };
+$('matteColor').oninput = () => {
+  matteState.color = hexToRgb($('matteColor').value);
+  matteState.includeEdges = true;
+  bumpMattePreview();
+};
 $('modeEyedropper').onclick = () => setEditMode(editMode === 'eyedropper' ? 'anchor' : 'eyedropper');
+$('modeHole').onclick = () => setEditMode(editMode === 'hole' ? 'anchor' : 'hole');
+$('modeErase').onclick = () => setEditMode(editMode === 'erase' ? 'anchor' : 'erase');
+$('modeRestore').onclick = () => setEditMode(editMode === 'restore' ? 'anchor' : 'restore');
+$('matteBrush').oninput = () => {
+  brushSize = Number($('matteBrush').value) || 18;
+  $('matteBrushVal').textContent = `${brushSize}px`;
+  if (editMode === 'erase' || editMode === 'restore') drawEditor();
+};
+
 $('btnSampleBg').onclick = async () => {
   const act = curSpec.actionMap.get(curActId);
-  const media = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
-  const mf = media[Math.min(curFrameIdx, media.length - 1)];
+  const rawList = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
+  const mf = rawList[Math.min(curFrameIdx, rawList.length - 1)];
   if (!mf) return;
-  matteState.color = sampleCornerBgColor(mf.source);
-  $('matteColor').value = rgbToHex(matteState.color);
-  scheduleMattePreview();
+  const bg = analyzeBackground(mf.source);
+  matteState.color = bg.color;
+  matteState.includeEdges = bg.hasOpaqueBg;
+  bumpMattePreview();
+  if (!bg.hasOpaqueBg) {
+    setToast('四周已是透明底：已关闭「去除边缘底色」，仅保留点选镂空与边缘修整');
+  } else {
+    setToast(`已自动采样背景色 rgb(${bg.color.join(', ')})`);
+  }
 };
-$('btnBgWhite').onclick = () => { matteState.color = [255, 255, 255]; $('matteColor').value = '#ffffff'; scheduleMattePreview(); };
-$('btnBgGreen').onclick = () => { matteState.color = [0, 255, 0]; $('matteColor').value = '#00ff00'; scheduleMattePreview(); };
-$('btnClearSeeds').onclick = () => { matteState.seeds = []; syncMatteLabels(); scheduleMattePreview(); };
-$('matteTol').oninput = () => { matteState.tolerance = Number($('matteTol').value); syncMatteLabels(); scheduleMattePreview(); };
-$('matteFeather').oninput = () => { matteState.feather = Number($('matteFeather').value); syncMatteLabels(); scheduleMattePreview(); };
-$('matteErode').oninput = () => { matteState.erode = Number($('matteErode').value); syncMatteLabels(); scheduleMattePreview(); };
-$('matteDefringe').oninput = () => { matteState.defringe = Number($('matteDefringe').value) / 100; syncMatteLabels(); scheduleMattePreview(); };
+$('btnBgWhite').onclick = () => { matteState.color = [255, 255, 255]; matteState.includeEdges = true; bumpMattePreview(); };
+$('btnBgGreen').onclick = () => { matteState.color = [0, 255, 0]; matteState.includeEdges = true; bumpMattePreview(); };
+
+$('btnMatteUndo').onclick = () => {
+  const lastType = matteState.undoStack.pop();
+  if (!lastType) return;
+  if (lastType === 'seed') matteState.seeds.pop();
+  else if (lastType === 'stroke') matteState.strokes.pop();
+  bumpMattePreview();
+};
+
+$('btnClearSeeds').onclick = () => {
+  matteState.seeds = [];
+  matteState.strokes = [];
+  matteState.undoStack = [];
+  bumpMattePreview();
+};
+
+$('matteTol').oninput = () => { matteState.tolerance = Number($('matteTol').value); bumpMattePreview(); };
+$('matteFeather').oninput = () => { matteState.feather = Number($('matteFeather').value); bumpMattePreview(); };
+$('matteErode').oninput = () => { matteState.erode = Number($('matteErode').value); bumpMattePreview(); };
+$('matteDefringe').oninput = () => { matteState.defringe = Number($('matteDefringe').value) / 100; bumpMattePreview(); };
+
+$('matteBgPreview').onchange = () => {
+  matteBgStyle = $('matteBgPreview').value || 'checker';
+  applyCanvasBgClass();
+};
+
+$('btnMatteCompare').onclick = async () => {
+  compareOriginal = !compareOriginal;
+  syncMatteStatusBadge();
+  await drawEditor();
+  drawPreviews();
+};
 
 $('btnMatteApplyOne').onclick = async () => {
   const act = curSpec.actionMap.get(curActId);
   if (!act) return;
-  await applyMatteToFrame(act, curFrameIdx);
-  mattePreviewCache = { key: '', canvas: null };
-  if (editMode === 'eyedropper') setEditMode('anchor');
-  renderActionList(); await syncInputs(); await drawEditor(); drawPreviews();
-  setToast(`已将抠图结果应用到「${act.label}」`);
+  try {
+    const res = await applyMatteToFrame(act, curFrameIdx, {
+      matteOpts: matteState,
+      skipAutoFit: !$('matteAutoFit').checked
+    });
+    if (!res.ok) {
+      return setToast('抠图结果全透明，已取消应用（请减小容差、关闭边缘去底或重新取色）', true);
+    }
+    mattePreviewCache = { key: '', canvas: null };
+    if (['eyedropper', 'hole', 'erase', 'restore'].includes(editMode)) setEditMode('anchor');
+    renderActionList();
+    syncMatteControlsUI();
+    await syncInputs();
+    await drawEditor();
+    drawPreviews();
+    setToast(`已将抠图结果应用到「${act.label}」（后续仍可继续调整羽化/容差覆盖）`);
+  } catch (err) {
+    setToast('应用抠图失败：' + (err.message || err), true);
+  }
 };
 
 $('btnMatteApplyAll').onclick = async () => {
   let count = 0;
-  for (const act of curSpec.actions) {
-    for (let i = 0; i < act.frames.length; i++) {
-      if (await applyMatteToFrame(act, i)) count++;
+  let skipped = 0;
+  const skipFit = !$('matteAutoFit').checked;
+  const globalPreset = {
+    mode: matteState.mode,
+    tolerance: matteState.tolerance,
+    feather: matteState.feather,
+    erode: matteState.erode,
+    defringe: matteState.defringe
+  };
+  try {
+    for (const act of curSpec.actions) {
+      let rawList = await getRawActionMedia(curSpec, curVariant, act);
+      if (act.frames.length === 1 && rawList.length > 1) {
+        rawList = await ensureExpandedGifFrames(act, curVariant, rawList);
+      }
+      for (let i = 0; i < act.frames.length; i++) {
+        const mf = rawList[Math.min(i, rawList.length - 1)];
+        if (!mf) continue;
+        const fk = frameKey(curVariant, act.id, i);
+        let frameOpts;
+        if (act.id === curActId && i === curFrameIdx) {
+          frameOpts = { ...matteState };
+        } else if (frameMatteMap.has(fk)) {
+          frameOpts = { ...frameMatteMap.get(fk), ...globalPreset };
+        } else {
+          const bg = analyzeBackground(mf.source);
+          frameOpts = {
+            ...globalPreset,
+            color: bg.color,
+            includeEdges: bg.hasOpaqueBg,
+            seeds: [],
+            strokes: []
+          };
+        }
+        const res = await applyMatteToFrame(act, i, { matteOpts: frameOpts, skipAutoFit: skipFit });
+        if (res.ok) count++;
+        else skipped++;
+      }
     }
+    mattePreviewCache = { key: '', canvas: null };
+    if (['eyedropper', 'hole', 'erase', 'restore'].includes(editMode)) setEditMode('anchor');
+    renderActionList();
+    syncMatteControlsUI();
+    await syncInputs();
+    await drawEditor();
+    drawPreviews();
+    if (skipped > 0) {
+      setToast(`已完成 ${count} 帧抠图，另有 ${skipped} 帧因结果全透明已自动跳过`, count === 0);
+    } else {
+      setToast(`已批量完成 ${count} 帧智能抠图`);
+    }
+  } catch (err) {
+    setToast('批量抠图失败：' + (err.message || err), true);
   }
-  mattePreviewCache = { key: '', canvas: null };
-  if (editMode === 'eyedropper') setEditMode('anchor');
-  renderActionList(); await syncInputs(); await drawEditor(); drawPreviews();
-  setToast(`已批量完成 ${count} 帧抠图并自动适配锚点`);
 };
 
 $('btnMatteRestore').onclick = async () => {
   const act = curSpec.actionMap.get(curActId);
   if (!act) return;
   const f = effectiveFrameParams(act, curFrameIdx);
-  editedAssets.delete(f.file);
-  matteState.seeds = [];
+  const ak = assetKey(curVariant, f.file);
+  const prev = editedAssets.get(ak);
+  if (prev) {
+    if (prev.thumbUrl) URL.revokeObjectURL(prev.thumbUrl);
+    editedAssets.delete(ak);
+  }
+  const backup = rawSourceBackup.get(ak);
+  if (backup && backup.origRel && backup.origRel !== f.file && ensurePngExt(backup.origRel) === f.file) {
+    const oldRel = f.file;
+    f.file = backup.origRel;
+    if (curSpec.avatar === oldRel) curSpec.avatar = backup.origRel;
+  }
+  frameMatteMap.delete(frameKey(curVariant, curActId, curFrameIdx));
+  compareOriginal = false;
+  curStroke = null;
   mattePreviewCache = { key: '', canvas: null };
-  syncMatteLabels();
-  renderActionList(); await syncInputs(); await drawEditor(); drawPreviews();
-  setToast('已还原当前帧原图');
+
+  const rawList = await getRawActionMedia(curSpec, curVariant, act);
+  const rawItem = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+  loadMatteStateForCurrentFrame(rawItem ? rawItem.source : null, false);
+
+  renderActionList();
+  await syncInputs();
+  await drawEditor();
+  drawPreviews();
+  setToast('已还原当前帧未抠图原图');
 };
 
 $('btnDownloadPng').onclick = async () => {
   const act = curSpec.actionMap.get(curActId);
   if (!act) return;
+  const wasCompare = compareOriginal;
+  compareOriginal = false;
   const media = await getActionMedia(curSpec, curVariant, act, true);
+  compareOriginal = wasCompare;
   const mf = media[Math.min(curFrameIdx, media.length - 1)];
   if (!mf) return;
-  const c = sourceToCanvas(mf.source);
-  const bytes = await canvasToPngBytes(c);
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
-  a.download = `${act.id}_${curFrameIdx + 1}_matted.png`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-  setToast('已下载透明底 PNG');
+  try {
+    const c = sourceToCanvas(mf.source);
+    const bytes = await canvasToPngBytes(c);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+    a.download = `${act.id}_${curFrameIdx + 1}_matted.png`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    setToast('已下载透明底 PNG');
+  } catch (err) {
+    setToast('导出 PNG 失败：' + (err.message || err), true);
+  }
 };
 
 $('frameSelect').onchange = async () => {
   curFrameIdx = parseInt($('frameSelect').value, 10) || 0;
+  compareOriginal = false;
+  curStroke = null;
+  hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
   mattePreviewCache = { key: '', canvas: null };
-  await syncInputs(); await drawEditor(); drawPreviews();
+  if (matteOpen) {
+    const act = curSpec.actionMap.get(curActId);
+    const rawList = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
+    const mf = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+    loadMatteStateForCurrentFrame(mf ? mf.source : null, true);
+  }
+  await syncInputs();
+  await drawEditor();
+  drawPreviews();
 };
 
 $('btnSyncFrames').onclick = () => {
@@ -1236,9 +1851,13 @@ $('charSelect').onchange = () => {
   }
 };
 
-$('varSelect').onchange = () => {
+$('varSelect').onchange = async () => {
   curVariant = $('varSelect').value;
-  renderActionList(); drawEditor(); drawPreviews();
+  compareOriginal = false;
+  mattePreviewCache = { key: '', canvas: null };
+  hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+  renderActionList();
+  await selectAction(curActId, false);
 };
 
 $('btnSockBlack').onclick = () => {
@@ -1330,21 +1949,45 @@ $('btnLoadGithub').onclick = () => {
 };
 
 $('btnSaveTauri').onclick = async () => {
+  const btn = $('btnSaveTauri');
+  btn.disabled = true;
   try {
-    for (const [relPath, canvas] of editedAssets) {
-      const pngBytes = await canvasToPngBytes(canvas);
-      await bridge.saveCharacterAsset(curSpec.id, relPath, pngBytes);
+    if (matteOpen && matteState.previewActive && matteState.dirty) {
+      const act = curSpec.actionMap.get(curActId);
+      if (act) {
+        const res = await applyMatteToFrame(act, curFrameIdx, {
+          matteOpts: matteState,
+          skipAutoFit: !$('matteAutoFit').checked
+        });
+        if (!res.ok) {
+          btn.disabled = false;
+          return setToast('当前抠图结果全透明，已中止保存', true);
+        }
+      }
+    }
+
+    for (const [diskRel, bytes] of pendingRawBlobs) {
+      await bridge.saveCharacterAsset(curSpec.id, diskRel, bytes, false);
+    }
+    for (const item of editedAssets.values()) {
+      const pngBytes = item.pngBytes || await canvasToPngBytes(item.canvas);
+      await bridge.saveCharacterAsset(curSpec.id, item.diskRelPath || item.relFile, pngBytes, false);
     }
     const manifest = buildExportManifest();
     await bridge.saveCharacterManifest(curSpec.id, manifest);
-    editedAssets.clear();
     mediaCache.clear();
     await registry.refresh();
-    initialSpecJson = JSON.stringify(manifest);
-    renderActionList();
+    const updated = registry.get(curSpec.id);
+    loadCharacterSpec(updated, null, curSpec.id, {
+      variant: curVariant,
+      actId: curActId,
+      frameIdx: curFrameIdx
+    });
     setToast(`已保存「${curSpec.name}」图像与配置并同步热刷新桌宠！`);
   } catch (err) {
-    setToast('保存失败：' + err, true);
+    setToast('保存失败：' + (err.message || err), true);
+  } finally {
+    btn.disabled = false;
   }
 };
 
@@ -1355,22 +1998,36 @@ $('btnExportZip').onclick = async () => {
     const added = new Set(['character.json']);
 
     const pushAsset = async (rel, canvasFallback = null) => {
-      if (!rel || added.has(rel)) return;
-      added.add(rel);
-      if (editedAssets.has(rel)) {
-        entries.push({ path: rel, data: await canvasToPngBytes(editedAssets.get(rel)) });
+      if (!rel) return;
+      const diskRel = resolveDiskRelPath(curSpec, curVariant, rel);
+      const edited = editedAssets.get(assetKey(curVariant, rel));
+      const zipPath = edited ? (edited.diskRelPath || diskRel) : diskRel;
+      if (added.has(zipPath)) return;
+      added.add(zipPath);
+
+      if (edited) {
+        const bytes = edited.pngBytes || await canvasToPngBytes(edited.canvas);
+        entries.push({ path: zipPath, data: bytes });
         return;
       }
-      if (canvasFallback) {
-        entries.push({ path: rel, data: await canvasToPngBytes(canvasFallback) });
+      if (pendingRawBlobs.has(diskRel)) {
+        entries.push({ path: zipPath, data: pendingRawBlobs.get(diskRel) });
         return;
       }
       const urls = resolveAssetUrls(curSpec, curVariant, rel, {
         sockBlack, assetRoot: assetRootFor(curSpec), baseUrl: curSpec.baseUrl
       });
       if (urls[0]) {
-        const resp = await fetch(urls[0]);
-        if (resp.ok) entries.push({ path: rel, data: new Uint8Array(await resp.arrayBuffer()) });
+        try {
+          const resp = await fetch(urls[0]);
+          if (resp.ok) {
+            entries.push({ path: zipPath, data: new Uint8Array(await resp.arrayBuffer()) });
+            return;
+          }
+        } catch (_) {}
+      }
+      if (canvasFallback) {
+        entries.push({ path: zipPath, data: await canvasToPngBytes(canvasFallback) });
       }
     };
 
@@ -1442,6 +2099,7 @@ $('btnImportText').onclick = () => {
     const spec = normalizeManifest(parsed, {
       id: curSpec.id,
       rev: curSpec.rev,
+      installed: curSpec.installed,
       baseUrl: curSpec.baseUrl,
       blobMap: curSpec.blobMap
     });
@@ -1452,16 +2110,29 @@ $('btnImportText').onclick = () => {
   }
 };
 
-$('btnResetOne').onclick = () => {
+$('btnResetOne').onclick = async () => {
   const orig = JSON.parse(initialSpecJson);
   const origAct = (orig.actions || []).find(a => a.id === curActId);
   const curAct = curSpec.actionMap.get(curActId);
   if (!origAct || !curAct) return;
-  for (const fr of curAct.frames) editedAssets.delete(fr.file);
-  curAct.frames = origAct.frames;
-  curAct.grabPoint = origAct.grabPoint || null;
-  refreshListRow(curActId); syncInputs(); drawEditor(); drawPreviews();
-  setToast(`已还原 ${curActId}`);
+  for (let i = 0; i < curAct.frames.length; i++) {
+    const fr = curAct.frames[i];
+    const ak = assetKey(curVariant, fr.file);
+    const ed = editedAssets.get(ak);
+    if (ed && ed.thumbUrl) URL.revokeObjectURL(ed.thumbUrl);
+    editedAssets.delete(ak);
+    frameMatteMap.delete(frameKey(curVariant, curActId, i));
+  }
+  const normalizedOrig = normalizeManifest({ actions: [origAct] }).actions[0];
+  if (curSpec.avatar !== orig.avatar) curSpec.avatar = orig.avatar || curSpec.avatar;
+  curAct.frames = normalizedOrig.frames;
+  curAct.grabPoint = normalizedOrig.grabPoint || null;
+  curFrameIdx = 0;
+  compareOriginal = false;
+  mattePreviewCache = { key: '', canvas: null };
+  renderActionList();
+  await selectAction(curActId, false);
+  setToast(`已还原动作「${curAct.label}」`);
 };
 
 $('btnResetAll').onclick = () => {
@@ -1469,6 +2140,7 @@ $('btnResetAll').onclick = () => {
   const spec = normalizeManifest(orig, {
     id: curSpec.id,
     rev: curSpec.rev,
+    installed: curSpec.installed,
     baseUrl: curSpec.baseUrl,
     blobMap: curSpec.blobMap
   });
