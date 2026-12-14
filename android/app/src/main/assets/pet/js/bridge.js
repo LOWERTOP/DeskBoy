@@ -107,6 +107,14 @@ export const bridge = {
       // 同页面内广播（安卓 / 浏览器）
       dispatch(event, payload);
       if (event === 'panel-cmd') dispatch('panel-cmd', payload);
+      // 安卓的设置页与桌宠是两个独立 WebView，本地广播到不了桌宠，
+      // 这里走原生转发（否则改服装、改开关会出现“点完不换装/不生效”）
+      if (hasAndroid && window.PetBridge && window.PetBridge.notifyPet
+        && !/\/pet\.html$/.test(location.pathname)) {
+        try {
+          window.PetBridge.notifyPet(event, JSON.stringify(payload || {}));
+        } catch (e) { /* 原生异常忽略 */ }
+      }
     }
   },
 
