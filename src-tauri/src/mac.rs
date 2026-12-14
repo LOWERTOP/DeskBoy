@@ -1,6 +1,14 @@
 // macOS：全局光标（CGEvent）、前台窗口（System Events，需辅助功能权限）、系统音量
 use std::process::Command;
 
+#[derive(Clone, Copy, Debug)]
+pub struct ForegroundInfo {
+    pub rect: (f64, f64, f64, f64),
+    pub mon_bounds: (f64, f64, f64, f64),
+    pub mon_work: (f64, f64, f64, f64),
+    pub is_fullscreen: bool,
+}
+
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 struct CGPoint {
@@ -19,7 +27,7 @@ extern "C" {
     fn CFRelease(cf: *mut std::ffi::c_void);
 }
 
-pub fn cursor_logical(_scale: f64) -> Option<(f64, f64)> {
+pub fn cursor_desktop() -> Option<(f64, f64)> {
     unsafe {
         let ev = CGEventCreate(std::ptr::null());
         if ev.is_null() {
@@ -40,7 +48,7 @@ fn osascript(script: &str) -> Option<String> {
 }
 
 /// 前台应用第一个窗口的 (x, y, 宽, 高)，需要辅助功能权限
-pub fn foreground_rect(_scale: f64) -> Option<(f64, f64, f64, f64)> {
+pub fn foreground_info() -> Option<ForegroundInfo> {
     let text = osascript(
         "tell application \"System Events\" to tell (first application process \
          whose frontmost is true) to get {position, size} of window 1",
@@ -57,23 +65,12 @@ pub fn foreground_rect(_scale: f64) -> Option<(f64, f64, f64, f64)> {
     if w < 200.0 || h < 120.0 {
         return None;
     }
-    Some((x, y, w, h))
-}
-
-pub fn taskbar_rect(_scale: f64) -> Option<(f64, f64, f64, f64)> {
-    // 菜单栏高度 + 屏幕宽度：macOS 没有可吸附的任务栏，退化为屏幕底部
-    let text = osascript(
-        "tell application \"Finder\" to get bounds of window of desktop",
-    )?;
-    let nums: Vec<f64> = text
-        .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
-        .filter(|s| !s.is_empty())
-        .filter_map(|s| s.parse::<f64>().ok())
-        .collect();
-    if nums.len() < 4 {
-        return None;
-    }
-    Some((nums[0], nums[3] - 2.0, nums[2] - nums[0], 2.0))
+    Some(ForegroundInfo {
+        rect: (x, y, w, h),
+        mon_bounds: (0.0, 0.0, 0.0, 0.0),
+        mon_work: (0.0, 0.0, 0.0, 0.0),
+        is_fullscreen: false,
+    })
 }
 
 pub fn volume_pct() -> Option<f64> {

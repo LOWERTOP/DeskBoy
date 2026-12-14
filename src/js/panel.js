@@ -2,7 +2,7 @@
 import { bridge } from './bridge.js';
 import {
   loadConfig, ACTIONS, NO_LOOP, actionLabel, fmtDuration,
-  SKINS, todayStr
+  SKINS, SKIN_FIXED_SOCKS, todayStr
 } from './config.js';
 
 const PAGES = [
@@ -21,9 +21,18 @@ let remindPrefill = '';
 let saveTimer = 0;
 let toastTimer = 0;
 let captureHotkey = false;
+let hotkeyHandler = null;
 let appliedWaiters = [];
 
-const availKeys = () => ACTIONS.map(a => a[0]).filter(k => !NO_LOOP.includes(k));
+function cancelHotkeyCapture() {
+  if (hotkeyHandler) {
+    document.removeEventListener('keydown', hotkeyHandler, true);
+    hotkeyHandler = null;
+  }
+  captureHotkey = false;
+}
+
+const availKeys = () => ACTIONS.map(a => a[0]);
 const esc = s => String(s == null ? '' : s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;');
@@ -62,6 +71,7 @@ export async function initPanel(container, opts = {}) {
     reload().then(render);
   });
   bridge.on('panel-close', () => {
+    cancelHotkeyCapture();
     if (embedded) rootEl.hidden = true;
   });
   bridge.on('panel-cmd', p => {
@@ -159,6 +169,7 @@ async function save() {
 }
 
 function switchPage(p) {
+  cancelHotkeyCapture();
   page = p;
   render();
 }
@@ -310,11 +321,14 @@ function renderHome() {
       bindScaleRow(scope, 'mob-scale');
       scope.querySelector('#btn-hide').addEventListener('click', async () => {
         await bridge.emit('panel-cmd', { cmd: 'set-hidden', hidden: true });
-        toast(embedded ? '已隐藏，可在 APP 首页重新显示' : '已隐藏，按快捷键 Ctrl+Alt+H 唤回');
+        toast(embedded ? '已隐藏，可在 APP 首页重新显示' : `已隐藏，按快捷键 ${cfg.pet.hide_key || 'Ctrl+Alt+H'} 唤回`);
         setTimeout(() => bridge.closePanel(), 250);
       });
       scope.querySelector('#btn-update').addEventListener('click', () => switchPage('setup'));
-      scope.querySelector('#btn-quit').addEventListener('click', () => bridge.quit());
+      scope.querySelector('#btn-quit').addEventListener('click', async () => {
+        await save();
+        await bridge.emit('panel-cmd', { cmd: 'quit' });
+      });
     }
   };
 }
@@ -335,7 +349,7 @@ function renderActions() {
         ${order.map(k => `
           <div class="list-item" data-key="${k}">
             <span class="grip">≡</span>
-            <label class="grow"><input type="checkbox" ${loop.has(k) ? 'checked' : ''} data-loop="${k}"> ${esc(actionLabel(k))}</label>
+            <label class="grow"><input type="checkbox" ${loop.has(k) ? 'checked' : ''} data-loop="${k}"> ${esc(actionLabel(k))}${NO_LOOP.includes(k) ? ' <span class="chip">触发</span>' : ''}</label>
             <button class="btn ghost" data-preview="${k}" style="padding:4px 10px">预览</button>
           </div>`).join('')}
       </div>`;
@@ -348,7 +362,10 @@ function renderActions() {
           const set = new Set(cfg.pet.loop);
           if (el.checked) set.add(key); else set.delete(key);
           cfg.pet.loop = cfg.pet.action_order.filter(k => set.has(k));
-          if (!cfg.pet.loop.length) cfg.pet.loop = [key];
+          if (!cfg.pet.loop.length) {
+            cfg.pet.loop = [key];
+            el.checked = true;
+          }
           scheduleSave();
         });
       });
@@ -419,21 +436,30 @@ function renderLook() {
       <div class="section">
         <div class="section-title">皮肤</div>
         <div class="skin-cards">
-          ${SKINS.map(([k, name]) => `
+          ${SKINS.map(([k, name]) => {
+            const thumb = SKIN_FIXED_SOCKS.has(k)
+              ? `assets/${k}/e444b9ae.png`
+              : (k === 'summer'
+                ? `assets/${p.sock_black ? 'summer/black_socks/' : 'summer/'}e444b9ae.png`
+                : `assets/${p.sock_black ? 'black_socks/' : ''}e444b9ae.png`);
+            return `
             <div class="skin-card ${p.skin === k ? 'active' : ''}" data-skin="${k}">
-              <img src="assets/${k === 'summer' ? 'summer/' : ''}e444b9ae.png" alt="">
+              <img src="${thumb}" alt="">
               ${esc(name)}
-            </div>`).join('')}
+            </div>`;
+          }).join('')}
         </div>
       </div>
       <div class="section">
         <div class="section-title">袜子颜色</div>
-        <div class="row"><div class="grow"><div class="label">颜色</div></div>
+        ${SKIN_FIXED_SOCKS.has(p.skin)
+          ? '<div class="hint">纯白版固定搭配白色低腰三角泳裤与白色袜子；切换到原版或清凉版可自由切换黑白袜子。</div>'
+          : `<div class="row"><div class="grow"><div class="label">颜色</div></div>
           <div class="seg" id="sock-seg">
             <button data-v="0" class="${p.sock_black ? '' : 'active'}">白色</button>
             <button data-v="1" class="${p.sock_black ? 'active' : ''}">黑色</button>
           </div>
-        </div>
+        </div>`}
       </div>
       <div class="section">
         <div class="section-title">大小</div>
@@ -737,11 +763,17 @@ function renderSetup() {
       const hk = scope.querySelector('#hotkey');
       const cap = scope.querySelector('#hotkey-cap');
       if (hk && cap) cap.addEventListener('click', () => {
+        cancelHotkeyCapture();
         captureHotkey = true;
         cap.textContent = '请按组合键…';
-        const onKey = e => {
+        const onKey = async e => {
           e.preventDefault();
           e.stopPropagation();
+          if (e.key === 'Escape') {
+            cancelHotkeyCapture();
+            cap.textContent = '修改';
+            return;
+          }
           const mods = [];
           if (e.ctrlKey) mods.push('Ctrl');
           if (e.altKey) mods.push('Alt');
@@ -756,18 +788,27 @@ function renderSetup() {
             return;
           }
           const accel = [...mods, name].join('+');
+          cancelHotkeyCapture();
+          cap.textContent = '修改';
+          const prev = cfg.pet.hide_key;
+          const ok = await bridge.registerHotkey(accel);
+          if (!ok) {
+            hk.value = prev;
+            toast('快捷键注册失败，可能已被系统或其它软件占用');
+            return;
+          }
           hk.value = accel;
           cfg.pet.hide_key = accel;
-          document.removeEventListener('keydown', onKey, true);
-          captureHotkey = false;
-          cap.textContent = '修改';
-          bridge.registerHotkey(accel);
           save();
           toast('快捷键已更新：' + accel);
         };
+        hotkeyHandler = onKey;
         document.addEventListener('keydown', onKey, true);
       });
-      scope.querySelector('#btn-quit').addEventListener('click', () => bridge.quit());
+      scope.querySelector('#btn-quit').addEventListener('click', async () => {
+        await save();
+        await bridge.emit('panel-cmd', { cmd: 'quit' });
+      });
     }
   };
 }

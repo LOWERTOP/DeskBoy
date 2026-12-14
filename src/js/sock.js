@@ -46,12 +46,13 @@ function loadImage(urls) {
 }
 
 async function getSprite(skin, sockBlack) {
-  const key = skin + '|' + (sockBlack ? 1 : 0);
+  const useBlack = !!sockBlack && skin !== 'white';
+  const key = skin + '|' + (useBlack ? 1 : 0);
   if (sprite && spriteKey === key) return sprite;
   const sub = skin && skin !== 'base' ? skin : '';
   const urls = [];
-  if (sub && sockBlack) urls.push(`assets/${sub}/black_socks/sockfly.png`);
-  if (sockBlack) urls.push('assets/black_socks/sockfly.png');
+  if (sub && useBlack) urls.push(`assets/${sub}/black_socks/sockfly.png`);
+  if (useBlack) urls.push('assets/black_socks/sockfly.png');
   if (sub) urls.push(`assets/${sub}/sockfly.png`);
   urls.push('assets/sockfly.png');
   const img = await loadImage(urls);
@@ -109,7 +110,7 @@ function frame() {
     const p = (t - fly.t0) / SOCK_FLY_DUR;
     if (p < 1) {
       const x = fly.x0 + (fly.tx - fly.x0) * p;
-      const y = fly.y0 + (fly.ty - fly.y0) * p - 4 * fly.cy * p * (1 - p);
+      const y = fly.y0 + (fly.ty - fly.y0) * p - 4 * fly.arc * p * (1 - p);
       drawSock(fly.scale);
       invoke('sock_move', { cx: x, cy: y });
       requestAnimationFrame(frame);
@@ -143,7 +144,7 @@ async function onFly(p) {
     t0: performance.now() / 1000,
     x0: p.x0, y0, tx: p.tx, ty,
     scale: p.scale || 0.4,
-    cy: Math.min(y0, ty) - Math.max(40, 90 * (p.scale || 0.4))
+    arc: Math.max(40, 90 * (p.scale || 0.4)) * dpr
   };
   fx = null;
   requestAnimationFrame(frame);
