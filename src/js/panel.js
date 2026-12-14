@@ -6,7 +6,7 @@ import {
 } from './config.js';
 import {
   BUILTIN_DAZHUANG, BINDING_SLOTS, CharacterRegistry,
-  resolveAssetUrls, resolveAvatarUrl, isTriggerAction
+  resolveAssetUrls, resolveAvatarUrl, resolveAvatarUrls, isTriggerAction
 } from './character.js';
 
 const PAGES = [
@@ -199,7 +199,27 @@ async function reload() {
   } catch (e) { /* 忽略读取失败 */ }
 }
 
-function toast(msg) {
+function bindImgFallbacks(scope) {
+  if (!scope) return;
+  scope.querySelectorAll('img[data-fallbacks]').forEach(img => {
+    let urls = [];
+    try { urls = JSON.parse(img.getAttribute('data-fallbacks') || '[]'); } catch (_) {}
+    let idx = 0;
+    img.addEventListener('error', () => {
+      idx += 1;
+      if (idx < urls.length && urls[idx]) {
+        img.src = urls[idx];
+      } else {
+        img.style.visibility = 'hidden';
+      }
+    });
+    if (!img.getAttribute('src') && urls[0]) {
+      img.src = urls[0];
+    }
+  });
+}
+
+function toast(msg, ms = 1800) {
   let el = document.getElementById('toast');
   if (!el) {
     el = document.createElement('div');
@@ -210,7 +230,7 @@ function toast(msg) {
   el.textContent = msg;
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 1800);
+  toastTimer = setTimeout(() => el.classList.remove('show'), ms);
 }
 
 function scheduleSave() {
@@ -265,11 +285,12 @@ async function render() {
   syncActiveChar();
   const v = bridge.version();
   const verText = `全平台版 v${v}`;
-  const avatarUrl = resolveAvatarUrl(activeChar, charState.variant);
+  const avatarUrls = resolveAvatarUrls(activeChar, charState.variant);
+  const avatarUrl = avatarUrls[0] || resolveAvatarUrl(activeChar, charState.variant);
   rootEl.innerHTML = `
     <div class="card">
       <div class="header" ${embedded ? '' : 'data-tauri-drag-region'}>
-        <img class="avatar" src="${esc(avatarUrl)}" alt="" title="${esc(activeChar.name)}">
+        <img class="avatar" src="${esc(avatarUrl)}" data-fallbacks="${esc(JSON.stringify(avatarUrls))}" alt="" title="${esc(activeChar.name)}">
         <div>
           <div class="title">${esc(activeChar.name)}</div>
           <div class="sub">${embedded ? '安卓悬浮桌宠' : verText}</div>
@@ -300,6 +321,7 @@ async function render() {
   const view = build();
   content.innerHTML = view.html();
   view.bind(content);
+  bindImgFallbacks(rootEl);
 }
 
 const switchHtml = (on, tag) =>
@@ -806,10 +828,11 @@ function renderLook() {
         <div class="char-cards">
           ${chars.map(c => {
             const cState = getActiveCharState(cfg, c);
-            const av = resolveAvatarUrl(c, cState.variant);
+            const avList = resolveAvatarUrls(c, cState.variant);
+            const av = avList[0] || '';
             return `
             <div class="char-card ${c.id === activeChar.id ? 'active' : ''}" data-char="${esc(c.id)}">
-              <img src="${esc(av)}" alt="">
+              <img src="${esc(av)}" data-fallbacks="${esc(JSON.stringify(avList))}" alt="">
               <div class="cname">${esc(c.name)}</div>
               <div class="cmeta">${c.actions.length} 动作${c.builtin ? '' : ' · 自定义'}</div>
             </div>`;
@@ -822,9 +845,9 @@ function renderLook() {
           <button class="btn" id="btn-new-char">新建角色</button>
           <button class="btn ghost" id="btn-cal">锚点校准器</button>
           <button class="btn ghost" id="btn-char-dir">打开目录</button>
-          ${!activeChar.builtin ? '<button class="btn danger" id="btn-del-char">删除当前角色</button>' : ''}
+          ${!activeChar.builtin ? '<button class="btn" id="btn-rename-char">重命名角色</button><button class="btn danger" id="btn-del-char">删除当前角色</button>' : ''}
         </div>
-        <div class="hint">支持标准角色包（含 character.json）或纯 PNG / GIF / WebP 图片文件夹自动识别导入。</div>` : ''}
+        <div class="hint">支持标准角色包（含 character.json）或纯 PNG / GIF / WebP 图片文件夹自动识别导入，重名将自动避让。</div>` : ''}
         ${registry.errors.length ? `<div class="hint" style="color:#c93b3b">部分角色加载失败：${registry.errors.map(e => `${esc(e.id)}(${esc(e.error)})`).join('；')}</div>` : ''}
       </div>
       ${variants.length > 1 || isDazhuang ? `
@@ -835,10 +858,13 @@ function renderLook() {
             const thumbFile = isDazhuang
               ? 'e444b9ae.webp'
               : (activeChar.avatar || (activeChar.actions[0] && activeChar.actions[0].frames[0].file) || '');
-            const thumb = resolveAssetUrls(activeChar, v.id, thumbFile)[0] || '';
+            const thumbList = resolveAssetUrls(activeChar, v.id, thumbFile);
+            const fallbackAv = resolveAvatarUrls(activeChar, v.id);
+            for (const u of fallbackAv) if (!thumbList.includes(u)) thumbList.push(u);
+            const thumb = thumbList[0] || '';
             return `
             <div class="skin-card ${charState.variant === v.id ? 'active' : ''}" data-skin="${esc(v.id)}">
-              <img src="${esc(thumb)}" alt="">
+              <img src="${esc(thumb)}" data-fallbacks="${esc(JSON.stringify(thumbList))}" alt="">
               ${esc(v.name)}
             </div>`;
           }).join('')}
@@ -869,7 +895,11 @@ function renderLook() {
         syncActiveChar();
         saveNow();
         await render();
-        toast(`已导入角色「${activeChar.name}」`);
+        if (entry.notice) {
+          toast(`已导入「${activeChar.name}」· ${entry.notice}`, 4200);
+        } else {
+          toast(`已导入角色「${activeChar.name}」`);
+        }
       };
 
       const impDir = scope.querySelector('#btn-imp-dir');
@@ -930,6 +960,43 @@ function renderLook() {
       const dirBtn = scope.querySelector('#btn-char-dir');
       if (dirBtn) dirBtn.addEventListener('click', () => {
         bridge.openCharactersDir().catch(err => toast('打开失败：' + err));
+      });
+
+      const renameBtn = scope.querySelector('#btn-rename-char');
+      if (renameBtn) renameBtn.addEventListener('click', () => {
+        openModalDialog({
+          title: '重命名角色',
+          bodyHtml: `
+            <div class="form-field">
+              <label for="rc-name">新的角色名称（ID：${esc(activeChar.id)}）</label>
+              <input class="input left" id="rc-name" value="${esc(activeChar.name)}" placeholder="请输入新的角色名称" autofocus>
+            </div>
+            <div class="hint">重命名不会丢失该角色的动作配置、统计与桌面位置记忆，且不能与内置「大壮」或已有角色重名。</div>`,
+          footHtml: `
+            <button type="button" class="btn ghost" id="rc-cancel">取消</button>
+            <button type="button" class="btn primary" id="rc-ok">保存名称</button>`,
+          onMount(dlg) {
+            const inp = dlg.querySelector('#rc-name');
+            inp.select();
+            const submit = async () => {
+              const nextName = inp.value.trim();
+              if (!nextName) return toast('请输入角色名称');
+              if (nextName === activeChar.name) { dlg.close('cancel'); return; }
+              try {
+                await bridge.renameCharacter(activeChar.id, nextName);
+                dlg.close('ok');
+                await reload();
+                await render();
+                toast(`已重命名为「${nextName}」`);
+              } catch (err) {
+                toast('重命名失败：' + err, 3200);
+              }
+            };
+            dlg.querySelector('#rc-cancel').addEventListener('click', () => dlg.close('cancel'));
+            dlg.querySelector('#rc-ok').addEventListener('click', submit);
+            inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+          }
+        });
       });
 
       const delBtn = scope.querySelector('#btn-del-char');

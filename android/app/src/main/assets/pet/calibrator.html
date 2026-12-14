@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeskBoy · 形象与锚点校准器</title>
+<style>
+  :root {
+    --bg: #16181d;
+    --panel: #1f2229;
+    --panel-2: #272b34;
+    --border: #343946;
+    --text: #e8ecf4;
+    --muted: #939bb0;
+    --accent: #38bdf8;
+    --cyan: #00f0ff;
+    --lime: #39ff14;
+    --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; user-select: none; }
+  body {
+    margin: 0;
+    height: 100vh;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.45 "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    padding: 8px 14px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    flex-shrink: 0;
+  }
+  .title { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  .badge {
+    font-size: 11px; color: var(--cyan); background: rgba(0,240,255,0.12);
+    padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(0,240,255,0.3);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  button, select, input[type="number"], input[type="text"], input[type="url"] {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 9px;
+    font: inherit;
+    outline: none;
+  }
+  button, select { cursor: pointer; white-space: nowrap; }
+  button:hover, select:hover { border-color: var(--accent); }
+  button.primary { background: #0284c7; border-color: #0ea5e9; color: #fff; font-weight: 600; }
+  button.primary:hover { background: #0369a1; }
+  button.ok { background: #15803d; border-color: #22c55e; color: #fff; font-weight: 600; }
+  button.ok:hover { background: #166534; }
+  button.active { background: rgba(56,189,248,0.22); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  input[type="number"] { width: 66px; cursor: text; padding: 4px 6px; text-align: center; }
+  input[type="url"], input[type="text"] { cursor: text; user-select: text; }
+  input[type="range"] { accent-color: var(--accent); cursor: pointer; }
+  input[type="color"] {
+    width: 28px; height: 26px; padding: 1px; border: 1px solid var(--border);
+    border-radius: 6px; background: var(--panel-2); cursor: pointer;
+  }
+
+  .source-bar {
+    padding: 7px 14px;
+    background: #1a1d24;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    flex-shrink: 0;
+  }
+  .field { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+
+  main {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 265px 1fr 415px;
+  }
+  aside {
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .canvas-cfg {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .canvas-cfg label { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+  .canvas-cfg input { width: 58px; padding: 2px 4px; font-size: 11px; }
+  .pose-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .pose-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    cursor: pointer;
+  }
+  .pose-item:hover { background: rgba(255,255,255,0.04); }
+  .pose-item.active { background: rgba(56,189,248,0.14); border-color: var(--accent); }
+  .pose-item img {
+    width: 34px; height: 38px; object-fit: contain;
+    background-image:
+      linear-gradient(45deg, #2b303a 25%, transparent 25%),
+      linear-gradient(-45deg, #2b303a 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #2b303a 75%),
+      linear-gradient(-45deg, transparent 75%, #2b303a 75%);
+    background-size: 10px 10px;
+    background-position: 0 0, 0 5px, 5px -5px, -5px 0;
+    background-color: #20242c;
+    border-radius: 4px; flex-shrink: 0;
+  }
+  .pose-meta { flex: 1; min-width: 0; }
+  .pose-name { font-weight: 600; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .pose-coord { font-size: 11px; color: var(--muted); font-family: Consolas, monospace; }
+  .tag { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(56,189,248,0.16); color: #7dd3fc; }
+  .tag.bind { background: rgba(34,197,94,0.16); color: #86efac; }
+  .tag.matte { background: rgba(251,191,36,0.18); color: #fde047; }
+
+  .editor-pane {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: #121418;
+  }
+  .subbar {
+    padding: 7px 12px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px 10px;
+  }
+  .matte-bar {
+    padding: 8px 12px;
+    background: #1b202b;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+  }
+  .matte-bar[hidden] { display: none; }
+  .slider-val { min-width: 36px; text-align: right; color: var(--text); font-family: Consolas, monospace; font-size: 11.5px; }
+  .canvas-wrap {
+    flex: 1;
+    overflow: auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    position: relative;
+  }
+  .canvas-wrap.dragover { outline: 2px dashed var(--accent); outline-offset: -8px; background: rgba(56,189,248,0.06); }
+  .checker {
+    background-image:
+      linear-gradient(45deg, #2a2e38 25%, transparent 25%),
+      linear-gradient(-45deg, #2a2e38 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #2a2e38 75%),
+      linear-gradient(-45deg, transparent 75%, #2a2e38 75%);
+    background-size: 20px 20px;
+    background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+    background-color: #21242c;
+  }
+  .bg-dark { background: #1c1f26; }
+  .bg-white { background: #ffffff; }
+  .bg-black { background: #000000; }
+  .bg-magenta { background: #ff00ff; }
+  #editCanvas {
+    display: block;
+    cursor: crosshair;
+    box-shadow: 0 12px 36px rgba(0,0,0,0.55);
+    border: 1px solid var(--border);
+  }
+  #editCanvas.eyedropper { cursor: copy; }
+  #editCanvas.hole { cursor: cell; }
+  .statusbar {
+    min-height: 28px;
+    padding: 4px 14px;
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 12px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .preview-pane {
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .preview-tabs {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .preview-body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  #seatCanvas, #gridCanvas {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: #1b1e25;
+    max-width: 100%;
+    height: auto;
+  }
+  .export-box {
+    border-top: 1px solid var(--border);
+    padding: 10px;
+    background: var(--panel-2);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    flex-shrink: 0;
+  }
+  textarea {
+    width: 100%;
+    height: 84px;
+    background: #111318;
+    color: #cbd5e1;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px;
+    font: 11px/1.35 Consolas, monospace;
+    resize: vertical;
+    user-select: text;
+  }
+  .export-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; }
+  .toast { font-size: 11.5px; color: #4ade80; min-height: 16px; }
+  button.danger { background: #7f1d1d; border-color: #dc2626; color: #fee2e2; }
+  button.danger:hover { background: #991b1b; border-color: #ef4444; }
+  .modal-mask {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.62);
+    display: flex; align-items: center; justify-content: center;
+    z-index: 9999; padding: 16px;
+  }
+  .modal-mask[hidden] { display: none; }
+  .modal-box {
+    width: min(560px, 100%); max-height: 86vh; overflow: auto;
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; box-shadow: 0 20px 50px rgba(0,0,0,0.65);
+    display: flex; flex-direction: column;
+  }
+  .modal-head {
+    padding: 12px 16px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 14px;
+  }
+  .modal-body { padding: 14px 16px; font-size: 12.5px; line-height: 1.65; color: #d6dce8; user-select: text; }
+  .modal-foot {
+    padding: 10px 16px; border-top: 1px solid var(--border);
+    display: flex; justify-content: flex-end; gap: 8px; background: var(--panel-2);
+  }
+  .guide-step { margin: 8px 0; padding: 8px 10px; background: var(--panel-2); border-radius: 6px; border: 1px solid var(--border); }
+  .guide-step b { color: var(--accent); }
+  .err-hint { color: #f87171; font-size: 12px; min-height: 18px; margin-top: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="title">
+    <span>DeskBoy · 形象与锚点校准器</span>
+    <span class="badge" id="canvasBadge">600×712</span>
+    <span class="badge" id="imgSizeBadge" style="color:#cbd5e1;border-color:var(--border);background:var(--panel-2)">-</span>
+  </div>
+  <div class="toolbar-group">
+    <input type="file" id="inDir" webkitdirectory multiple hidden>
+    <input type="file" id="inZip" accept=".zip,.deskboy" hidden>
+    <input type="file" id="inJson" accept=".json,application/json" hidden>
+    <input type="file" id="inImgs" accept=".png,.gif,.webp,.jpg,.jpeg" multiple hidden>
+    <button id="btnPickDir" title="导入整个本地角色文件夹（支持含 character.json 或纯图片目录）">导入本地文件夹</button>
+    <button id="btnPickZip" title="导入 .zip / .deskboy 完整角色压缩包">导入 ZIP 包</button>
+    <button id="btnImportJson" title="从导出的 character.json 或 POSE_LAYOUT 文件读取锚点与缩放参数">导入 JSON</button>
+    <button id="btnPickImgs" title="向当前角色追加动作图片或 GIF/WebP 动图">追加图片/动图</button>
+    <button id="btnGuide" title="查看导入/导出与校准操作引导">使用引导</button>
+  </div>
+</header>
+
+<div class="source-bar">
+  <div class="field">
+    <span>形象来源</span>
+    <select id="charSelect" style="min-width:165px"></select>
+    <button id="btnRenameChar" title="重命名当前自定义角色" style="display:none">重命名</button>
+    <button id="btnDeleteChar" class="danger" title="删除当前自定义角色" style="display:none">删除角色</button>
+  </div>
+  <div class="field">
+    <span>变体</span>
+    <select id="varSelect" style="min-width:105px"></select>
+  </div>
+  <div class="field" style="flex:1;min-width:240px">
+    <span>在线 URL</span>
+    <input type="url" id="remoteUrl" style="flex:1;min-width:150px" placeholder="https://.../character.json">
+    <button id="btnLoadUrl">在线加载</button>
+    <button id="btnLoadGithub" title="加载 GitHub main 分支上的大壮在线素材">GitHub 在线示例</button>
+  </div>
+</div>
+
+<main>
+  <aside>
+    <div class="canvas-cfg">
+      <label>画布宽 <input type="number" id="cW" min="64" max="2048"></label>
+      <label>画布高 <input type="number" id="cH" min="64" max="2048"></label>
+      <label>基准 X <input type="number" id="cAx" min="0" max="2048"></label>
+      <label>基准 Y <input type="number" id="cAy" min="0" max="2048"></label>
+      <label>头顶 Y <input type="number" id="cHead" min="0" max="2048"></label>
+      <label>脚底 Y <input type="number" id="cFeet" min="0" max="2048"></label>
+    </div>
+    <div class="pose-list" id="poseList"></div>
+  </aside>
+
+  <section class="editor-pane">
+    <div class="subbar">
+      <div class="field">
+        <span>视图</span>
+        <button id="btnZoomFit" title="自适应画布窗口大小">自适应</button>
+        <button id="btnZoomOut" title="缩小视图">-</button>
+        <input type="range" id="zoomRange" min="5" max="800" step="1" value="150" style="width:92px">
+        <button id="btnZoomIn" title="放大视图">+</button>
+        <input type="number" id="inZoomPct" min="5" max="1600" step="5" value="150" style="width:62px"><span>%</span>
+        <button id="btnZoom100">100%</button>
+      </div>
+      <div class="field" id="frameCtrl" style="display:none">
+        <span>帧</span>
+        <select id="frameSelect"></select>
+        <button id="btnSyncFrames" title="把当前帧的 ax/ay/s 同步到本动作所有帧">同步全部帧</button>
+      </div>
+      <div class="field">
+        <span>点位</span>
+        <button id="modeAnchor" class="active">青色: 着地锚点</button>
+        <button id="modeGrab">绿色: 拎起抓点</button>
+        <button id="btnClearGrab" title="移除当前动作的拎起抓点" style="display:none">清除抓点</button>
+      </div>
+      <div class="field">ax <input type="number" id="inAx" step="1"></div>
+      <div class="field">ay <input type="number" id="inAy" step="1"></div>
+      <div class="field">
+        <span>体型 s</span>
+        <input type="range" id="inSRange" min="0.02" max="8" step="0.01" value="1" style="width:82px">
+        <input type="number" id="inS" step="0.01" min="0.01" max="20" style="width:64px">
+        <button id="btnAutoFitOne" title="根据非透明区域自动匹配当前动作大小与落脚点">自动适配</button>
+        <button id="btnAutoFitAll" title="为当前角色所有动作自动适配大小与落脚点">全部适配</button>
+      </div>
+      <button id="btnToggleMatte">智能抠图</button>
+      <button id="btnResetOne">还原当前</button>
+      <button id="btnSaveTop" class="ok" title="保存当前角色的锚点、体型与抠图修改 (Ctrl+S)">保存修改</button>
+      <label class="field" id="autoSaveWrap" title="调整锚点、体型或画布后自动保存">
+        <input type="checkbox" id="chkAutoSave" checked> 自动保存
+      </label>
+      <span class="tag" id="saveStatusBadge">已保存</span>
+    </div>
+
+    <div class="matte-bar" id="matteBar" hidden>
+      <span class="tag matte" id="matteStatusBadge">预览中</span>
+      <div class="field">
+        <span>模式</span>
+        <select id="matteMode">
+          <option value="flood">边缘泛洪（保留内部同色）</option>
+          <option value="global">全局去色</option>
+        </select>
+      </div>
+      <label class="field" title="关闭后仅使用点选镂空或擦除笔，适合原本已有透明背景的素材">
+        <input type="checkbox" id="matteEdges" checked> 去除边缘底色
+      </label>
+      <div class="field">
+        <span>背景色</span>
+        <input type="color" id="matteColor" value="#ffffff">
+        <button id="modeEyedropper" title="点击画布采样背景色">吸管取色</button>
+        <button id="modeHole" title="在泛洪模式下点击内部封闭背景区镂空（不改主背景色，右键点可取消）">点选镂空</button>
+        <button id="modeErase" title="涂抹手动擦除残留背景">擦除笔</button>
+        <button id="modeRestore" title="涂抹恢复误抠的主体区域">恢复笔</button>
+        <button id="btnSampleBg" title="从四角与边缘自动采样背景色">自动采样</button>
+        <button id="btnBgWhite">纯白</button>
+        <button id="btnBgGreen">绿幕</button>
+        <button id="btnMatteUndo" style="display:none">撤销</button>
+        <button id="btnClearSeeds" style="display:none">清除选区</button>
+      </div>
+      <div class="field" id="brushSizeWrap" style="display:none">
+        <span>画笔</span>
+        <input type="range" id="matteBrush" min="4" max="80" step="2" value="18" style="width:72px">
+        <span class="slider-val" id="matteBrushVal">18px</span>
+      </div>
+      <div class="field">
+        <span>容差</span>
+        <input type="range" id="matteTol" min="0" max="140" step="1" value="32" style="width:82px">
+        <span class="slider-val" id="matteTolVal">32</span>
+      </div>
+      <div class="field">
+        <span>羽化</span>
+        <input type="range" id="matteFeather" min="0" max="20" step="0.5" value="2" style="width:82px">
+        <span class="slider-val" id="matteFeatherVal">2.0px</span>
+      </div>
+      <div class="field">
+        <span>收缩</span>
+        <input type="range" id="matteErode" min="0" max="6" step="1" value="0" style="width:62px">
+        <span class="slider-val" id="matteErodeVal">0px</span>
+      </div>
+      <div class="field">
+        <span>去杂边</span>
+        <input type="range" id="matteDefringe" min="0" max="100" step="5" value="70" style="width:66px">
+        <span class="slider-val" id="matteDefringeVal">70%</span>
+      </div>
+      <div class="field">
+        <select id="matteBgPreview" title="切换画布底色检查边缘白边或黑边">
+          <option value="checker">底色: 棋盘格</option>
+          <option value="dark">底色: 深灰</option>
+          <option value="white">底色: 纯白</option>
+          <option value="black">底色: 纯黑</option>
+          <option value="magenta">底色: 品红查边</option>
+        </select>
+        <button id="btnMatteCompare" title="切换显示未抠图原图进行前后对比">对比原图</button>
+        <label class="field" title="开启后应用抠图会自动按新透明区域重算锚点和体型倍率；默认关闭以保留手动调整好的位置">
+          <input type="checkbox" id="matteAutoFit"> 应用后重算锚点与体型
+        </label>
+      </div>
+      <div class="toolbar-group">
+        <button id="btnMatteApplyOne" class="primary">应用到当前帧</button>
+        <button id="btnMatteApplyAll">批量抠全部</button>
+        <button id="btnMatteRestore">还原原图</button>
+        <button id="btnDownloadPng">下载当前PNG</button>
+      </div>
+    </div>
+
+    <div class="canvas-wrap" id="canvasWrap">
+      <canvas id="editCanvas" class="checker"></canvas>
+    </div>
+    <div class="statusbar">
+      <span id="hoverInfo">鼠标坐标: -</span>
+      <span>滚轮缩放视图 · 点击/拖动定位 · 方向键 ±1px · Shift+方向键 ±5px · 拖入图片</span>
+    </div>
+  </section>
+
+  <section class="preview-pane">
+    <div class="preview-tabs">
+      <div class="toolbar-group">
+        <button id="tabSeat" class="active">落坐窗沿预览</button>
+        <button id="tabGrid">动作总览</button>
+      </div>
+      <div class="toolbar-group" id="seatOpts">
+        <button id="btnGhost" class="active">叠影对比</button>
+        <button id="btnAnim" class="active">播放动画</button>
+        <button id="btnCycle">轮播</button>
+      </div>
+    </div>
+    <div class="preview-body">
+      <canvas id="seatCanvas" width="380" height="452"></canvas>
+      <canvas id="gridCanvas" width="700" height="860" style="display:none"></canvas>
+    </div>
+    <div class="export-box">
+      <div class="export-actions">
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button id="btnSaveTauri" class="ok" style="display:none">保存到角色并热生效</button>
+          <button id="btnExportZip">导出角色 ZIP</button>
+          <button id="btnDownload" class="primary">下载 JSON</button>
+          <button id="btnCopy">复制 JSON</button>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button id="btnImportText">导入文本</button>
+          <button id="btnResetAll">重置</button>
+        </div>
+      </div>
+      <textarea id="outBox" spellcheck="false" placeholder="实时生成的 character.json；也可粘贴 character.json 或旧版 POSE_LAYOUT 后点「导入文本」"></textarea>
+      <div class="toast" id="toast">已就绪：支持自由缩放、智能抠图羽化、重名自动处理与 JSON/ZIP 导入导出</div>
+    </div>
+  </section>
+</main>
+
+<div class="modal-mask" id="guideModal" hidden>
+  <div class="modal-box">
+    <div class="modal-head">
+      <span>校准器使用与导入导出引导</span>
+      <button id="btnGuideCloseX">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="guide-step"><b>1. 四种导入方式的区别</b><br>
+        • <b>导入本地文件夹 / 导入 ZIP 包</b>：作为独立角色载入完整素材包；若其中 <code>character.json</code> 与内置「大壮」或已有角色重名/ID 冲突，系统会<b>自动改名并分配新 ID</b>，绝不覆盖内置角色。<br>
+        • <b>导入 JSON / 导出后再导入文本</b>：把导出的 <code>character.json</code> 或旧版 <code>POSE_LAYOUT</code> 参数套用到当前选中的角色（自动按动作 ID 或图片文件名匹配锚点、缩放 <code>s</code> 与基准尺寸 <code>refSize</code>），不会破坏现有图片资源。<br>
+        • <b>追加图片/动图 或 拖入画布</b>：直接把 <code>.zip</code>、<code>.json</code> 或图片拖到中间画布区即可识别导入。
+      </div>
+      <div class="guide-step"><b>2. 锚点与体型校准流程</b><br>
+        • 左侧选动作 → 在画布点击或拖动 <b>青色十字</b> 对准角色“坐到窗沿/地面”的接触点（抓点模式可调绿色拎起位置）。<br>
+        • 调 <b>体型 s</b> 让所有动作人物大小一致（看右侧“落坐窗沿预览”中的浅灰叠影即可对比基准姿势）。<br>
+        • 需要去白边/白底时点顶部 <b>智能抠图</b>，调整容差/羽化后点击「应用到当前帧」或「批量抠全部」。
+      </div>
+      <div class="guide-step"><b>3. 保存、重命名与导出</b><br>
+        • 导入后的临时角色可点顶部 <b>重命名</b> 或 <b>删除角色</b>，桌面端点 <b>保存并安装</b> 即可写入磁盘并热更新到桌宠。<br>
+        • <b>下载 JSON / 复制 JSON</b> 仅保存参数配置文件；<b>导出角色 ZIP</b> 会将图片素材 + 参数一起打包，方便分享或重新导入。
+      </div>
+      <div class="guide-step"><b>快捷键</b>：方向键微调 1px · Shift+方向键微调 5px · Ctrl+S 保存 · 画布滚轮缩放视图</div>
+    </div>
+    <div class="modal-foot">
+      <button class="primary" id="btnGuideClose">我知道了</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="renameModal" hidden>
+  <div class="modal-box" style="width:min(400px,100%)">
+    <div class="modal-head">
+      <span>重命名角色</span>
+      <button id="btnRenameCloseX">✕</button>
+    </div>
+    <div class="modal-body">
+      <div style="margin-bottom:6px;color:var(--muted)">请输入新的角色显示名称（不能与内置「大壮」或已有角色重名）：</div>
+      <input type="text" id="renameInput" style="width:100%;padding:7px 10px" placeholder="例如：小蓝猫">
+      <div class="err-hint" id="renameErr"></div>
+    </div>
+    <div class="modal-foot">
+      <button id="btnRenameCancel">取消</button>
+      <button class="primary" id="btnRenameOk">确认重命名</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="confirmModal" hidden>
+  <div class="modal-box" style="width:min(400px,100%)">
+    <div class="modal-head">
+      <span id="confirmTitle">确认操作</span>
+      <button id="btnConfirmCloseX">✕</button>
+    </div>
+    <div class="modal-body" id="confirmMsg"></div>
+    <div class="modal-foot">
+      <button id="btnConfirmCancel">取消</button>
+      <button class="danger" id="btnConfirmOk">确认</button>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="js/calibrator.js"></script>
+</body>
+</html>

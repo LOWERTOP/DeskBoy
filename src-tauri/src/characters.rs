@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -9,6 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 static LAST_REV: AtomicU64 = AtomicU64::new(0);
 
 const RESERVED_ID: &str = "dazhuang";
+const RESERVED_IDS: &[&str] = &["dazhuang", "dazhuang_online", "builtin", "default", "assets"];
+const RESERVED_NAMES: &[&str] = &["大壮", "dazhuang", "默认大壮"];
 const MAX_ZIP_FILES: usize = 2000;
 const MAX_ZIP_BYTES: u64 = 200 * 1024 * 1024;
 const ALLOWED_EXTS: &[&str] = &["png", "gif", "webp", "jpg", "jpeg", "json"];
@@ -21,6 +23,8 @@ pub struct CharacterEntry {
     pub rev: u64,
     pub manifest: Option<serde_json::Value>,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 pub fn characters_dir(config_path: &Path) -> PathBuf {
@@ -36,6 +40,16 @@ pub fn is_valid_id(id: &str) -> bool {
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn is_reserved_id(id: &str) -> bool {
+    let low = id.to_ascii_lowercase();
+    RESERVED_IDS.iter().any(|r| *r == low)
+}
+
+fn is_reserved_name(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    RESERVED_NAMES.iter().any(|r| *r == low)
 }
 
 fn sanitize_id(raw: &str, fallback: &str) -> String {
@@ -58,24 +72,88 @@ fn sanitize_id(raw: &str, fallback: &str) -> String {
     } else {
         base
     };
-    if out.is_empty() || out == RESERVED_ID {
+    if out.is_empty() {
         out = format!("{}_custom", fallback);
+    } else if is_reserved_id(&out) {
+        out = format!("{}_custom", out);
     }
     out
 }
 
 fn unique_id(root: &Path, desired: &str) -> String {
     let base = sanitize_id(desired, "character");
-    if !root.join(&base).exists() && base != RESERVED_ID {
+    if !root.join(&base).exists() && !is_reserved_id(&base) {
         return base;
     }
     for idx in 2..=999 {
         let cand = format!("{}-{}", base, idx);
-        if !root.join(&cand).exists() && cand != RESERVED_ID {
+        if !root.join(&cand).exists() && !is_reserved_id(&cand) {
             return cand;
         }
     }
     format!("{}-{}", base, now_millis())
+}
+
+fn collect_existing_names(root: &Path, exclude_id: Option<&str>) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for r in RESERVED_NAMES {
+        names.insert((*r).to_ascii_lowercase());
+    }
+    let Ok(rd) = fs::read_dir(root) else {
+        return names;
+    };
+    for item in rd.flatten() {
+        let p = item.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let Some(id) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if id.starts_with('.') || exclude_id == Some(id) {
+            continue;
+        }
+        let mp = p.join("character.json");
+        if let Ok(raw) = fs::read_to_string(&mp) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(n) = val.get("name").and_then(|v| v.as_str()) {
+                    let t = n.trim();
+                    if !t.is_empty() {
+                        names.insert(t.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+    }
+    names
+}
+
+fn unique_display_name(root: &Path, raw_name: &str, exclude_id: Option<&str>) -> (String, bool) {
+    let base = raw_name.trim();
+    let base = if base.is_empty() { "自定义角色" } else { base };
+    let taken = collect_existing_names(root, exclude_id);
+    if !taken.contains(&base.to_ascii_lowercase()) {
+        return (base.to_string(), false);
+    }
+    if is_reserved_name(base) {
+        let first = format!("{} (自定义)", base);
+        if !taken.contains(&first.to_ascii_lowercase()) {
+            return (first, true);
+        }
+        for idx in 2..=999 {
+            let cand = format!("{} (自定义 {})", base, idx);
+            if !taken.contains(&cand.to_ascii_lowercase()) {
+                return (cand, true);
+            }
+        }
+    }
+    for idx in 2..=999 {
+        let cand = format!("{} ({})", base, idx);
+        if !taken.contains(&cand.to_ascii_lowercase()) {
+            return (cand, true);
+        }
+    }
+    (format!("{} ({})", base, now_millis()), true)
 }
 
 fn now_millis() -> u64 {
@@ -214,15 +292,21 @@ pub fn serve_protocol(
     }
 }
 
-fn read_entry(dir: &Path, id: &str) -> CharacterEntry {
+fn read_entry_with_rev(
+    dir: &Path,
+    id: &str,
+    rev_override: Option<u64>,
+    notice: Option<String>,
+) -> CharacterEntry {
     let manifest_path = dir.join("character.json");
-    let rev = monotonic_rev(file_rev(&manifest_path), false);
+    let rev = rev_override.unwrap_or_else(|| monotonic_rev(file_rev(&manifest_path), false));
     let dir_str = dir.to_string_lossy().to_string();
     match fs::read_to_string(&manifest_path) {
         Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
             Ok(mut val) => {
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("id".to_string(), serde_json::Value::String(id.to_string()));
+                    obj.remove("builtin");
                 }
                 CharacterEntry {
                     id: id.to_string(),
@@ -230,6 +314,7 @@ fn read_entry(dir: &Path, id: &str) -> CharacterEntry {
                     rev,
                     manifest: Some(val),
                     error: None,
+                    notice,
                 }
             }
             Err(e) => CharacterEntry {
@@ -238,6 +323,7 @@ fn read_entry(dir: &Path, id: &str) -> CharacterEntry {
                 rev,
                 manifest: None,
                 error: Some(format!("character.json 解析失败: {}", e)),
+                notice,
             },
         },
         Err(e) => CharacterEntry {
@@ -246,8 +332,13 @@ fn read_entry(dir: &Path, id: &str) -> CharacterEntry {
             rev,
             manifest: None,
             error: Some(format!("缺少 character.json: {}", e)),
+            notice,
         },
     }
+}
+
+fn read_entry(dir: &Path, id: &str) -> CharacterEntry {
+    read_entry_with_rev(dir, id, None, None)
 }
 
 pub fn list_characters(root: &Path) -> Vec<CharacterEntry> {
@@ -582,13 +673,212 @@ fn copy_dir_filtered(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn collect_all_images_recursive(
+    base: &Path,
+    cur: &Path,
+    out: &mut Vec<(String, String)>,
+) {
+    let Ok(rd) = fs::read_dir(cur) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') || name == "__MACOSX" {
+            continue;
+        }
+        if p.is_dir() {
+            collect_all_images_recursive(base, &p, out);
+        } else if p.is_file() && has_allowed_ext(&p, IMAGE_EXTS) {
+            if let Ok(rel) = p.strip_prefix(base) {
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                out.push((rel_str, name.to_string()));
+            }
+        }
+    }
+}
+
+fn norm_rel_str(s: &str) -> String {
+    s.trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_string()
+}
+
+fn sanitize_manifest_assets(stage_dir: &Path, manifest: &mut serde_json::Value) -> bool {
+    let mut modified = false;
+    let mut all_images: Vec<(String, String)> = Vec::new();
+    collect_all_images_recursive(stage_dir, stage_dir, &mut all_images);
+    all_images.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+
+    let mut exact_set: HashSet<String> = HashSet::new();
+    let mut lower_map: HashMap<String, String> = HashMap::new();
+    let mut basename_map: HashMap<String, String> = HashMap::new();
+    for (rel, fname) in &all_images {
+        exact_set.insert(rel.clone());
+        lower_map
+            .entry(rel.to_ascii_lowercase())
+            .or_insert_with(|| rel.clone());
+        basename_map
+            .entry(fname.to_ascii_lowercase())
+            .or_insert_with(|| rel.clone());
+    }
+
+    // 1. 过滤无效的 variants（避免引用不存在的 standard/summer 子目录导致缩略图 404）
+    let mut kept_dirs: Vec<String> = Vec::new();
+    if let Some(vars) = manifest.get("variants").and_then(|v| v.as_array()).cloned() {
+        let mut kept: Vec<serde_json::Value> = Vec::new();
+        for v in vars {
+            let dir_raw = v.get("dir").and_then(|d| d.as_str()).unwrap_or("");
+            let dir_norm = norm_rel_str(dir_raw).trim_end_matches('/').to_string();
+            let valid = if dir_norm.is_empty() {
+                !all_images.is_empty()
+            } else {
+                let prefix_low = format!("{}/", dir_norm.to_ascii_lowercase());
+                all_images
+                    .iter()
+                    .any(|(rel, _)| rel.to_ascii_lowercase().starts_with(&prefix_low))
+            };
+            if valid {
+                kept_dirs.push(dir_norm);
+                kept.push(v);
+            } else {
+                modified = true;
+            }
+        }
+        if kept.is_empty() {
+            kept.push(serde_json::json!({ "id": "default", "name": "默认", "dir": "" }));
+            kept_dirs = vec![String::new()];
+            modified = true;
+        }
+        if let Some(obj) = manifest.as_object_mut() {
+            obj.insert("variants".to_string(), serde_json::Value::Array(kept));
+        }
+    }
+    if kept_dirs.is_empty() {
+        kept_dirs.push(String::new());
+    }
+
+    let resolve_existing_rel = |candidate: &str| -> Option<String> {
+        let c = norm_rel_str(candidate);
+        if c.is_empty() {
+            return None;
+        }
+        for vd in &kept_dirs {
+            let full = if vd.is_empty() {
+                c.clone()
+            } else {
+                format!("{}/{}", vd, c)
+            };
+            if exact_set.contains(&full) {
+                return Some(c);
+            }
+            if lower_map.contains_key(&full.to_ascii_lowercase()) {
+                return Some(c);
+            }
+        }
+        if exact_set.contains(&c) {
+            return Some(c);
+        }
+        if let Some(actual) = lower_map.get(&c.to_ascii_lowercase()) {
+            return Some(actual.clone());
+        }
+        None
+    };
+
+    let fallback_by_basename = |candidate: &str| -> Option<String> {
+        let c = norm_rel_str(candidate);
+        let fname = c.rsplit('/').next().unwrap_or(&c).to_ascii_lowercase();
+        basename_map.get(&fname).cloned()
+    };
+
+    // 2. 修复 action frames / blink / projectile 中的缺失路径
+    let mut first_action_file: Option<String> = None;
+    if let Some(actions) = manifest.get_mut("actions").and_then(|v| v.as_array_mut()) {
+        for act in actions.iter_mut() {
+            if let Some(frames) = act.get_mut("frames").and_then(|v| v.as_array_mut()) {
+                for f in frames.iter_mut() {
+                    let file_str = f.get("file").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let fixed = resolve_existing_rel(&file_str)
+                        .or_else(|| fallback_by_basename(&file_str));
+                    if let Some(rel) = fixed {
+                        if rel != file_str {
+                            if let Some(fo) = f.as_object_mut() {
+                                fo.insert("file".to_string(), serde_json::Value::String(rel.clone()));
+                            }
+                            modified = true;
+                        }
+                        if first_action_file.is_none() {
+                            first_action_file = Some(rel);
+                        }
+                    }
+                }
+            }
+            if let Some(closed) = act
+                .get("blink")
+                .and_then(|b| b.get("closedFile"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+            {
+                if resolve_existing_rel(&closed).is_none() {
+                    if let Some(rel) = fallback_by_basename(&closed) {
+                        if let Some(bobj) = act.get_mut("blink").and_then(|b| b.as_object_mut()) {
+                            bobj.insert("closedFile".to_string(), serde_json::Value::String(rel));
+                            modified = true;
+                        }
+                    }
+                }
+            }
+            if let Some(proj) = act
+                .get("projectile")
+                .and_then(|p| p.get("file"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+            {
+                if resolve_existing_rel(&proj).is_none() {
+                    if let Some(rel) = fallback_by_basename(&proj) {
+                        if let Some(pobj) = act.get_mut("projectile").and_then(|p| p.as_object_mut()) {
+                            pobj.insert("file".to_string(), serde_json::Value::String(rel));
+                            modified = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. 修复缺失的 avatar（例如导出自大壮但未带 avatar_shy.png）
+    let cur_avatar = manifest
+        .get("avatar")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if resolve_existing_rel(&cur_avatar).is_none() {
+        let replacement = fallback_by_basename(&cur_avatar)
+            .or(first_action_file)
+            .or_else(|| all_images.first().map(|(rel, _)| rel.clone()));
+        if let Some(av) = replacement {
+            if let Some(obj) = manifest.as_object_mut() {
+                obj.insert("avatar".to_string(), serde_json::Value::String(av));
+            }
+            modified = true;
+        }
+    }
+
+    modified
+}
+
 fn finalize_staged_import(
     root: &Path,
     staged: &Path,
     fallback_name: &str,
 ) -> Result<CharacterEntry, String> {
     let manifest_path = staged.join("character.json");
-    let mut manifest = if manifest_path.exists() {
+    let had_manifest = manifest_path.exists();
+    let mut manifest = if had_manifest {
         let raw = fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?;
         let val: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| format!("character.json 解析失败: {}", e))?;
@@ -604,17 +894,26 @@ fn finalize_staged_import(
         .get("id")
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or(fallback_name);
-    let final_id = unique_id(root, raw_id);
+        .unwrap_or(fallback_name)
+        .to_string();
+    let final_id = unique_id(root, &raw_id);
+    let id_changed = !raw_id.trim().eq_ignore_ascii_case(&final_id);
+
+    let raw_name = manifest
+        .get("name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(fallback_name)
+        .to_string();
+    let (final_name, name_changed) = unique_display_name(root, &raw_name, None);
+
     if let Some(obj) = manifest.as_object_mut() {
+        obj.remove("builtin");
         obj.insert("id".to_string(), serde_json::Value::String(final_id.clone()));
-        if !obj.contains_key("name") {
-            obj.insert(
-                "name".to_string(),
-                serde_json::Value::String(fallback_name.to_string()),
-            );
-        }
+        obj.insert("name".to_string(), serde_json::Value::String(final_name.clone()));
     }
+
+    let repaired = sanitize_manifest_assets(staged, &mut manifest);
     atomic_write_json(&manifest_path, &manifest)?;
 
     let final_dir = root.join(&final_id);
@@ -623,7 +922,23 @@ fn finalize_staged_import(
         let _ = fs::remove_dir_all(staged);
         let _ = e;
     }
-    Ok(read_entry(&final_dir, &final_id))
+    let rev = monotonic_rev(now_millis(), true);
+    let mut parts: Vec<String> = Vec::new();
+    if name_changed || id_changed {
+        parts.push(format!(
+            "检测到与内置或已有资源重名，已自动保存为「{}」（ID: {}）",
+            final_name, final_id
+        ));
+    }
+    if had_manifest && repaired {
+        parts.push("已自动修复缺失的封面/变体路径".to_string());
+    }
+    let notice = if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("；"))
+    };
+    Ok(read_entry_with_rev(&final_dir, &final_id, Some(rev), notice))
 }
 
 pub fn import_from_folder(root: &Path, src_dir: &Path) -> Result<CharacterEntry, String> {
@@ -775,6 +1090,7 @@ pub fn create_blank_character(
     }
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let char_id = unique_id(root, name);
+    let (resolved_name, name_changed) = unique_display_name(root, name, None);
     let char_dir = root.join(&char_id);
     let res = (|| {
         fs::create_dir_all(char_dir.join("actions")).map_err(|e| e.to_string())?;
@@ -782,9 +1098,18 @@ pub fn create_blank_character(
             let hint = if i == 0 { "idle" } else { "pose" };
             copy_asset_into_actions(&char_dir, p, hint)?;
         }
-        let manifest = auto_generate_manifest(&char_dir, &char_id, name)?;
+        let mut manifest = auto_generate_manifest(&char_dir, &char_id, &resolved_name)?;
+        if let Some(obj) = manifest.as_object_mut() {
+            obj.remove("builtin");
+        }
         atomic_write_json(&char_dir.join("character.json"), &manifest)?;
-        Ok(read_entry(&char_dir, &char_id))
+        let rev = monotonic_rev(now_millis(), true);
+        let notice = if name_changed {
+            Some(format!("名称冲突，已自动重命名为「{}」", resolved_name))
+        } else {
+            None
+        };
+        Ok(read_entry_with_rev(&char_dir, &char_id, Some(rev), notice))
     })();
     if res.is_err() {
         let _ = fs::remove_dir_all(&char_dir);
@@ -910,8 +1235,12 @@ pub fn upsert_action(
         }
     }
 
+    if let Some(obj) = manifest.as_object_mut() {
+        obj.remove("builtin");
+    }
     atomic_write_json(&manifest_path, &manifest)?;
-    Ok(read_entry(&char_dir, char_id))
+    let rev = monotonic_rev(now_millis(), true);
+    Ok(read_entry_with_rev(&char_dir, char_id, Some(rev), None))
 }
 
 pub fn delete_action(
@@ -953,8 +1282,46 @@ pub fn delete_action(
         }
     }
 
+    if let Some(obj) = manifest.as_object_mut() {
+        obj.remove("builtin");
+    }
     atomic_write_json(&manifest_path, &manifest)?;
-    Ok(read_entry(&char_dir, char_id))
+    let rev = monotonic_rev(now_millis(), true);
+    Ok(read_entry_with_rev(&char_dir, char_id, Some(rev), None))
+}
+
+pub fn rename_character(
+    root: &Path,
+    char_id: &str,
+    new_name: &str,
+) -> Result<CharacterEntry, String> {
+    if !is_valid_id(char_id) || is_reserved_id(char_id) {
+        return Err("内置角色不可重命名".to_string());
+    }
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() {
+        return Err("角色名称不能为空".to_string());
+    }
+    if is_reserved_name(trimmed) {
+        return Err("不能与内置角色“大壮”重名，请使用其他名称".to_string());
+    }
+    let taken = collect_existing_names(root, Some(char_id));
+    if taken.contains(&trimmed.to_ascii_lowercase()) {
+        return Err(format!("已存在名为“{}”的角色，请使用其他名称", trimmed));
+    }
+    let char_dir = root.join(char_id);
+    let manifest_path = char_dir.join("character.json");
+    let raw = fs::read_to_string(&manifest_path).map_err(|_| "目标角色不存在".to_string())?;
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    if let Some(obj) = manifest.as_object_mut() {
+        obj.remove("builtin");
+        obj.insert("id".to_string(), serde_json::Value::String(char_id.to_string()));
+        obj.insert("name".to_string(), serde_json::Value::String(trimmed.to_string()));
+    }
+    atomic_write_json(&manifest_path, &manifest)?;
+    let rev = monotonic_rev(now_millis(), true);
+    Ok(read_entry_with_rev(&char_dir, char_id, Some(rev), None))
 }
 
 pub fn save_manifest(
@@ -962,17 +1329,18 @@ pub fn save_manifest(
     char_id: &str,
     mut manifest: serde_json::Value,
 ) -> Result<CharacterEntry, String> {
-    if !is_valid_id(char_id) || char_id == RESERVED_ID {
+    if !is_valid_id(char_id) || is_reserved_id(char_id) {
         return Err("不允许直接覆盖内置角色".to_string());
     }
     let char_dir = root.join(char_id);
     fs::create_dir_all(&char_dir).map_err(|e| e.to_string())?;
     if let Some(obj) = manifest.as_object_mut() {
+        obj.remove("builtin");
         obj.insert("id".to_string(), serde_json::Value::String(char_id.to_string()));
     }
     atomic_write_json(&char_dir.join("character.json"), &manifest)?;
-    monotonic_rev(now_millis(), true);
-    Ok(read_entry(&char_dir, char_id))
+    let rev = monotonic_rev(now_millis(), true);
+    Ok(read_entry_with_rev(&char_dir, char_id, Some(rev), None))
 }
 
 pub fn save_asset_bytes(
@@ -981,7 +1349,7 @@ pub fn save_asset_bytes(
     rel_path: &str,
     bytes: &[u8],
 ) -> Result<CharacterEntry, String> {
-    if !is_valid_id(char_id) || char_id == RESERVED_ID {
+    if !is_valid_id(char_id) || is_reserved_id(char_id) {
         return Err("不允许直接修改内置角色素材".to_string());
     }
     if bytes.is_empty() || bytes.len() > 32 * 1024 * 1024 {
@@ -1019,8 +1387,8 @@ pub fn save_asset_bytes(
         fs::write(&target, bytes).map_err(|e| e.to_string())?;
         let _ = fs::remove_file(&tmp);
     }
-    monotonic_rev(now_millis(), true);
-    Ok(read_entry(&base, char_id))
+    let rev = monotonic_rev(now_millis(), true);
+    Ok(read_entry_with_rev(&base, char_id, Some(rev), None))
 }
 
 pub fn delete_character(root: &Path, char_id: &str) -> Result<(), String> {

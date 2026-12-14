@@ -218,22 +218,22 @@ function cloneCanvas(src) {
   return c;
 }
 
-export function buildClosedMap(sprites) {
+export function buildClosedMap(sprites, eyeCoarse = EYE_COARSE, eyeFixed = EYE_FIXED) {
   // sprites: Map key -> canvas（原尺寸）；合成时在副本上操作，绝不改睁眼素材
   const map = new Map();
-  for (const key of Object.keys(EYE_COARSE)) {
+  for (const key of Object.keys(eyeCoarse || {})) {
     const src = sprites.get(key);
     if (!src) continue;
     try {
-      const out = synthClosed(cloneCanvas(src), EYE_COARSE[key], false);
+      const out = synthClosed(cloneCanvas(src), eyeCoarse[key], false);
       if (out) map.set(key, out);
     } catch (e) { /* 忽略单帧失败 */ }
   }
-  for (const key of Object.keys(EYE_FIXED)) {
+  for (const key of Object.keys(eyeFixed || {})) {
     const src = sprites.get(key);
     if (!src) continue;
     try {
-      const out = synthClosed(cloneCanvas(src), EYE_FIXED[key], true);
+      const out = synthClosed(cloneCanvas(src), eyeFixed[key], true);
       if (out) map.set(key, out);
     } catch (e) { /* 忽略单帧失败 */ }
   }

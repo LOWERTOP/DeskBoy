@@ -812,6 +812,18 @@ fn save_character_asset(
 }
 
 #[tauri::command]
+fn rename_character(
+    app: AppHandle,
+    state: State<AppState>,
+    char_id: String,
+    name: String,
+) -> Result<characters::CharacterEntry, String> {
+    let entry = characters::rename_character(&state.characters_dir, &char_id, &name)?;
+    let _ = app.emit("characters-changed", serde_json::json!({ "id": char_id }));
+    Ok(entry)
+}
+
+#[tauri::command]
 fn delete_character(app: AppHandle, state: State<AppState>, char_id: String) -> Result<(), String> {
     characters::delete_character(&state.characters_dir, &char_id)?;
     let _ = app.emit("characters-changed", serde_json::json!({ "deleted": char_id }));
@@ -1293,6 +1305,7 @@ pub fn run() {
             delete_character_action,
             save_character_manifest,
             save_character_asset,
+            rename_character,
             delete_character,
             open_characters_dir,
             open_calibrator,
