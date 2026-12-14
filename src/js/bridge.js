@@ -315,6 +315,11 @@ export const bridge = {
     return null;
   },
 
+  async renameCharacter(charId, name) {
+    if (hasTauri) return await TAURI.core.invoke('rename_character', { charId, name });
+    return null;
+  },
+
   async deleteCharacter(charId) {
     if (hasTauri) return await TAURI.core.invoke('delete_character', { charId });
   },

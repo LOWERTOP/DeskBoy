@@ -3,7 +3,7 @@ import { bridge } from './bridge.js';
 import { DEFAULT_SKIN } from './config.js';
 import {
   BUILTIN_DAZHUANG, BINDING_SLOTS, CharacterRegistry,
-  normalizeManifest, resolveAssetUrls
+  normalizeManifest, resolveAssetUrls, inferLegacyRefSize
 } from './character.js';
 import { loadMediaFrames } from './anim_decoder.js';
 import {
@@ -117,12 +117,85 @@ function resolveDiskRelPath(spec, variantId, relFile, loadedUrl = '') {
   return clean;
 }
 
+const RESERVED_IDS = new Set(['dazhuang', 'dazhuang_online', 'builtin', 'default', 'assets']);
+const RESERVED_NAMES = new Set(['大壮', 'dazhuang', '默认大壮']);
+
+function isReservedId(id) {
+  return RESERVED_IDS.has(String(id || '').trim().toLowerCase());
+}
+
+function isReservedName(name) {
+  return RESERVED_NAMES.has(String(name || '').trim().toLowerCase());
+}
+
 function sanitizeId(raw, fallback = 'char') {
   const s = String(raw || '').toLowerCase()
     .replace(/[\s.]+/g, '_')
     .replace(/[^a-z0-9_-]/g, '')
     .replace(/^[_-]+|[_-]+$/g, '');
-  return (s && s !== 'dazhuang') ? s.slice(0, 48) : `${fallback}_custom`;
+  if (!s) return `${fallback}_custom`;
+  if (isReservedId(s)) return `${s}_custom`;
+  return s.slice(0, 48);
+}
+
+function collectUsedCharIds(excludeKey = null) {
+  const ids = new Set(RESERVED_IDS);
+  for (const c of registry.list()) {
+    if (c && c.id && c.id !== excludeKey) ids.add(c.id.toLowerCase());
+  }
+  for (const [k, item] of sessionChars) {
+    if (k === excludeKey) continue;
+    ids.add(k.toLowerCase());
+    if (item && item.spec && item.spec.id) ids.add(item.spec.id.toLowerCase());
+  }
+  return ids;
+}
+
+function collectUsedCharNames(excludeKey = null) {
+  const names = new Set(['大壮', 'dazhuang', '默认大壮']);
+  for (const c of registry.list()) {
+    if (c && c.id !== excludeKey && c.name) names.add(c.name.trim().toLowerCase());
+  }
+  for (const [k, item] of sessionChars) {
+    if (k === excludeKey) continue;
+    if (item && item.spec && item.spec.name) names.add(item.spec.name.trim().toLowerCase());
+  }
+  return names;
+}
+
+function allocateUniqueCharMeta(rawId, rawName, fallbackSlug = 'custom', excludeKey = null) {
+  const usedIds = collectUsedCharIds(excludeKey);
+  const usedNames = collectUsedCharNames(excludeKey);
+
+  const reqIdClean = String(rawId || '').trim();
+  const baseId = sanitizeId(reqIdClean || rawName || fallbackSlug, fallbackSlug);
+  let id = baseId;
+  let idIdx = 2;
+  while (usedIds.has(id.toLowerCase())) {
+    id = `${baseId.slice(0, 42)}-${idIdx++}`;
+  }
+  const idChanged = id.toLowerCase() !== reqIdClean.toLowerCase();
+
+  const reqName = String(rawName || '').trim() || id;
+  let name = reqName;
+  if (usedNames.has(name.toLowerCase())) {
+    if (isReservedName(reqName)) {
+      let cand = `${reqName} (自定义)`;
+      let n = 2;
+      while (usedNames.has(cand.toLowerCase())) cand = `${reqName} (自定义 ${n++})`;
+      name = cand;
+    } else {
+      let n = 2;
+      let cand = `${reqName} (${n++})`;
+      while (usedNames.has(cand.toLowerCase())) cand = `${reqName} (${n++})`;
+      name = cand;
+    }
+  }
+  const nameChanged = name !== reqName;
+  const notice = (idChanged || nameChanged)
+    ? `检测到与内置或已有资源重名，已自动重命名为「${name}」（ID: ${id}）`
+    : '';
+  return { id, name, idChanged, nameChanged, notice };
 }
 
 function splitFrameStem(stem) {
@@ -210,6 +283,110 @@ function unwrapTopFolder(paths) {
   return paths;
 }
 
+function sanitizeImportedManifest(manifest, blobMap) {
+  let repaired = false;
+  delete manifest.builtin;
+
+  const allPaths = [];
+  const lowerPathMap = new Map();
+  const baseNameMap = new Map();
+  const seenCanon = new Set();
+  for (const k of blobMap.keys()) {
+    const low = k.toLowerCase();
+    if (seenCanon.has(low)) continue;
+    seenCanon.add(low);
+    allPaths.push(k);
+    lowerPathMap.set(low, k);
+    const fname = k.split('/').pop().toLowerCase();
+    if (!baseNameMap.has(fname)) baseNameMap.set(fname, k);
+  }
+
+  // 过滤不存在的 variants 目录（如从内置大壮导出的 character.json 带有 standard/summer 目录，但包内图片在根目录）
+  let keptDirs = [];
+  if (Array.isArray(manifest.variants)) {
+    const kept = [];
+    for (const v of manifest.variants) {
+      if (!v || typeof v !== 'object') continue;
+      const vDir = String(v.dir || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      const hasFiles = vDir
+        ? allPaths.some(p => p.toLowerCase().startsWith(vDir.toLowerCase() + '/'))
+        : allPaths.length > 0;
+      if (hasFiles) {
+        kept.push(v);
+        keptDirs.push(vDir);
+      } else {
+        repaired = true;
+      }
+    }
+    if (!kept.length) {
+      kept.push({ id: 'default', name: '默认', dir: '' });
+      keptDirs = [''];
+      repaired = true;
+    }
+    manifest.variants = kept;
+  }
+  if (!keptDirs.length) keptDirs = [''];
+
+  const resolveRelInMap = rawRel => {
+    const clean = String(rawRel || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!clean) return null;
+    for (const vd of keptDirs) {
+      const cand = vd ? `${vd}/${clean}` : clean;
+      const actual = lowerPathMap.get(cand.toLowerCase());
+      if (actual) return clean;
+    }
+    const exact = lowerPathMap.get(clean.toLowerCase());
+    if (exact) return exact;
+    const fname = clean.split('/').pop().toLowerCase();
+    return baseNameMap.get(fname) || null;
+  };
+
+  let firstFrameRel = '';
+  if (Array.isArray(manifest.actions)) {
+    for (const act of manifest.actions) {
+      if (!act) continue;
+      if (Array.isArray(act.frames)) {
+        for (const f of act.frames) {
+          if (!f || !f.file) continue;
+          const fixed = resolveRelInMap(f.file);
+          if (fixed) {
+            if (fixed !== f.file) { f.file = fixed; repaired = true; }
+            if (!firstFrameRel) firstFrameRel = fixed;
+          }
+        }
+      }
+      if (act.blink && act.blink.closedFile) {
+        const fixedClosed = resolveRelInMap(act.blink.closedFile);
+        if (fixedClosed && fixedClosed !== act.blink.closedFile) {
+          act.blink.closedFile = fixedClosed;
+          repaired = true;
+        }
+      }
+      if (act.projectile && act.projectile.file) {
+        const fixedProj = resolveRelInMap(act.projectile.file);
+        if (fixedProj && fixedProj !== act.projectile.file) {
+          act.projectile.file = fixedProj;
+          repaired = true;
+        }
+      }
+    }
+  }
+
+  const avResolved = manifest.avatar ? resolveRelInMap(manifest.avatar) : null;
+  if (!avResolved) {
+    const nextAv = firstFrameRel || allPaths[0] || '';
+    if (nextAv && manifest.avatar !== nextAv) {
+      manifest.avatar = nextAv;
+      repaired = true;
+    }
+  } else if (avResolved !== manifest.avatar) {
+    manifest.avatar = avResolved;
+    repaired = true;
+  }
+
+  return repaired;
+}
+
 async function buildSpecFromVirtualFiles(rawFiles, sourceName) {
   const files = unwrapTopFolder(
     rawFiles
@@ -217,6 +394,7 @@ async function buildSpecFromVirtualFiles(rawFiles, sourceName) {
       .filter(f => f.path && !f.path.startsWith('__MACOSX/') && !f.path.split('/').pop().startsWith('.'))
   );
   const blobMap = new Map();
+  const rawFileMap = new Map();
   let manifestJson = null;
 
   for (const f of files) {
@@ -226,6 +404,7 @@ async function buildSpecFromVirtualFiles(rawFiles, sourceName) {
       continue;
     }
     if (!IMAGE_EXT_RE.test(f.path)) continue;
+    rawFileMap.set(f.path, f.file || f.data);
     const blob = f.file || new Blob([f.data], {
       type: /\.gif$/i.test(f.path) ? 'image/gif'
         : /\.webp$/i.test(f.path) ? 'image/webp'
@@ -292,11 +471,10 @@ async function buildSpecFromVirtualFiles(rawFiles, sourceName) {
         blink: closedFile ? { mode: 'frame', closedFile } : { mode: 'none' }
       });
     }
-    const id = sanitizeId(sourceName, 'custom');
     manifestJson = {
       schemaVersion: 1,
-      id,
-      name: sourceName || id,
+      id: sanitizeId(sourceName, 'custom'),
+      name: sourceName || 'custom',
       version: '1.0.0',
       avatar,
       defaultScale: 0.35,
@@ -308,10 +486,21 @@ async function buildSpecFromVirtualFiles(rawFiles, sourceName) {
     };
   }
 
-  return normalizeManifest(manifestJson, {
-    id: manifestJson.id || sanitizeId(sourceName, 'custom'),
-    blobMap
+  const meta = allocateUniqueCharMeta(manifestJson.id, manifestJson.name || sourceName, sourceName || 'custom');
+  manifestJson.id = meta.id;
+  manifestJson.name = meta.name;
+  const repaired = sanitizeImportedManifest(manifestJson, blobMap);
+
+  const spec = normalizeManifest(manifestJson, {
+    id: meta.id,
+    blobMap,
+    rawFileMap
   });
+  const notices = [];
+  if (meta.notice) notices.push(meta.notice);
+  if (repaired) notices.push('已自动清理无效变体/封面路径');
+  spec._notice = notices.join('；');
+  return spec;
 }
 
 // ---------------- 媒体加载（原图不可变备份 + 已抠图缓存 + 实时预览） ----------------
@@ -379,7 +568,17 @@ async function getRawActionMedia(spec, variantId, act) {
     const diskRelPath = resolveDiskRelPath(spec, variantId, f.file, media.url || urls[0] || '');
     for (let mi = 0; mi < media.frames.length; mi++) {
       const mf = media.frames[mi];
-      const src = normalizeRefCanvas(mf.source, f.refSize);
+      const rawW = mf.source.naturalWidth || mf.source.width || 1;
+      const rawH = mf.source.naturalHeight || mf.source.height || 1;
+      const effRef = inferLegacyRefSize(f.file, rawW, rawH, f);
+      if (effRef && !f.refSize) {
+        f.refSize = effRef;
+        if (!userTouchedSinceLoad) {
+          lastSavedManifestJson = JSON.stringify(buildExportManifest());
+          updateSaveUI();
+        }
+      }
+      const src = normalizeRefCanvas(mf.source, effRef);
       out.push({
         source: src,
         w: src.naturalWidth || src.width || 1,
@@ -570,6 +769,7 @@ function syncCanvasInputs() {
 
 function buildExportManifest() {
   const raw = JSON.parse(JSON.stringify(curSpec.raw || {}));
+  delete raw.builtin;
   raw.schemaVersion = curSpec.schemaVersion || 1;
   raw.id = curSpec.id;
   raw.name = curSpec.name;
@@ -594,6 +794,9 @@ function buildExportManifest() {
         if (Number.isFinite(f.ay)) fo.ay = Math.round(f.ay);
         if (Number.isFinite(f.s)) fo.s = Math.round(f.s * 100) / 100;
         if (Number.isFinite(f.dur)) fo.dur = f.dur;
+        if (Array.isArray(f.refSize) && f.refSize.length >= 2) {
+          fo.refSize = [Math.round(f.refSize[0]), Math.round(f.refSize[1])];
+        }
         return fo;
       }),
       blink: a.blink,
@@ -711,41 +914,90 @@ async function saveAllChanges({ manual = false, silent = false } = {}) {
             continue;
           }
 
+          const readRawBytes = async rawEntry => {
+            if (!rawEntry) return null;
+            if (rawEntry instanceof Uint8Array) return rawEntry;
+            if (typeof rawEntry.arrayBuffer === 'function') return new Uint8Array(await rawEntry.arrayBuffer());
+            return null;
+          };
+
           if (!curSpec.installed) {
+            await registry.refresh();
+            if (registry.list().some(c => c.id === curSpec.id) || isReservedId(curSpec.id)) {
+              const nextMeta = allocateUniqueCharMeta(curSpec.id, curSpec.name, 'custom', curSessionKey);
+              curSpec.id = nextMeta.id;
+              curSpec.name = nextMeta.name;
+              manifest.id = curSpec.id;
+              manifest.name = curSpec.name;
+            }
             const uploadedRels = new Set();
-            const uploadIfNeeded = async rel => {
+            const failedRels = [];
+            // 先从原始虚拟文件映射中无损上传全部素材（涵盖所有变体目录）
+            if (curSpec.rawFileMap instanceof Map) {
+              for (const [relPath, rawItem] of curSpec.rawFileMap.entries()) {
+                const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+                if (!cleanRel || uploadedRels.has(cleanRel)) continue;
+                const ed = editedAssets.get(assetKey(curVariant, cleanRel));
+                const edBytes = ed ? (ed.pngBytes || await canvasToPngBytes(ed.canvas)) : null;
+                const bytes = edBytes || await readRawBytes(rawItem);
+                if (bytes && bytes.length) {
+                  await bridge.saveCharacterAsset(curSpec.id, cleanRel, bytes, false);
+                  uploadedRels.add(cleanRel);
+                  if (ed) ed.savedToDisk = true;
+                }
+              }
+            }
+            const uploadIfNeeded = async (rel, required = false) => {
               if (!rel) return;
               const ak = assetKey(curVariant, rel);
               const ed = editedAssets.get(ak);
               const diskRel = ed ? (ed.diskRelPath || resolveDiskRelPath(curSpec, curVariant, rel)) : resolveDiskRelPath(curSpec, curVariant, rel);
               if (uploadedRels.has(diskRel)) return;
-              uploadedRels.add(diskRel);
               if (ed) {
                 const bytes = ed.pngBytes || await canvasToPngBytes(ed.canvas);
                 await bridge.saveCharacterAsset(curSpec.id, diskRel, bytes, false);
+                uploadedRels.add(diskRel);
                 ed.savedToDisk = true;
                 return;
               }
               if (pendingRawBlobs.has(diskRel)) {
                 await bridge.saveCharacterAsset(curSpec.id, diskRel, pendingRawBlobs.get(diskRel), false);
+                uploadedRels.add(diskRel);
                 pendingRawBlobs.delete(diskRel);
                 return;
+              }
+              if (curSpec.rawFileMap instanceof Map) {
+                const rawHit = curSpec.rawFileMap.get(diskRel) || curSpec.rawFileMap.get(rel);
+                const bytes = await readRawBytes(rawHit);
+                if (bytes && bytes.length) {
+                  await bridge.saveCharacterAsset(curSpec.id, diskRel, bytes, false);
+                  uploadedRels.add(diskRel);
+                  return;
+                }
               }
               const urls = resolveAssetUrls(curSpec, curVariant, rel, {
                 assetRoot: assetRootFor(curSpec), baseUrl: curSpec.baseUrl
               });
-              if (urls[0]) {
-                const resp = await fetch(urls[0]);
-                if (resp.ok) {
-                  await bridge.saveCharacterAsset(curSpec.id, diskRel, new Uint8Array(await resp.arrayBuffer()), false);
-                }
+              for (const u of urls) {
+                try {
+                  const resp = await fetch(u);
+                  if (resp.ok) {
+                    await bridge.saveCharacterAsset(curSpec.id, diskRel, new Uint8Array(await resp.arrayBuffer()), false);
+                    uploadedRels.add(diskRel);
+                    return;
+                  }
+                } catch (_) {}
               }
+              if (required) failedRels.push(diskRel);
             };
-            if (curSpec.avatar) await uploadIfNeeded(curSpec.avatar);
+            if (curSpec.avatar) await uploadIfNeeded(curSpec.avatar, false);
             for (const a of curSpec.actions) {
-              for (const fr of a.frames) await uploadIfNeeded(fr.file);
-              if (a.blink && a.blink.closedFile) await uploadIfNeeded(a.blink.closedFile);
-              if (a.projectile && a.projectile.file) await uploadIfNeeded(a.projectile.file);
+              for (const fr of a.frames) await uploadIfNeeded(fr.file, true);
+              if (a.blink && a.blink.closedFile) await uploadIfNeeded(a.blink.closedFile, false);
+              if (a.projectile && a.projectile.file) await uploadIfNeeded(a.projectile.file, false);
+            }
+            if (failedRels.length) {
+              throw new Error(`以下动作素材未能写入磁盘（已中止覆盖清单以防热更新损坏）：${failedRels.slice(0, 3).join(', ')}`);
             }
           } else {
             for (const [diskRel, bytes] of Array.from(pendingRawBlobs.entries())) {
@@ -761,14 +1013,29 @@ async function saveAllChanges({ manual = false, silent = false } = {}) {
             }
           }
 
+          const wasTemp = !curSpec.installed;
+          const oldSessionKey = curSessionKey;
           const entry = await bridge.saveCharacterManifest(curSpec.id, manifest);
+          if (wasTemp) {
+            sessionChars.delete(oldSessionKey);
+            try { localStorage.removeItem('deskboy.calibrator.draft.' + oldSessionKey); } catch (_) {}
+            if (curSpec.blobMap instanceof Map) {
+              for (const u of new Set(curSpec.blobMap.values())) {
+                if (typeof u === 'string' && u.startsWith('blob:')) URL.revokeObjectURL(u);
+              }
+              curSpec.blobMap = null;
+            }
+            curSpec.rawFileMap = null;
+          }
           curSpec.installed = true;
           curSpec.rev = (entry && entry.rev) || (curSpec.rev + 1);
-          lastSavedManifestJson = manifestJson;
-          initialSpecJson = manifestJson;
+          curSessionKey = curSpec.id;
+          lastSavedManifestJson = JSON.stringify(buildExportManifest());
+          initialSpecJson = lastSavedManifestJson;
           mediaCache.clear();
           await registry.refresh();
           renderSourceSelectors();
+          renderActionList();
           updateExportBox();
           updateSaveUI();
           if (!silent) {
@@ -831,6 +1098,10 @@ function actionBindingBadges(actId) {
   return out;
 }
 
+function canModifyCurCharMeta() {
+  return !!curSpec && !curSpec.builtin && curSessionKey !== 'dazhuang_online';
+}
+
 function renderSourceSelectors() {
   const sel = $('charSelect');
   const all = new Map();
@@ -859,7 +1130,32 @@ function renderSourceSelectors() {
   if (!vars.some(v => v.id === curVariant)) curVariant = vars[0].id;
   vSel.value = curVariant;
 
+  const canModify = canModifyCurCharMeta();
+  if ($('btnRenameChar')) $('btnRenameChar').style.display = canModify ? 'inline-block' : 'none';
+  if ($('btnDeleteChar')) $('btnDeleteChar').style.display = canModify ? 'inline-block' : 'none';
+
   updateSaveUI();
+}
+
+function bindThumbFallback(img, urls, spec, relFile) {
+  const list = Array.isArray(urls) ? urls.filter(Boolean) : [];
+  if (spec && spec.blobMap instanceof Map && relFile) {
+    const fname = String(relFile).split('/').pop().toLowerCase();
+    for (const [k, u] of spec.blobMap.entries()) {
+      if (k.split('/').pop().toLowerCase() === fname && u && !list.includes(u)) list.push(u);
+    }
+  }
+  let idx = 0;
+  img.addEventListener('error', () => {
+    idx += 1;
+    if (idx < list.length) {
+      img.src = list[idx];
+    } else {
+      img.style.visibility = 'hidden';
+    }
+  });
+  if (list[0]) img.src = list[0];
+  else img.style.visibility = 'hidden';
 }
 
 function renderActionList() {
@@ -871,17 +1167,17 @@ function renderActionList() {
     item.dataset.key = act.id;
     const f0 = act.frames[0] || {};
     const edited0 = editedAssets.get(assetKey(curVariant, f0.file));
-    const thumb = edited0 ? edited0.thumbUrl : (resolveAssetUrls(curSpec, curVariant, f0.file, {
+    const thumbUrls = edited0 ? [edited0.thumbUrl] : resolveAssetUrls(curSpec, curVariant, f0.file, {
       assetRoot: assetRootFor(curSpec),
       baseUrl: curSpec.baseUrl
-    })[0] || '');
+    });
     const binds = actionBindingBadges(act.id);
     const hasEdited = act.frames.some(fr => editedAssets.has(assetKey(curVariant, fr.file)));
     const axStr = Number.isFinite(f0.ax) ? f0.ax : 'auto';
     const ayStr = Number.isFinite(f0.ay) ? f0.ay : 'auto';
     const sStr = Number.isFinite(f0.s) ? f0.s.toFixed(2) : 'auto';
     item.innerHTML = `
-      <img src="${thumb}" alt="">
+      <img alt="">
       <div class="pose-meta">
         <div class="pose-name">
           <span>${act.label}</span>
@@ -892,6 +1188,7 @@ function renderActionList() {
         </div>
         <div class="pose-coord">(${axStr}, ${ayStr}) · s=${sStr}</div>
       </div>`;
+    bindThumbFallback(item.querySelector('img'), thumbUrls, curSpec, f0.file);
     item.onclick = () => selectAction(act.id);
     list.appendChild(item);
   }
@@ -1241,8 +1538,10 @@ function loadCharacterSpec(spec, labelInSession = null, sessionKey = null, prese
     id: spec.id,
     rev: spec.rev || 0,
     installed: !!spec.installed,
+    isBuiltin: !!spec.builtin,
     baseUrl: spec.baseUrl || '',
-    blobMap: spec.blobMap || null
+    blobMap: spec.blobMap || null,
+    rawFileMap: spec.rawFileMap || null
   });
   initialSpecJson = JSON.stringify(buildExportManifest());
   lastSavedManifestJson = initialSpecJson;
@@ -1284,7 +1583,8 @@ async function appendPickedImageFiles(fileList) {
   if (curSpec.builtin) {
     const spec = await buildSpecFromVirtualFiles(files.map(f => ({ path: f.name, file: f })), 'custom_pet');
     loadCharacterSpec(spec, `${spec.name}（本地图片）`, spec.id);
-    setToast(`已创建新角色「${spec.name}」并载入 ${files.length} 张素材`);
+    const tip = spec._notice ? `已创建新角色「${spec.name}」· ${spec._notice}` : `已创建新角色「${spec.name}」并载入 ${files.length} 张素材`;
+    setToast(tip);
     return;
   }
 
@@ -1296,12 +1596,21 @@ async function appendPickedImageFiles(fileList) {
 
   const frames = [];
   for (const f of files) {
-    const rel = `actions/${f.name}`;
+    const extMatch = f.name.match(/(\.[^.]+)$/);
+    const ext = extMatch ? extMatch[1].toLowerCase() : '.png';
+    const stem = f.name.slice(0, f.name.length - ext.length) || 'pose';
+    let rel = `actions/${stem}${ext}`;
+    let kIdx = 2;
+    while (curSpec.blobMap.has(rel) || curSpec.blobMap.has(rel.toLowerCase()) || pendingRawBlobs.has(rel)) {
+      rel = `actions/${stem}_${kIdx++}${ext}`;
+    }
     const url = URL.createObjectURL(f);
+    const rawBytes = new Uint8Array(await f.arrayBuffer());
     curSpec.blobMap.set(rel, url);
     curSpec.blobMap.set(rel.toLowerCase(), url);
+    if (curSpec.rawFileMap instanceof Map) curSpec.rawFileMap.set(rel, rawBytes);
     if (curSpec.installed) {
-      pendingRawBlobs.set(resolveDiskRelPath(curSpec, curVariant, rel), new Uint8Array(await f.arrayBuffer()));
+      pendingRawBlobs.set(resolveDiskRelPath(curSpec, curVariant, rel), rawBytes);
     }
     frames.push({ file: rel, ax: null, ay: null, s: null, dur: null });
   }
@@ -2150,6 +2459,274 @@ $('varSelect').onchange = async () => {
   await selectAction(curActId, false);
 };
 
+function openConfirmDialog({ title, html, onConfirm }) {
+  $('confirmTitle').textContent = title || '确认操作';
+  $('confirmMsg').innerHTML = html || '';
+  $('confirmModal').hidden = false;
+  const close = () => { $('confirmModal').hidden = true; };
+  $('btnConfirmCancel').onclick = close;
+  $('btnConfirmCloseX').onclick = close;
+  $('confirmModal').onclick = e => { if (e.target === $('confirmModal')) close(); };
+  $('btnConfirmOk').onclick = async () => {
+    close();
+    if (onConfirm) await onConfirm();
+  };
+}
+
+function openRenameDialog() {
+  if (!canModifyCurCharMeta()) return setToast('内置「大壮」不可重命名', true);
+  const inp = $('renameInput');
+  const errEl = $('renameErr');
+  errEl.textContent = '';
+  inp.value = curSpec.name || '';
+  $('renameModal').hidden = false;
+  inp.focus();
+  inp.select();
+  const close = () => { $('renameModal').hidden = true; };
+  const submit = async () => {
+    const nextName = inp.value.trim();
+    if (!nextName) { errEl.textContent = '角色名称不能为空'; return; }
+    if (isReservedName(nextName)) { errEl.textContent = '不能与内置角色“大壮”重名，请换一个名称'; return; }
+    const taken = collectUsedCharNames(curSpec.installed ? curSpec.id : curSessionKey);
+    if (taken.has(nextName.toLowerCase())) {
+      errEl.textContent = `已存在名为“${nextName}”的角色，请换一个名称`;
+      return;
+    }
+    if (nextName === curSpec.name) { close(); return; }
+    try {
+      if (curSpec.installed && bridge.isDesktop()) {
+        const entry = await bridge.renameCharacter(curSpec.id, nextName);
+        curSpec.name = nextName;
+        if (curSpec.raw) curSpec.raw.name = nextName;
+        curSpec.rev = (entry && entry.rev) || (curSpec.rev + 1);
+        lastSavedManifestJson = JSON.stringify(buildExportManifest());
+        initialSpecJson = lastSavedManifestJson;
+        await registry.refresh();
+        renderSourceSelectors();
+        updateExportBox();
+        updateSaveUI();
+      } else {
+        curSpec.name = nextName;
+        if (curSpec.raw) curSpec.raw.name = nextName;
+        if (sessionChars.has(curSessionKey)) {
+          const item = sessionChars.get(curSessionKey);
+          const tag = item.label.match(/（[^）]+）$/)?.[0] || '（临时）';
+          item.label = `${nextName}${tag}`;
+          item.spec.name = nextName;
+        }
+        renderSourceSelectors();
+        markDirtyAndScheduleAutoSave();
+      }
+      close();
+      setToast(`已重命名为「${nextName}」`);
+    } catch (err) {
+      errEl.textContent = String(err.message || err);
+    }
+  };
+  $('btnRenameCancel').onclick = close;
+  $('btnRenameCloseX').onclick = close;
+  $('renameModal').onclick = e => { if (e.target === $('renameModal')) close(); };
+  $('btnRenameOk').onclick = submit;
+  inp.onkeydown = e => {
+    if (e.key === 'Enter') { e.preventDefault(); submit(); }
+    else if (e.key === 'Escape') { e.preventDefault(); close(); }
+  };
+}
+
+function deleteCurrentCharacter() {
+  if (!canModifyCurCharMeta()) return setToast('内置「大壮」不可删除', true);
+  const targetName = curSpec.name || curSpec.id;
+  const targetId = curSpec.id;
+  const targetSession = curSessionKey;
+  const isDisk = !!curSpec.installed && bridge.isDesktop();
+  openConfirmDialog({
+    title: '删除自定义角色',
+    html: isDisk
+      ? `确定删除已安装角色「<b>${targetName}</b>」吗？该角色目录与素材将从磁盘永久移除。`
+      : `确定移除导入的临时角色「<b>${targetName}</b>」吗？将释放其本地缓存并切回内置大壮。`,
+    async onConfirm() {
+      try {
+        if (isDisk) {
+          await bridge.deleteCharacter(targetId);
+          await registry.refresh();
+        }
+        if (curSpec && curSpec.blobMap instanceof Map) {
+          for (const u of new Set(curSpec.blobMap.values())) {
+            if (typeof u === 'string' && u.startsWith('blob:')) URL.revokeObjectURL(u);
+          }
+        }
+        sessionChars.delete(targetSession);
+        try { localStorage.removeItem('deskboy.calibrator.draft.' + targetSession); } catch (_) {}
+        try { localStorage.removeItem('deskboy.calibrator.draft.' + targetId); } catch (_) {}
+        mediaCache.clear();
+        loadCharacterSpec(registry.get('dazhuang'), null, 'dazhuang');
+        setToast(`已${isDisk ? '删除' : '移除'}角色「${targetName}」`);
+      } catch (err) {
+        setToast('删除失败：' + (err.message || err), true);
+      }
+    }
+  });
+}
+
+async function importZipFile(file) {
+  const entries = await parseZipBlob(file);
+  const name = file.name.replace(/\.(zip|deskboy)$/i, '');
+  const spec = await buildSpecFromVirtualFiles(entries, name);
+  loadCharacterSpec(spec, `${spec.name}（ZIP）`, spec.id);
+  const tip = spec._notice
+    ? `已载入 ZIP「${spec.name}」（${spec.actions.length} 动作）· ${spec._notice}`
+    : `已载入 ZIP「${spec.name}」（${spec.actions.length} 个动作）`;
+  setToast(tip);
+}
+
+function fileStemLower(relPath) {
+  return String(relPath || '').replace(/\\/g, '/').split('/').pop().replace(/\.[^.]+$/, '').toLowerCase();
+}
+
+async function applyImportedJson(parsed) {
+  if (!parsed || typeof parsed !== 'object') throw new Error('JSON 内容不是有效对象');
+  delete parsed.builtin;
+
+  if (parsed.POSE_LAYOUT) {
+    if (parsed.POSE_CANVAS && typeof parsed.POSE_CANVAS === 'object') {
+      const pc = parsed.POSE_CANVAS;
+      if (Number.isFinite(Number(pc.W || pc.width))) curSpec.canvas.width = Math.max(64, Math.round(Number(pc.W || pc.width)));
+      if (Number.isFinite(Number(pc.H || pc.height))) curSpec.canvas.height = Math.max(64, Math.round(Number(pc.H || pc.height)));
+      if (Number.isFinite(Number(pc.anchorX))) curSpec.canvas.anchorX = Math.round(Number(pc.anchorX));
+      if (Number.isFinite(Number(pc.anchorY))) curSpec.canvas.anchorY = Math.round(Number(pc.anchorY));
+    }
+    let matched = 0;
+    for (const act of curSpec.actions) {
+      const hit = parsed.POSE_LAYOUT[act.id];
+      if (hit && Number.isFinite(hit.ax) && Number.isFinite(hit.ay)) {
+        act.frames[0].ax = Math.round(hit.ax);
+        act.frames[0].ay = Math.round(hit.ay);
+        if (Number.isFinite(hit.s) && hit.s > 0) act.frames[0].s = Number(hit.s);
+        matched++;
+      }
+    }
+    if (curSpec.actionMap.has('sock')) {
+      const sockAct = curSpec.actionMap.get('sock');
+      for (let i = 0; i < sockAct.frames.length; i++) {
+        const hit = parsed.POSE_LAYOUT[`sock${i + 1}`];
+        if (hit && Number.isFinite(hit.ax) && Number.isFinite(hit.ay)) {
+          sockAct.frames[i].ax = Math.round(hit.ax);
+          sockAct.frames[i].ay = Math.round(hit.ay);
+          if (Number.isFinite(hit.s) && hit.s > 0) sockAct.frames[i].s = Number(hit.s);
+        }
+      }
+    }
+    if (curSpec.actionMap.has('music')) {
+      const mAct = curSpec.actionMap.get('music');
+      ['music', 'music2', 'music3', 'music2'].forEach((k, i) => {
+        const hit = parsed.POSE_LAYOUT[k];
+        if (hit && mAct.frames[i] && Number.isFinite(hit.ax) && Number.isFinite(hit.ay)) {
+          mAct.frames[i].ax = Math.round(hit.ax);
+          mAct.frames[i].ay = Math.round(hit.ay);
+          if (Number.isFinite(hit.s) && hit.s > 0) mAct.frames[i].s = Number(hit.s);
+        }
+      });
+    }
+    if (parsed.STRUGGLE_GRAB && curSpec.actionMap.has('struggle')) {
+      curSpec.actionMap.get('struggle').grabPoint = {
+        x: Math.round(parsed.STRUGGLE_GRAB.x),
+        y: Math.round(parsed.STRUGGLE_GRAB.y)
+      };
+    }
+    syncCanvasInputs();
+    renderActionList();
+    await selectAction(curActId, false);
+    markDirtyAndScheduleAutoSave();
+    setToast(`已导入旧版 POSE_LAYOUT（匹配 ${matched} 个动作）`);
+    return;
+  }
+
+  const incoming = normalizeManifest(parsed, {
+    id: curSpec.id,
+    rev: curSpec.rev,
+    installed: curSpec.installed,
+    isBuiltin: curSpec.builtin,
+    baseUrl: curSpec.baseUrl,
+    blobMap: curSpec.blobMap,
+    rawFileMap: curSpec.rawFileMap
+  });
+  if (!incoming.actions.length) throw new Error('JSON 中缺少有效的 actions 数组');
+
+  // 将导入的画布、绑定与动作参数精确套用到当前角色（保留本地可用素材路径与 blobMap）
+  curSpec.canvas = { ...incoming.canvas };
+  if (Number.isFinite(incoming.defaultScale) && incoming.defaultScale > 0) {
+    curSpec.defaultScale = incoming.defaultScale;
+  }
+  if (incoming.defaultAction && curSpec.actionMap.has(incoming.defaultAction)) {
+    curSpec.defaultAction = incoming.defaultAction;
+  }
+  for (const [slot, target] of Object.entries(incoming.bindings || {})) {
+    if (target && curSpec.actionMap.has(target)) curSpec.bindings[slot] = target;
+  }
+
+  const inById = incoming.actionMap;
+  const inByStem = new Map();
+  for (const ia of incoming.actions) {
+    const f0 = ia.frames[0];
+    if (f0) inByStem.set(fileStemLower(f0.file), ia);
+  }
+
+  let matched = 0;
+  let refSizeChanged = false;
+  for (const curAct of curSpec.actions) {
+    const inAct = inById.get(curAct.id)
+      || (curAct.frames[0] ? inByStem.get(fileStemLower(curAct.frames[0].file)) : null);
+    if (!inAct) continue;
+    matched++;
+    if (inAct.label) curAct.label = inAct.label;
+    if (inAct.category) curAct.category = inAct.category;
+    if (inAct.playback) curAct.playback = inAct.playback;
+    if (Number.isFinite(inAct.frameDur)) curAct.frameDur = inAct.frameDur;
+    if (Array.isArray(inAct.dwell) && inAct.dwell.length >= 2) curAct.dwell = inAct.dwell.slice();
+    curAct.grabPoint = inAct.grabPoint ? { ...inAct.grabPoint } : null;
+    if (inAct.effects && typeof inAct.effects === 'object') curAct.effects = { ...inAct.effects };
+    if (inAct.blink && typeof inAct.blink === 'object') {
+      curAct.blink = {
+        ...inAct.blink,
+        ...(curAct.blink && curAct.blink.closedFile && !inAct.blink.closedFile ? { closedFile: curAct.blink.closedFile } : {})
+      };
+    }
+
+    for (let i = 0; i < curAct.frames.length; i++) {
+      const cf = curAct.frames[i];
+      const cfStem = fileStemLower(cf.file);
+      const inf = inAct.frames.find(x => fileStemLower(x.file) === cfStem)
+        || inAct.frames[Math.min(i, inAct.frames.length - 1)];
+      if (!inf) continue;
+      const oldRef = JSON.stringify(cf.refSize || null);
+      const nextRef = inf.refSize ? inf.refSize.slice() : null;
+      if (oldRef !== JSON.stringify(nextRef)) {
+        refSizeChanged = true;
+        rawSourceBackup.delete(assetKey(curVariant, cf.file));
+      }
+      cf.ax = inf.ax;
+      cf.ay = inf.ay;
+      cf.s = inf.s;
+      if (Number.isFinite(inf.dur)) cf.dur = inf.dur;
+      cf.refSize = nextRef;
+    }
+  }
+  if (refSizeChanged) mediaCache.clear();
+
+  syncCanvasInputs();
+  renderActionList();
+  await selectAction(curActId, false);
+  markDirtyAndScheduleAutoSave();
+  setToast(`已导入 JSON：成功匹配并更新 ${matched}/${curSpec.actions.length} 个动作参数`);
+}
+
+if ($('btnRenameChar')) $('btnRenameChar').onclick = openRenameDialog;
+if ($('btnDeleteChar')) $('btnDeleteChar').onclick = deleteCurrentCharacter;
+if ($('btnGuide')) $('btnGuide').onclick = () => { $('guideModal').hidden = false; };
+if ($('btnGuideClose')) $('btnGuideClose').onclick = () => { $('guideModal').hidden = true; };
+if ($('btnGuideCloseX')) $('btnGuideCloseX').onclick = () => { $('guideModal').hidden = true; };
+if ($('guideModal')) $('guideModal').onclick = e => { if (e.target === $('guideModal')) $('guideModal').hidden = true; };
+
 $('btnPickDir').onclick = () => $('inDir').click();
 $('inDir').onchange = async e => {
   const files = Array.from(e.target.files || []);
@@ -2163,7 +2740,10 @@ $('inDir').onchange = async e => {
       folderName
     );
     loadCharacterSpec(spec, `${spec.name}（本地目录）`, spec.id);
-    setToast(`已载入本地目录「${spec.name}」（${spec.actions.length} 个动作）`);
+    const tip = spec._notice
+      ? `已载入本地目录「${spec.name}」（${spec.actions.length} 动作）· ${spec._notice}`
+      : `已载入本地目录「${spec.name}」（${spec.actions.length} 个动作）`;
+    setToast(tip);
   } catch (err) {
     setToast('导入目录失败：' + err.message, true);
   }
@@ -2175,13 +2755,22 @@ $('inZip').onchange = async e => {
   e.target.value = '';
   if (!file) return;
   try {
-    const entries = await parseZipBlob(file);
-    const name = file.name.replace(/\.(zip|deskboy)$/i, '');
-    const spec = await buildSpecFromVirtualFiles(entries, name);
-    loadCharacterSpec(spec, `${spec.name}（ZIP）`, spec.id);
-    setToast(`已载入 ZIP「${spec.name}」（${spec.actions.length} 个动作）`);
+    await importZipFile(file);
   } catch (err) {
     setToast('解析 ZIP 失败：' + err.message, true);
+  }
+};
+
+if ($('btnImportJson')) $('btnImportJson').onclick = () => $('inJson').click();
+if ($('inJson')) $('inJson').onchange = async e => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const parsed = JSON.parse(await file.text());
+    await applyImportedJson(parsed);
+  } catch (err) {
+    setToast('导入 JSON 失败：' + err.message, true);
   }
 };
 
@@ -2198,9 +2787,19 @@ wrap.addEventListener('dragleave', () => wrap.classList.remove('dragover'));
 wrap.addEventListener('drop', async e => {
   e.preventDefault();
   wrap.classList.remove('dragover');
-  if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
-    await appendPickedImageFiles(e.dataTransfer.files);
+  const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+  if (!files.length) return;
+  const zipFile = files.find(f => /\.(zip|deskboy)$/i.test(f.name));
+  if (zipFile) {
+    try { await importZipFile(zipFile); } catch (err) { setToast('解析 ZIP 失败：' + err.message, true); }
+    return;
   }
+  const jsonFile = files.find(f => /\.json$/i.test(f.name));
+  if (jsonFile) {
+    try { await applyImportedJson(JSON.parse(await jsonFile.text())); } catch (err) { setToast('导入 JSON 失败：' + err.message, true); }
+    return;
+  }
+  await appendPickedImageFiles(files);
 });
 
 async function loadFromRemoteUrl(url) {
@@ -2225,7 +2824,8 @@ $('btnLoadUrl').onclick = () => loadFromRemoteUrl($('remoteUrl').value);
 $('btnLoadGithub').onclick = () => {
   const onlineDz = normalizeManifest(BUILTIN_DAZHUANG.raw, {
     id: 'dazhuang',
-    baseUrl: GITHUB_ASSETS_BASE
+    baseUrl: GITHUB_ASSETS_BASE,
+    isBuiltin: true
   });
   loadCharacterSpec(onlineDz, '大壮（GitHub 在线）', 'dazhuang_online');
   setToast('已切换到 GitHub main 分支在线素材源');
@@ -2245,6 +2845,23 @@ $('btnExportZip').onclick = async () => {
     const manifest = buildExportManifest();
     const entries = [{ path: 'character.json', data: JSON.stringify(manifest, null, 2) }];
     const added = new Set(['character.json']);
+
+    if (curSpec.rawFileMap instanceof Map) {
+      for (const [relPath, rawItem] of curSpec.rawFileMap.entries()) {
+        const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!cleanRel || added.has(cleanRel)) continue;
+        const edited = editedAssets.get(assetKey(curVariant, cleanRel));
+        const zipPath = edited ? (edited.diskRelPath || cleanRel) : cleanRel;
+        if (added.has(zipPath)) continue;
+        added.add(zipPath);
+        if (edited) {
+          entries.push({ path: zipPath, data: edited.pngBytes || await canvasToPngBytes(edited.canvas) });
+        } else {
+          const bytes = rawItem instanceof Uint8Array ? rawItem : new Uint8Array(await rawItem.arrayBuffer());
+          entries.push({ path: zipPath, data: bytes });
+        }
+      }
+    }
 
     const pushAsset = async (rel, canvasFallback = null) => {
       if (!rel) return;
@@ -2266,9 +2883,9 @@ $('btnExportZip').onclick = async () => {
       const urls = resolveAssetUrls(curSpec, curVariant, rel, {
         assetRoot: assetRootFor(curSpec), baseUrl: curSpec.baseUrl
       });
-      if (urls[0]) {
+      for (const u of urls) {
         try {
-          const resp = await fetch(urls[0]);
+          const resp = await fetch(u);
           if (resp.ok) {
             entries.push({ path: zipPath, data: new Uint8Array(await resp.arrayBuffer()) });
             return;
@@ -2324,36 +2941,10 @@ $('btnCopy').onclick = async () => {
   setToast(ok ? '已复制 character.json 到剪贴板' : '请手动全选文本框复制');
 };
 
-$('btnImportText').onclick = () => {
+$('btnImportText').onclick = async () => {
   try {
     const parsed = JSON.parse($('outBox').value.trim());
-    if (parsed.POSE_LAYOUT) {
-      for (const act of curSpec.actions) {
-        const hit = parsed.POSE_LAYOUT[act.id];
-        if (hit && Number.isFinite(hit.ax) && Number.isFinite(hit.ay)) {
-          act.frames[0].ax = Math.round(hit.ax);
-          act.frames[0].ay = Math.round(hit.ay);
-          if (Number.isFinite(hit.s)) act.frames[0].s = hit.s;
-        }
-      }
-      if (parsed.STRUGGLE_GRAB && curSpec.actionMap.has('struggle')) {
-        curSpec.actionMap.get('struggle').grabPoint = {
-          x: Math.round(parsed.STRUGGLE_GRAB.x),
-          y: Math.round(parsed.STRUGGLE_GRAB.y)
-        };
-      }
-      renderActionList(); syncInputs(); drawEditor(); drawPreviews();
-      return setToast('已导入旧版 POSE_LAYOUT 数据');
-    }
-    const spec = normalizeManifest(parsed, {
-      id: curSpec.id,
-      rev: curSpec.rev,
-      installed: curSpec.installed,
-      baseUrl: curSpec.baseUrl,
-      blobMap: curSpec.blobMap
-    });
-    loadCharacterSpec(spec, null, curSessionKey);
-    setToast('已导入 character.json');
+    await applyImportedJson(parsed);
   } catch (err) {
     setToast('JSON 解析失败：' + err.message, true);
   }
@@ -2392,8 +2983,10 @@ $('btnResetAll').onclick = () => {
     id: curSpec.id,
     rev: curSpec.rev,
     installed: curSpec.installed,
+    isBuiltin: curSpec.builtin,
     baseUrl: curSpec.baseUrl,
-    blobMap: curSpec.blobMap
+    blobMap: curSpec.blobMap,
+    rawFileMap: curSpec.rawFileMap
   });
   loadCharacterSpec(spec, null, curSessionKey);
   setToast('已恢复初始参数');

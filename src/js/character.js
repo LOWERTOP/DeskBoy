@@ -19,6 +19,35 @@ export const BINDING_SLOTS = [
 ];
 
 const FILE_MAP = new Map(FILES);
+const POSE_REF_BY_STEM = new Map();
+for (const [actKey, ref] of Object.entries(POSE_REF)) {
+  if (Array.isArray(ref) && ref.length >= 2) {
+    POSE_REF_BY_STEM.set(actKey.toLowerCase(), [ref[0], ref[1]]);
+    const stem = FILE_MAP.get(actKey);
+    if (stem) POSE_REF_BY_STEM.set(stem.toLowerCase(), [ref[0], ref[1]]);
+  }
+}
+
+export function inferLegacyRefSize(filePath, rawW, rawH, frame = null) {
+  if (frame && Array.isArray(frame.refSize) && frame.refSize.length >= 2) {
+    const rw = Number(frame.refSize[0]) || 0;
+    const rh = Number(frame.refSize[1]) || 0;
+    if (rw > 0 && rh > 0) return [Math.round(rw), Math.round(rh)];
+  }
+  if (!filePath || !Number.isFinite(rawW) || !Number.isFinite(rawH)) return null;
+  const clean = String(filePath).replace(/\\/g, '/').split('/').pop() || '';
+  const stem = clean.replace(/\.[^.]+$/, '').toLowerCase();
+  const ref = POSE_REF_BY_STEM.get(stem);
+  if (!ref) return null;
+  const [refW, refH] = ref;
+  if (rawW <= refW * 1.3 || rawH <= refH * 1.3) return null;
+  if (frame) {
+    if (Number.isFinite(frame.ax) && frame.ax > refW * 1.15) return null;
+    if (Number.isFinite(frame.ay) && frame.ay > refH * 1.15) return null;
+    if (Number.isFinite(frame.s) && frame.s < 0.65) return null;
+  }
+  return [refW, refH];
+}
 
 function buildBuiltinDazhuangRaw() {
   const actions = [];
@@ -291,7 +320,7 @@ export function normalizeManifest(raw, meta = {}) {
     name,
     author: String(src.author || ''),
     version: String(src.version || '1.0.0'),
-    builtin: !!src.builtin || id === 'dazhuang',
+    builtin: !!meta.isBuiltin,
     installed: !!(meta.installed || src.installed),
     avatar: String(src.avatar || (actions[0] ? actions[0].frames[0].file : '')).replace(/\\/g, '/'),
     defaultScale: defScaleN !== null && defScaleN > 0 ? defScaleN : 0.35,
@@ -304,14 +333,27 @@ export function normalizeManifest(raw, meta = {}) {
     rev: meta.rev || src.rev || 0,
     baseUrl: meta.baseUrl || src.baseUrl || '',
     blobMap: meta.blobMap || src.blobMap || null,
+    rawFileMap: meta.rawFileMap || src.rawFileMap || null,
     raw: src
   };
 }
 
-export const BUILTIN_DAZHUANG = normalizeManifest(buildBuiltinDazhuangRaw(), { id: 'dazhuang' });
+export const BUILTIN_DAZHUANG = normalizeManifest(buildBuiltinDazhuangRaw(), { id: 'dazhuang', isBuiltin: true });
+
+function encodeRelPath(rel) {
+  return String(rel || '')
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .split('/')
+    .filter(seg => seg && seg !== '.')
+    .map(seg => {
+      try { return encodeURIComponent(decodeURIComponent(seg)); } catch (_) { return encodeURIComponent(seg); }
+    })
+    .join('/');
+}
 
 function joinUrl(base, rel) {
-  const cleanRel = String(rel || '').replace(/^\/+/, '');
+  const cleanRel = encodeRelPath(rel);
   if (!cleanRel) return base;
   if (base.endsWith('/')) return base + cleanRel;
   return base + '/' + cleanRel;
@@ -346,30 +388,69 @@ export function resolveAssetUrls(charSpec, variantId, relFile, opts = {}) {
     if (fileName !== clean) candidates.push(`${vDir}/${fileName}`);
   }
   candidates.push(clean);
+  if (fileName !== clean) candidates.push(fileName);
 
   // 浏览器本地文件 / ZIP 导入场景：优先查 blobMap
   if (charSpec.blobMap instanceof Map) {
     const out = [];
     for (const c of candidates) {
       const hit = charSpec.blobMap.get(c) || charSpec.blobMap.get(c.toLowerCase());
-      if (hit) out.push(hit);
+      if (hit && !out.includes(hit)) out.push(hit);
+    }
+    if (!out.length && fileName) {
+      const lowName = fileName.toLowerCase();
+      for (const [k, url] of charSpec.blobMap.entries()) {
+        if (k.split('/').pop().toLowerCase() === lowName && !out.includes(url)) {
+          out.push(url);
+        }
+      }
     }
     if (out.length) return out;
   }
 
   const base = opts.baseUrl || charSpec.baseUrl
     || `${bridge.charProtocolBase()}/${encodeURIComponent(charSpec.id)}`;
-  return candidates.map(c => appendRev(joinUrl(base, c), charSpec.rev));
+  const dedup = [];
+  for (const c of candidates) {
+    const u = appendRev(joinUrl(base, c), charSpec.rev);
+    if (!dedup.includes(u)) dedup.push(u);
+  }
+  return dedup;
+}
+
+export function resolveAvatarUrls(charSpec, variantId, opts = {}) {
+  if (!charSpec) return ['assets/avatar_shy.png'];
+  if (charSpec.builtin && charSpec.id === 'dazhuang') {
+    const list = resolveAssetUrls(charSpec, variantId || DEFAULT_SKIN, 'e444b9ae.webp', opts);
+    list.push(joinUrl(opts.assetRoot || 'assets', 'avatar_shy.png'));
+    return list;
+  }
+  const out = [];
+  const pushAll = rel => {
+    if (!rel) return;
+    for (const u of resolveAssetUrls(charSpec, variantId, rel, opts)) {
+      if (u && !out.includes(u)) out.push(u);
+    }
+  };
+  pushAll(charSpec.avatar);
+  const defAct = (charSpec.actionMap && charSpec.defaultAction && charSpec.actionMap.get(charSpec.defaultAction))
+    || (charSpec.actions && charSpec.actions[0]);
+  if (defAct && defAct.frames && defAct.frames[0]) {
+    pushAll(defAct.frames[0].file);
+  }
+  if (charSpec.actions) {
+    for (const a of charSpec.actions) {
+      if (a.frames && a.frames[0]) {
+        pushAll(a.frames[0].file);
+        if (out.length >= 4) break;
+      }
+    }
+  }
+  return out;
 }
 
 export function resolveAvatarUrl(charSpec, variantId, opts = {}) {
-  if (!charSpec) return 'assets/avatar_shy.png';
-  if (charSpec.builtin && charSpec.id === 'dazhuang') {
-    return resolveAssetUrls(charSpec, variantId || DEFAULT_SKIN, 'e444b9ae.webp', opts)[0]
-      || joinUrl(opts.assetRoot || 'assets', 'avatar_shy.png');
-  }
-  const rel = charSpec.avatar || (charSpec.actions[0] && charSpec.actions[0].frames[0].file) || '';
-  return resolveAssetUrls(charSpec, variantId, rel, opts)[0] || '';
+  return resolveAvatarUrls(charSpec, variantId, opts)[0] || '';
 }
 
 export function isTriggerAction(charSpec, key) {

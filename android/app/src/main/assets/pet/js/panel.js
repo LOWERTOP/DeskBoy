@@ -1,9 +1,13 @@
 // 设置面板：首页 / 动作 / 外观 / 提醒 / 设置 / 帮助
 import { bridge } from './bridge.js';
 import {
-  loadConfig, ACTIONS, NO_LOOP, actionLabel, fmtDuration,
-  SKINS, SKIN_DIRS, todayStr
+  loadConfig, getActiveCharState, setActiveCharState,
+  actionLabelFor, fmtDuration, SKINS, SKIN_DIRS, DEFAULT_SKIN, todayStr
 } from './config.js';
+import {
+  BUILTIN_DAZHUANG, BINDING_SLOTS, CharacterRegistry,
+  resolveAssetUrls, resolveAvatarUrl, resolveAvatarUrls, isTriggerAction
+} from './character.js';
 
 const PAGES = [
   ['home', '首页'], ['actions', '动作'], ['look', '外观'],
@@ -11,6 +15,9 @@ const PAGES = [
 ];
 
 let cfg = null;
+const registry = new CharacterRegistry();
+let activeChar = BUILTIN_DAZHUANG;
+let charState = null;
 let rootEl = null;
 let page = 'home';
 let embedded = false;
@@ -19,6 +26,7 @@ let updateState = '';
 let updateProgressPct = 0;
 let remindPrefill = '';
 let saveTimer = 0;
+let savePending = false;
 let toastTimer = 0;
 let captureHotkey = false;
 let hotkeyHandler = null;
@@ -32,10 +40,72 @@ function cancelHotkeyCapture() {
   captureHotkey = false;
 }
 
-const availKeys = () => ACTIONS.map(a => a[0]);
+const availKeys = () => activeChar.actions.map(a => a.id);
 const esc = s => String(s == null ? '' : s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;');
+
+function syncActiveChar() {
+  activeChar = registry.get((cfg && cfg.pet && cfg.pet.character) || 'dazhuang');
+  if (cfg) {
+    cfg.pet.character = activeChar.id;
+    charState = getActiveCharState(cfg, activeChar);
+    cfg.pet.scale = charState.scale;
+    cfg.pet.hip = charState.hip;
+    cfg.pet.skin = charState.variant;
+    cfg.pet.sock_black = charState.sock_black;
+    cfg.pet.loop = charState.loop.slice();
+    cfg.pet.action_order = charState.action_order.slice();
+    cfg.pet.action = charState.action;
+  }
+}
+
+function actionBindingsMap(spec) {
+  const map = new Map();
+  for (const slot of BINDING_SLOTS) {
+    const aid = spec && spec.bindings && spec.bindings[slot.key];
+    if (!aid) continue;
+    if (!map.has(aid)) map.set(aid, []);
+    map.get(aid).push(slot);
+  }
+  return map;
+}
+
+function openModalDialog({ title, bodyHtml, footHtml, onMount }) {
+  const existing = document.getElementById('panel-modal');
+  if (existing) existing.remove();
+  const dlg = document.createElement('dialog');
+  dlg.id = 'panel-modal';
+  dlg.className = 'modal-dialog';
+  dlg.setAttribute('closedby', 'any');
+  dlg.setAttribute('aria-labelledby', 'panel-modal-title');
+  dlg.innerHTML = `
+    <div class="modal-head">
+      <h1 id="panel-modal-title">${esc(title)}</h1>
+      <button type="button" class="icon-btn" id="modal-x" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">${bodyHtml}</div>
+    <div class="modal-foot">${footHtml}</div>`;
+  document.body.appendChild(dlg);
+
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const outside = e => {
+      const r = dlg.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    dlg.addEventListener('pointerdown', e => { pressedOutside = outside(e); });
+    dlg.addEventListener('pointerup', e => { if (pressedOutside && outside(e)) dlg.close(''); });
+  }
+  dlg.querySelector('#modal-x').addEventListener('click', () => dlg.close('cancel'));
+  dlg.addEventListener('close', () => {
+    dlg.returnValue = '';
+    dlg.remove();
+  });
+  dlg.showModal();
+  if (onMount) onMount(dlg);
+  return dlg;
+}
 
 function fmtDue(due) {
   const d = new Date(due * 1000);
@@ -59,11 +129,11 @@ export async function initPanel(container, opts = {}) {
   rootEl.classList.toggle('embedded', embedded);
   if (embedded) rootEl.hidden = true;
   const env = await bridge.init();
+  await registry.refresh();
   const text = env && env.config !== undefined ? env.config : await bridge.loadConfig();
-  cfg = loadConfig(text, availKeys());
+  cfg = loadConfig(text, []);
+  syncActiveChar();
   await render();
-  // 高 DPI 适配：桌面端 / Android 高密度屏上 CSS 像素按 devicePixelRatio 缩放后字体会偏小，
-  // 给面板卡片整体加一个温和的 zoom（只缩放到 DPR 的 0.8 次幂，避免过大）
   applyDprZoom();
   bridge.on('panel-open', p => {
     if (embedded) rootEl.hidden = false;
@@ -72,7 +142,15 @@ export async function initPanel(container, opts = {}) {
   });
   bridge.on('panel-close', () => {
     cancelHotkeyCapture();
+    if (savePending) saveNow();
+    const dlg = document.getElementById('panel-modal');
+    if (dlg && dlg.open) dlg.close('');
     if (embedded) rootEl.hidden = true;
+  });
+  bridge.on('characters-changed', async () => {
+    if (savePending) await save();
+    await reload();
+    await render();
   });
   bridge.on('panel-cmd', p => {
     if (!p) return;
@@ -106,18 +184,42 @@ export async function initPanel(container, opts = {}) {
     if (el) el.textContent = updateState;
   });
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && !captureHotkey) bridge.closePanel();
+    if (e.key === 'Escape' && !captureHotkey && !document.querySelector('dialog[open]')) {
+      bridge.closePanel();
+    }
   });
 }
 
 async function reload() {
   try {
+    await registry.refresh();
     const text = await bridge.loadConfig();
-    cfg = loadConfig(text, availKeys());
+    cfg = loadConfig(text, []);
+    syncActiveChar();
   } catch (e) { /* 忽略读取失败 */ }
 }
 
-function toast(msg) {
+function bindImgFallbacks(scope) {
+  if (!scope) return;
+  scope.querySelectorAll('img[data-fallbacks]').forEach(img => {
+    let urls = [];
+    try { urls = JSON.parse(img.getAttribute('data-fallbacks') || '[]'); } catch (_) {}
+    let idx = 0;
+    img.addEventListener('error', () => {
+      idx += 1;
+      if (idx < urls.length && urls[idx]) {
+        img.src = urls[idx];
+      } else {
+        img.style.visibility = 'hidden';
+      }
+    });
+    if (!img.getAttribute('src') && urls[0]) {
+      img.src = urls[0];
+    }
+  });
+}
+
+function toast(msg, ms = 1800) {
   let el = document.getElementById('toast');
   if (!el) {
     el = document.createElement('div');
@@ -128,16 +230,18 @@ function toast(msg) {
   el.textContent = msg;
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 1800);
+  toastTimer = setTimeout(() => el.classList.remove('show'), ms);
 }
 
 function scheduleSave() {
+  savePending = true;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(save, 350);
 }
 
 // 换肤/换袜子这类“原版点了就立刻变”的操作跳过防抖，立即下发
 function saveNow() {
+  savePending = true;
   clearTimeout(saveTimer);
   save();
 }
@@ -150,8 +254,10 @@ function waitApplied(timeout = 2500) {
 }
 
 async function save() {
+  savePending = false;
+  clearTimeout(saveTimer);
   try {
-    const keep = ['scale', 'loop', 'action_order', 'seq', 'follow', 'pin', 'clip',
+    const keep = ['character', 'scale', 'loop', 'action_order', 'seq', 'follow', 'pin', 'clip',
       'music', 'remember', 'skin', 'hide_key',
       'autostart', 'backlight', 'music_peak', 'right_click',
       'key_log', 'pin_topmost'];
@@ -176,14 +282,17 @@ function switchPage(p) {
 
 async function render() {
   if (!cfg) return;
+  syncActiveChar();
   const v = bridge.version();
   const verText = `全平台版 v${v}`;
+  const avatarUrls = resolveAvatarUrls(activeChar, charState.variant);
+  const avatarUrl = avatarUrls[0] || resolveAvatarUrl(activeChar, charState.variant);
   rootEl.innerHTML = `
     <div class="card">
       <div class="header" ${embedded ? '' : 'data-tauri-drag-region'}>
-        <img class="avatar" src="assets/avatar_shy.png" alt="" title="害羞">
+        <img class="avatar" src="${esc(avatarUrl)}" data-fallbacks="${esc(JSON.stringify(avatarUrls))}" alt="" title="${esc(activeChar.name)}">
         <div>
-          <div class="title">大壮</div>
+          <div class="title">${esc(activeChar.name)}</div>
           <div class="sub">${embedded ? '安卓悬浮桌宠' : verText}</div>
         </div>
         <div class="spacer"></div>
@@ -212,6 +321,7 @@ async function render() {
   const view = build();
   content.innerHTML = view.html();
   view.bind(content);
+  bindImgFallbacks(rootEl);
 }
 
 const switchHtml = (on, tag) =>
@@ -247,9 +357,12 @@ function bindScaleRow(scope, id) {
   if (!range) return;
   range.addEventListener('input', () => {
     label.textContent = range.value + '%';
-    cfg.pet.scale = Number(range.value) / 100;
+    const sc = Number(range.value) / 100;
+    cfg.pet.scale = sc;
+    setActiveCharState(cfg, activeChar, { scale: sc });
+    scheduleSave();
   });
-  range.addEventListener('change', () => save());
+  range.addEventListener('change', () => saveNow());
 }
 
 function renderHome() {
@@ -288,7 +401,7 @@ function renderHome() {
       ${mobileCfg}
       <div class="section">
         <div class="kv">
-          <div class="box"><div class="k">当前动作</div><div class="v">${esc(actionLabel(p.action || 'glance'))}</div></div>
+          <div class="box"><div class="k">当前动作</div><div class="v">${esc(actionLabelFor(activeChar, charState.action || activeChar.defaultAction))}</div></div>
           <div class="box"><div class="k">今日陪伴</div><div class="v">${fmtDuration(st.secs || 0)}</div></div>
           <div class="box"><div class="k">摸头次数</div><div class="v">${st.touch | 0}</div></div>
           <div class="box"><div class="k">敲键次数</div><div class="v">${st.keys | 0}</div></div>
@@ -332,38 +445,315 @@ function renderHome() {
 }
 
 // ---------------- 动作 ----------------
+function openActionEditorModal(existingAct) {
+  const isNew = !existingAct;
+  const bMap = actionBindingsMap(activeChar);
+  const currentBound = new Set(existingAct ? (bMap.get(existingAct.id) || []).map(s => s.key) : []);
+  let frameSources = existingAct ? existingAct.frames.map(f => f.file) : [];
+  let closedSource = (existingAct && existingAct.blink && existingAct.blink.closedFile) || '';
+  let projectileSource = (existingAct && existingAct.projectile && existingAct.projectile.file) || '';
+
+  const f0 = existingAct && existingAct.frames && existingAct.frames[0] ? existingAct.frames[0] : {};
+  const bodyHtml = `
+    <div class="form-grid">
+      <div class="form-field">
+        <label for="act-id">动作 ID（英文标识）</label>
+        <input class="input left" id="act-id" value="${esc(existingAct ? existingAct.id : '')}"
+          placeholder="例如: dance 或 drink_coffee" ${isNew ? '' : 'readonly'}>
+      </div>
+      <div class="form-field">
+        <label for="act-label">动作名称</label>
+        <input class="input left" id="act-label" value="${esc(existingAct ? existingAct.label : '')}"
+          placeholder="例如: 喝咖啡">
+      </div>
+      <div class="form-field">
+        <label for="act-cat">动作分类</label>
+        <select class="select" id="act-cat">
+          <option value="idle" ${(existingAct?.category || 'idle') === 'idle' ? 'selected' : ''}>日常循环（idle）</option>
+          <option value="oneshot" ${existingAct?.category === 'oneshot' ? 'selected' : ''}>偶发短动作（oneshot）</option>
+          <option value="trigger" ${existingAct?.category === 'trigger' ? 'selected' : ''}>仅事件触发（trigger）</option>
+        </select>
+      </div>
+      <div class="form-field">
+        <label for="act-play">多帧播放模式</label>
+        <select class="select" id="act-play">
+          <option value="loop" ${(existingAct?.playback || 'loop') === 'loop' ? 'selected' : ''}>循环播放（loop）</option>
+          <option value="pingpong" ${existingAct?.playback === 'pingpong' ? 'selected' : ''}>往返播放（pingpong）</option>
+          <option value="once" ${existingAct?.playback === 'once' ? 'selected' : ''}>单次停在末帧（once）</option>
+        </select>
+      </div>
+      <div class="form-field">
+        <label for="act-dur">默认帧间隔（秒）</label>
+        <input class="input left" id="act-dur" type="number" step="0.02" min="0.02" max="5"
+          value="${existingAct ? (existingAct.frameDur || 0.24) : 0.24}">
+      </div>
+      <div class="form-field">
+        <label for="act-s">体型缩放 s（0.01 ~ 20）</label>
+        <input class="input left" id="act-s" type="number" step="0.01" min="0.01" max="20"
+          value="${Number.isFinite(f0.s) ? f0.s : ''}" placeholder="自动">
+      </div>
+      <div class="form-field">
+        <label for="act-ax">锚点 X（ax，像素）</label>
+        <input class="input left" id="act-ax" type="number" step="1"
+          value="${Number.isFinite(f0.ax) ? f0.ax : ''}" placeholder="留空自动居中">
+      </div>
+      <div class="form-field">
+        <label for="act-ay">着地锚点 Y（ay，像素）</label>
+        <input class="input left" id="act-ay" type="number" step="1"
+          value="${Number.isFinite(f0.ay) ? f0.ay : ''}" placeholder="留空自动脚底">
+      </div>
+    </div>
+
+    <div class="form-field">
+      <label>动作素材图片（支持单张 PNG / 多张序列帧 / 动态 GIF·WebP）</label>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button type="button" class="btn" id="pick-frames">选择图片 / 动图…</button>
+        <span class="hint" style="margin:0">多选图片将按顺序合成帧动画</span>
+      </div>
+      <div class="file-pills" id="frame-pills"></div>
+    </div>
+
+    <div class="form-grid">
+      <div class="form-field">
+        <label>闭眼帧图片（可选）</label>
+        <div style="display:flex;gap:6px">
+          <button type="button" class="btn ghost sm" id="pick-closed">选择闭眼图…</button>
+          <button type="button" class="btn ghost sm" id="clear-closed">清除</button>
+        </div>
+        <div class="hint" id="closed-info" style="margin:2px 0 0"></div>
+      </div>
+      <div class="form-field">
+        <label>投掷物图片（绑定超时投掷时可选）</label>
+        <div style="display:flex;gap:6px">
+          <button type="button" class="btn ghost sm" id="pick-proj">选择道具图…</button>
+          <button type="button" class="btn ghost sm" id="clear-proj">清除</button>
+        </div>
+        <div class="hint" id="proj-info" style="margin:2px 0 0"></div>
+      </div>
+    </div>
+
+    <div class="form-field">
+      <label>绑定到系统交互事件（可选）</label>
+      <div class="binding-grid">
+        ${BINDING_SLOTS.map(s => `
+          <label class="binding-opt" title="${esc(s.desc)}">
+            <input type="checkbox" data-bind="${s.key}" ${currentBound.has(s.key) ? 'checked' : ''}>
+            <span>${esc(s.label)}</span>
+          </label>`).join('')}
+      </div>
+    </div>`;
+
+  const footHtml = `
+    <button type="button" class="btn ghost" id="act-cancel">取消</button>
+    <button type="button" class="btn primary" id="act-save" autofocus>${isNew ? '添加动作' : '保存修改'}</button>`;
+
+  openModalDialog({
+    title: isNew ? `为「${activeChar.name}」添加动作` : `编辑动作 · ${existingAct.label}`,
+    bodyHtml,
+    footHtml,
+    onMount(dlg) {
+      const renderFiles = () => {
+        const pills = dlg.querySelector('#frame-pills');
+        pills.innerHTML = frameSources.length
+          ? frameSources.map((p, i) => `<span class="file-pill" title="${esc(p)}">#${i + 1} ${esc(p.split(/[/\\]/).pop())}</span>`).join('')
+          : '<span class="hint" style="margin:0">尚未选择图片</span>';
+        dlg.querySelector('#closed-info').textContent = closedSource ? closedSource.split(/[/\\]/).pop() : '无';
+        dlg.querySelector('#proj-info').textContent = projectileSource ? projectileSource.split(/[/\\]/).pop() : '无';
+      };
+      renderFiles();
+
+      dlg.querySelector('#pick-frames').addEventListener('click', async () => {
+        const picked = await bridge.pickActionFiles(true);
+        if (picked && picked.length) {
+          frameSources = picked;
+          const firstName = picked[0].split(/[/\\]/).pop().replace(/\.[^.]+$/, '').replace(/[_-]?\d+$/, '');
+          const idInput = dlg.querySelector('#act-id');
+          const lblInput = dlg.querySelector('#act-label');
+          if (isNew && !idInput.value.trim() && firstName) idInput.value = firstName;
+          if (!lblInput.value.trim() && firstName) lblInput.value = firstName;
+          renderFiles();
+        }
+      });
+      dlg.querySelector('#pick-closed').addEventListener('click', async () => {
+        const picked = await bridge.pickActionFiles(false);
+        if (picked && picked[0]) { closedSource = picked[0]; renderFiles(); }
+      });
+      dlg.querySelector('#clear-closed').addEventListener('click', () => { closedSource = ''; renderFiles(); });
+      dlg.querySelector('#pick-proj').addEventListener('click', async () => {
+        const picked = await bridge.pickActionFiles(false);
+        if (picked && picked[0]) { projectileSource = picked[0]; renderFiles(); }
+      });
+      dlg.querySelector('#clear-proj').addEventListener('click', () => { projectileSource = ''; renderFiles(); });
+      dlg.querySelector('#act-cancel').addEventListener('click', () => dlg.close('cancel'));
+
+      dlg.querySelector('#act-save').addEventListener('click', async () => {
+        const idRaw = dlg.querySelector('#act-id').value.trim();
+        const label = dlg.querySelector('#act-label').value.trim() || idRaw;
+        if (!idRaw) return toast('请填写动作 ID');
+        if (!frameSources.length) return toast('请至少选择一张动作图片');
+        const category = dlg.querySelector('#act-cat').value;
+        const playback = dlg.querySelector('#act-play').value;
+        const frameDur = Math.max(0.02, parseFloat(dlg.querySelector('#act-dur').value) || 0.24);
+        const axVal = parseFloat(dlg.querySelector('#act-ax').value);
+        const ayVal = parseFloat(dlg.querySelector('#act-ay').value);
+        const sVal = parseFloat(dlg.querySelector('#act-s').value);
+
+        const oldFrames = existingAct ? existingAct.frames : [];
+        const frames = frameSources.map((f, idx) => {
+          const prev = oldFrames[idx] || {};
+          const entry = { file: f };
+          if (idx === 0) {
+            if (Number.isFinite(axVal)) entry.ax = Math.round(axVal);
+            if (Number.isFinite(ayVal)) entry.ay = Math.round(ayVal);
+            if (Number.isFinite(sVal) && sVal > 0) entry.s = sVal;
+          } else {
+            if (Number.isFinite(prev.ax)) entry.ax = prev.ax;
+            if (Number.isFinite(prev.ay)) entry.ay = prev.ay;
+            if (Number.isFinite(prev.s)) entry.s = prev.s;
+          }
+          if (Number.isFinite(prev.dur)) entry.dur = prev.dur;
+          return entry;
+        });
+
+        const bindingsPatch = {};
+        dlg.querySelectorAll('input[data-bind]').forEach(cb => {
+          bindingsPatch[cb.dataset.bind] = cb.checked;
+        });
+
+        const actionObj = {
+          ...(existingAct || {}),
+          id: idRaw,
+          label,
+          category,
+          playback,
+          frameDur,
+          dwell: (existingAct && existingAct.dwell) || [8, 18],
+          frames,
+          blink: closedSource
+            ? { mode: 'frame', closedFile: closedSource }
+            : { mode: 'none' }
+        };
+        if (!projectileSource) delete actionObj.projectile;
+
+        try {
+          await bridge.upsertCharacterAction({
+            charId: activeChar.id,
+            action: actionObj,
+            frameSources,
+            closedSource: closedSource || null,
+            projectileSource: projectileSource || null,
+            bindingsPatch
+          });
+          dlg.close('ok');
+          await reload();
+          await render();
+          toast(isNew ? '动作已添加' : '动作已更新');
+        } catch (err) {
+          toast('保存动作失败：' + err);
+        }
+      });
+    }
+  });
+}
+
 function renderActions() {
+  const bMap = actionBindingsMap(activeChar);
+  const canEdit = bridge.isDesktop() && !activeChar.builtin;
   return {
     html() {
-      const order = cfg.pet.action_order.length ? cfg.pet.action_order : availKeys();
-      const loop = new Set(cfg.pet.loop);
+      const order = charState.action_order.length ? charState.action_order : availKeys();
+      const loop = new Set(charState.loop);
       return `
       <div class="section">
         <div class="row"><div class="grow"><div class="label">顺序播放</div>
-          <div class="desc">按下面的顺序依次播放</div></div>${switchHtml(!!cfg.pet.seq, 'seq')}</div>
-        <div class="hint">勾选参与循环的动作，按住右侧把手可拖动排序。</div>
+          <div class="desc">按下面的顺序依次播放（当前角色：${esc(activeChar.name)}）</div></div>${switchHtml(!!cfg.pet.seq, 'seq')}</div>
+        <div class="hint">勾选参与循环的动作，按住左侧把手可拖动排序。</div>
+        ${bridge.isDesktop() ? `
+        <div class="btn-row" style="margin-top:8px">
+          ${canEdit ? '<button class="btn primary" id="btn-add-action">+ 添加动作</button>' : ''}
+          <button class="btn" id="btn-open-cal">打开锚点校准器</button>
+        </div>` : ''}
+        ${!canEdit && bridge.isDesktop() ? '<div class="hint">内置「大壮」动作集不可直接修改；在「外观」导入或新建自定义角色即可自由增删动作与绑定事件。</div>' : ''}
       </div>
       <div class="section list" id="act-list">
-        ${order.map(k => `
-          <div class="list-item" data-key="${k}">
+        ${order.map(k => {
+          const meta = activeChar.actionMap.get(k);
+          const fCount = meta && meta.frames ? meta.frames.length : 1;
+          const binds = bMap.get(k) || [];
+          const trig = isTriggerAction(activeChar, k);
+          return `
+          <div class="list-item" data-key="${esc(k)}">
             <span class="grip">≡</span>
-            <label class="grow"><input type="checkbox" ${loop.has(k) ? 'checked' : ''} data-loop="${k}"> ${esc(actionLabel(k))}${NO_LOOP.includes(k) ? ' <span class="chip">触发</span>' : ''}</label>
-            <button class="btn ghost" data-preview="${k}" style="padding:4px 10px">预览</button>
-          </div>`).join('')}
+            <label class="grow">
+              <input type="checkbox" ${loop.has(k) ? 'checked' : ''} data-loop="${esc(k)}">
+              ${esc(actionLabelFor(activeChar, k))}
+              ${fCount > 1 ? `<span class="chip subtle">${fCount}帧</span>` : ''}
+              ${trig ? '<span class="chip">触发</span>' : ''}
+              ${binds.map(b => `<span class="chip bind">${esc(b.label)}</span>`).join(' ')}
+            </label>
+            <div class="action-btns">
+              <button class="btn ghost sm" data-preview="${esc(k)}">预览</button>
+              ${canEdit ? `<button class="btn ghost sm" data-edit-act="${esc(k)}">编辑</button>` : ''}
+              ${canEdit ? `<button class="btn danger sm" data-del-act="${esc(k)}">删</button>` : ''}
+            </div>
+          </div>`;
+        }).join('')}
       </div>`;
     },
     bind(scope) {
       bindSwitches(scope, (tag, val) => { cfg.pet[tag] = val ? 1 : 0; scheduleSave(); });
+      const addBtn = scope.querySelector('#btn-add-action');
+      if (addBtn) addBtn.addEventListener('click', () => openActionEditorModal(null));
+      const calBtn = scope.querySelector('#btn-open-cal');
+      if (calBtn) calBtn.addEventListener('click', () => bridge.openCalibrator(activeChar.id));
+
+      scope.querySelectorAll('[data-edit-act]').forEach(el => {
+        el.addEventListener('click', () => {
+          const meta = activeChar.actionMap.get(el.dataset.editAct);
+          if (meta) openActionEditorModal(meta);
+        });
+      });
+      scope.querySelectorAll('[data-del-act]').forEach(el => {
+        el.addEventListener('click', () => {
+          const actId = el.dataset.delAct;
+          const label = actionLabelFor(activeChar, actId);
+          openModalDialog({
+            title: '删除动作',
+            bodyHtml: `<p style="margin:0;font-size:13px">确定删除动作「<b>${esc(label)}</b>」吗？删除后绑定到它的触发事件也会一并解除。</p>`,
+            footHtml: `
+              <button type="button" class="btn ghost" id="del-cancel" autofocus>取消</button>
+              <button type="button" class="btn danger" id="del-ok">确认删除</button>`,
+            onMount(dlg) {
+              dlg.querySelector('#del-cancel').addEventListener('click', () => dlg.close('cancel'));
+              dlg.querySelector('#del-ok').addEventListener('click', async () => {
+                try {
+                  await bridge.deleteCharacterAction(activeChar.id, actId);
+                  dlg.close('ok');
+                  await reload();
+                  await render();
+                  toast('已删除动作');
+                } catch (err) {
+                  toast('删除失败：' + err);
+                }
+              });
+            }
+          });
+        });
+      });
+
       scope.querySelectorAll('input[data-loop]').forEach(el => {
         el.addEventListener('change', () => {
           const key = el.dataset.loop;
-          const set = new Set(cfg.pet.loop);
+          const set = new Set(charState.loop);
           if (el.checked) set.add(key); else set.delete(key);
-          cfg.pet.loop = cfg.pet.action_order.filter(k => set.has(k));
-          if (!cfg.pet.loop.length) {
-            cfg.pet.loop = [key];
+          const nextLoop = charState.action_order.filter(k => set.has(k));
+          if (!nextLoop.length) {
+            set.add(key);
             el.checked = true;
+            return;
           }
+          setActiveCharState(cfg, activeChar, { loop: nextLoop });
+          cfg.pet.loop = nextLoop.slice();
           scheduleSave();
         });
       });
@@ -374,9 +764,6 @@ function renderActions() {
       });
       const list = scope.querySelector('#act-list');
       if (!list) return;
-      // 用指针事件实现排序：Tauri（Windows WebView2）默认会接管原生 HTML5 拖放，
-      // dragstart/drop 不触发，所以原来“拖动排序”在桌面端完全没反应。
-      // 指针方案在桌面和触屏上都可用，也不再依赖 dataTransfer。
       let dragEl = null;
       const items = () => Array.from(list.querySelectorAll('.list-item'));
       const onMove = ev => {
@@ -402,11 +789,12 @@ function renderActions() {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onUp);
-        // 以 DOM 当前顺序为准回写配置
         const order = items().map(el => el.dataset.key);
+        const set = new Set(charState.loop);
+        const loop = order.filter(k => set.has(k));
+        setActiveCharState(cfg, activeChar, { action_order: order, loop });
         cfg.pet.action_order = order;
-        const set = new Set(cfg.pet.loop);
-        cfg.pet.loop = order.filter(k => set.has(k));
+        cfg.pet.loop = loop;
         save();
       };
       list.querySelectorAll('.list-item').forEach(item => {
@@ -427,34 +815,224 @@ function renderActions() {
 
 // ---------------- 外观 ----------------
 function renderLook() {
+  const chars = registry.list();
+  const isDazhuang = activeChar.builtin && activeChar.id === 'dazhuang';
+  const variants = activeChar.variants && activeChar.variants.length
+    ? activeChar.variants : [{ id: 'default', name: '默认', dir: '' }];
   return {
     html() {
       const p = cfg.pet;
       return `
       <div class="section">
-        <div class="section-title">皮肤</div>
-        <div class="skin-cards">
-          ${SKINS.map(([k, name]) => {
-            const thumb = `assets/${SKIN_DIRS[k]}/e444b9ae.webp`;
+        <div class="section-title">角色形象</div>
+        <div class="char-cards">
+          ${chars.map(c => {
+            const cState = getActiveCharState(cfg, c);
+            const avList = resolveAvatarUrls(c, cState.variant);
+            const av = avList[0] || '';
             return `
-            <div class="skin-card ${p.skin === k ? 'active' : ''}" data-skin="${k}">
-              <img src="${thumb}" alt="">
-              ${esc(name)}
+            <div class="char-card ${c.id === activeChar.id ? 'active' : ''}" data-char="${esc(c.id)}">
+              <img src="${esc(av)}" data-fallbacks="${esc(JSON.stringify(avList))}" alt="">
+              <div class="cname">${esc(c.name)}</div>
+              <div class="cmeta">${c.actions.length} 动作${c.builtin ? '' : ' · 自定义'}</div>
             </div>`;
           }).join('')}
         </div>
+        ${bridge.isDesktop() ? `
+        <div class="btn-row" style="margin-top:10px">
+          <button class="btn primary" id="btn-imp-dir">导入文件夹</button>
+          <button class="btn" id="btn-imp-zip">导入 ZIP</button>
+          <button class="btn" id="btn-new-char">新建角色</button>
+          <button class="btn ghost" id="btn-cal">锚点校准器</button>
+          <button class="btn ghost" id="btn-char-dir">打开目录</button>
+          ${!activeChar.builtin ? '<button class="btn" id="btn-rename-char">重命名角色</button><button class="btn danger" id="btn-del-char">删除当前角色</button>' : ''}
+        </div>
+        <div class="hint">支持标准角色包（含 character.json）或纯 PNG / GIF / WebP 图片文件夹自动识别导入，重名将自动避让。</div>` : ''}
+        ${registry.errors.length ? `<div class="hint" style="color:#c93b3b">部分角色加载失败：${registry.errors.map(e => `${esc(e.id)}(${esc(e.error)})`).join('；')}</div>` : ''}
       </div>
+      ${variants.length > 1 || isDazhuang ? `
+      <div class="section">
+        <div class="section-title">${isDazhuang ? '皮肤' : '形象变体'}</div>
+        <div class="skin-cards">
+          ${variants.map(v => {
+            const thumbFile = isDazhuang
+              ? 'e444b9ae.webp'
+              : (activeChar.avatar || (activeChar.actions[0] && activeChar.actions[0].frames[0].file) || '');
+            const thumbList = resolveAssetUrls(activeChar, v.id, thumbFile);
+            const fallbackAv = resolveAvatarUrls(activeChar, v.id);
+            for (const u of fallbackAv) if (!thumbList.includes(u)) thumbList.push(u);
+            const thumb = thumbList[0] || '';
+            return `
+            <div class="skin-card ${charState.variant === v.id ? 'active' : ''}" data-skin="${esc(v.id)}">
+              <img src="${esc(thumb)}" data-fallbacks="${esc(JSON.stringify(thumbList))}" alt="">
+              ${esc(v.name)}
+            </div>`;
+          }).join('')}
+        </div>
+      </div>` : ''}
       <div class="section">
         <div class="section-title">大小</div>
         ${bridge.isAndroid() ? '<div class="hint">安卓端的缩放统一在「首页 → 移动端」里调整。</div>'
-          : scaleRow('look-scale') + '<div class="hint">也可以在桌宠上按住 Ctrl 滚动鼠标滚轮缩放。</div>'}
+          : scaleRow('look-scale') + '<div class="hint">也可以在桌宠上按住 Ctrl 滚动鼠标滚轮缩放（每个角色独立记忆大小）。</div>'}
       </div>`;
     },
     bind(scope) {
+      scope.querySelectorAll('[data-char]').forEach(el => {
+        el.addEventListener('click', () => {
+          const id = el.dataset.char;
+          if (cfg.pet.character === id) return;
+          cfg.pet.character = id;
+          syncActiveChar();
+          saveNow();
+          render();
+        });
+      });
+
+      const switchToImported = async entry => {
+        if (!entry || !entry.id) return;
+        await registry.refresh();
+        cfg.pet.character = entry.id;
+        syncActiveChar();
+        saveNow();
+        await render();
+        if (entry.notice) {
+          toast(`已导入「${activeChar.name}」· ${entry.notice}`, 4200);
+        } else {
+          toast(`已导入角色「${activeChar.name}」`);
+        }
+      };
+
+      const impDir = scope.querySelector('#btn-imp-dir');
+      if (impDir) impDir.addEventListener('click', async () => {
+        try {
+          const entry = await bridge.importCharacterFolder();
+          if (entry) await switchToImported(entry);
+        } catch (err) { toast('导入失败：' + err); }
+      });
+
+      const impZip = scope.querySelector('#btn-imp-zip');
+      if (impZip) impZip.addEventListener('click', async () => {
+        try {
+          const entry = await bridge.importCharacterZip();
+          if (entry) await switchToImported(entry);
+        } catch (err) { toast('导入失败：' + err); }
+      });
+
+      const newCharBtn = scope.querySelector('#btn-new-char');
+      if (newCharBtn) newCharBtn.addEventListener('click', () => {
+        openModalDialog({
+          title: '新建自定义角色',
+          bodyHtml: `
+            <div class="form-field">
+              <label for="new-char-name">角色名称</label>
+              <input class="input left" id="new-char-name" placeholder="例如：橘猫摩摩" autofocus>
+            </div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-top:2px;cursor:pointer">
+              <input type="checkbox" id="nc-open-cal" checked>
+              <span>创建后立即打开校准器（自由缩放 / 锚点 / 智能抠图）</span>
+            </label>
+            <div class="hint">点击「选择图片并创建」后，请选择至少一张待机图片（支持 PNG / GIF / WebP / JPG，可多选）。</div>`,
+          footHtml: `
+            <button type="button" class="btn ghost" id="nc-cancel">取消</button>
+            <button type="button" class="btn primary" id="nc-ok">选择图片并创建</button>`,
+          onMount(dlg) {
+            dlg.querySelector('#nc-cancel').addEventListener('click', () => dlg.close('cancel'));
+            dlg.querySelector('#nc-ok').addEventListener('click', async () => {
+              const name = dlg.querySelector('#new-char-name').value.trim();
+              const openCal = dlg.querySelector('#nc-open-cal').checked;
+              if (!name) return toast('请输入角色名称');
+              try {
+                const entry = await bridge.createCharacter(name);
+                if (entry) {
+                  dlg.close('ok');
+                  await switchToImported(entry);
+                  if (openCal) bridge.openCalibrator(entry.id);
+                }
+              } catch (err) { toast('创建失败：' + err); }
+            });
+          }
+        });
+      });
+
+      const calBtn = scope.querySelector('#btn-cal');
+      if (calBtn) calBtn.addEventListener('click', () => bridge.openCalibrator(activeChar.id));
+
+      const dirBtn = scope.querySelector('#btn-char-dir');
+      if (dirBtn) dirBtn.addEventListener('click', () => {
+        bridge.openCharactersDir().catch(err => toast('打开失败：' + err));
+      });
+
+      const renameBtn = scope.querySelector('#btn-rename-char');
+      if (renameBtn) renameBtn.addEventListener('click', () => {
+        openModalDialog({
+          title: '重命名角色',
+          bodyHtml: `
+            <div class="form-field">
+              <label for="rc-name">新的角色名称（ID：${esc(activeChar.id)}）</label>
+              <input class="input left" id="rc-name" value="${esc(activeChar.name)}" placeholder="请输入新的角色名称" autofocus>
+            </div>
+            <div class="hint">重命名不会丢失该角色的动作配置、统计与桌面位置记忆，且不能与内置「大壮」或已有角色重名。</div>`,
+          footHtml: `
+            <button type="button" class="btn ghost" id="rc-cancel">取消</button>
+            <button type="button" class="btn primary" id="rc-ok">保存名称</button>`,
+          onMount(dlg) {
+            const inp = dlg.querySelector('#rc-name');
+            inp.select();
+            const submit = async () => {
+              const nextName = inp.value.trim();
+              if (!nextName) return toast('请输入角色名称');
+              if (nextName === activeChar.name) { dlg.close('cancel'); return; }
+              try {
+                await bridge.renameCharacter(activeChar.id, nextName);
+                dlg.close('ok');
+                await reload();
+                await render();
+                toast(`已重命名为「${nextName}」`);
+              } catch (err) {
+                toast('重命名失败：' + err, 3200);
+              }
+            };
+            dlg.querySelector('#rc-cancel').addEventListener('click', () => dlg.close('cancel'));
+            dlg.querySelector('#rc-ok').addEventListener('click', submit);
+            inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+          }
+        });
+      });
+
+      const delBtn = scope.querySelector('#btn-del-char');
+      if (delBtn) delBtn.addEventListener('click', () => {
+        openModalDialog({
+          title: '删除角色',
+          bodyHtml: `<p style="margin:0;font-size:13px">确定删除自定义角色「<b>${esc(activeChar.name)}</b>」吗？该角色目录与素材将被永久移除。</p>`,
+          footHtml: `
+            <button type="button" class="btn ghost" id="dc-cancel" autofocus>取消</button>
+            <button type="button" class="btn danger" id="dc-ok">确认删除</button>`,
+          onMount(dlg) {
+            dlg.querySelector('#dc-cancel').addEventListener('click', () => dlg.close('cancel'));
+            dlg.querySelector('#dc-ok').addEventListener('click', async () => {
+              try {
+                const delId = activeChar.id;
+                await bridge.deleteCharacter(delId);
+                delete cfg.chars[delId];
+                cfg.pet.character = 'dazhuang';
+                dlg.close('ok');
+                await registry.refresh();
+                syncActiveChar();
+                saveNow();
+                await render();
+                toast('已删除角色');
+              } catch (err) { toast('删除失败：' + err); }
+            });
+          }
+        });
+      });
+
       scope.querySelectorAll('[data-skin]').forEach(el => {
         el.addEventListener('click', () => {
-          if (cfg.pet.skin === el.dataset.skin) return;   // 同皮肤直接忽略，与原版一致
-          cfg.pet.skin = el.dataset.skin;
+          const v = el.dataset.skin;
+          if (charState.variant === v) return;
+          setActiveCharState(cfg, activeChar, { variant: v });
+          cfg.pet.skin = v;
           saveNow();
           render();
         });

@@ -2,7 +2,7 @@
 import { bridge } from './bridge.js';
 import { Engine } from './engine.js';
 import {
-  loadConfig, serializeConfig, getActiveCharState, setActiveCharState, todayStr
+  loadConfig, serializeConfig, getActiveCharState, setActiveCharState, todayStr, DEFAULT_SKIN
 } from './config.js';
 import {
   BUILTIN_DAZHUANG, CharacterRegistry, isTriggerAction, resolveAssetUrls
@@ -334,6 +334,7 @@ async function applyConfig(cfg, initial) {
     try {
       const applied = await engine.reloadCharacter(charSpec, cs.variant);
       if (applied !== false) {
+        clearFatal();
         if (engine.hasAction(prev)) {
           engine.act = prev;
           engine.prevAct = prev;
@@ -351,7 +352,22 @@ async function applyConfig(cfg, initial) {
         engine.setScale(cs.scale);
       }
     } catch (err) {
-      showFatal(err);
+      log('reloadCharacter failed: ' + (err && (err.stack || err.message || err)));
+      if (!firstLoad && engine.actionFrames.size > 0) {
+        engine.setOSD('info', '热更新加载失败，已保留当前形象', 0, 2.5);
+      } else if (charSpec.id !== 'dazhuang') {
+        try {
+          await engine.reloadCharacter(BUILTIN_DAZHUANG, DEFAULT_SKIN);
+          clearFatal();
+          S.charSpec = BUILTIN_DAZHUANG;
+          pet.character = 'dazhuang';
+          engine.setOSD('info', '自定义角色加载失败，已回退大壮', 0, 2.6);
+        } catch (fbErr) {
+          showFatal(fbErr);
+        }
+      } else {
+        showFatal(err);
+      }
     }
   }
 
@@ -370,10 +386,15 @@ async function applyConfig(cfg, initial) {
   }
 }
 
+function clearFatal() {
+  document.querySelectorAll('.fatal').forEach(el => el.remove());
+}
+
 function showFatal(err) {
   console.error(err);
   log('FATAL ' + (err && (err.stack || err.message || err)));
   bridge.showPet(true).catch(() => {});
+  clearFatal();
   const div = document.createElement('div');
   div.className = 'fatal';
   div.textContent = '启动失败：' + (err && err.message ? err.message : err);

@@ -2,7 +2,7 @@
 import {
   HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, DWELL, DEFAULT_SKIN
 } from './config.js';
-import { BUILTIN_DAZHUANG, resolveAssetUrls } from './character.js';
+import { BUILTIN_DAZHUANG, resolveAssetUrls, inferLegacyRefSize } from './character.js';
 import { loadMediaFrames } from './anim_decoder.js';
 import { buildClosedMap } from './eyes.js';
 import { computeAutoFit } from './matting.js';
@@ -217,8 +217,11 @@ export class Engine {
         const media = await loadMediaFrames(urls, f.file, { staticOnly });
         if (!media || !media.frames.length) continue;
         for (const mf of media.frames) {
+          const rawW = sourceWidth(mf.source);
+          const rawH = sourceHeight(mf.source);
+          const effRef = inferLegacyRefSize(f.file, rawW, rawH, f);
           frameEntries.push({
-            source: normalizeRefCanvas(mf.source, f.refSize),
+            source: normalizeRefCanvas(mf.source, effRef),
             dur: mf.dur ?? f.dur ?? act.frameDur ?? 0.24,
             ax: f.ax,
             ay: f.ay,
