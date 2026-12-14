@@ -54,6 +54,21 @@
         "alwaysOnTop": true,
         "focus": false,
         "visible": false
+      },
+      {
+        "label": "calibrator",
+        "url": "calibrator.html",
+        "title": "DeskBoy · 形象与锚点校准器",
+        "width": 1240,
+        "height": 780,
+        "transparent": false,
+        "decorations": true,
+        "shadow": true,
+        "resizable": true,
+        "skipTaskbar": false,
+        "alwaysOnTop": false,
+        "focus": true,
+        "visible": false
       }
     ],
     "security": {

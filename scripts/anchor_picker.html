@@ -2,7 +2,8 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<title>大壮桌宠 · 锚点与缩放可视化校准器</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeskBoy · 形象与锚点可视化校准器（独立版）</title>
 <style>
   :root {
     --bg: #16181d;
@@ -28,45 +29,56 @@
     flex-direction: column;
   }
   header {
-    height: 48px;
-    padding: 0 16px;
+    padding: 8px 14px;
     background: var(--panel);
     border-bottom: 1px solid var(--border);
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 8px 12px;
     flex-shrink: 0;
   }
-  .title { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 10px; }
-  .badge { font-size: 11px; color: var(--cyan); background: rgba(0,240,255,0.12); padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(0,240,255,0.3); }
-  .toolbar-group { display: flex; align-items: center; gap: 8px; }
-  button, select, input[type="number"] {
+  .title { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  .badge {
+    font-size: 11px; color: var(--cyan); background: rgba(0,240,255,0.12);
+    padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(0,240,255,0.3);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  button, select, input[type="number"], input[type="url"] {
     background: var(--panel-2);
     color: var(--text);
     border: 1px solid var(--border);
     border-radius: 6px;
-    padding: 5px 10px;
+    padding: 5px 9px;
     font: inherit;
-    cursor: pointer;
     outline: none;
   }
-  button:hover { border-color: var(--accent); }
-  button.primary {
-    background: #0284c7;
-    border-color: #0ea5e9;
-    color: #fff;
-    font-weight: 600;
-  }
+  button, select { cursor: pointer; }
+  button:hover, select:hover { border-color: var(--accent); }
+  button.primary { background: #0284c7; border-color: #0ea5e9; color: #fff; font-weight: 600; }
   button.primary:hover { background: #0369a1; }
-  button.active { background: rgba(56,189,248,0.2); border-color: var(--accent); color: #fff; }
-  input[type="number"] { width: 72px; cursor: text; padding: 4px 6px; text-align: center; }
+  button.active { background: rgba(56,189,248,0.22); border-color: var(--accent); color: #fff; }
+  input[type="number"] { width: 66px; cursor: text; padding: 4px 6px; text-align: center; }
+  input[type="url"] { cursor: text; user-select: text; }
+
+  .source-bar {
+    padding: 7px 14px;
+    background: #1a1d24;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    flex-shrink: 0;
+  }
+  .field { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
 
   main {
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 270px 1fr 430px;
+    grid-template-columns: 270px 1fr 420px;
   }
   aside {
     background: var(--panel);
@@ -75,14 +87,17 @@
     flex-direction: column;
     min-height: 0;
   }
-  .skin-bar {
-    padding: 10px;
+  .canvas-cfg {
+    padding: 8px 10px;
     border-bottom: 1px solid var(--border);
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 4px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    font-size: 11px;
+    color: var(--muted);
   }
-  .skin-bar button { padding: 5px 4px; font-size: 11px; }
+  .canvas-cfg label { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+  .canvas-cfg input { width: 58px; padding: 2px 4px; font-size: 11px; }
   .pose-list {
     flex: 1;
     overflow-y: auto;
@@ -107,10 +122,10 @@
     background: #2f333e; border-radius: 4px; flex-shrink: 0;
   }
   .pose-meta { flex: 1; min-width: 0; }
-  .pose-name { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .pose-name { font-weight: 600; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
   .pose-coord { font-size: 11px; color: var(--muted); font-family: Consolas, monospace; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); display: none; }
-  .pose-item.dirty .dot { display: inline-block; }
+  .tag { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(56,189,248,0.16); color: #7dd3fc; }
+  .tag.bind { background: rgba(34,197,94,0.16); color: #86efac; }
 
   .editor-pane {
     display: flex;
@@ -120,15 +135,14 @@
     background: #121418;
   }
   .subbar {
-    padding: 8px 14px;
+    padding: 7px 12px;
     background: var(--panel);
     border-bottom: 1px solid var(--border);
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
   }
-  .field { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
   .canvas-wrap {
     flex: 1;
     overflow: auto;
@@ -138,6 +152,7 @@
     padding: 20px;
     position: relative;
   }
+  .canvas-wrap.dragover { outline: 2px dashed var(--accent); outline-offset: -8px; background: rgba(56,189,248,0.06); }
   .checker {
     background-image:
       linear-gradient(45deg, #2a2e38 25%, transparent 25%),
@@ -177,6 +192,7 @@
     padding: 8px 10px;
     border-bottom: 1px solid var(--border);
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 6px;
@@ -204,7 +220,7 @@
     background: var(--panel-2);
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 7px;
     flex-shrink: 0;
   }
   textarea {
@@ -219,595 +235,943 @@
     resize: vertical;
     user-select: text;
   }
-  .export-actions { display: flex; gap: 6px; align-items: center; justify-content: space-between; }
-  .toast { font-size: 11px; color: #4ade80; }
+  .export-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; }
+  .toast { font-size: 11.5px; color: #4ade80; min-height: 16px; }
 </style>
 </head>
 <body>
 <header>
   <div class="title">
-    <span>大壮桌宠 · 锚点校准工具</span>
-    <span class="badge">内裤边缘基准 · 600×712</span>
+    <span>DeskBoy · 形象与锚点可视化校准器</span>
+    <span class="badge" id="canvasBadge">600×712</span>
   </div>
   <div class="toolbar-group">
-    <span style="font-size:12px;color:var(--muted)">操作：在中间画布点击/拖动定位 → 右侧核对落坐高度 → 点击「复制配置」发给 AI</span>
+    <input type="file" id="inDir" webkitdirectory multiple hidden>
+    <input type="file" id="inZip" accept=".zip,.deskboy" hidden>
+    <input type="file" id="inImgs" accept=".png,.gif,.webp,.jpg,.jpeg" multiple hidden>
+    <button id="btnPickDir">导入本地文件夹</button>
+    <button id="btnPickZip">导入 ZIP 包</button>
+    <button id="btnPickImgs">追加图片/动图</button>
   </div>
 </header>
 
+<div class="source-bar">
+  <div class="field">
+    <span>形象来源</span>
+    <select id="charSelect" style="min-width:170px"></select>
+  </div>
+  <div class="field">
+    <span>变体</span>
+    <select id="varSelect" style="min-width:110px"></select>
+  </div>
+  <div class="field" id="sockWrap">
+    <button id="btnSockBlack" class="active">黑袜</button>
+  </div>
+  <div class="field" style="flex:1;min-width:240px">
+    <span>在线 URL</span>
+    <input type="url" id="remoteUrl" style="flex:1;min-width:160px" placeholder="https://.../character.json">
+    <button id="btnLoadUrl">在线加载</button>
+    <button id="btnLoadGithub">GitHub 在线示例</button>
+  </div>
+</div>
+
 <main>
   <aside>
-    <div class="skin-bar" id="skinBar">
-      <button data-skin="white" class="active">纯白版</button>
-      <button data-skin="summer_white">清凉·白袜</button>
-      <button data-skin="summer_black">清凉·黑袜</button>
-      <button data-skin="base">原版</button>
+    <div class="canvas-cfg">
+      <label>画布宽 <input type="number" id="cW" min="64" max="2048"></label>
+      <label>画布高 <input type="number" id="cH" min="64" max="2048"></label>
+      <label>基准 X <input type="number" id="cAx" min="0" max="2048"></label>
+      <label>基准 Y <input type="number" id="cAy" min="0" max="2048"></label>
+      <label>头顶 Y <input type="number" id="cHead" min="0" max="2048"></label>
+      <label>脚底 Y <input type="number" id="cFeet" min="0" max="2048"></label>
     </div>
     <div class="pose-list" id="poseList"></div>
   </aside>
 
   <section class="editor-pane">
     <div class="subbar">
-      <div class="field"><span>缩放画布</span>
+      <div class="field"><span>缩放</span>
+        <button data-zoom="0.75">0.75x</button>
         <button data-zoom="1">1x</button>
         <button data-zoom="1.5" class="active">1.5x</button>
         <button data-zoom="2">2x</button>
-        <button data-zoom="3">3x</button>
       </div>
-      <div class="field" id="targetSwitch" style="display:none">
-        <span>编辑目标</span>
+      <div class="field" id="frameCtrl" style="display:none">
+        <span>帧</span>
+        <select id="frameSelect"></select>
+        <button id="btnSyncFrames">同步全部帧</button>
+      </div>
+      <div class="field">
+        <span>点位</span>
         <button id="modeAnchor" class="active">青色: 着地锚点</button>
         <button id="modeGrab">绿色: 拎起抓点</button>
+        <button id="btnClearGrab" style="display:none">清除抓点</button>
       </div>
       <div class="field">ax <input type="number" id="inAx" step="1"></div>
       <div class="field">ay <input type="number" id="inAy" step="1"></div>
-      <div class="field">体型倍率 s <input type="number" id="inS" step="0.01" min="0.5" max="2.0"></div>
-      <button id="btnResetOne">还原当前动作</button>
+      <div class="field">s <input type="number" id="inS" step="0.01" min="0.1" max="5.0"></div>
+      <button id="btnResetOne">还原当前</button>
     </div>
-    <div class="canvas-wrap">
+    <div class="canvas-wrap" id="canvasWrap">
       <canvas id="editCanvas" class="checker"></canvas>
     </div>
     <div class="statusbar">
       <span id="hoverInfo">鼠标坐标: -</span>
-      <span>微调快捷键: 方向键 ±1px · Shift + 方向键 ±5px</span>
+      <span>点击/拖动定位 · 方向键 ±1px · Shift+方向键 ±5px · 支持拖入 PNG/GIF/WebP</span>
     </div>
   </section>
 
   <section class="preview-pane">
     <div class="preview-tabs">
       <div class="toolbar-group">
-        <button id="tabSeat" class="active">单帧落坐窗沿预览</button>
-        <button id="tabGrid">25动作总览</button>
+        <button id="tabSeat" class="active">落坐窗沿预览</button>
+        <button id="tabGrid">动作总览</button>
       </div>
       <div class="toolbar-group" id="seatOpts">
-        <button id="btnGhost" class="active" title="叠加半透明张望(glance)方便对齐">叠影对比张望</button>
+        <button id="btnGhost" class="active">叠影对比</button>
+        <button id="btnAnim" class="active">播放动画</button>
         <button id="btnCycle">轮播</button>
       </div>
     </div>
     <div class="preview-body">
-      <canvas id="seatCanvas" width="380" height="462"></canvas>
+      <canvas id="seatCanvas" width="380" height="452"></canvas>
       <canvas id="gridCanvas" width="700" height="860" style="display:none"></canvas>
     </div>
     <div class="export-box">
       <div class="export-actions">
-        <button id="btnCopy" class="primary">复制配置 (发给 AI)</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button id="btnDownload" class="primary">下载 character.json</button>
+          <button id="btnCopy">复制 JSON</button>
+        </div>
         <div style="display:flex;gap:6px">
-          <button id="btnImport">导入下方文本</button>
-          <button id="btnResetAll">全部重置</button>
+          <button id="btnImportText">导入文本</button>
+          <button id="btnResetAll">重置</button>
         </div>
       </div>
-      <textarea id="outBox" spellcheck="false" placeholder="这里会实时生成完整配置；也可粘贴 JSON / JS 后点「导入下方文本」"></textarea>
-      <div class="toast" id="toast">已就绪：点击图片任意位置即可设置该动作的着地锚点</div>
+      <textarea id="outBox" spellcheck="false" placeholder="实时生成完整 character.json；也可粘贴 character.json 或旧版 POSE_LAYOUT 后点「导入文本」"></textarea>
+      <div class="toast" id="toast">已就绪：可切换在线/内置形象，或直接拖入/导入本地角色文件夹与 ZIP</div>
     </div>
   </section>
 </main>
 
 <script>
-const POSE_CANVAS = { W: 600, H: 712, anchorX: 284, anchorY: 496 };
+(() => {
+  const GITHUB_ASSETS = 'https://raw.githubusercontent.com/LOWERTOP/DeskBoy/main/src/assets';
+  const LOCAL_ASSETS = '../src/assets';
+  const IMAGE_EXT_RE = /\.(png|gif|webp|jpg|jpeg)$/i;
+  const ANIM_MIME = { gif: 'image/gif', webp: 'image/webp', apng: 'image/apng' };
 
-const POSES = [
-  ['glance',   '张望',     'e444b9ae'],
-  ['doze',     '犯困托腮', 'e1abd8e0'],
-  ['sad',      '睡着',     '090bc39e'],
-  ['phone',    '玩手机',   '37f477e0'],
-  ['bored',    '刺眼',     '1664efa8'],
-  ['blank',    '发呆',     'e5af3c2c'],
-  ['surprise', '惊讶',     '09f322d8'],
-  ['stretch',  '伸懒腰',   'c0613087'],
-  ['yawn',     '打哈欠',   '260bbadc'],
-  ['laugh',    '开心大笑', '51eae148'],
-  ['laugh2',   '大笑 B',   'd92d4e0e'],
-  ['typing',   '敲键盘',   'typing'],
-  ['shy',      '害羞挠头', 'shy'],
-  ['struggle', '拎起挣扎', 'struggle'],
-  ['fall',     '松手飞出', 'fall'],
-  ['tumble',   '落地翻滚', 'tumble'],
-  ['sign',     '举牌提醒', 'sign'],
-  ['sock1',    '脱袜 1',   'sock1'],
-  ['sock2',    '脱袜 2',   'sock2'],
-  ['sock3',    '脱袜 3',   'sock3'],
-  ['sock4',    '脱袜 4',   'sock4'],
-  ['sock5',    '脱袜 5',   'sock5'],
-  ['music',    '听歌 1',   'hp1'],
-  ['music2',   '听歌 2',   'hp2'],
-  ['music3',   '听歌 3',   'hp3']
-];
+  const BINDING_LABELS = {
+    default: '默认待机', drag: '拎起拖拽', throwFly: '抛出飞行', throwLand: '落地翻滚',
+    typing: '打字互动', hover: '悬停互动', music: '听歌检测', remindBoard: '提醒举牌', remindThrow: '超时投掷'
+  };
 
-const INITIAL_LAYOUT = {
-  glance:   { ax: 184, ay: 385, s: 1.00 },
-  doze:     { ax: 157, ay: 385, s: 1.00 },
-  sad:      { ax: 157, ay: 390, s: 0.99 },
-  phone:    { ax: 143, ay: 376, s: 1.00 },
-  bored:    { ax: 144, ay: 376, s: 1.00 },
-  blank:    { ax: 137, ay: 373, s: 1.00 },
-  surprise: { ax: 151, ay: 373, s: 1.00 },
-  stretch:  { ax: 127, ay: 386, s: 1.18 },
-  yawn:     { ax: 140, ay: 367, s: 1.00 },
-  laugh:    { ax: 179, ay: 380, s: 1.00 },
-  laugh2:   { ax: 173, ay: 379, s: 1.00 },
-  typing:   { ax: 147, ay: 376, s: 1.00 },
-  shy:      { ax: 203, ay: 387, s: 0.98 },
-  struggle: { ax: 144, ay: 283, s: 1.23 },
-  fall:     { ax: 160, ay: 352, s: 1.19 },
-  tumble:   { ax: 215, ay: 166, s: 1.16 },
-  sign:     { ax: 195, ay: 378, s: 1.08 },
-  sock1:    { ax: 269, ay: 348, s: 1.07 },
-  sock2:    { ax: 177, ay: 346, s: 1.10 },
-  sock3:    { ax: 243, ay: 351, s: 1.09 },
-  sock4:    { ax: 147, ay: 346, s: 1.08 },
-  sock5:    { ax: 171, ay: 334, s: 1.09 },
-  music:    { ax: 199, ay: 408, s: 0.96 },
-  music2:   { ax: 199, ay: 409, s: 0.96 },
-  music3:   { ax: 200, ay: 410, s: 0.96 }
-};
-const INITIAL_GRAB = { x: 169, y: 4 };
+  const DAZHUANG_LAYOUT = {
+    glance: { ax: 184, ay: 385, s: 1.00, file: 'e444b9ae.png', label: '张望' },
+    doze: { ax: 157, ay: 385, s: 1.00, file: 'e1abd8e0.png', label: '犯困托腮' },
+    sad: { ax: 157, ay: 390, s: 0.99, file: '090bc39e.png', label: '睡着' },
+    phone: { ax: 143, ay: 376, s: 1.00, file: '37f477e0.png', label: '玩手机' },
+    bored: { ax: 144, ay: 376, s: 1.00, file: '1664efa8.png', label: '刺眼' },
+    blank: { ax: 137, ay: 373, s: 1.00, file: 'e5af3c2c.png', label: '发呆' },
+    surprise: { ax: 151, ay: 373, s: 1.00, file: '09f322d8.png', label: '惊讶' },
+    stretch: { ax: 127, ay: 386, s: 1.18, file: 'c0613087.png', label: '伸懒腰' },
+    yawn: { ax: 140, ay: 367, s: 1.00, file: '260bbadc.png', label: '打哈欠' },
+    laugh: { ax: 179, ay: 380, s: 1.00, file: '51eae148.png', label: '开心大笑' },
+    laugh2: { ax: 173, ay: 379, s: 1.00, file: 'd92d4e0e.png', label: '大笑 B' },
+    typing: { ax: 147, ay: 376, s: 1.00, file: 'typing.png', label: '敲键盘' },
+    shy: { ax: 203, ay: 387, s: 0.98, file: 'shy.png', label: '害羞挠头' },
+    struggle: { ax: 144, ay: 283, s: 1.23, file: 'struggle.png', label: '拎起挣扎', grab: { x: 169, y: 4 } },
+    fall: { ax: 160, ay: 352, s: 1.19, file: 'fall.png', label: '松手飞出' },
+    tumble: { ax: 215, ay: 166, s: 1.16, file: 'tumble.png', label: '落地翻滚' },
+    sign: { ax: 195, ay: 378, s: 1.08, file: 'sign.png', label: '举牌提醒' }
+  };
 
-let state = JSON.parse(JSON.stringify(INITIAL_LAYOUT));
-let grabState = { ...INITIAL_GRAB };
-let curKey = 'glance';
-let curSkin = 'white';
-let zoom = 1.5;
-let editMode = 'anchor'; // 'anchor' | 'grab'
-let previewTab = 'seat'; // 'seat' | 'grid'
-let ghostOn = true;
-let cycleTimer = null;
-let draggingPt = false;
-const imgCache = new Map();
+  function makeBuiltinDazhuang(baseUrl = '') {
+    const actions = Object.entries(DAZHUANG_LAYOUT).map(([id, v]) => ({
+      id, label: v.label,
+      category: ['typing', 'shy', 'struggle', 'fall', 'tumble', 'sign'].includes(id) ? 'trigger'
+        : (['laugh', 'surprise', 'yawn', 'stretch'].includes(id) ? 'oneshot' : 'idle'),
+      playback: 'loop', frameDur: 0.24, dwell: [8, 18],
+      frames: [{ file: v.file, ax: v.ax, ay: v.ay, s: v.s }],
+      grabPoint: v.grab ? { ...v.grab } : null
+    }));
+    actions.push({
+      id: 'sock', label: '扔袜子', category: 'trigger', playback: 'once', frameDur: 0.45, dwell: [8, 18],
+      frames: [
+        { file: 'sock1.png', ax: 269, ay: 348, s: 1.07, dur: 0.46 },
+        { file: 'sock2.png', ax: 177, ay: 346, s: 1.10, dur: 0.46 },
+        { file: 'sock3.png', ax: 243, ay: 351, s: 1.09, dur: 0.42 },
+        { file: 'sock4.png', ax: 147, ay: 346, s: 1.08, dur: 0.52 },
+        { file: 'sock5.png', ax: 171, ay: 334, s: 1.09, dur: 0.62 }
+      ],
+      projectile: { file: 'sockfly.png', launchFrame: 4, origin: [0.26, 0.28] }
+    });
+    actions.push({
+      id: 'music', label: '戴耳机听歌', category: 'trigger', playback: 'loop', frameDur: 0.24, dwell: [8, 18],
+      frames: [
+        { file: 'hp1.png', ax: 199, ay: 408, s: 0.96, dur: 0.24 },
+        { file: 'hp2.png', ax: 199, ay: 409, s: 0.96, dur: 0.24 },
+        { file: 'hp3.png', ax: 200, ay: 410, s: 0.96, dur: 0.24 },
+        { file: 'hp2.png', ax: 199, ay: 409, s: 0.96, dur: 0.24 }
+      ]
+    });
+    return normalizeManifest({
+      schemaVersion: 1, id: 'dazhuang', name: '大壮', version: '2.2.2', builtin: true,
+      defaultScale: 0.3, defaultAction: 'glance',
+      canvas: { width: 600, height: 712, anchorX: 284, anchorY: 496, headTopY: 125, feetY: 605 },
+      variants: [
+        { id: 'white', name: '纯白版', dir: 'white', fixedSocks: true },
+        { id: 'summer', name: '清凉版', dir: 'summer', fixedSocks: false },
+        { id: 'base', name: '原版', dir: '', fixedSocks: false }
+      ],
+      bindings: {
+        default: 'glance', drag: 'struggle', throwFly: 'fall', throwLand: 'tumble',
+        typing: 'typing', hover: 'shy', music: 'music', remindBoard: 'sign', remindThrow: 'sock'
+      },
+      actions
+    }, { id: 'dazhuang', baseUrl });
+  }
 
-function skinDir(skin) {
-  if (skin === 'white') return '../src/assets/white/';
-  if (skin === 'summer_white') return '../src/assets/summer/';
-  if (skin === 'summer_black') return '../src/assets/summer/black_socks/';
-  return '../src/assets/';
-}
-
-function loadSprite(skin, prefix) {
-  const url = skinDir(skin) + prefix + '.png';
-  if (imgCache.has(url)) return Promise.resolve(imgCache.get(url));
-  return new Promise(resolve => {
-    const im = new Image();
-    im.onload = () => { imgCache.set(url, im); resolve(im); };
-    im.onerror = () => {
-      const fb = '../src/assets/' + prefix + '.png';
-      const im2 = new Image();
-      im2.onload = () => { imgCache.set(url, im2); resolve(im2); };
-      im2.onerror = () => resolve(null);
-      im2.src = fb;
+  function normalizeManifest(raw, meta = {}) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const id = String(meta.id || src.id || 'custom').trim() || 'custom';
+    const c = src.canvas || {};
+    const width = Math.max(64, Number(c.width) || 600);
+    const height = Math.max(64, Number(c.height) || 600);
+    const canvas = {
+      width, height,
+      anchorX: Number.isFinite(Number(c.anchorX)) ? Number(c.anchorX) : Math.round(width * 0.5),
+      anchorY: Number.isFinite(Number(c.anchorY)) ? Number(c.anchorY) : Math.round(height * 0.8),
+      headTopY: Number.isFinite(Number(c.headTopY)) ? Number(c.headTopY) : Math.round(height * 0.14),
+      feetY: Number.isFinite(Number(c.feetY)) ? Number(c.feetY) : Math.round(height * 0.9)
     };
-    im.src = url;
-  });
-}
-
-function prefixOf(key) {
-  const row = POSES.find(p => p[0] === key);
-  return row ? row[2] : 'e444b9ae';
-}
-
-function isDirty(key) {
-  const a = state[key], b = INITIAL_LAYOUT[key];
-  const g = key === 'struggle' && (grabState.x !== INITIAL_GRAB.x || grabState.y !== INITIAL_GRAB.y);
-  return g || a.ax !== b.ax || a.ay !== b.ay || Math.abs(a.s - b.s) > 1e-4;
-}
-
-function buildList() {
-  const list = document.getElementById('poseList');
-  list.innerHTML = '';
-  for (const [k, label, prefix] of POSES) {
-    const item = document.createElement('div');
-    item.className = 'pose-item' + (k === curKey ? ' active' : '') + (isDirty(k) ? ' dirty' : '');
-    item.dataset.key = k;
-    const p = state[k];
-    item.innerHTML = `
-      <img src="${skinDir(curSkin)}${prefix}.png" alt="">
-      <div class="pose-meta">
-        <div class="pose-name">${label} <span style="color:var(--muted);font-weight:400;font-size:11px">${k}</span> <span class="dot"></span></div>
-        <div class="pose-coord">(${p.ax}, ${p.ay}) · s=${p.s.toFixed(2)}</div>
-      </div>`;
-    item.onclick = () => selectPose(k);
-    list.appendChild(item);
-  }
-}
-
-function refreshListRow(k) {
-  const item = document.querySelector(`.pose-item[data-key="${k}"]`);
-  if (!item) return;
-  item.classList.toggle('dirty', isDirty(k));
-  const p = state[k];
-  item.querySelector('.pose-coord').textContent = `(${p.ax}, ${p.ay}) · s=${p.s.toFixed(2)}`;
-}
-
-function selectPose(k) {
-  curKey = k;
-  document.querySelectorAll('.pose-item').forEach(el => el.classList.toggle('active', el.dataset.key === k));
-  const sw = document.getElementById('targetSwitch');
-  sw.style.display = k === 'struggle' ? 'flex' : 'none';
-  if (k !== 'struggle') setEditMode('anchor');
-  syncInputs();
-  drawEditor();
-  drawPreviews();
-}
-
-function setEditMode(m) {
-  editMode = m;
-  document.getElementById('modeAnchor').classList.toggle('active', m === 'anchor');
-  document.getElementById('modeGrab').classList.toggle('active', m === 'grab');
-  syncInputs();
-}
-
-function syncInputs() {
-  const p = state[curKey];
-  if (curKey === 'struggle' && editMode === 'grab') {
-    document.getElementById('inAx').value = grabState.x;
-    document.getElementById('inAy').value = grabState.y;
-  } else {
-    document.getElementById('inAx').value = p.ax;
-    document.getElementById('inAy').value = p.ay;
-  }
-  document.getElementById('inS').value = p.s.toFixed(2);
-  updateExportBox();
-}
-
-function updateExportBox() {
-  const payload = {
-    POSE_CANVAS,
-    STRUGGLE_GRAB: grabState,
-    POSE_LAYOUT: state
-  };
-  document.getElementById('outBox').value = JSON.stringify(payload, null, 2);
-}
-
-async function drawEditor() {
-  const im = await loadSprite(curSkin, prefixOf(curKey));
-  if (!im) return;
-  const c = document.getElementById('editCanvas');
-  c.width = Math.round(im.width * zoom);
-  c.height = Math.round(im.height * zoom);
-  const ctx = c.getContext('2d');
-  ctx.clearRect(0, 0, c.width, c.height);
-  ctx.imageSmoothingEnabled = zoom < 1;
-  ctx.drawImage(im, 0, 0, c.width, c.height);
-
-  const p = state[curKey];
-  drawCrosshair(ctx, p.ax * zoom, p.ay * zoom, '#00f0ff', `锚点 (${p.ax}, ${p.ay})`);
-  if (curKey === 'struggle') {
-    drawCrosshair(ctx, grabState.x * zoom, grabState.y * zoom, '#39ff14', `抓点 (${grabState.x}, ${grabState.y})`);
-  }
-}
-
-function drawCrosshair(ctx, x, y, color, label) {
-  ctx.save();
-  ctx.strokeStyle = 'rgba(0,0,0,0.75)';
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(x - 22, y); ctx.lineTo(x + 22, y);
-  ctx.moveTo(x, y - 22); ctx.lineTo(x, y + 22);
-  ctx.stroke();
-
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  ctx.moveTo(0, y); ctx.lineTo(ctx.canvas.width, y);
-  ctx.moveTo(x, 0); ctx.lineTo(x, ctx.canvas.height);
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.arc(x, y, 6, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.font = 'bold 11px Consolas, sans-serif';
-  const tw = ctx.measureText(label).width;
-  const lx = Math.min(ctx.canvas.width - tw - 10, x + 10);
-  const ly = Math.max(18, y - 10);
-  ctx.fillStyle = 'rgba(15,18,24,0.85)';
-  ctx.fillRect(lx - 4, ly - 13, tw + 8, 17);
-  ctx.fillStyle = color;
-  ctx.fillText(label, lx, ly);
-  ctx.restore();
-}
-
-async function drawSeatPreview() {
-  const c = document.getElementById('seatCanvas');
-  const ctx = c.getContext('2d');
-  const scale = c.width / POSE_CANVAS.W;
-  c.height = Math.round(POSE_CANVAS.H * scale);
-  ctx.clearRect(0, 0, c.width, c.height);
-
-  const ax = POSE_CANVAS.anchorX * scale;
-  const ay = POSE_CANVAS.anchorY * scale;
-
-  // Simulated desktop window top edge right along anchorY
-  ctx.fillStyle = '#252932';
-  ctx.fillRect(0, ay, c.width, c.height - ay);
-  ctx.fillStyle = '#303643';
-  ctx.fillRect(14, ay, c.width - 28, 28);
-  ctx.fillStyle = '#64748b';
-  ctx.font = '11px sans-serif';
-  ctx.fillText('模拟窗口上边缘（落坐基准线）', 22, ay + 18);
-
-  if (ghostOn && curKey !== 'glance') {
-    const gim = await loadSprite(curSkin, prefixOf('glance'));
-    if (gim) {
-      const gp = state.glance;
-      const dx = (POSE_CANVAS.anchorX - gp.ax * gp.s) * scale;
-      const dy = (POSE_CANVAS.anchorY - gp.ay * gp.s) * scale;
-      ctx.save();
-      ctx.globalAlpha = 0.28;
-      ctx.drawImage(gim, dx, dy, gim.width * gp.s * scale, gim.height * gp.s * scale);
-      ctx.restore();
+    const variants = (Array.isArray(src.variants) && src.variants.length
+      ? src.variants : [{ id: 'default', name: '默认', dir: '' }])
+      .map((v, i) => ({ id: String(v.id || `v${i}`), name: String(v.name || v.id || '默认'), dir: String(v.dir || ''), fixedSocks: !!v.fixedSocks }));
+    const actions = [];
+    for (const a of (src.actions || [])) {
+      if (!a || !a.id) continue;
+      const frames = (Array.isArray(a.frames) && a.frames.length ? a.frames : (a.file ? [{ file: a.file }] : []))
+        .filter(f => f && f.file)
+        .map(f => ({
+          file: String(f.file).replace(/\\/g, '/'),
+          ax: Number.isFinite(Number(f.ax)) ? Number(f.ax) : null,
+          ay: Number.isFinite(Number(f.ay)) ? Number(f.ay) : null,
+          s: Number.isFinite(Number(f.s)) && Number(f.s) > 0 ? Number(f.s) : null,
+          dur: Number.isFinite(Number(f.dur)) && Number(f.dur) > 0 ? Number(f.dur) : null
+        }));
+      if (!frames.length) continue;
+      actions.push({
+        id: String(a.id), label: String(a.label || a.id),
+        category: a.category || 'idle', playback: a.playback || 'loop',
+        frameDur: Number(a.frameDur) || 0.24, dwell: a.dwell || [8, 18],
+        frames, grabPoint: a.grabPoint || null, blink: a.blink || { mode: 'none' },
+        projectile: a.projectile || null, effects: a.effects || {}
+      });
     }
+    const actionMap = new Map(actions.map(a => [a.id, a]));
+    return {
+      schemaVersion: Number(src.schemaVersion) || 1,
+      id, name: String(src.name || id), version: String(src.version || '1.0.0'),
+      builtin: !!src.builtin || id === 'dazhuang',
+      avatar: String(src.avatar || (actions[0] ? actions[0].frames[0].file : '')),
+      defaultScale: Number(src.defaultScale) || 0.35,
+      defaultAction: src.defaultAction || (actions[0] ? actions[0].id : ''),
+      canvas, variants, bindings: { ...(src.bindings || {}) },
+      actions, actionMap,
+      baseUrl: meta.baseUrl ?? src.baseUrl ?? '',
+      blobMap: meta.blobMap || src.blobMap || null
+    };
   }
 
-  const im = await loadSprite(curSkin, prefixOf(curKey));
-  if (im) {
-    const p = state[curKey];
-    const dx = (POSE_CANVAS.anchorX - p.ax * p.s) * scale;
-    const dy = (POSE_CANVAS.anchorY - p.ay * p.s) * scale;
-    ctx.drawImage(im, dx, dy, im.width * p.s * scale, im.height * p.s * scale);
+  const $ = id => document.getElementById(id);
+  const sessionChars = new Map();
+  const mediaCache = new Map();
+  let curSpec = null;
+  let curSessionKey = 'dazhuang';
+  let initialSpecJson = '';
+  let curVariant = 'white';
+  let sockBlack = true;
+  let curActId = 'glance';
+  let curFrameIdx = 0;
+  let zoom = 1.5;
+  let editMode = 'anchor';
+  let previewTab = 'seat';
+  let ghostOn = true;
+  let animOn = true;
+  let cycleTimer = null;
+  let draggingPt = false;
+
+  function setToast(msg, isErr = false) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.style.color = isErr ? '#f87171' : '#4ade80';
   }
 
-  ctx.strokeStyle = '#00f0ff';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(0, ay); ctx.lineTo(c.width, ay);
-  ctx.moveTo(ax, ay - 14); ctx.lineTo(ax, ay + 14);
-  ctx.stroke();
+  function sanitizeId(raw, fb = 'char') {
+    const s = String(raw || '').toLowerCase().replace(/[\s.]+/g, '_').replace(/[^a-z0-9_-]/g, '').replace(/^[_-]+|[_-]+$/g, '');
+    return (s && s !== 'dazhuang') ? s.slice(0, 48) : `${fb}_custom`;
+  }
 
-  const headY = 130 * scale;
-  ctx.strokeStyle = 'rgba(232,121,249,0.55)';
-  ctx.setLineDash([4, 4]);
-  ctx.beginPath();
-  ctx.moveTo(0, headY); ctx.lineTo(c.width, headY);
-  ctx.stroke();
-  ctx.setLineDash([]);
-}
-
-async function drawGridPreview() {
-  const c = document.getElementById('gridCanvas');
-  const ctx = c.getContext('2d');
-  const cols = 5, cw = 140, ch = 172;
-  c.width = cols * cw;
-  c.height = 5 * ch;
-  ctx.fillStyle = '#1d2028';
-  ctx.fillRect(0, 0, c.width, c.height);
-  const sc = Math.min((cw - 6) / POSE_CANVAS.W, (ch - 18) / POSE_CANVAS.H);
-
-  for (let i = 0; i < POSES.length; i++) {
-    const [k, , prefix] = POSES[i];
-    const im = await loadSprite(curSkin, prefix);
-    const col = i % cols, row = Math.floor(i / cols);
-    const x0 = col * cw + 3, y0 = row * ch + 16;
-    const ay = y0 + POSE_CANVAS.anchorY * sc;
-    const ax = x0 + POSE_CANVAS.anchorX * sc;
-    if (im) {
-      const p = state[k];
-      const dx = x0 + (POSE_CANVAS.anchorX - p.ax * p.s) * sc;
-      const dy = y0 + (POSE_CANVAS.anchorY - p.ay * p.s) * sc;
-      ctx.drawImage(im, dx, dy, im.width * p.s * sc, im.height * p.s * sc);
+  function resolveUrls(spec, variantId, relFile) {
+    if (!relFile) return [];
+    const clean = String(relFile).replace(/\\/g, '/').replace(/^\/+/, '');
+    if (/^(https?:|blob:|data:)/i.test(clean)) return [clean];
+    if (spec.builtin && spec.id === 'dazhuang') {
+      const v = spec.variants.find(x => x.id === variantId) || spec.variants[0];
+      const sub = v ? v.dir : '';
+      const useBlack = sockBlack && !(v && v.fixedSocks);
+      const dir = sub ? (useBlack ? `${sub}/black_socks` : sub) : (useBlack ? 'black_socks' : '');
+      const roots = spec.baseUrl ? [spec.baseUrl] : [LOCAL_ASSETS, GITHUB_ASSETS];
+      const urls = [];
+      for (const root of roots) {
+        if (dir) urls.push(`${root}/${dir}/${clean}`);
+        if (sub) urls.push(`${root}/${sub}/${clean}`);
+        urls.push(`${root}/${clean}`);
+      }
+      return urls;
     }
-    ctx.strokeStyle = k === curKey ? '#fbbf24' : 'rgba(255,255,255,0.12)';
-    ctx.strokeRect(x0, y0, POSE_CANVAS.W * sc, POSE_CANVAS.H * sc);
-    ctx.strokeStyle = '#00f0ff';
-    ctx.beginPath();
-    ctx.moveTo(x0, ay); ctx.lineTo(x0 + POSE_CANVAS.W * sc, ay);
-    ctx.moveTo(ax, ay - 6); ctx.lineTo(ax, ay + 6);
-    ctx.stroke();
-    ctx.fillStyle = '#e2e8f0';
-    ctx.font = '10px Consolas, sans-serif';
-    ctx.fillText(k, x0 + 2, row * ch + 12);
+    const v = spec.variants.find(x => x.id === variantId);
+    const vDir = v && v.dir ? v.dir.replace(/^\/+|\/+$/g, '') : '';
+    const fname = clean.split('/').pop();
+    const cands = vDir ? [`${vDir}/${clean}`, `${vDir}/${fname}`, clean] : [clean];
+    if (spec.blobMap instanceof Map) {
+      const out = [];
+      for (const c of cands) {
+        const hit = spec.blobMap.get(c) || spec.blobMap.get(c.toLowerCase());
+        if (hit) out.push(hit);
+      }
+      if (out.length) return out;
+    }
+    const base = (spec.baseUrl || LOCAL_ASSETS).replace(/\/+$/, '');
+    return cands.map(c => `${base}/${c}`);
   }
-}
 
-function drawPreviews() {
-  if (previewTab === 'seat') drawSeatPreview();
-  else drawGridPreview();
-}
-
-function setPointFromEvent(ev) {
-  const c = document.getElementById('editCanvas');
-  const rect = c.getBoundingClientRect();
-  const x = Math.round((ev.clientX - rect.left) / zoom);
-  const y = Math.round((ev.clientY - rect.top) / zoom);
-  const cx = Math.max(0, Math.min(Math.round(c.width / zoom), x));
-  const cy = Math.max(0, Math.min(Math.round(c.height / zoom), y));
-  if (curKey === 'struggle' && editMode === 'grab') {
-    grabState.x = cx;
-    grabState.y = cy;
-  } else {
-    state[curKey].ax = cx;
-    state[curKey].ay = cy;
+  async function decodeMedia(urls, hintName = '') {
+    for (const url of urls) {
+      const ext = (url.split(/[?#]/)[0].match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase()
+        || (String(hintName).match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase() || '';
+      const mime = ANIM_MIME[ext];
+      if (mime && typeof ImageDecoder !== 'undefined' && !url.startsWith('file:')) {
+        try {
+          const resp = await fetch(url);
+          if (resp.ok) {
+            const blob = await resp.blob();
+            if (await ImageDecoder.isTypeSupported(mime)) {
+              const dec = new ImageDecoder({ data: await blob.arrayBuffer(), type: mime });
+              await dec.tracks.ready;
+              const cnt = dec.tracks.selectedTrack?.frameCount || 0;
+              if (cnt > 1) {
+                const frames = [];
+                for (let i = 0; i < cnt; i++) {
+                  const res = await dec.decode({ frameIndex: i });
+                  const vf = res.image;
+                  const c = document.createElement('canvas');
+                  c.width = vf.displayWidth || vf.codedWidth;
+                  c.height = vf.displayHeight || vf.codedHeight;
+                  c.getContext('2d').drawImage(vf, 0, 0, c.width, c.height);
+                  frames.push({ source: c, w: c.width, h: c.height, dur: Math.max(0.02, (vf.duration || 100000) / 1e6) });
+                  vf.close();
+                }
+                dec.close();
+                return frames;
+              }
+              dec.close();
+            }
+          }
+        } catch (_) {}
+      }
+      const img = await new Promise(res => {
+        const im = new Image();
+        try {
+          const r = new URL(url, location.href);
+          if (r.protocol !== 'file:' && r.origin !== location.origin) im.crossOrigin = 'anonymous';
+        } catch (_) {}
+        im.onload = () => res(im);
+        im.onerror = () => res(null);
+        im.src = url;
+      });
+      if (img) return [{ source: img, w: img.naturalWidth || img.width, h: img.naturalHeight || img.height, dur: null }];
+    }
+    return [];
   }
-  syncInputs();
-  refreshListRow(curKey);
-  drawEditor();
-  drawPreviews();
-}
 
-const editCanvas = document.getElementById('editCanvas');
-editCanvas.addEventListener('pointerdown', e => {
-  if (e.button !== 0) return;
-  draggingPt = true;
-  editCanvas.setPointerCapture(e.pointerId);
-  setPointFromEvent(e);
-});
-editCanvas.addEventListener('pointermove', e => {
-  const rect = editCanvas.getBoundingClientRect();
-  const hx = Math.round((e.clientX - rect.left) / zoom);
-  const hy = Math.round((e.clientY - rect.top) / zoom);
-  document.getElementById('hoverInfo').textContent = `鼠标原图坐标: (${hx}, ${hy})`;
-  if (draggingPt) setPointFromEvent(e);
-});
-editCanvas.addEventListener('pointerup', () => { draggingPt = false; });
-
-document.getElementById('inAx').addEventListener('input', e => {
-  const v = parseInt(e.target.value, 10);
-  if (!Number.isFinite(v)) return;
-  if (curKey === 'struggle' && editMode === 'grab') grabState.x = v;
-  else state[curKey].ax = v;
-  refreshListRow(curKey); updateExportBox(); drawEditor(); drawPreviews();
-});
-document.getElementById('inAy').addEventListener('input', e => {
-  const v = parseInt(e.target.value, 10);
-  if (!Number.isFinite(v)) return;
-  if (curKey === 'struggle' && editMode === 'grab') grabState.y = v;
-  else state[curKey].ay = v;
-  refreshListRow(curKey); updateExportBox(); drawEditor(); drawPreviews();
-});
-document.getElementById('inS').addEventListener('input', e => {
-  const v = parseFloat(e.target.value);
-  if (!Number.isFinite(v) || v < 0.3 || v > 3) return;
-  state[curKey].s = Math.round(v * 100) / 100;
-  refreshListRow(curKey); updateExportBox(); drawEditor(); drawPreviews();
-});
-
-document.querySelectorAll('[data-zoom]').forEach(btn => {
-  btn.onclick = () => {
-    zoom = parseFloat(btn.dataset.zoom);
-    document.querySelectorAll('[data-zoom]').forEach(b => b.classList.toggle('active', b === btn));
-    drawEditor();
-  };
-});
-
-document.querySelectorAll('#skinBar button').forEach(btn => {
-  btn.onclick = () => {
-    curSkin = btn.dataset.skin;
-    document.querySelectorAll('#skinBar button').forEach(b => b.classList.toggle('active', b === btn));
-    buildList();
-    drawEditor();
-    drawPreviews();
-  };
-});
-
-document.getElementById('modeAnchor').onclick = () => setEditMode('anchor');
-document.getElementById('modeGrab').onclick = () => setEditMode('grab');
-
-document.getElementById('tabSeat').onclick = () => {
-  previewTab = 'seat';
-  document.getElementById('tabSeat').classList.add('active');
-  document.getElementById('tabGrid').classList.remove('active');
-  document.getElementById('seatCanvas').style.display = 'block';
-  document.getElementById('gridCanvas').style.display = 'none';
-  document.getElementById('seatOpts').style.display = 'flex';
-  drawPreviews();
-};
-document.getElementById('tabGrid').onclick = () => {
-  previewTab = 'grid';
-  document.getElementById('tabGrid').classList.add('active');
-  document.getElementById('tabSeat').classList.remove('active');
-  document.getElementById('seatCanvas').style.display = 'none';
-  document.getElementById('gridCanvas').style.display = 'block';
-  document.getElementById('seatOpts').style.display = 'none';
-  drawPreviews();
-};
-
-document.getElementById('btnGhost').onclick = () => {
-  ghostOn = !ghostOn;
-  document.getElementById('btnGhost').classList.toggle('active', ghostOn);
-  drawSeatPreview();
-};
-document.getElementById('btnCycle').onclick = () => {
-  if (cycleTimer) {
-    clearInterval(cycleTimer); cycleTimer = null;
-    document.getElementById('btnCycle').classList.remove('active');
-    return;
-  }
-  document.getElementById('btnCycle').classList.add('active');
-  cycleTimer = setInterval(() => {
-    const idx = (POSES.findIndex(p => p[0] === curKey) + 1) % POSES.length;
-    selectPose(POSES[idx][0]);
-  }, 900);
-};
-
-document.getElementById('btnResetOne').onclick = () => {
-  state[curKey] = { ...INITIAL_LAYOUT[curKey] };
-  if (curKey === 'struggle') grabState = { ...INITIAL_GRAB };
-  syncInputs(); refreshListRow(curKey); drawEditor(); drawPreviews();
-  setToast(`已还原 ${curKey}`);
-};
-document.getElementById('btnResetAll').onclick = () => {
-  state = JSON.parse(JSON.stringify(INITIAL_LAYOUT));
-  grabState = { ...INITIAL_GRAB };
-  buildList(); syncInputs(); drawEditor(); drawPreviews();
-  setToast('已全部恢复默认值');
-};
-
-document.getElementById('btnCopy').onclick = async () => {
-  updateExportBox();
-  const box = document.getElementById('outBox');
-  const txt = box.value;
-  let ok = false;
-  try { await navigator.clipboard.writeText(txt); ok = true; } catch (_) {}
-  if (!ok) { box.select(); ok = document.execCommand('copy'); }
-  setToast(ok ? '已复制完整 JSON 配置到剪贴板！请直接粘贴发给 AI' : '请全选下方文本框内容复制发给 AI');
-};
-
-document.getElementById('btnImport').onclick = () => {
-  try {
-    const raw = document.getElementById('outBox').value.trim();
-    const parsed = JSON.parse(raw);
-    const lay = parsed.POSE_LAYOUT || parsed;
-    for (const [k] of POSES) {
-      if (lay[k] && Number.isFinite(lay[k].ax) && Number.isFinite(lay[k].ay)) {
-        state[k] = {
-          ax: Math.round(lay[k].ax),
-          ay: Math.round(lay[k].ay),
-          s: Number.isFinite(lay[k].s) ? lay[k].s : state[k].s
-        };
+  async function getActionMedia(spec, variantId, act) {
+    const out = [];
+    for (const f of act.frames) {
+      const urls = resolveUrls(spec, variantId, f.file);
+      const key = `${spec.id}|${variantId}|${sockBlack ? 1 : 0}|${urls[0] || f.file}`;
+      let list = mediaCache.get(key);
+      if (!list) {
+        list = await decodeMedia(urls, f.file);
+        if (list.length) mediaCache.set(key, list);
+      }
+      for (const m of list) {
+        out.push({ ...m, dur: m.dur ?? f.dur ?? act.frameDur ?? 0.24, frameCfg: f });
       }
     }
-    if (parsed.STRUGGLE_GRAB) {
-      grabState.x = Math.round(parsed.STRUGGLE_GRAB.x ?? grabState.x);
-      grabState.y = Math.round(parsed.STRUGGLE_GRAB.y ?? grabState.y);
+    return out;
+  }
+
+  async function parseZipBlob(blob) {
+    const buf = await blob.arrayBuffer();
+    const view = new DataView(buf);
+    const bytes = new Uint8Array(buf);
+    let eocd = -1;
+    for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+      if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
     }
-    buildList(); syncInputs(); drawEditor(); drawPreviews();
-    setToast('导入配置成功');
-  } catch (err) {
-    setToast('解析失败：请确认格式为有效的 JSON 对象');
+    if (eocd < 0) throw new Error('无效 ZIP 文件');
+    const total = view.getUint16(eocd + 10, true);
+    let ptr = view.getUint32(eocd + 16, true);
+    const dec = new TextDecoder('utf-8');
+    const out = [];
+    for (let i = 0; i < total; i++) {
+      if (view.getUint32(ptr, true) !== 0x02014b50) break;
+      const method = view.getUint16(ptr + 10, true);
+      const compSize = view.getUint32(ptr + 20, true);
+      const nLen = view.getUint16(ptr + 28, true);
+      const eLen = view.getUint16(ptr + 30, true);
+      const cLen = view.getUint16(ptr + 32, true);
+      const lfh = view.getUint32(ptr + 42, true);
+      const name = dec.decode(bytes.subarray(ptr + 46, ptr + 46 + nLen)).replace(/\\/g, '/');
+      ptr += 46 + nLen + eLen + cLen;
+      if (name.endsWith('/') || name.startsWith('__MACOSX/') || name.includes('..')) continue;
+      if (view.getUint32(lfh, true) !== 0x04034b50) continue;
+      const ln = view.getUint16(lfh + 26, true), le = view.getUint16(lfh + 28, true);
+      const comp = bytes.subarray(lfh + 30 + ln + le, lfh + 30 + ln + le + compSize);
+      let data;
+      if (method === 0) data = comp;
+      else if (method === 8) {
+        const ds = new DecompressionStream('deflate-raw');
+        const w = ds.writable.getWriter(); w.write(comp); w.close();
+        data = new Uint8Array(await new Response(ds.readable).arrayBuffer());
+      } else continue;
+      out.push({ path: name, data });
+    }
+    return out;
   }
-};
 
-window.addEventListener('keydown', e => {
-  if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
-  const step = e.shiftKey ? 5 : 1;
-  let dx = 0, dy = 0;
-  if (e.key === 'ArrowLeft') dx = -step;
-  else if (e.key === 'ArrowRight') dx = step;
-  else if (e.key === 'ArrowUp') dy = -step;
-  else if (e.key === 'ArrowDown') dy = step;
-  else return;
-  e.preventDefault();
-  if (curKey === 'struggle' && editMode === 'grab') {
-    grabState.x += dx; grabState.y += dy;
-  } else {
-    state[curKey].ax += dx; state[curKey].ay += dy;
+  async function buildSpecFromVirtualFiles(rawFiles, sourceName) {
+    let files = rawFiles.map(f => ({ ...f, path: f.path.replace(/\\/g, '/').replace(/^\/+/, '') }))
+      .filter(f => f.path && !f.path.startsWith('__MACOSX/') && !f.path.split('/').pop().startsWith('.'));
+    if (!files.some(f => f.path === 'character.json')) {
+      const tops = new Set(files.map(f => f.path.split('/')[0]).filter(Boolean));
+      if (tops.size === 1) {
+        const pre = Array.from(tops)[0] + '/';
+        if (files.every(f => f.path.startsWith(pre))) files = files.map(f => ({ ...f, path: f.path.slice(pre.length) }));
+      }
+    }
+    const blobMap = new Map();
+    let manifestJson = null;
+    for (const f of files) {
+      if (f.path === 'character.json') {
+        manifestJson = JSON.parse(f.file ? await f.file.text() : new TextDecoder('utf-8').decode(f.data));
+        continue;
+      }
+      if (!IMAGE_EXT_RE.test(f.path)) continue;
+      const url = URL.createObjectURL(f.file || new Blob([f.data], {
+        type: /\.gif$/i.test(f.path) ? 'image/gif'
+          : /\.webp$/i.test(f.path) ? 'image/webp'
+          : /\.png$/i.test(f.path) ? 'image/png' : 'image/jpeg'
+      }));
+      blobMap.set(f.path, url);
+      blobMap.set(f.path.toLowerCase(), url);
+    }
+    if (!manifestJson) {
+      const imgs = files.filter(f => IMAGE_EXT_RE.test(f.path) && !f.path.startsWith('variants/'));
+      if (!imgs.length) throw new Error('未找到 character.json 或图片素材');
+      const seqCnt = new Map();
+      const items = imgs.map(f => {
+        const stem = f.path.split('/').pop().replace(/\.[^.]+$/, '');
+        const m = stem.match(/^(.*?)[_\-\s]*(\d+)$/);
+        if (m && m[1]) seqCnt.set(m[1].toLowerCase(), (seqCnt.get(m[1].toLowerCase()) || 0) + 1);
+        return { path: f.path, stem, m };
+      });
+      const grouped = new Map();
+      for (const it of items) {
+        if (it.stem.toLowerCase() === 'avatar' || it.stem.toLowerCase().endsWith('_closed')) continue;
+        let aid = sanitizeId(it.stem, 'act'), idx = 0;
+        if (it.m && it.m[1] && (seqCnt.get(it.m[1].toLowerCase()) || 0) >= 2) {
+          aid = sanitizeId(it.m[1], 'act'); idx = Number(it.m[2]);
+        }
+        if (!grouped.has(aid)) grouped.set(aid, []);
+        grouped.get(aid).push({ idx, path: it.path });
+      }
+      const actions = [];
+      for (const [aid, list] of grouped) {
+        list.sort((a, b) => a.idx - b.idx);
+        actions.push({ id: aid, label: aid, category: 'idle', playback: 'loop', frameDur: 0.24, frames: list.map(x => ({ file: x.path })) });
+      }
+      const id = sanitizeId(sourceName, 'custom');
+      manifestJson = {
+        schemaVersion: 1, id, name: sourceName || id, defaultScale: 0.35,
+        defaultAction: actions[0].id,
+        canvas: { width: 600, height: 600, anchorX: 300, anchorY: 480, headTopY: 80, feetY: 540 },
+        variants: [{ id: 'default', name: '默认', dir: '' }], bindings: { default: actions[0].id }, actions
+      };
+    }
+    return normalizeManifest(manifestJson, { id: manifestJson.id || sanitizeId(sourceName, 'custom'), blobMap });
   }
-  syncInputs(); refreshListRow(curKey); drawEditor(); drawPreviews();
-});
 
-function setToast(msg) {
-  document.getElementById('toast').textContent = msg;
-}
+  function effectiveFrame(act, idx) {
+    return act.frames[Math.min(idx, act.frames.length - 1)] || act.frames[0];
+  }
 
-buildList();
-selectPose('glance');
+  function buildExportManifest() {
+    return {
+      schemaVersion: curSpec.schemaVersion,
+      id: curSpec.id, name: curSpec.name, version: curSpec.version,
+      avatar: curSpec.avatar, defaultScale: curSpec.defaultScale, defaultAction: curSpec.defaultAction,
+      canvas: { ...curSpec.canvas },
+      variants: curSpec.variants.map(v => ({ id: v.id, name: v.name, dir: v.dir })),
+      bindings: { ...curSpec.bindings },
+      actions: curSpec.actions.map(a => {
+        const o = {
+          id: a.id, label: a.label, category: a.category, playback: a.playback,
+          frameDur: a.frameDur, dwell: a.dwell,
+          frames: a.frames.map(f => {
+            const fo = { file: f.file };
+            if (Number.isFinite(f.ax)) fo.ax = Math.round(f.ax);
+            if (Number.isFinite(f.ay)) fo.ay = Math.round(f.ay);
+            if (Number.isFinite(f.s)) fo.s = Math.round(f.s * 100) / 100;
+            if (Number.isFinite(f.dur)) fo.dur = f.dur;
+            return fo;
+          })
+        };
+        if (a.grabPoint) o.grabPoint = { x: Math.round(a.grabPoint.x), y: Math.round(a.grabPoint.y) };
+        if (a.projectile) o.projectile = a.projectile;
+        return o;
+      })
+    };
+  }
+
+  function updateExportBox() {
+    $('outBox').value = JSON.stringify(buildExportManifest(), null, 2);
+  }
+
+  function renderSelectors() {
+    const sel = $('charSelect');
+    sel.innerHTML = '';
+    for (const [k, item] of sessionChars) {
+      const opt = document.createElement('option');
+      opt.value = k; opt.textContent = item.label;
+      sel.appendChild(opt);
+    }
+    if (sessionChars.has(curSessionKey)) sel.value = curSessionKey;
+    const vs = $('varSelect');
+    vs.innerHTML = curSpec.variants.map(v => `<option value="${v.id}">${v.name}</option>`).join('');
+    if (!curSpec.variants.some(v => v.id === curVariant)) curVariant = curSpec.variants[0].id;
+    vs.value = curVariant;
+    $('sockWrap').style.display = curSpec.id === 'dazhuang' ? 'flex' : 'none';
+  }
+
+  function syncCanvasInputs() {
+    const c = curSpec.canvas;
+    $('cW').value = c.width; $('cH').value = c.height;
+    $('cAx').value = c.anchorX; $('cAy').value = c.anchorY;
+    $('cHead').value = c.headTopY; $('cFeet').value = c.feetY;
+    $('canvasBadge').textContent = `${c.width}×${c.height}`;
+  }
+
+  function renderActionList() {
+    const list = $('poseList');
+    list.innerHTML = '';
+    for (const act of curSpec.actions) {
+      const f0 = act.frames[0];
+      const thumb = resolveUrls(curSpec, curVariant, f0.file)[0] || '';
+      const binds = Object.entries(curSpec.bindings).filter(([, v]) => v === act.id).map(([k]) => BINDING_LABELS[k] || k);
+      const item = document.createElement('div');
+      item.className = 'pose-item' + (act.id === curActId ? ' active' : '');
+      item.dataset.key = act.id;
+      item.innerHTML = `
+        <img src="${thumb}" alt="">
+        <div class="pose-meta">
+          <div class="pose-name">
+            <span>${act.label}</span>
+            <span style="color:var(--muted);font-weight:400;font-size:11px">${act.id}</span>
+            ${act.frames.length > 1 ? `<span class="tag">${act.frames.length}帧</span>` : ''}
+            ${binds.map(b => `<span class="tag bind">${b}</span>`).join('')}
+          </div>
+          <div class="pose-coord">(${f0.ax ?? 'auto'}, ${f0.ay ?? 'auto'}) · s=${(f0.s ?? 1).toFixed(2)}</div>
+        </div>`;
+      item.onclick = () => selectAction(act.id);
+      list.appendChild(item);
+    }
+  }
+
+  function refreshRow(actId) {
+    const item = document.querySelector(`.pose-item[data-key="${actId}"]`);
+    const act = curSpec.actionMap.get(actId);
+    if (!item || !act) return;
+    const f = effectiveFrame(act, curFrameIdx);
+    item.querySelector('.pose-coord').textContent = `(${f.ax ?? 'auto'}, ${f.ay ?? 'auto'}) · s=${(f.s ?? 1).toFixed(2)}`;
+  }
+
+  async function selectAction(actId) {
+    if (!curSpec.actionMap.has(actId)) actId = curSpec.actions[0]?.id || '';
+    curActId = actId; curFrameIdx = 0;
+    document.querySelectorAll('.pose-item').forEach(el => el.classList.toggle('active', el.dataset.key === actId));
+    const act = curSpec.actionMap.get(curActId);
+    if (!act) return;
+    const media = await getActionMedia(curSpec, curVariant, act);
+    const fc = $('frameCtrl');
+    if (act.frames.length > 1 || media.length > 1) {
+      const cnt = Math.max(act.frames.length, media.length);
+      fc.style.display = 'flex';
+      $('frameSelect').innerHTML = Array.from({ length: cnt }, (_, i) => `<option value="${i}">帧 ${i + 1}/${cnt}</option>`).join('');
+      $('frameSelect').value = '0';
+    } else fc.style.display = 'none';
+    await syncInputs();
+    await drawEditor();
+    drawPreviews();
+  }
+
+  async function syncInputs() {
+    const act = curSpec.actionMap.get(curActId);
+    if (!act) return;
+    const f = effectiveFrame(act, curFrameIdx);
+    const media = await getActionMedia(curSpec, curVariant, act);
+    const mf = media[Math.min(curFrameIdx, media.length - 1)];
+    if (!Number.isFinite(f.ax)) f.ax = mf ? Math.round(mf.w * 0.5) : 150;
+    if (!Number.isFinite(f.ay)) f.ay = mf ? Math.round(mf.h * 0.85) : 300;
+    if (!Number.isFinite(f.s)) f.s = 1.0;
+    if (editMode === 'grab') {
+      if (!act.grabPoint) act.grabPoint = { x: Math.round(f.ax), y: 12 };
+      $('inAx').value = Math.round(act.grabPoint.x);
+      $('inAy').value = Math.round(act.grabPoint.y);
+    } else {
+      $('inAx').value = Math.round(f.ax);
+      $('inAy').value = Math.round(f.ay);
+    }
+    $('inS').value = f.s.toFixed(2);
+    $('btnClearGrab').style.display = act.grabPoint ? 'inline-block' : 'none';
+    updateExportBox();
+  }
+
+  function drawCrosshair(ctx, x, y, color, label) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(x - 22, y); ctx.lineTo(x + 22, y); ctx.moveTo(x, y - 22); ctx.lineTo(x, y + 22); ctx.stroke();
+    ctx.strokeStyle = color; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(ctx.canvas.width, y); ctx.moveTo(x, 0); ctx.lineTo(x, ctx.canvas.height); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2); ctx.stroke();
+    ctx.font = 'bold 11px Consolas, sans-serif';
+    const tw = ctx.measureText(label).width;
+    const lx = Math.min(ctx.canvas.width - tw - 10, x + 10), ly = Math.max(18, y - 10);
+    ctx.fillStyle = 'rgba(15,18,24,0.85)'; ctx.fillRect(lx - 4, ly - 13, tw + 8, 17);
+    ctx.fillStyle = color; ctx.fillText(label, lx, ly);
+    ctx.restore();
+  }
+
+  async function drawEditor() {
+    const act = curSpec.actionMap.get(curActId);
+    if (!act) return;
+    const media = await getActionMedia(curSpec, curVariant, act);
+    const mf = media[Math.min(curFrameIdx, media.length - 1)];
+    if (!mf) return;
+    const c = $('editCanvas');
+    c.width = Math.max(1, Math.round(mf.w * zoom));
+    c.height = Math.max(1, Math.round(mf.h * zoom));
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.imageSmoothingEnabled = zoom < 1;
+    ctx.drawImage(mf.source, 0, 0, c.width, c.height);
+    const f = effectiveFrame(act, curFrameIdx);
+    drawCrosshair(ctx, f.ax * zoom, f.ay * zoom, '#00f0ff', `锚点 (${f.ax}, ${f.ay})`);
+    if (act.grabPoint) drawCrosshair(ctx, act.grabPoint.x * zoom, act.grabPoint.y * zoom, '#39ff14', `抓点 (${act.grabPoint.x}, ${act.grabPoint.y})`);
+  }
+
+  async function drawSeatPreview() {
+    const c = $('seatCanvas'), ctx = c.getContext('2d'), cv = curSpec.canvas;
+    const scale = c.width / cv.width;
+    c.height = Math.round(cv.height * scale);
+    ctx.clearRect(0, 0, c.width, c.height);
+    const ax = cv.anchorX * scale, ay = cv.anchorY * scale;
+    ctx.fillStyle = '#252932'; ctx.fillRect(0, ay, c.width, c.height - ay);
+    ctx.fillStyle = '#303643'; ctx.fillRect(14, ay, c.width - 28, 28);
+    ctx.fillStyle = '#64748b'; ctx.font = '11px sans-serif';
+    ctx.fillText('模拟窗口上边缘（落坐基准线）', 22, ay + 18);
+    const defId = curSpec.bindings.default || curSpec.defaultAction;
+    if (ghostOn && defId && curActId !== defId && curSpec.actionMap.has(defId)) {
+      const ga = curSpec.actionMap.get(defId), gm = await getActionMedia(curSpec, curVariant, ga);
+      if (gm[0]) {
+        const gf = ga.frames[0], gs = gf.s || 1;
+        const gax = Number.isFinite(gf.ax) ? gf.ax : gm[0].w * 0.5, gay = Number.isFinite(gf.ay) ? gf.ay : gm[0].h * 0.85;
+        ctx.save(); ctx.globalAlpha = 0.26;
+        ctx.drawImage(gm[0].source, (cv.anchorX - gax * gs) * scale, (cv.anchorY - gay * gs) * scale, gm[0].w * gs * scale, gm[0].h * gs * scale);
+        ctx.restore();
+      }
+    }
+    const act = curSpec.actionMap.get(curActId);
+    if (act) {
+      const media = await getActionMedia(curSpec, curVariant, act);
+      let mf = media[Math.min(curFrameIdx, media.length - 1)];
+      if (animOn && media.length > 1) {
+        const durs = media.map(m => Math.max(0.03, m.dur || act.frameDur || 0.24));
+        let t = (performance.now() / 1000) % durs.reduce((a, b) => a + b, 0);
+        for (let i = 0; i < media.length; i++) { if (t < durs[i] || i === media.length - 1) { mf = media[i]; break; } t -= durs[i]; }
+      }
+      if (mf) {
+        const f = effectiveFrame(act, curFrameIdx), fs = f.s || 1;
+        ctx.drawImage(mf.source, (cv.anchorX - f.ax * fs) * scale, (cv.anchorY - f.ay * fs) * scale, mf.w * fs * scale, mf.h * fs * scale);
+      }
+    }
+    ctx.strokeStyle = '#00f0ff'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(0, ay); ctx.lineTo(c.width, ay); ctx.moveTo(ax, ay - 14); ctx.lineTo(ax, ay + 14); ctx.stroke();
+  }
+
+  async function drawGridPreview() {
+    const c = $('gridCanvas'), ctx = c.getContext('2d'), list = curSpec.actions;
+    const cols = 4, rows = Math.max(1, Math.ceil(list.length / cols)), cw = 165, ch = 190;
+    c.width = cols * cw; c.height = rows * ch; ctx.clearRect(0, 0, c.width, c.height);
+    const cv = curSpec.canvas, s = Math.min((cw - 14) / cv.width, (ch - 30) / cv.height);
+    for (let i = 0; i < list.length; i++) {
+      const act = list[i], ox = (i % cols) * cw, oy = Math.floor(i / cols) * ch, baseY = oy + 12 + cv.anchorY * s;
+      ctx.fillStyle = act.id === curActId ? 'rgba(56,189,248,0.12)' : '#222630';
+      ctx.fillRect(ox + 3, oy + 3, cw - 6, ch - 6);
+      ctx.strokeStyle = act.id === curActId ? '#38bdf8' : '#2f3442';
+      ctx.strokeRect(ox + 3, oy + 3, cw - 6, ch - 6);
+      ctx.strokeStyle = 'rgba(0,240,255,0.45)';
+      ctx.beginPath(); ctx.moveTo(ox + 6, baseY); ctx.lineTo(ox + cw - 6, baseY); ctx.stroke();
+      const media = await getActionMedia(curSpec, curVariant, act);
+      if (media[0]) {
+        const f = act.frames[0], fs = f.s || 1;
+        const fax = Number.isFinite(f.ax) ? f.ax : media[0].w * 0.5, fay = Number.isFinite(f.ay) ? f.ay : media[0].h * 0.85;
+        ctx.drawImage(media[0].source, ox + cw / 2 - fax * fs * s, baseY - fay * fs * s, media[0].w * fs * s, media[0].h * fs * s);
+      }
+      ctx.fillStyle = '#cbd5e1'; ctx.font = '11px sans-serif';
+      ctx.fillText(act.label, ox + 8, oy + ch - 10);
+    }
+  }
+
+  function drawPreviews() { previewTab === 'seat' ? drawSeatPreview() : drawGridPreview(); }
+
+  function loadSpec(spec, label, key) {
+    curSpec = normalizeManifest(JSON.parse(JSON.stringify(spec)), { id: spec.id, baseUrl: spec.baseUrl, blobMap: spec.blobMap });
+    initialSpecJson = JSON.stringify(buildExportManifest());
+    curSessionKey = key || curSpec.id;
+    if (label) sessionChars.set(curSessionKey, { spec: curSpec, label });
+    curVariant = curSpec.variants[0]?.id || 'default';
+    curActId = curSpec.defaultAction || curSpec.actions[0]?.id || '';
+    renderSelectors(); syncCanvasInputs(); renderActionList(); selectAction(curActId);
+  }
+
+  function applyPt(px, py) {
+    const act = curSpec.actionMap.get(curActId);
+    if (!act) return;
+    if (editMode === 'grab') act.grabPoint = { x: Math.round(px), y: Math.round(py) };
+    else { const f = effectiveFrame(act, curFrameIdx); f.ax = Math.round(px); f.ay = Math.round(py); }
+    syncInputs(); refreshRow(curActId); drawEditor(); drawPreviews();
+  }
+
+  $('editCanvas').addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    draggingPt = true; $('editCanvas').setPointerCapture(e.pointerId);
+    const r = $('editCanvas').getBoundingClientRect();
+    applyPt((e.clientX - r.left) / zoom, (e.clientY - r.top) / zoom);
+  });
+  $('editCanvas').addEventListener('pointermove', e => {
+    const r = $('editCanvas').getBoundingClientRect();
+    const x = (e.clientX - r.left) / zoom, y = (e.clientY - r.top) / zoom;
+    $('hoverInfo').textContent = `鼠标坐标: (${Math.round(x)}, ${Math.round(y)})`;
+    if (draggingPt) applyPt(x, y);
+  });
+  $('editCanvas').addEventListener('pointerup', () => { draggingPt = false; });
+
+  for (const [id, k] of [['cW', 'width'], ['cH', 'height'], ['cAx', 'anchorX'], ['cAy', 'anchorY'], ['cHead', 'headTopY'], ['cFeet', 'feetY']]) {
+    $(id).addEventListener('input', () => {
+      const v = parseInt($(id).value, 10);
+      if (!Number.isFinite(v)) return;
+      curSpec.canvas[k] = v; $('canvasBadge').textContent = `${curSpec.canvas.width}×${curSpec.canvas.height}`;
+      updateExportBox(); drawPreviews();
+    });
+  }
+  $('inAx').addEventListener('input', () => {
+    const v = parseInt($('inAx').value, 10), act = curSpec.actionMap.get(curActId);
+    if (!Number.isFinite(v) || !act) return;
+    if (editMode === 'grab') (act.grabPoint = act.grabPoint || { x: 0, y: 0 }).x = v;
+    else effectiveFrame(act, curFrameIdx).ax = v;
+    refreshRow(curActId); updateExportBox(); drawEditor(); drawPreviews();
+  });
+  $('inAy').addEventListener('input', () => {
+    const v = parseInt($('inAy').value, 10), act = curSpec.actionMap.get(curActId);
+    if (!Number.isFinite(v) || !act) return;
+    if (editMode === 'grab') (act.grabPoint = act.grabPoint || { x: 0, y: 0 }).y = v;
+    else effectiveFrame(act, curFrameIdx).ay = v;
+    refreshRow(curActId); updateExportBox(); drawEditor(); drawPreviews();
+  });
+  $('inS').addEventListener('input', () => {
+    const v = parseFloat($('inS').value), act = curSpec.actionMap.get(curActId);
+    if (!Number.isFinite(v) || v < 0.1 || v > 5 || !act) return;
+    effectiveFrame(act, curFrameIdx).s = Math.round(v * 100) / 100;
+    refreshRow(curActId); updateExportBox(); drawEditor(); drawPreviews();
+  });
+  document.querySelectorAll('[data-zoom]').forEach(b => b.onclick = () => {
+    zoom = parseFloat(b.dataset.zoom);
+    document.querySelectorAll('[data-zoom]').forEach(x => x.classList.toggle('active', x === b));
+    drawEditor();
+  });
+  $('frameSelect').onchange = () => { curFrameIdx = parseInt($('frameSelect').value, 10) || 0; syncInputs(); drawEditor(); drawPreviews(); };
+  $('btnSyncFrames').onclick = () => {
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
+    const f = effectiveFrame(act, curFrameIdx);
+    act.frames.forEach(x => { x.ax = f.ax; x.ay = f.ay; x.s = f.s; });
+    updateExportBox(); setToast('已把当前帧定位同步到本动作全部帧');
+  };
+  $('modeAnchor').onclick = () => { editMode = 'anchor'; $('modeAnchor').classList.add('active'); $('modeGrab').classList.remove('active'); syncInputs(); };
+  $('modeGrab').onclick = () => { editMode = 'grab'; $('modeGrab').classList.add('active'); $('modeAnchor').classList.remove('active'); syncInputs(); };
+  $('btnClearGrab').onclick = () => {
+    const act = curSpec.actionMap.get(curActId);
+    if (act) { act.grabPoint = null; editMode = 'anchor'; $('modeAnchor').classList.add('active'); $('modeGrab').classList.remove('active'); syncInputs(); drawEditor(); }
+  };
+  $('tabSeat').onclick = () => { previewTab = 'seat'; $('tabSeat').classList.add('active'); $('tabGrid').classList.remove('active'); $('seatCanvas').style.display = 'block'; $('gridCanvas').style.display = 'none'; $('seatOpts').style.display = 'flex'; drawPreviews(); };
+  $('tabGrid').onclick = () => { previewTab = 'grid'; $('tabGrid').classList.add('active'); $('tabSeat').classList.remove('active'); $('seatCanvas').style.display = 'none'; $('gridCanvas').style.display = 'block'; $('seatOpts').style.display = 'none'; drawPreviews(); };
+  $('btnGhost').onclick = () => { ghostOn = !ghostOn; $('btnGhost').classList.toggle('active', ghostOn); drawSeatPreview(); };
+  $('btnAnim').onclick = () => { animOn = !animOn; $('btnAnim').classList.toggle('active', animOn); drawSeatPreview(); };
+  $('btnCycle').onclick = () => {
+    if (cycleTimer) { clearInterval(cycleTimer); cycleTimer = null; $('btnCycle').classList.remove('active'); return; }
+    $('btnCycle').classList.add('active');
+    cycleTimer = setInterval(() => {
+      const i = (curSpec.actions.findIndex(a => a.id === curActId) + 1) % curSpec.actions.length;
+      selectAction(curSpec.actions[i].id);
+    }, 950);
+  };
+  $('charSelect').onchange = () => { const k = $('charSelect').value; if (sessionChars.has(k)) loadSpec(sessionChars.get(k).spec, null, k); };
+  $('varSelect').onchange = () => { curVariant = $('varSelect').value; renderActionList(); drawEditor(); drawPreviews(); };
+  $('btnSockBlack').onclick = () => { sockBlack = !sockBlack; $('btnSockBlack').classList.toggle('active', sockBlack); $('btnSockBlack').textContent = sockBlack ? '黑袜' : '白袜'; renderActionList(); drawEditor(); drawPreviews(); };
+  $('btnPickDir').onclick = () => $('inDir').click();
+  $('inDir').onchange = async e => {
+    const files = Array.from(e.target.files || []); e.target.value = ''; if (!files.length) return;
+    try {
+      const first = files[0].webkitRelativePath || files[0].name;
+      const spec = await buildSpecFromVirtualFiles(files.map(f => ({ path: f.webkitRelativePath || f.name, file: f })), first.split('/')[0]);
+      loadSpec(spec, `${spec.name}（本地目录）`, spec.id);
+      setToast(`已载入本地目录「${spec.name}」`);
+    } catch (err) { setToast('导入失败：' + err.message, true); }
+  };
+  $('btnPickZip').onclick = () => $('inZip').click();
+  $('inZip').onchange = async e => {
+    const file = e.target.files?.[0]; e.target.value = ''; if (!file) return;
+    try {
+      const entries = await parseZipBlob(file);
+      const spec = await buildSpecFromVirtualFiles(entries, file.name.replace(/\.(zip|deskboy)$/i, ''));
+      loadSpec(spec, `${spec.name}（ZIP）`, spec.id);
+      setToast(`已载入 ZIP「${spec.name}」`);
+    } catch (err) { setToast('解析 ZIP 失败：' + err.message, true); }
+  };
+  async function appendImages(fileList) {
+    const files = Array.from(fileList || []).filter(f => IMAGE_EXT_RE.test(f.name));
+    if (!files.length) return setToast('未识别到图片文件', true);
+    if (curSpec.builtin) {
+      const spec = await buildSpecFromVirtualFiles(files.map(f => ({ path: f.name, file: f })), 'custom_pet');
+      loadSpec(spec, `${spec.name}（本地图片）`, spec.id);
+      return setToast(`已创建新角色「${spec.name}」`);
+    }
+    if (!(curSpec.blobMap instanceof Map)) curSpec.blobMap = new Map();
+    const base = files[0].name.replace(/\.[^.]+$/, '').replace(/[_\-\s]*\d+$/, '') || 'new_action';
+    let aid = sanitizeId(base, 'act'), n = 2;
+    while (curSpec.actionMap.has(aid)) aid = `${sanitizeId(base, 'act')}_${n++}`;
+    const frames = files.map(f => {
+      const rel = `actions/${f.name}`, url = URL.createObjectURL(f);
+      curSpec.blobMap.set(rel, url); curSpec.blobMap.set(rel.toLowerCase(), url);
+      return { file: rel, ax: null, ay: null, s: 1.0, dur: null };
+    });
+    const act = { id: aid, label: base, category: 'idle', playback: 'loop', frameDur: 0.24, dwell: [8, 18], frames, grabPoint: null };
+    curSpec.actions.push(act); curSpec.actionMap.set(aid, act);
+    renderActionList(); await selectAction(aid); setToast(`已追加动作「${aid}」`);
+  }
+  $('btnPickImgs').onclick = () => $('inImgs').click();
+  $('inImgs').onchange = async e => { await appendImages(e.target.files); e.target.value = ''; };
+  const wrap = $('canvasWrap');
+  wrap.addEventListener('dragover', e => { e.preventDefault(); wrap.classList.add('dragover'); });
+  wrap.addEventListener('dragleave', () => wrap.classList.remove('dragover'));
+  wrap.addEventListener('drop', async e => { e.preventDefault(); wrap.classList.remove('dragover'); if (e.dataTransfer?.files?.length) await appendImages(e.dataTransfer.files); });
+  $('btnLoadUrl').onclick = async () => {
+    const url = $('remoteUrl').value.trim(); if (!url) return setToast('请输入远程 character.json 地址', true);
+    try {
+      setToast('正在在线加载…');
+      const r = await fetch(url); if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json();
+      const spec = normalizeManifest(j, { id: j.id || 'online_char', baseUrl: new URL('.', url).href });
+      loadSpec(spec, `${spec.name}（在线）`, spec.id);
+      setToast(`已在线加载「${spec.name}」`);
+    } catch (err) { setToast('在线加载失败：' + err.message, true); }
+  };
+  $('btnLoadGithub').onclick = () => {
+    loadSpec(makeBuiltinDazhuang(GITHUB_ASSETS), '大壮（GitHub 在线）', 'dazhuang_online');
+    setToast('已切换到 GitHub 在线素材源');
+  };
+  $('btnDownload').onclick = () => {
+    updateExportBox();
+    const blob = new Blob([$('outBox').value], { type: 'application/json;charset=utf-8' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'character.json'; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    setToast('已下载 character.json');
+  };
+  $('btnCopy').onclick = async () => {
+    updateExportBox();
+    let ok = false; try { await navigator.clipboard.writeText($('outBox').value); ok = true; } catch (_) {}
+    if (!ok) { $('outBox').select(); ok = document.execCommand('copy'); }
+    setToast(ok ? '已复制 character.json 到剪贴板' : '请全选下方文本复制');
+  };
+  $('btnImportText').onclick = () => {
+    try {
+      const parsed = JSON.parse($('outBox').value.trim());
+      if (parsed.POSE_LAYOUT) {
+        for (const act of curSpec.actions) {
+          const h = parsed.POSE_LAYOUT[act.id];
+          if (h && Number.isFinite(h.ax) && Number.isFinite(h.ay)) {
+            act.frames[0].ax = Math.round(h.ax); act.frames[0].ay = Math.round(h.ay);
+            if (Number.isFinite(h.s)) act.frames[0].s = h.s;
+          }
+        }
+        if (parsed.STRUGGLE_GRAB && curSpec.actionMap.has('struggle')) {
+          curSpec.actionMap.get('struggle').grabPoint = { x: Math.round(parsed.STRUGGLE_GRAB.x), y: Math.round(parsed.STRUGGLE_GRAB.y) };
+        }
+        renderActionList(); syncInputs(); drawEditor(); drawPreviews();
+        return setToast('已导入旧版 POSE_LAYOUT');
+      }
+      loadSpec(normalizeManifest(parsed, { id: curSpec.id, baseUrl: curSpec.baseUrl, blobMap: curSpec.blobMap }), null, curSessionKey);
+      setToast('已导入 character.json');
+    } catch (err) { setToast('JSON 解析失败：' + err.message, true); }
+  };
+  $('btnResetOne').onclick = () => {
+    const orig = JSON.parse(initialSpecJson).actions.find(a => a.id === curActId);
+    const cur = curSpec.actionMap.get(curActId);
+    if (!orig || !cur) return;
+    cur.frames = orig.frames; cur.grabPoint = orig.grabPoint || null;
+    refreshRow(curActId); syncInputs(); drawEditor(); drawPreviews(); setToast(`已还原 ${curActId}`);
+  };
+  $('btnResetAll').onclick = () => {
+    loadSpec(normalizeManifest(JSON.parse(initialSpecJson), { id: curSpec.id, baseUrl: curSpec.baseUrl, blobMap: curSpec.blobMap }), null, curSessionKey);
+    setToast('已恢复初始参数');
+  };
+  window.addEventListener('keydown', e => {
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+    const step = e.shiftKey ? 5 : 1;
+    let dx = 0, dy = 0;
+    if (e.key === 'ArrowLeft') dx = -step; else if (e.key === 'ArrowRight') dx = step;
+    else if (e.key === 'ArrowUp') dy = -step; else if (e.key === 'ArrowDown') dy = step;
+    else return;
+    e.preventDefault();
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
+    if (editMode === 'grab') { act.grabPoint = act.grabPoint || { x: 0, y: 0 }; act.grabPoint.x += dx; act.grabPoint.y += dy; }
+    else { const f = effectiveFrame(act, curFrameIdx); f.ax = (f.ax || 0) + dx; f.ay = (f.ay || 0) + dy; }
+    syncInputs(); refreshRow(curActId); drawEditor(); drawPreviews();
+  });
+
+  const builtinLocal = makeBuiltinDazhuang('');
+  sessionChars.set('dazhuang', { spec: builtinLocal, label: '大壮（内置 / 本地）' });
+  sessionChars.set('dazhuang_online', { spec: makeBuiltinDazhuang(GITHUB_ASSETS), label: '大壮（GitHub 在线）' });
+  loadSpec(builtinLocal, null, 'dazhuang');
+  setInterval(() => {
+    if (previewTab === 'seat' && animOn && curSpec) {
+      const a = curSpec.actionMap.get(curActId);
+      if (a && (a.frames.length > 1 || /\.(gif|webp)$/i.test(a.frames[0]?.file || ''))) drawSeatPreview();
+    }
+  }, 120);
+})();
 </script>
 </body>
 </html>

@@ -1,25 +1,21 @@
-// 渲染引擎：动作合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
+// 渲染引擎：多角色/多帧/动图合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
 import {
-  FILES, ACTIONS, NO_LOOP, ONESHOT, HIP_RATIO, POSE_CANVAS, POSE_LAYOUT,
-  STRUGGLE_GRAB, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, DWELL, SKIN_DIRS,
-  SKIN_FIXED_SOCKS
+  HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, DWELL
 } from './config.js';
+import { BUILTIN_DAZHUANG, resolveAssetUrls } from './character.js';
+import { loadMediaFrames } from './anim_decoder.js';
 import { buildClosedMap } from './eyes.js';
 
 // 动作切换与原版一致：直接硬切，不做交叉淡化（淡化会叠出两层身体残影）
 const SWITCH_FADE = 0;
-const MUSIC_FRAMES = ['music', 'music2', 'music3', 'music2'];
-const MUSIC_FRAME_DUR = 0.24;
-const SOCK_FRAMES = ['sock1', 'sock2', 'sock3', 'sock4', 'sock5'];
-const SOCK_FRAME_DUR = 0.45;
 const LEG_PERIOD = 3.4;
 const LEG_SWING = 0.06;
 const FX_DUR = 0.55;
 const HAND_TAP_DUR = 0.18;
-const HAND_BOX_L = [0.205, 0.44, 0.440, 0.605];
-const HAND_BOX_R = [0.590, 0.43, 0.855, 0.605];
-const SHY_HAND_BOX = [0.300, 0.095, 0.475, 0.215];
-const SHY_CHEEK = [[0.545, 0.325, 0.058], [0.695, 0.320, 0.050]];
+const DEFAULT_HAND_BOX_L = [0.205, 0.44, 0.440, 0.605];
+const DEFAULT_HAND_BOX_R = [0.590, 0.43, 0.855, 0.605];
+const DEFAULT_SHY_HAND_BOX = [0.300, 0.095, 0.475, 0.215];
+const DEFAULT_SHY_CHEEK = [[0.545, 0.325, 0.058], [0.695, 0.320, 0.050]];
 const SCRATCH_GAP = [1.8, 3.2];
 const SCRATCH_DUR = 1.0;
 // 真人每分钟眨眼 15~20 次，对应 3.0~7.5s 的随机间隔
@@ -61,24 +57,19 @@ const rand = (a, b) => a + Math.random() * (b - a);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const ease = t => t * t * (3 - 2 * t);
 
-function loadImage(urls) {
-  return new Promise(resolve => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => {
-      urls.shift();
-      if (!urls.length) return resolve(null);
-      img.src = urls[0];
-    };
-    img.src = urls[0];
-  });
-}
-
 function makeCanvas(w, h) {
   const c = document.createElement('canvas');
   c.width = Math.max(1, Math.round(w));
   c.height = Math.max(1, Math.round(h));
   return c;
+}
+
+function sourceWidth(src) {
+  return src.naturalWidth || src.videoWidth || src.width || 1;
+}
+
+function sourceHeight(src) {
+  return src.naturalHeight || src.videoHeight || src.height || 1;
 }
 
 export class Engine {
@@ -91,10 +82,18 @@ export class Engine {
     this.ps = DEFAULT_SCALE;
     this.scaleCache = new Map();
     this.hip = HIP_RATIO;
+    this.charSpec = BUILTIN_DAZHUANG;
+    this.charId = BUILTIN_DAZHUANG.id;
+    this.variantId = 'base';
     this.skin = 'base';
     this.sockBlack = true;
+    this.charRev = 0;
     this.CW = POSE_CANVAS.W;
     this.CH = POSE_CANVAS.H;
+    this.anchorX = POSE_CANVAS.anchorX;
+    this.anchorY = POSE_CANVAS.anchorY;
+    this.headTopY = 125;
+    this.feetY = 605;
     this.W = 226;
     this.H = 500;
     this.petH = 278;
@@ -109,6 +108,7 @@ export class Engine {
     this.blend = null;
     this.sprites = new Map();
     this.closed = new Map();
+    this.actionFrames = new Map();
     this.poseTransform = new Map();
     this.sig = new Map();
     this.legBoxCache = new Map();
@@ -147,9 +147,28 @@ export class Engine {
     this.nextBlink = nowSec() + rand(2.2, 6.2);
   }
 
-  async load(skin, sockBlack, keepStyle) {
-    // 换肤只换素材，不重置运行时状态：先把动作/节奏/气泡/音符等暂存下来，
-    // 避免 resize() 把正在演出的东西清掉（原版换肤后听歌、打字、提醒状态都不丢）
+  /**
+   * 支持新签名 load(charSpec, variantId, opts) 与旧签名 load(skin, sockBlack, keepStyle)
+   */
+  async load(charSpecOrSkin, variantOrSockBlack, optsOrKeepStyle = {}) {
+    let charSpec = charSpecOrSkin;
+    let variantId = variantOrSockBlack;
+    let opts = optsOrKeepStyle;
+    if (!charSpec || typeof charSpec === 'string') {
+      charSpec = BUILTIN_DAZHUANG;
+      variantId = typeof charSpecOrSkin === 'string' && charSpecOrSkin ? charSpecOrSkin : 'base';
+      opts = typeof variantOrSockBlack === 'boolean'
+        ? { sockBlack: variantOrSockBlack, keepStyle: !!optsOrKeepStyle }
+        : { sockBlack: true, keepStyle: !!optsOrKeepStyle };
+    }
+    const keepStyle = !!(opts && opts.keepStyle);
+    const sockBlack = opts && opts.sockBlack !== undefined ? !!opts.sockBlack : this.sockBlack;
+    const urlOpts = {
+      sockBlack,
+      assetRoot: opts && opts.assetRoot,
+      baseUrl: opts && opts.baseUrl
+    };
+
     const kept = keepStyle ? {
       act: this.act, prevAct: this.prevAct, history: this.history,
       dwellUntil: this.dwellUntil, blinkT0: this.blinkT0,
@@ -157,76 +176,165 @@ export class Engine {
       bubbles: this.bubbles, notes: this.notes, fx: this.fx,
       scratchT0: this.scratchT0, scratchNext: this.scratchNext
     } : null;
-    const sub = SKIN_DIRS[skin] || '';
-    const useBlack = !!sockBlack && !SKIN_FIXED_SOCKS.has(skin);
-    // 袜子颜色直接走素材目录（black_socks），纯白版固定白袜不做切换
-    const dir = sub
-      ? (useBlack ? `${sub}/black_socks` : sub)
-      : (useBlack ? 'black_socks' : '');
-    const entries = await Promise.all(FILES.map(async ([key, prefix]) => {
-      const urls = [];
-      if (dir) urls.push(`assets/${dir}/${prefix}.png`);
-      if (sub) urls.push(`assets/${sub}/${prefix}.png`);
-      urls.push(`assets/${prefix}.png`);
-      const img = await loadImage(urls);
-      return img ? [key, img] : null;
-    }));
-    const imgs = entries.filter(Boolean);
-    if (!imgs.length) throw new Error('assets 目录缺少素材');
-    const rawCW = Math.max(...imgs.map(([, im]) => im.width));
-    const rawCH = Math.max(...imgs.map(([, im]) => im.height));
-    const rawSprites = new Map();
-    for (const [key, img] of imgs) {
-      const rc = makeCanvas(rawCW, rawCH);
-      const rx = rc.getContext('2d', { willReadFrequently: true });
-      rx.drawImage(img, Math.floor((rawCW - img.width) / 2), rawCH - img.height);
-      rawSprites.set(key, rc);
-    }
-    const rawClosed = buildClosedMap(rawSprites);
 
-    this.CW = POSE_CANVAS.W;
-    this.CH = POSE_CANVAS.H;
-    this.skin = skin;
+    const canvasCfg = charSpec.canvas || POSE_CANVAS;
+    const CW = Math.max(64, Number(canvasCfg.width) || POSE_CANVAS.W);
+    const CH = Math.max(64, Number(canvasCfg.height) || POSE_CANVAS.H);
+    const anchorX = Number.isFinite(Number(canvasCfg.anchorX)) ? Number(canvasCfg.anchorX) : Math.round(CW * 0.5);
+    const anchorY = Number.isFinite(Number(canvasCfg.anchorY)) ? Number(canvasCfg.anchorY) : Math.round(CH * 0.8);
+    const headTopY = Number.isFinite(Number(canvasCfg.headTopY)) ? Number(canvasCfg.headTopY) : Math.round(CH * 0.14);
+    const feetY = Number.isFinite(Number(canvasCfg.feetY)) ? Number(canvasCfg.feetY) : Math.round(CH * 0.9);
+
+    const loadedActions = await Promise.all(charSpec.actions.map(async act => {
+      const frameEntries = [];
+      for (const f of act.frames) {
+        const urls = resolveAssetUrls(charSpec, variantId, f.file, urlOpts);
+        const media = await loadMediaFrames(urls, f.file);
+        if (!media || !media.frames.length) continue;
+        for (const mf of media.frames) {
+          frameEntries.push({
+            source: mf.source,
+            dur: mf.dur ?? f.dur ?? act.frameDur ?? 0.24,
+            ax: f.ax,
+            ay: f.ay,
+            s: f.s
+          });
+        }
+      }
+      if (!frameEntries.length) return null;
+
+      let closedImg = null;
+      if (act.blink && act.blink.mode === 'frame' && act.blink.closedFile) {
+        const cUrls = resolveAssetUrls(charSpec, variantId, act.blink.closedFile, urlOpts);
+        const cMedia = await loadMediaFrames(cUrls);
+        if (cMedia && cMedia.frames.length) closedImg = cMedia.frames[0].source;
+      }
+      return { act, frameEntries, closedImg };
+    }));
+
+    const validActions = loadedActions.filter(Boolean);
+    if (!validActions.length) {
+      throw new Error(`角色「${charSpec.name || charSpec.id}」没有可用的动作图片`);
+    }
+
+    // 为开启 mode === 'auto' 的动作收集原始尺寸画布以合成闭眼帧
+    const autoBlinkSprites = new Map();
+    const eyeCoarseMap = {};
+    const eyeFixedMap = {};
+    let rawCW = 1, rawCH = 1;
+    for (const item of validActions) {
+      for (const fe of item.frameEntries) {
+        rawCW = Math.max(rawCW, sourceWidth(fe.source));
+        rawCH = Math.max(rawCH, sourceHeight(fe.source));
+      }
+    }
+    for (const item of validActions) {
+      const { act, frameEntries } = item;
+      if (act.blink && act.blink.mode === 'auto' && frameEntries[0]) {
+        const src = frameEntries[0].source;
+        const iw = sourceWidth(src), ih = sourceHeight(src);
+        const rc = makeCanvas(rawCW, rawCH);
+        const rx = rc.getContext('2d', { willReadFrequently: true });
+        rx.drawImage(src, Math.floor((rawCW - iw) / 2), rawCH - ih);
+        autoBlinkSprites.set(act.id, rc);
+        if (act.blink.eyeCoarse) eyeCoarseMap[act.id] = act.blink.eyeCoarse;
+        if (act.blink.eyeFixed) eyeFixedMap[act.id] = act.blink.eyeFixed;
+      }
+    }
+    const autoClosedRaw = autoBlinkSprites.size
+      ? buildClosedMap(autoBlinkSprites, eyeCoarseMap, eyeFixedMap)
+      : new Map();
+
+    this.charSpec = charSpec;
+    this.charId = charSpec.id;
+    this.variantId = variantId;
+    this.skin = variantId;
     this.sockBlack = !!sockBlack;
+    this.charRev = charSpec.rev || 0;
+    this.CW = CW;
+    this.CH = CH;
+    this.anchorX = anchorX;
+    this.anchorY = anchorY;
+    this.headTopY = headTopY;
+    this.feetY = feetY;
+    this.hip = clamp(anchorY / CH, 0.3, 0.9);
+
     this.sprites = new Map();
     this.closed = new Map();
+    this.actionFrames = new Map();
     this.poseTransform = new Map();
-    for (const [key, img] of imgs) {
-      const pose = POSE_LAYOUT[key] || { ax: img.width * 0.5, ay: img.height * 0.75, s: 1 };
-      const s = pose.s || 1;
-      const dw = img.width * s;
-      const dh = img.height * s;
-      const dx = Math.round(POSE_CANVAS.anchorX - pose.ax * s);
-      const dy = Math.round(POSE_CANVAS.anchorY - pose.ay * s);
-      const rawOffX = Math.floor((rawCW - img.width) / 2);
-      const rawOffY = rawCH - img.height;
 
-      const c = makeCanvas(this.CW, this.CH);
-      const cx = c.getContext('2d', { willReadFrequently: true });
-      cx.imageSmoothingEnabled = true;
-      cx.imageSmoothingQuality = 'high';
-      cx.drawImage(img, 0, 0, img.width, img.height, dx, dy, dw, dh);
-      this.sprites.set(key, c);
+    for (const item of validActions) {
+      const { act, frameEntries, closedImg } = item;
+      const compiledFrames = [];
 
-      const rc = rawClosed.get(key);
-      if (rc) {
-        const cc = makeCanvas(this.CW, this.CH);
-        const ccx = cc.getContext('2d', { willReadFrequently: true });
-        ccx.imageSmoothingEnabled = true;
-        ccx.imageSmoothingQuality = 'high';
-        ccx.drawImage(rc, rawOffX, rawOffY, img.width, img.height, dx, dy, dw, dh);
-        this.closed.set(key, cc);
+      for (let idx = 0; idx < frameEntries.length; idx++) {
+        const fe = frameEntries[idx];
+        const iw = sourceWidth(fe.source);
+        const ih = sourceHeight(fe.source);
+        let s = fe.s;
+        if (!Number.isFinite(s) || s <= 0) {
+          s = (iw > CW * 0.95 || ih > CH * 0.95)
+            ? Math.min((CW * 0.88) / iw, (CH * 0.88) / ih)
+            : 1.0;
+        }
+        const ax = Number.isFinite(fe.ax) ? fe.ax : iw * 0.5;
+        const ay = Number.isFinite(fe.ay) ? fe.ay : ih * 0.85;
+        const dw = iw * s;
+        const dh = ih * s;
+        const dx = Math.round(anchorX - ax * s);
+        const dy = Math.round(anchorY - ay * s);
+        const rawOffX = Math.floor((rawCW - iw) / 2);
+        const rawOffY = rawCH - ih;
+
+        const c = makeCanvas(CW, CH);
+        const cx = c.getContext('2d', { willReadFrequently: true });
+        cx.imageSmoothingEnabled = true;
+        cx.imageSmoothingQuality = 'high';
+        cx.drawImage(fe.source, 0, 0, iw, ih, dx, dy, dw, dh);
+
+        let closedCanvas = null;
+        if (idx === 0 && closedImg) {
+          const cw = sourceWidth(closedImg), ch = sourceHeight(closedImg);
+          closedCanvas = makeCanvas(CW, CH);
+          const ccx = closedCanvas.getContext('2d', { willReadFrequently: true });
+          ccx.imageSmoothingEnabled = true;
+          ccx.imageSmoothingQuality = 'high';
+          ccx.drawImage(closedImg, 0, 0, cw, ch, dx, dy, dw, dh);
+        } else if (idx === 0 && autoClosedRaw.has(act.id)) {
+          const rc = autoClosedRaw.get(act.id);
+          closedCanvas = makeCanvas(CW, CH);
+          const ccx = closedCanvas.getContext('2d', { willReadFrequently: true });
+          ccx.imageSmoothingEnabled = true;
+          ccx.imageSmoothingQuality = 'high';
+          ccx.drawImage(rc, rawOffX, rawOffY, iw, ih, dx, dy, dw, dh);
+        }
+
+        const tr = { dx, dy, s, rawOffX, rawOffY, rawCW, rawCH, iw, ih };
+        compiledFrames.push({
+          idx,
+          canvas: c,
+          closedCanvas,
+          dur: fe.dur || act.frameDur || 0.24,
+          transform: tr
+        });
+
+        if (idx === 0) {
+          this.sprites.set(act.id, c);
+          if (closedCanvas) this.closed.set(act.id, closedCanvas);
+          this.poseTransform.set(act.id, tr);
+        }
       }
-
-      this.poseTransform.set(key, { dx, dy, s, rawOffX, rawOffY, rawCW, rawCH });
+      this.actionFrames.set(act.id, compiledFrames);
     }
+
     this._buildSig();
     this.legBoxCache.clear();
     this.resize();
     if (kept) {
-      this.act = kept.act;
-      this.prevAct = kept.prevAct;
-      this.history = kept.history;
+      this.act = this.hasAction(kept.act) ? kept.act : this.defaultActionId();
+      this.prevAct = this.hasAction(kept.prevAct) ? kept.prevAct : this.act;
+      this.history = kept.history.filter(k => this.hasAction(k));
       this.dwellUntil = kept.dwellUntil;
       this.blinkT0 = kept.blinkT0;
       this.nextBlink = kept.nextBlink;
@@ -237,21 +345,45 @@ export class Engine {
       this.fx = kept.fx;
       this.scratchT0 = kept.scratchT0;
       this.scratchNext = kept.scratchNext;
+    } else {
+      const def = this.defaultActionId();
+      this.act = def;
+      this.prevAct = def;
     }
   }
 
-  async reload(skin, sockBlack) {
-    // 串行化：连续快速换肤时按点击顺序依次生效，最终一定是最后一次选择，
-    // 不会出现异步解码先后错位、皮肤与面板显示不一致
+  async reloadCharacter(charSpec, variantId, opts = {}) {
     const run = async () => {
-      const snapshot = this._snapshotPet();
-      await this.load(skin, sockBlack, true);
-      // 与原版一致：只有交叉淡化，不动动作节奏（dwellUntil 保持，淡化期间自然阻塞切换）
+      const sameDims = this.charSpec && charSpec && charSpec.canvas
+        && this.CW === (charSpec.canvas.width || this.CW)
+        && this.CH === (charSpec.canvas.height || this.CH);
+      const snapshot = sameDims ? this._snapshotPet() : null;
+      await this.load(charSpec, variantId, { ...opts, keepStyle: true });
       if (snapshot) this.blend = { snap: snapshot, t0: nowSec(), dur: 0.3 };
       return true;
     };
     this._reloadChain = (this._reloadChain || Promise.resolve()).then(run, run);
     return this._reloadChain;
+  }
+
+  async reload(skin, sockBlack) {
+    return this.reloadCharacter(this.charSpec || BUILTIN_DAZHUANG, skin, { sockBlack });
+  }
+
+  defaultActionId() {
+    if (this.charSpec && this.charSpec.defaultAction && this.hasAction(this.charSpec.defaultAction)) {
+      return this.charSpec.defaultAction;
+    }
+    const first = this.actionFrames.keys().next();
+    return first.done ? 'glance' : first.value;
+  }
+
+  resolveBinding(slot) {
+    const b = this.charSpec && this.charSpec.bindings;
+    const target = b && b[slot];
+    if (target && this.hasAction(target)) return target;
+    if (slot === 'default') return this.defaultActionId();
+    return null;
   }
 
   _buildSig() {
@@ -296,8 +428,6 @@ export class Engine {
   }
 
   resize(preserveFx = false) {
-    // 画布按设备像素比渲染：高分屏上不会因为缩放拉伸而发虚，
-    // 窗口尺寸仍用逻辑像素（Wc/Hc），内部所有绘制坐标都在设备像素空间
     const oldDpr = this.dpr || 1;
     const oldHeadroom = this.headroom || 0;
     const dpr = this.dpr = clamp(window.devicePixelRatio || 1, 1, 3);
@@ -356,7 +486,6 @@ export class Engine {
     }
   }
 
-  // 逐级减半缩小：一次缩太多会出锯齿和白边，分步走质量明显更好
   _scaleTo(src, tw, th) {
     let cur = src, cw = src.width, ch = src.height;
     while (cw / 2 >= tw && ch / 2 >= th) {
@@ -375,37 +504,44 @@ export class Engine {
     return out;
   }
 
-  // 取已缩放到当前画布尺寸的素材（按 key 缓存，缩放变化时整体失效）
   _sc(key, canvas) {
     if (!canvas) return null;
     const hit = this.scaleCache.get(key);
     if (hit && hit.src === canvas && hit.w === this.W && hit.h === this.petH) return hit.c;
     const c = this._scaleTo(canvas, this.W, this.petH);
-    // 只保留最近几帧的缩放结果：高分屏下单个缓冲不小，缓存全部动作会白吃内存
-    if (this.scaleCache.size > 8) this.scaleCache.clear();
+    if (this.scaleCache.size > 24) this.scaleCache.clear();
     this.scaleCache.set(key, { src: canvas, c, w: this.W, h: this.petH });
     return c;
   }
 
-  // 落地锚点位置（画布坐标），给落地烟尘用
   feetPoint() {
-    return [this.W * (POSE_CANVAS.anchorX / this.CW), this.headroom + this.petH * this.hip];
+    return [this.W * (this.anchorX / this.CW), this.headroom + this.petH * this.hip];
   }
 
   grabPointStage() {
-    const tr = this.poseTransform.get('struggle');
-    if (!tr) return [this.W * 0.5, this.petH * 0.25];
-    const gx = (tr.dx + STRUGGLE_GRAB.x * tr.s) / this.CW;
-    const gy = (tr.dy + STRUGGLE_GRAB.y * tr.s) / this.CH;
-    return [gx * this.W, gy * this.petH];
+    const dragId = this.resolveBinding('drag');
+    const dragAct = dragId && this.charSpec && this.charSpec.actionMap.get(dragId);
+    const tr = dragId ? this.poseTransform.get(dragId) : null;
+    if (dragAct && dragAct.grabPoint && tr) {
+      const gx = (tr.dx + dragAct.grabPoint.x * tr.s) / this.CW;
+      const gy = (tr.dy + dragAct.grabPoint.y * tr.s) / this.CH;
+      return [gx * this.W, gy * this.petH];
+    }
+    return [this.W * 0.5, this.petH * 0.25];
   }
 
   layout() {
-    const headTopY = this.headroomC + (125 / this.CH) * this.petHc;
-    const feetY = this.headroomC + (605 / this.CH) * this.petHc;
-    const tr = this.poseTransform.get('struggle');
-    const grabX = tr ? ((tr.dx + STRUGGLE_GRAB.x * tr.s) / this.CW) * this.Wc : this.Wc * 0.5;
-    const grabY = tr ? this.headroomC + ((tr.dy + STRUGGLE_GRAB.y * tr.s) / this.CH) * this.petHc : this.headroomC + this.petHc * 0.25;
+    const headTopY = this.headroomC + (this.headTopY / this.CH) * this.petHc;
+    const feetY = this.headroomC + (this.feetY / this.CH) * this.petHc;
+    const dragId = this.resolveBinding('drag');
+    const dragAct = dragId && this.charSpec && this.charSpec.actionMap.get(dragId);
+    const tr = dragId ? this.poseTransform.get(dragId) : null;
+    const grabX = (dragAct && dragAct.grabPoint && tr)
+      ? ((tr.dx + dragAct.grabPoint.x * tr.s) / this.CW) * this.Wc
+      : this.Wc * 0.5;
+    const grabY = (dragAct && dragAct.grabPoint && tr)
+      ? this.headroomC + ((tr.dy + dragAct.grabPoint.y * tr.s) / this.CH) * this.petHc
+      : this.headroomC + this.petHc * 0.25;
     return {
       W: this.Wc, H: this.Hc, petH: this.petHc, headroom: this.headroomC,
       anchorY: this.headroomC + this.hip * this.petHc,
@@ -427,27 +563,42 @@ export class Engine {
 
   // ---------- 动作 ----------
   hasAction(key) {
-    if (key === 'sock') return this.sprites.has('sock1');
-    return this.sprites.has(key);
+    return this.actionFrames.has(key);
+  }
+
+  getActionMeta(key) {
+    return this.charSpec && this.charSpec.actionMap ? this.charSpec.actionMap.get(key) : null;
+  }
+
+  currentFrame(now) {
+    const frames = this.actionFrames.get(this.act) || this.actionFrames.values().next().value;
+    if (!frames || !frames.length) return null;
+    if (frames.length === 1) return frames[0];
+    const meta = this.getActionMeta(this.act);
+    const mode = (meta && meta.playback) || 'loop';
+    const elapsed = Math.max(0, now - (this.actT0 || 0));
+
+    let seq = frames.map((_, i) => i);
+    if (mode === 'pingpong' && frames.length >= 2) {
+      for (let i = frames.length - 2; i >= 1; i--) seq.push(i);
+    }
+    const durs = seq.map(i => Math.max(0.02, frames[i].dur || (meta && meta.frameDur) || 0.24));
+    const total = durs.reduce((a, b) => a + b, 0);
+    let t = mode === 'once' ? Math.min(elapsed, Math.max(0, total - 1e-4)) : (elapsed % total);
+    for (let i = 0; i < seq.length; i++) {
+      if (t < durs[i] || i === seq.length - 1) {
+        return frames[seq[i]];
+      }
+      t -= durs[i];
+    }
+    return frames[0];
   }
 
   currentKey(now) {
-    if (this.act === 'music') {
-      const idx = Math.floor(now / MUSIC_FRAME_DUR) % MUSIC_FRAMES.length;
-      const key = MUSIC_FRAMES[idx];
-      if (this.sprites.has(key)) return key;
-      return 'music';
-    }
-    if (this.act === 'sock') {
-      const idx = Math.floor(Math.max(0, now - (this.actT0 || 0)) / SOCK_FRAME_DUR) % SOCK_FRAMES.length;
-      const key = SOCK_FRAMES[idx];
-      if (this.sprites.has(key)) return key;
-      return 'sock1';
-    }
-    return this.act;
+    const f = this.currentFrame(now);
+    return f ? `${this.act}#${f.idx}` : this.act;
   }
 
-  // 打字等外部事件触发的眨眼：不打断正在进行的眨眼，且两次之间至少隔 minGap
   tryBlink(now = nowSec(), minGap = BLINK_TYPING_GAP, dur = 0.15) {
     if (this.blinkT0) return false;
     if (now - this.lastBlinkFire < minGap) return false;
@@ -460,10 +611,12 @@ export class Engine {
 
   setAction(key, now = nowSec(), opts = {}) {
     if (!this.hasAction(key)) return false;
+    const meta = this.getActionMeta(key);
+    const dwellRange = (meta && meta.dwell) || DWELL;
+    const isOne = meta && meta.category === 'oneshot';
     if (key === this.act) {
-      // 与原版一致：目标仍是当前动作时只重置停留计时，避免下一帧反复重选
       this.actT0 = now;
-      this.dwellUntil = now + (opts.dwell !== undefined ? opts.dwell : rand(DWELL[0], DWELL[1]));
+      this.dwellUntil = now + (opts.dwell !== undefined ? opts.dwell : rand(dwellRange[0], dwellRange[1]));
       return false;
     }
     this.prevAct = this.act;
@@ -471,7 +624,6 @@ export class Engine {
     this.actT0 = now;
     this.history.push(key);
     if (this.history.length > 8) this.history = this.history.slice(-8);
-    // 默认硬切（与旧版一致）；只有显式传 dur 的场景（换肤、拖拽抛飞）才做淡化
     const dur = opts.dur !== undefined ? opts.dur : SWITCH_FADE;
     const prevSnap = this.blend ? this.blend.snap : null;
     this.blend = null;
@@ -479,17 +631,14 @@ export class Engine {
       const snapshot = prevSnap || this._snapshotPet();
       if (snapshot) this.blend = { snap: snapshot, t0: now, dur };
     }
-    const dflt = Math.max(3.5, rand(DWELL[0], DWELL[1]) *
-      (ONESHOT.includes(key) ? 0.4 : 1));
+    const dflt = Math.max(3.5, rand(dwellRange[0], dwellRange[1]) * (isOne ? 0.4 : 1));
     this.dwellUntil = now + (opts.dwell !== undefined ? opts.dwell : dflt);
     this.handT0 = -10;
     return true;
   }
 
   poseDiff(a, b) {
-    const na = a === 'sock' ? 'sock1' : a;
-    const nb = b === 'sock' ? 'sock1' : b;
-    const sa = this.sig.get(na), sb = this.sig.get(nb);
+    const sa = this.sig.get(a), sb = this.sig.get(b);
     if (!sa || !sb) return 0.5;
     let s = 0;
     for (let i = 0; i < sa.length; i++) s += Math.abs(sa[i] - sb[i]);
@@ -510,11 +659,15 @@ export class Engine {
     let pool = poolAll.filter(k => !recent.includes(k) && k !== this.act);
     if (!pool.length) pool = poolAll.filter(k => k !== this.act);
     if (!pool.length) pool = poolAll.slice();
-    const ones = pool.filter(k => ONESHOT.includes(k));
+    const isOne = k => {
+      const m = this.getActionMeta(k);
+      return m && m.category === 'oneshot';
+    };
+    const ones = pool.filter(isOne);
     if (ones.length && Math.random() < 0.18) {
       return ones[Math.floor(Math.random() * ones.length)];
     }
-    const calm = pool.filter(k => !ONESHOT.includes(k));
+    const calm = pool.filter(k => !isOne(k));
     if (calm.length) pool = calm;
     let best = pool[0], bestScore = 1e9;
     for (const k of pool) {
@@ -530,10 +683,10 @@ export class Engine {
     this.seqMode = !!seqMode;
   }
 
-  legBox(key) {
-    const cacheKey = key + '@' + this.scale.toFixed(3) + '@' + this.hip + '@' + this.dpr;
+  legBox(actId, frameIdx, canvasSrc) {
+    const cacheKey = `${actId}#${frameIdx}@${this.scale.toFixed(3)}@${this.hip}@${this.dpr}`;
     if (this.legBoxCache.has(cacheKey)) return this.legBoxCache.get(cacheKey);
-    const src = this.sprites.get(key) || this.sprites.get('glance');
+    const src = canvasSrc || this.sprites.get(actId) || this.sprites.values().next().value;
     let box = null;
     if (src) {
       const w = src.width, h = src.height;
@@ -563,11 +716,10 @@ export class Engine {
   }
 
   // ---------- 微动 ----------
-  _legSwing(now) {
-    const key = this.currentKey(now);
+  _legSwing(now, frame) {
     const y0 = Math.min(this.petH, Math.round(this.hip * this.petH));
     if (this.petH - y0 <= 4) return;
-    const box = this.legBox(key);
+    const box = this.legBox(this.act, frame ? frame.idx : 0, frame ? frame.canvas : null);
     if (!box || box.heff <= 4 || box.x1 - box.x0 <= 2) return;
     const bx0 = box.x0, bx1 = box.x1, heff = box.heff;
     const bw = bx1 - bx0;
@@ -576,13 +728,11 @@ export class Engine {
     const kL = 1 - LEG_SWING * half;
     const kR = 1 - LEG_SWING * (1 - half);
     const band = Math.max(2, this.W * 0.09);
-    const cx = this.W * (POSE_CANVAS.anchorX / this.CW);
+    const cx = this.W * (this.anchorX / this.CW);
     const ctx = this.stageCtx;
     const src = ctx.getImageData(bx0, y0, bw, heff).data;
     const out = new Uint8ClampedArray(bw * heff * 4);
     const tmp = new Float32Array(4), tmp2 = new Float32Array(4);
-    // 输出预乘 RGB：按源像素 alpha 加权双线性插值并保持平滑半透明边缘，
-    // 消除硬阈值放大导致的锯齿与暗边拖影。
     const sample = (cy, x, k, dst) => {
       const sy = cy / k;
       if (sy > heff - 1) { dst[0] = dst[1] = dst[2] = dst[3] = 0; return; }
@@ -603,9 +753,6 @@ export class Engine {
       dst[3] = a * 255;
     };
 
-    // 分割逻辑完全对齐原版 Python：固定 band 过渡带，不搜索透明缝
-    // xl = max(bx0, round(cx - band)); xr = min(bx1, round(cx + band));
-    // 转换到腿框局部坐标：cxc = cx - bx0, halfBand = round(band)
     const cxc = Math.round(cx - bx0);
     const halfBand = Math.max(2, Math.round(band));
     const xl = Math.max(0, cxc - halfBand);
@@ -623,7 +770,6 @@ export class Engine {
             out[idx] = tmp[0]; out[idx + 1] = tmp[1];
             out[idx + 2] = tmp[2]; out[idx + 3] = tmp[3];
           } else {
-            // 过渡带线性混合：w = (x - (cxc - halfBand)) / (2*halfBand)
             const w = clamp((x - (cxc - halfBand)) / (halfBand * 2), 0, 1);
             sample(cy, x, kL, tmp);
             sample(cy, x, kR, tmp2);
@@ -635,7 +781,6 @@ export class Engine {
         }
       }
     } else {
-      // xr <= xl：两腿在中心带重叠，整条腿用同一 k 同步缩放
       const k = (kL + kR) * 0.5;
       for (let cy = 0; cy < heff; cy++) {
         for (let x = 0; x < bw; x++) {
@@ -646,7 +791,6 @@ export class Engine {
         }
       }
     }
-    // 反预乘：把预乘 RGB 还原成 canvas 需要的非预乘 RGBA
     for (let i = 0; i < out.length; i += 4) {
       const a = out[i + 3];
       if (a > 0) {
@@ -658,17 +802,19 @@ export class Engine {
     ctx.putImageData(new ImageData(out, bw, heff), bx0, y0);
   }
 
-  _handTap(now) {
+  _handTap(now, cfg) {
     if (now - this.handT0 >= HAND_TAP_DUR || now < this.handT0) return;
     const p = (now - this.handT0) / HAND_TAP_DUR;
     const amt = Math.sin(Math.PI * clamp(p, 0, 1));
     const dy = Math.round(Math.max(1, 3 * this.ps) * amt);
     if (dy <= 0) return;
-    const box = this._mapNormBox('typing', this.handSide > 0 ? HAND_BOX_R : HAND_BOX_L);
+    const boxL = (cfg && cfg.boxL) || DEFAULT_HAND_BOX_L;
+    const boxR = (cfg && cfg.boxR) || DEFAULT_HAND_BOX_R;
+    const box = this._mapNormBox(this.act, this.handSide > 0 ? boxR : boxL);
     const x0 = Math.round(box[0] * this.W);
     const x1 = Math.round(box[2] * this.W);
     const y0 = Math.round(box[1] * this.petH);
-    let y1 = Math.min(Math.round(box[3] * this.petH), this.petH - dy);
+    const y1 = Math.min(Math.round(box[3] * this.petH), this.petH - dy);
     if (x1 <= x0 || y1 <= y0 + dy) return;
     const w = x1 - x0, h = y1 - y0;
     const sx = this.scratchCtx;
@@ -680,7 +826,7 @@ export class Engine {
     ctx.drawImage(this.scratch, x0, y0, w, dy, x0, y0, w, dy);
   }
 
-  _shyExtras(now) {
+  _shyExtras(now, cfg) {
     if (now >= this.scratchNext && now >= this.scratchT0 + SCRATCH_DUR) {
       this.scratchT0 = now;
       this.scratchNext = now + SCRATCH_DUR + rand(SCRATCH_GAP[0], SCRATCH_GAP[1]);
@@ -693,15 +839,13 @@ export class Engine {
       const dx = Math.round(amp * Math.sin(ph));
       const dy = Math.round(amp * 0.8 * (Math.cos(ph) - 1));
       if (dx || dy) {
-        const sbox = this._mapNormBox('shy', SHY_HAND_BOX);
+        const sbox = this._mapNormBox(this.act, (cfg && cfg.box) || DEFAULT_SHY_HAND_BOX);
         const x0 = Math.max(0, Math.floor(sbox[0] * this.W));
         const y0 = Math.max(0, Math.floor(sbox[1] * this.petH));
         const x1 = Math.min(this.W, Math.floor(sbox[2] * this.W));
         const y1 = Math.min(this.petH, Math.floor(sbox[3] * this.petH));
         const w = x1 - x0, h = y1 - y0;
         if (w >= 4 && h >= 4) {
-          // 羽化位移：中心位移最大、边缘为 0，直接对原图重采样。
-          // 不做透明混合，alpha 原样保留，避免轮廓变半透明透出白边。
           const ctx = this.stageCtx;
           const src = ctx.getImageData(x0, y0, w, h).data;
           const out = new Uint8ClampedArray(src);
@@ -748,15 +892,16 @@ export class Engine {
     }
   }
 
-  _blush(now) {
+  _blush(now, cfg) {
     const pulse = 0.55 + 0.45 * Math.sin(now * 1.9);
     const ctx = this.stageCtx;
-    const tr = this.poseTransform.get('shy');
+    const tr = this.poseTransform.get(this.act);
     const rk = tr ? (tr.rawCW * tr.s / this.CW) : 1;
+    const cheeks = (cfg && cfg.cheeks) || DEFAULT_SHY_CHEEK;
     ctx.save();
     ctx.globalCompositeOperation = 'source-atop';
-    for (const [cxr, cyr, rr] of SHY_CHEEK) {
-      const [mx, my] = this._mapNormPt('shy', cxr, cyr);
+    for (const [cxr, cyr, rr] of cheeks) {
+      const [mx, my] = this._mapNormPt(this.act, cxr, cyr);
       const r = Math.max(3, rr * rk * this.W * (1 + 0.06 * pulse));
       const x = mx * this.W, y = my * this.petH;
       const g = ctx.createRadialGradient(x, y, 0, x, y, r);
@@ -773,13 +918,20 @@ export class Engine {
   // ---------- 气泡 / 音符 / 特效 ----------
   addBubble(ch, now = nowSec()) {
     if (this.bubbles.length >= MAX_BUBBLES) this.bubbles.shift();
-    // 记录按键时间，用于估算打字速度 → 流汗强度
     this.keyTimes.push(now);
     if (this.keyTimes.length > 60) this.keyTimes.shift();
     const [row, frac] = keyPos(ch);
     const size = Math.max(16, 46 * this.ps);
-    // 与原版一致：气泡从键盘位置冒出（画面 55% + 每行 3% 高度处），不是从头顶
-    const [mx, my] = this._mapNormPt('typing', 0.10 + 0.80 * frac, 0.55 + 0.03 * row);
+    const typingId = this.resolveBinding('typing') || this.act;
+    const meta = this.getActionMeta(typingId);
+    const bCfg = meta && meta.effects && meta.effects.typingBubbles;
+    let mx, my;
+    if (bCfg && Array.isArray(bCfg.origin)) {
+      mx = clamp(bCfg.origin[0] + (frac - 0.5) * 0.36, 0.1, 0.9);
+      my = clamp(bCfg.origin[1] + 0.03 * row, 0.1, 0.85);
+    } else {
+      [mx, my] = this._mapNormPt(typingId, 0.10 + 0.80 * frac, 0.55 + 0.03 * row);
+    }
     const x = this.W * mx;
     const y = this.headroom + this.petH * my - size * 0.5;
     this.bubbles.push({
@@ -791,8 +943,13 @@ export class Engine {
   }
 
   addNote(now = nowSec()) {
-    const spot = NOTE_SPOTS[Math.floor(Math.random() * NOTE_SPOTS.length)];
-    const [mx, my] = this._mapNormPt('music', spot[0], spot[1]);
+    const musicId = this.resolveBinding('music') || this.act;
+    const meta = this.getActionMeta(musicId);
+    const spots = (meta && meta.effects && meta.effects.notes && meta.effects.notes.spots) || NOTE_SPOTS;
+    const spot = spots[Math.floor(Math.random() * spots.length)];
+    const [mx, my] = meta && meta.effects && meta.effects.notes && meta.effects.notes.spots
+      ? this._mapNormPt(musicId, spot[0], spot[1])
+      : spot;
     this.notes.push({
       glyph: NOTE_GLYPHS[Math.floor(Math.random() * NOTE_GLYPHS.length)],
       color: NOTE_COLORS[Math.floor(Math.random() * NOTE_COLORS.length)],
@@ -836,7 +993,6 @@ export class Engine {
   // ---------- 每帧合成 ----------
   render(now) {
     const ctx = this.ctx;
-    // 拖到另一块不同缩放比例的屏幕上时 devicePixelRatio 会变，不重建画布就会发虚
     const dpr = clamp(window.devicePixelRatio || 1, 1, 3);
     if (Math.abs(dpr - this.dpr) > 0.01) this.resize(true);
     const dt = this._lastFrameNow
@@ -844,24 +1000,27 @@ export class Engine {
     this._lastFrameNow = now;
     const { W, petH, headroom } = this;
     ctx.clearRect(0, 0, W, this.H);
-    if (!this.sprites.size) return;
+    if (!this.actionFrames.size) return;
 
-    // 眨眼调度（只在动作完全进入后叠加，避免切换途中眼型跳变）
+    const frame = this.currentFrame(now);
+    if (!frame) return;
+    const hasClosed = this.closed.has(this.act);
+
+    // 眨眼调度（仅对支持闭眼帧的动作生效）
     if (this.blinkT0) {
       if (now - this.blinkT0 >= this.blinkDur) this.blinkT0 = 0;
     } else if (!this.dragging && !this.phys && !this.remind && !this.blend &&
-      now >= this.nextBlink && this.closed.has(this.act)) {
+      now >= this.nextBlink && hasClosed) {
       this.blinkT0 = now;
       this.lastBlinkFire = now;
       this.blinkDur = rand(0.16, 0.24);
       this.nextBlink = now + (Math.random() < 0.12 ? 0.34 : rand(BLINK_GAP[0], BLINK_GAP[1]));
     }
 
-    const key = this.currentKey(now);
-    let img = this._sc(key, this.sprites.get(key) || this.sprites.values().next().value);
-    if (this.blinkT0 && !this.blend && this.closed.has(this.act)) {
+    let img = this._sc(`${this.act}#${frame.idx}`, frame.canvas);
+    if (this.blinkT0 && !this.blend && hasClosed && frame.idx === 0) {
       const c = blinkCurve(clamp((now - this.blinkT0) / this.blinkDur, 0, 1));
-      if (c >= 0.5) img = this._sc('closed:' + this.act, this.closed.get(this.act)) || img;
+      if (c >= 0.5) img = this._sc(`closed:${this.act}#0`, this.closed.get(this.act)) || img;
     }
     const st = this.stageCtx;
     st.clearRect(0, 0, W, petH);
@@ -887,8 +1046,7 @@ export class Engine {
     } else {
       st.drawImage(img, 0, 0);
     }
-    // 动作过渡：真正的交叉溶解（旧帧 1-t、新帧 t 同时淡出淡入），
-    // 不是"旧帧全亮 + 新帧叠上去"，那样中间是两层身体都可见，看着像闪一下
+
     if (this.blend) {
       const t = ease(clamp((now - this.blend.t0) / this.blend.dur, 0, 1));
       const bb = this.blendBufCtx;
@@ -903,28 +1061,36 @@ export class Engine {
       if (t >= 1) this.blend = null;
     }
 
-    if (!this.dragging && !this.phys && !this.remind && !this.blend && this.act !== 'tumble') this._legSwing(now);
-    if (this.act === 'typing') this._handTap(now);
-    if (this.act === 'shy') this._shyExtras(now);
-    if (this.act === 'shy') this._blush(now);
+    const meta = this.getActionMeta(this.act);
+    const eff = (meta && meta.effects) || {};
+    if (!this.dragging && !this.phys && !this.remind && !this.blend && eff.legSwing) {
+      this._legSwing(now, frame);
+    }
+    if (eff.handTap && eff.handTap.enabled) this._handTap(now, eff.handTap);
+    if (eff.shyScratch && eff.shyScratch.enabled) this._shyExtras(now, eff.shyScratch);
+    if (eff.blush && eff.blush.enabled) this._blush(now, eff.blush);
     ctx.drawImage(this.stage, 0, headroom);
 
     // 拖拽晃动衰减 + 头晕星星
     if (this.dragging) {
       this.dragShake *= Math.exp(-dt * 3.2);
-      this._drawDizzy(ctx, now, 0.35 + 0.65 * this.dragShake);
+      if (!eff.dizzy || eff.dizzy.enabled !== false) {
+        this._drawDizzy(ctx, now, 0.35 + 0.65 * this.dragShake, eff.dizzy);
+      }
     } else if (this.dragShake > 0.001) {
       this.dragShake *= Math.exp(-dt * 8.0);
       if (this.dragShake < 0.01) this.dragShake = 0;
     }
 
     // 打字流汗：按最近 1 秒按键频率平滑触发
+    const typingId = this.resolveBinding('typing');
+    const sweatEnabled = !!(eff.sweat && eff.sweat.enabled) || (typingId && this.act === typingId && eff.sweat?.enabled !== false);
     const keyRate = this._keyRate(now);
-    const sweatTarget = this.act === 'typing'
+    const sweatTarget = sweatEnabled && this.act === typingId
       ? clamp((keyRate - 4) / 7, 0, 1) : 0;
     this.sweat += (sweatTarget - this.sweat) * Math.min(1, dt * 5);
     if (sweatTarget <= 0 && this.sweat < 0.01) this.sweat = 0;
-    if (this.sweat > 0.02) this._drawSweat(ctx, now);
+    if (this.sweat > 0.02) this._drawSweat(ctx, now, eff.sweat);
 
     this._drawFx(ctx, now);
     this._drawNotes(ctx, now);
@@ -938,9 +1104,12 @@ export class Engine {
     return this.keyTimes.length;
   }
 
-  _drawDizzy(ctx, now, intensity) {
+  _drawDizzy(ctx, now, intensity, cfg) {
     const k = this.ps * 1.35;
-    const [mx, my] = this._mapNormPt('struggle', 0.68, 0.14);
+    const origin = (cfg && cfg.origin) || [0.5, 0.14];
+    const [mx, my] = (cfg && cfg.origin)
+      ? this._mapNormPt(this.act, origin[0], origin[1])
+      : origin;
     const cx = this.W * mx;
     const cy = Math.max(8 * k, this.headroom + this.petH * my);
     const orbit = Math.max(10, 44 * this.ps);
@@ -958,15 +1127,16 @@ export class Engine {
     ctx.restore();
   }
 
-  _drawSweat(ctx, now) {
+  _drawSweat(ctx, now, cfg) {
     const s = this.sweat;
     const k = Math.max(0.35, this.ps * 1.25);
     const interval = 0.62 - 0.48 * s;
     if (now - this.lastSweatSpawn >= interval) {
       this.lastSweatSpawn = now;
       const side = Math.random() < 0.5 ? -1 : 1;
-      const [mx, my] = this._mapNormPt('typing',
-        0.5 + side * (0.14 + Math.random() * 0.08), 0.24 + Math.random() * 0.10);
+      const base = (cfg && Array.isArray(cfg.origin)) ? cfg.origin : [0.5, 0.24];
+      const [mx, my] = this._mapNormPt(this.act,
+        base[0] + side * (0.14 + Math.random() * 0.08), base[1] + Math.random() * 0.10);
       const x = this.W * mx;
       const y = this.headroom + this.petH * my;
       this.sweatDrops.push({
@@ -1008,7 +1178,6 @@ export class Engine {
     const size = Math.max(16, 46 * this.ps);
     for (const b of this.bubbles) {
       const p = (now - b.t0) / BUBBLE_LIFE;
-      // 原版曲线：0.12 内快速浮现，之后按 (1 - p^1.6) 淡出
       const alpha = Math.min(1, p / 0.12) * (1 - Math.pow(p, 1.6));
       const symbol = [...b.ch].every(c => c.charCodeAt(0) > 127);
       const px = Math.max(9, Math.round(size * (symbol ? 0.72 : 0.60)));
@@ -1019,7 +1188,6 @@ export class Engine {
       const pad = Math.max(2, size * 0.20);
       const w = Math.max(size, tw + pad * 2);
       const h = size;
-      // 上浮 20% 人物高度 + 轻微右漂
       const rise = this.petH * 0.20 * p;
       const x = clamp(b.x + 2 * this.ps * p - w / 2, 2, this.W - w - 2);
       const y = clamp(b.y - rise - h / 2, 2, this.H - h - 2);
@@ -1066,7 +1234,6 @@ export class Engine {
       ctx.save();
       ctx.globalAlpha = fade;
       if (f.kind === 'star') {
-        // 命中星星：6 枚四角星向外扩散并缩小
         ctx.fillStyle = 'rgb(255,226,120)';
         for (let i = 0; i < 6; i++) {
           const ang = -Math.PI / 2 + (i * Math.PI) / 3;
@@ -1075,7 +1242,6 @@ export class Engine {
             (5 - 3 * t) * k);
         }
       } else {
-        // 落地烟尘：9 颗尘团左右交替扬起、边升边散、同时淡出
         ctx.fillStyle = 'rgb(206,209,215)';
         ctx.globalAlpha = fade * 0.92;
         for (let i = 0; i < 9; i++) {
@@ -1123,7 +1289,7 @@ export class Engine {
     const px = Math.round(clamp(34 * this.ps, 13, 26));
     ctx.save();
     ctx.font = `600 ${px}px ${FONT_STACK}`;
-    const headTop = this.headroom + Math.round(115 * this.ps);
+    const headTop = this.headroom + Math.round(this.headTopY * (this.petH / this.CH));
     const boardH = Math.max(headTop, Math.round(this.petH * 0.42));
     const maxLines = Math.max(1, Math.floor((boardH - 24) / (px * 1.55)));
     let lines = this._wrapText(ctx, b.text, 260);
@@ -1172,7 +1338,7 @@ export class Engine {
     const w = Math.min(this.W - 12, Math.max(tw + 28, barW + 28));
     const h = o.kind === 'vol' ? px * 3.2 : px * 2.2;
     const x = (this.W - w) / 2;
-    const headTop = this.headroom + Math.round(115 * this.ps);
+    const headTop = this.headroom + Math.round(this.headTopY * (this.petH / this.CH));
     const y = Math.max(6, headTop - h - 8);
     ctx.fillStyle = 'rgba(30,40,58,0.86)';
     this._roundRect(ctx, x, y, w, h, h * 0.3);
@@ -1196,7 +1362,6 @@ export class Engine {
   }
 
   hitMask(cols = 96, rows = 144) {
-    // 返回逐级降采样后的精确不透明掩膜（含举牌/OSD，排除飘浮气泡/音符/烟尘），供桌面端透明穿透使用
     const m = new Uint8Array(cols * rows);
     if (!this.canvas.width || !this.stage) return { w: cols, h: rows, data: m };
     let src = this.canvas;

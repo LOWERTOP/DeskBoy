@@ -59,7 +59,8 @@ export const bridge = {
       for (const ev of ['seat', 'hover', 'key', 'volume', 'audio', 'clip',
         'fullscreen', 'panel-open', 'panel-close', 'update-progress',
         'panel-cmd', 'hotkey', 'drag-state', 'window-sync',
-        'tray-open-panel', 'download-done', 'download-failed']) {
+        'tray-open-panel', 'download-done', 'download-failed',
+        'characters-changed', 'calibrator-open']) {
         await TAURI.event.listen(ev, e => dispatch(ev, e.payload));
       }
     } else if (platform === 'android') {
@@ -188,11 +189,11 @@ export const bridge = {
     try { return await TAURI.core.invoke('cursor_pos'); } catch (e) { return null; }
   },
 
-  async sockStart(x0, y0, tx, ty, scale, skin, sockBlack) {
+  async sockStart(x0, y0, tx, ty, scale, skin, sockBlack, spriteUrl = '') {
     if (!hasTauri) return;
     try {
       await TAURI.core.invoke('sock_start',
-        { x0, y0, tx, ty, scale, skin, sockBlack: !!sockBlack });
+        { x0, y0, tx, ty, scale, skin, sockBlack: !!sockBlack, spriteUrl: spriteUrl || null });
     } catch (e) { /* 忽略 */ }
   },
 
@@ -244,6 +245,67 @@ export const bridge = {
     if (hasAndroid && window.PetBridge.installUpdate) {
       return window.PetBridge.installUpdate(path || '');
     }
+  },
+
+  charProtocolBase() {
+    if (this.info && this.info.char_protocol_base) return this.info.char_protocol_base;
+    return /Win/i.test(navigator.platform || '') ? 'http://petchar.localhost' : 'petchar://localhost';
+  },
+
+  async listCharacters() {
+    if (hasTauri) return await TAURI.core.invoke('list_characters');
+    return [];
+  },
+
+  async importCharacterFolder() {
+    if (hasTauri) return await TAURI.core.invoke('import_character_folder');
+    return null;
+  },
+
+  async importCharacterZip() {
+    if (hasTauri) return await TAURI.core.invoke('import_character_zip');
+    return null;
+  },
+
+  async createCharacter(name) {
+    if (hasTauri) return await TAURI.core.invoke('create_character', { name });
+    return null;
+  },
+
+  async pickActionFiles(multiple = true) {
+    if (hasTauri) return await TAURI.core.invoke('pick_action_files', { multiple: !!multiple });
+    return [];
+  },
+
+  async upsertCharacterAction({ charId, action, frameSources = [], closedSource = null, projectileSource = null, bindingsPatch = null }) {
+    if (hasTauri) {
+      return await TAURI.core.invoke('upsert_character_action', {
+        charId, action, frameSources, closedSource, projectileSource, bindingsPatch
+      });
+    }
+    return null;
+  },
+
+  async deleteCharacterAction(charId, actionId) {
+    if (hasTauri) return await TAURI.core.invoke('delete_character_action', { charId, actionId });
+    return null;
+  },
+
+  async saveCharacterManifest(charId, manifest) {
+    if (hasTauri) return await TAURI.core.invoke('save_character_manifest', { charId, manifest });
+    return null;
+  },
+
+  async deleteCharacter(charId) {
+    if (hasTauri) return await TAURI.core.invoke('delete_character', { charId });
+  },
+
+  async openCharactersDir() {
+    if (hasTauri) return await TAURI.core.invoke('open_characters_dir');
+  },
+
+  async openCalibrator(charId = null) {
+    if (hasTauri) return await TAURI.core.invoke('open_calibrator', { charId });
   },
 
   async quit() {

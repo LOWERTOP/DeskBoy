@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeskBoy · 形象与锚点校准器</title>
+<style>
+  :root {
+    --bg: #16181d;
+    --panel: #1f2229;
+    --panel-2: #272b34;
+    --border: #343946;
+    --text: #e8ecf4;
+    --muted: #939bb0;
+    --accent: #38bdf8;
+    --cyan: #00f0ff;
+    --lime: #39ff14;
+    --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; user-select: none; }
+  body {
+    margin: 0;
+    height: 100vh;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.45 "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    padding: 8px 14px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    flex-shrink: 0;
+  }
+  .title { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  .badge {
+    font-size: 11px; color: var(--cyan); background: rgba(0,240,255,0.12);
+    padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(0,240,255,0.3);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  button, select, input[type="number"], input[type="text"], input[type="url"] {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 9px;
+    font: inherit;
+    outline: none;
+  }
+  button, select { cursor: pointer; }
+  button:hover, select:hover { border-color: var(--accent); }
+  button.primary { background: #0284c7; border-color: #0ea5e9; color: #fff; font-weight: 600; }
+  button.primary:hover { background: #0369a1; }
+  button.ok { background: #15803d; border-color: #22c55e; color: #fff; font-weight: 600; }
+  button.ok:hover { background: #166534; }
+  button.active { background: rgba(56,189,248,0.22); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  input[type="number"] { width: 66px; cursor: text; padding: 4px 6px; text-align: center; }
+  input[type="url"], input[type="text"] { cursor: text; user-select: text; }
+
+  .source-bar {
+    padding: 7px 14px;
+    background: #1a1d24;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    flex-shrink: 0;
+  }
+  .field { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+
+  main {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 270px 1fr 420px;
+  }
+  aside {
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .canvas-cfg {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .canvas-cfg label { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+  .canvas-cfg input { width: 58px; padding: 2px 4px; font-size: 11px; }
+  .pose-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .pose-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    cursor: pointer;
+  }
+  .pose-item:hover { background: rgba(255,255,255,0.04); }
+  .pose-item.active { background: rgba(56,189,248,0.14); border-color: var(--accent); }
+  .pose-item img {
+    width: 34px; height: 38px; object-fit: contain;
+    background: #2f333e; border-radius: 4px; flex-shrink: 0;
+  }
+  .pose-meta { flex: 1; min-width: 0; }
+  .pose-name { font-weight: 600; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .pose-coord { font-size: 11px; color: var(--muted); font-family: Consolas, monospace; }
+  .tag { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(56,189,248,0.16); color: #7dd3fc; }
+  .tag.bind { background: rgba(34,197,94,0.16); color: #86efac; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); display: none; }
+  .pose-item.dirty .dot { display: inline-block; }
+
+  .editor-pane {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: #121418;
+  }
+  .subbar {
+    padding: 7px 12px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .canvas-wrap {
+    flex: 1;
+    overflow: auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    position: relative;
+  }
+  .canvas-wrap.dragover { outline: 2px dashed var(--accent); outline-offset: -8px; background: rgba(56,189,248,0.06); }
+  .checker {
+    background-image:
+      linear-gradient(45deg, #2a2e38 25%, transparent 25%),
+      linear-gradient(-45deg, #2a2e38 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #2a2e38 75%),
+      linear-gradient(-45deg, transparent 75%, #2a2e38 75%);
+    background-size: 20px 20px;
+    background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+    background-color: #21242c;
+  }
+  #editCanvas {
+    display: block;
+    cursor: crosshair;
+    box-shadow: 0 12px 36px rgba(0,0,0,0.55);
+    border: 1px solid var(--border);
+  }
+  .statusbar {
+    height: 30px;
+    padding: 0 14px;
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .preview-pane {
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .preview-tabs {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .preview-body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  #seatCanvas, #gridCanvas {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: #1b1e25;
+    max-width: 100%;
+    height: auto;
+  }
+  .export-box {
+    border-top: 1px solid var(--border);
+    padding: 10px;
+    background: var(--panel-2);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    flex-shrink: 0;
+  }
+  textarea {
+    width: 100%;
+    height: 92px;
+    background: #111318;
+    color: #cbd5e1;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px;
+    font: 11px/1.35 Consolas, monospace;
+    resize: vertical;
+    user-select: text;
+  }
+  .export-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; }
+  .toast { font-size: 11.5px; color: #4ade80; min-height: 16px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="title">
+    <span>DeskBoy · 形象与锚点校准器</span>
+    <span class="badge" id="canvasBadge">600×712</span>
+  </div>
+  <div class="toolbar-group">
+    <input type="file" id="inDir" webkitdirectory multiple hidden>
+    <input type="file" id="inZip" accept=".zip,.deskboy" hidden>
+    <input type="file" id="inImgs" accept=".png,.gif,.webp,.jpg,.jpeg" multiple hidden>
+    <button id="btnPickDir">导入本地文件夹</button>
+    <button id="btnPickZip">导入 ZIP 包</button>
+    <button id="btnPickImgs">追加图片/动图</button>
+  </div>
+</header>
+
+<div class="source-bar">
+  <div class="field">
+    <span>形象来源</span>
+    <select id="charSelect" style="min-width:170px"></select>
+  </div>
+  <div class="field">
+    <span>变体</span>
+    <select id="varSelect" style="min-width:110px"></select>
+  </div>
+  <div class="field" id="sockWrap">
+    <button id="btnSockBlack" class="active" title="切换大壮黑白袜">黑袜</button>
+  </div>
+  <div class="field" style="flex:1;min-width:240px">
+    <span>在线 URL</span>
+    <input type="url" id="remoteUrl" style="flex:1;min-width:160px" placeholder="https://.../character.json">
+    <button id="btnLoadUrl">在线加载</button>
+    <button id="btnLoadGithub" title="加载 GitHub main 分支上的大壮在线素材">GitHub 在线示例</button>
+  </div>
+</div>
+
+<main>
+  <aside>
+    <div class="canvas-cfg">
+      <label>画布宽 <input type="number" id="cW" min="64" max="2048"></label>
+      <label>画布高 <input type="number" id="cH" min="64" max="2048"></label>
+      <label>基准 X <input type="number" id="cAx" min="0" max="2048"></label>
+      <label>基准 Y <input type="number" id="cAy" min="0" max="2048"></label>
+      <label>头顶 Y <input type="number" id="cHead" min="0" max="2048"></label>
+      <label>脚底 Y <input type="number" id="cFeet" min="0" max="2048"></label>
+    </div>
+    <div class="pose-list" id="poseList"></div>
+  </aside>
+
+  <section class="editor-pane">
+    <div class="subbar">
+      <div class="field"><span>缩放</span>
+        <button data-zoom="0.75">0.75x</button>
+        <button data-zoom="1">1x</button>
+        <button data-zoom="1.5" class="active">1.5x</button>
+        <button data-zoom="2">2x</button>
+      </div>
+      <div class="field" id="frameCtrl" style="display:none">
+        <span>帧</span>
+        <select id="frameSelect"></select>
+        <button id="btnSyncFrames" title="把当前帧的 ax/ay/s 同步到本动作所有帧">同步全部帧</button>
+      </div>
+      <div class="field">
+        <span>点位</span>
+        <button id="modeAnchor" class="active">青色: 着地锚点</button>
+        <button id="modeGrab">绿色: 拎起抓点</button>
+        <button id="btnClearGrab" title="移除当前动作的拎起抓点" style="display:none">清除抓点</button>
+      </div>
+      <div class="field">ax <input type="number" id="inAx" step="1"></div>
+      <div class="field">ay <input type="number" id="inAy" step="1"></div>
+      <div class="field">s <input type="number" id="inS" step="0.01" min="0.1" max="5.0"></div>
+      <button id="btnResetOne">还原当前</button>
+    </div>
+    <div class="canvas-wrap" id="canvasWrap">
+      <canvas id="editCanvas" class="checker"></canvas>
+    </div>
+    <div class="statusbar">
+      <span id="hoverInfo">鼠标坐标: -</span>
+      <span>点击/拖动定位 · 方向键 ±1px · Shift+方向键 ±5px · 支持拖入 PNG/GIF/WebP</span>
+    </div>
+  </section>
+
+  <section class="preview-pane">
+    <div class="preview-tabs">
+      <div class="toolbar-group">
+        <button id="tabSeat" class="active">落坐窗沿预览</button>
+        <button id="tabGrid">动作总览</button>
+      </div>
+      <div class="toolbar-group" id="seatOpts">
+        <button id="btnGhost" class="active">叠影对比</button>
+        <button id="btnAnim" class="active">播放动画</button>
+        <button id="btnCycle">轮播</button>
+      </div>
+    </div>
+    <div class="preview-body">
+      <canvas id="seatCanvas" width="380" height="452"></canvas>
+      <canvas id="gridCanvas" width="700" height="860" style="display:none"></canvas>
+    </div>
+    <div class="export-box">
+      <div class="export-actions">
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button id="btnSaveTauri" class="ok" style="display:none">保存到角色并热生效</button>
+          <button id="btnDownload" class="primary">下载 character.json</button>
+          <button id="btnCopy">复制 JSON</button>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button id="btnImportText">导入文本</button>
+          <button id="btnResetAll">重置</button>
+        </div>
+      </div>
+      <textarea id="outBox" spellcheck="false" placeholder="实时生成的 character.json；也可粘贴 character.json 或旧版 POSE_LAYOUT 后点「导入文本」"></textarea>
+      <div class="toast" id="toast">已就绪：点击画布定位着地锚点，或从顶部选择/导入形象</div>
+    </div>
+  </section>
+</main>
+
+<script type="module" src="js/calibrator.js"></script>
+</body>
+</html>
