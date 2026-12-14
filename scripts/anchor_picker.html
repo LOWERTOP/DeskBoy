@@ -237,10 +237,12 @@
 <main>
   <aside>
     <div class="skin-bar" id="skinBar">
-      <button data-skin="white" class="active">纯白版</button>
-      <button data-skin="summer_white">清凉·白袜</button>
-      <button data-skin="summer_black">清凉·黑袜</button>
-      <button data-skin="base">原版</button>
+      <button data-skin="std_black" class="active">正装·黑袜</button>
+      <button data-skin="std_white">正装·白袜</button>
+      <button data-skin="summer_black_socks">清凉·黑袜</button>
+      <button data-skin="summer_white_socks">清凉·白袜</button>
+      <button data-skin="summer_black_shorts">清凉·黑短裤</button>
+      <button data-skin="summer_white_shorts">清凉·白短裤</button>
     </div>
     <div class="pose-list" id="poseList"></div>
   </aside>
@@ -364,7 +366,7 @@ const INITIAL_GRAB = { x: 169, y: 4 };
 let state = JSON.parse(JSON.stringify(INITIAL_LAYOUT));
 let grabState = { ...INITIAL_GRAB };
 let curKey = 'glance';
-let curSkin = 'white';
+let curSkin = 'std_black';
 let zoom = 1.5;
 let editMode = 'anchor'; // 'anchor' | 'grab'
 let previewTab = 'seat'; // 'seat' | 'grid'
@@ -373,21 +375,27 @@ let cycleTimer = null;
 let draggingPt = false;
 const imgCache = new Map();
 
+const SKIN_DIRS = {
+  std_black: '../src/assets/standard/black_socks/',
+  std_white: '../src/assets/standard/white_socks/',
+  summer_black_socks: '../src/assets/summer/P_black_socks/',
+  summer_white_socks: '../src/assets/summer/P_white_socks/',
+  summer_black_shorts: '../src/assets/summer/S_black_shorts/',
+  summer_white_shorts: '../src/assets/summer/S_white_shorts/'
+};
+
 function skinDir(skin) {
-  if (skin === 'white') return '../src/assets/white/';
-  if (skin === 'summer_white') return '../src/assets/summer/';
-  if (skin === 'summer_black') return '../src/assets/summer/black_socks/';
-  return '../src/assets/';
+  return SKIN_DIRS[skin] || SKIN_DIRS.std_black;
 }
 
 function loadSprite(skin, prefix) {
-  const url = skinDir(skin) + prefix + '.png';
+  const url = skinDir(skin) + prefix + '.webp';
   if (imgCache.has(url)) return Promise.resolve(imgCache.get(url));
   return new Promise(resolve => {
     const im = new Image();
     im.onload = () => { imgCache.set(url, im); resolve(im); };
     im.onerror = () => {
-      const fb = '../src/assets/' + prefix + '.png';
+      const fb = skinDir('std_black') + prefix + '.webp';
       const im2 = new Image();
       im2.onload = () => { imgCache.set(url, im2); resolve(im2); };
       im2.onerror = () => resolve(null);
@@ -417,7 +425,7 @@ function buildList() {
     item.dataset.key = k;
     const p = state[k];
     item.innerHTML = `
-      <img src="${skinDir(curSkin)}${prefix}.png" alt="">
+      <img src="${skinDir(curSkin)}${prefix}.webp" alt="">
       <div class="pose-meta">
         <div class="pose-name">${label} <span style="color:var(--muted);font-weight:400;font-size:11px">${k}</span> <span class="dot"></span></div>
         <div class="pose-coord">(${p.ax}, ${p.ay}) · s=${p.s.toFixed(2)}</div>

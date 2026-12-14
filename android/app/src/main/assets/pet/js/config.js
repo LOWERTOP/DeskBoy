@@ -1,10 +1,43 @@
 // 配置与动作定义：与旧版 pet.ini 完全兼容（单文件、可迁移）
-export const HIP_RATIO = 0.625;
-export const DEFAULT_SCALE = 0.4;
+// 统一动作画布与“着地/屁股”定位基准（所有动作切换、拖拽放手均以 (anchorX, anchorY) 落坐对齐）
+export const POSE_CANVAS = { W: 600, H: 712, anchorX: 284, anchorY: 496 };
+// 被拎起（struggle）时白衣捏起尖端在原图中的精确坐标，拖拽时锁定跟随鼠标
+export const STRUGGLE_GRAB = { x: 169, y: 4 };
+export const HIP_RATIO = POSE_CANVAS.anchorY / POSE_CANVAS.H;
+export const DEFAULT_SCALE = 0.3;
 export const SCALE_MIN = 0.15;
 export const SCALE_MAX = 4.0;
 export const DWELL = [8, 20];
 export const FPS = 30;
+
+// 各动作原图像素坐标系下的“着地/屁股”定位锚点 (ax, ay) 及等比例体型校正系数 s
+export const POSE_LAYOUT = {
+  glance:   { ax: 184, ay: 385, s: 1.00 },
+  doze:     { ax: 157, ay: 385, s: 1.00 },
+  sad:      { ax: 157, ay: 390, s: 0.99 },
+  phone:    { ax: 143, ay: 376, s: 1.00 },
+  bored:    { ax: 144, ay: 376, s: 1.00 },
+  blank:    { ax: 137, ay: 373, s: 1.00 },
+  surprise: { ax: 151, ay: 373, s: 1.00 },
+  stretch:  { ax: 127, ay: 386, s: 1.18 }, // 原图因举手被等比缩小，按 1.18x 还原与坐姿一致体型
+  yawn:     { ax: 140, ay: 367, s: 1.00 },
+  laugh:    { ax: 179, ay: 380, s: 1.00 },
+  laugh2:   { ax: 173, ay: 379, s: 1.00 },
+  typing:   { ax: 147, ay: 376, s: 1.00 },
+  shy:      { ax: 203, ay: 387, s: 0.98 },
+  struggle: { ax: 144, ay: 283, s: 1.23 },
+  fall:     { ax: 160, ay: 352, s: 1.19 },
+  tumble:   { ax: 215, ay: 166, s: 1.16 },
+  sign:     { ax: 195, ay: 378, s: 1.08 },
+  sock1:    { ax: 269, ay: 348, s: 1.07 },
+  sock2:    { ax: 177, ay: 346, s: 1.10 },
+  sock3:    { ax: 243, ay: 351, s: 1.09 },
+  sock4:    { ax: 147, ay: 346, s: 1.08 },
+  sock5:    { ax: 171, ay: 334, s: 1.09 },
+  music:    { ax: 199, ay: 408, s: 0.96 },
+  music2:   { ax: 199, ay: 409, s: 0.96 },
+  music3:   { ax: 200, ay: 410, s: 0.96 }
+};
 
 // 动作：键名 → 素材前缀
 export const FILES = [
@@ -25,14 +58,41 @@ export const ACTIONS = [
   ['surprise', '惊讶'], ['stretch', '伸懒腰'], ['yawn', '打哈欠'],
   ['laugh', '开心大笑'], ['laugh2', '开心大笑 B'], ['typing', '敲键盘'],
   ['shy', '害羞挠头'], ['struggle', '被拎起挣扎'], ['fall', '松手飞出'],
-  ['tumble', '落地翻滚'], ['music', '戴耳机听歌']
+  ['tumble', '落地翻滚'], ['sign', '举牌提醒'], ['sock', '扔袜子'],
+  ['music', '戴耳机听歌']
 ];
 
 export const NO_LOOP = ['typing', 'shy', 'struggle', 'fall', 'tumble', 'sign',
-  'sock1', 'sock2', 'sock3', 'sock4', 'sock5', 'music', 'music2', 'music3'];
+  'sock', 'sock1', 'sock2', 'sock3', 'sock4', 'sock5', 'music', 'music2', 'music3'];
 export const ONESHOT = ['laugh', 'surprise', 'yawn', 'stretch'];
-export const SKINS = [['base', '原版（白背心）'], ['summer', '清凉版']];
-export const SKIN_DIRS = { base: '', summer: 'summer' };
+// 服装（皮肤）：每个选项对应一套完整素材目录，袜子颜色直接画在素材里
+export const SKINS = [
+  ['std_black', '正装 · 黑袜'], ['std_white', '正装 · 白袜'],
+  ['summer_black_socks', '清凉 · 黑袜'], ['summer_white_socks', '清凉 · 白袜'],
+  ['summer_black_shorts', '清凉 · 黑短裤'], ['summer_white_shorts', '清凉 · 白短裤']
+];
+export const SKIN_DIRS = {
+  std_black: 'standard/black_socks',
+  std_white: 'standard/white_socks',
+  summer_black_socks: 'summer/P_black_socks',
+  summer_white_socks: 'summer/P_white_socks',
+  summer_black_shorts: 'summer/S_black_shorts',
+  summer_white_shorts: 'summer/S_white_shorts'
+};
+export const DEFAULT_SKIN = 'std_black';
+
+// 各帧素材的基准像素尺寸：POSE_LAYOUT / EYE_COARSE / EYE_FIXED 都以该坐标系标注。
+// 换装素材若尺寸不同（如高清短裤版），加载时会先等比缩回基准，锚点与眨眼合成无需另行适配
+export const POSE_REF = {
+  glance: [356, 518], doze: [330, 518], sad: [337, 518], phone: [344, 518],
+  bored: [353, 518], blank: [337, 518], surprise: [383, 518], stretch: [340, 518],
+  yawn: [364, 518], laugh: [471, 517], laugh2: [471, 517], typing: [344, 518],
+  shy: [373, 518], struggle: [391, 441], fall: [297, 520], tumble: [472, 221],
+  sign: [394, 525],
+  sock1: [426, 517], sock2: [426, 517], sock3: [426, 517],
+  sock4: [394, 525], sock5: [394, 525],
+  music: [412, 525], music2: [412, 525], music3: [412, 525]
+};
 
 // 睁眼动作的粗略眼位（原图像素坐标），用于合成闭眼帧
 export const EYE_COARSE = {
@@ -53,13 +113,13 @@ export const DEFAULT_LOOP = ['glance', 'doze', 'sad', 'phone', 'bored', 'blank',
 export const DEFAULTS = {
   pet: {
     ver: 3, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
-    follow: 1, pin: 0, seq: 0, key_log: 1, pin_topmost: 0,
+    follow: 0, pin: 1, seq: 0, key_log: 1, pin_topmost: 0,
     loop: DEFAULT_LOOP.slice(),
-    action_order: DEFAULT_LOOP.slice(),
+    action_order: ACTIONS.map(a => a[0]),
     hide_key: 'Ctrl+Alt+H', clip: 1, music: 1, remember: 1, right_click: 1,
-    music_peak: 0.003, skin: 'base', sock_black: 1,
+    music_peak: 0.003, skin: DEFAULT_SKIN, sock_black: 1,
     action: 'glance', backlight: 30,
-    update_url: '', autostart: 0
+    autostart: 1
   },
   stat: { date: '', touch: 0, keys: 0, secs: 0, total: 0 }
 };
@@ -110,18 +170,33 @@ export function loadConfig(text, availableKeys) {
       cfg.pet[k] = v.split(',').map(s => s.trim()).filter(Boolean);
     } else cfg.pet[k] = v;
   }
+  // 旧版皮肤键（base/summer/white）迁移到新版服装；纯白版素材已下线，回退到正装
+  const oldSkin = cfg.pet.skin;
+  const legacySkin = {
+    base: cfg.pet.sock_black ? 'std_black' : 'std_white',
+    summer: cfg.pet.sock_black ? 'summer_black_socks' : 'summer_white_socks',
+    white: 'std_white'
+  };
+  cfg.pet.skin = legacySkin[oldSkin] || (SKIN_DIRS[oldSkin] ? oldSkin : DEFAULT_SKIN);
   // 旧版本配置缩放不沿用
   if ((cfg.pet.ver || 0) < 3) cfg.pet.scale = DEFAULT_SCALE;
   cfg.pet.scale = Math.min(SCALE_MAX, Math.max(SCALE_MIN, cfg.pet.scale || DEFAULT_SCALE));
+  // 从旧版 0.625 / 0.7126 锚点平滑迁移到新的“着地/屁股”基准比例
+  if (Math.abs((cfg.pet.hip || 0) - 0.625) < 0.002 || Math.abs((cfg.pet.hip || 0) - 0.7126) < 0.002) {
+    cfg.pet.hip = HIP_RATIO;
+  }
   cfg.pet.hip = Math.min(0.9, Math.max(0.3, cfg.pet.hip || HIP_RATIO));
 
-  const avail = availableKeys && availableKeys.length ? availableKeys : DEFAULT_LOOP;
+  const avail = availableKeys && availableKeys.length ? availableKeys : ACTIONS.map(a => a[0]);
   const allowed = new Set(avail);
   let order = (cfg.pet.action_order || []).filter((k, i, a) => allowed.has(k) && a.indexOf(k) === i);
   order = order.concat(avail.filter(k => !order.includes(k)));
   cfg.pet.action_order = order;
   let loop = (cfg.pet.loop || []).filter((k, i, a) => allowed.has(k) && a.indexOf(k) === i);
-  if (!loop.length) loop = order.slice();
+  if (!loop.length) {
+    loop = DEFAULT_LOOP.filter(k => allowed.has(k));
+    if (!loop.length) loop = order.slice(0, 1);
+  }
   cfg.pet.loop = loop;
 
   const st = ini.sections.stat || {};
@@ -172,11 +247,9 @@ export function serializeConfig(cfg) {
   push('key_log', p.key_log ? '1' : '0');
   push('pin_topmost', p.pin_topmost ? '1' : '0');
   push('music_peak', Number(p.music_peak || 0.003).toFixed(5));
-  push('skin', p.skin);
-  push('sock_black', p.sock_black ? '1' : '0');
+  push('skin', p.skin || DEFAULT_SKIN);
   push('backlight', p.backlight || 0);
   push('action', p.action || 'glance');
-  push('update_url', p.update_url || '');
   push('autostart', p.autostart ? '1' : '0');
   lines.push('', '[stat]');
   lines.push(`date = ${cfg.stat.date || ''}`);

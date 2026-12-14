@@ -14,10 +14,12 @@
 
 * { box-sizing: border-box; }
 
-.panel-page html, .panel-page body,
-html body.panel-page {
+html:has(> body.panel-page),
+body.panel-page {
   margin: 0;
   padding: 0;
+  width: 100%;
+  height: 100%;
   background: transparent;
   overflow: hidden;
 }
@@ -28,11 +30,11 @@ body.panel-page {
   -webkit-font-smoothing: antialiased;
 }
 
-/* 面板容器：桌面端是独立窗口，安卓端内嵌在 pet.html 的浮层里，两个页面共用 */
+/* 面板容器：桌面端留出足够透明边距完整容纳阴影，安卓端内嵌在 pet.html 的浮层里 */
 #panel-root {
   width: 100vw;
   height: 100vh;
-  padding: 10px;
+  padding: 24px 32px 40px 32px;
 }
 
 /* 注意：.embedded 设了 display:flex，会盖掉 hidden 属性默认的 display:none，必须显式兜住 */
@@ -56,8 +58,8 @@ body.panel-page {
   flex-direction: column;
   border-radius: var(--radius);
   background: rgba(var(--card), 0.985);
-  box-shadow: 0 18px 50px rgba(15, 23, 42, 0.28), 0 2px 8px rgba(15, 23, 42, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.7);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.22), 0 2px 8px rgba(15, 23, 42, 0.10);
+  border: 1px solid rgba(226, 232, 240, 0.85);
   overflow: hidden;
 }
 
@@ -385,13 +387,17 @@ textarea.input {
 
 .list-item .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.skin-cards { display: flex; gap: 10px; }
+.skin-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
 
 .skin-card {
-  flex: 1;
+  min-width: 0;
   border: 1.5px solid rgba(var(--line), 1);
   border-radius: 12px;
-  padding: 10px;
+  padding: 10px 6px;
   cursor: pointer;
   background: #fff;
   text-align: center;
@@ -448,6 +454,8 @@ textarea.input {
 
 .toast.show { opacity: 1; }
 
+body.panel-page .toast { bottom: 54px; }
+
 .footer {
   padding: 8px 16px 10px;
   font-size: 10.5px;
@@ -469,6 +477,9 @@ textarea.input {
 /* ---------- 移动端 / 小窗口自适应 ---------- */
 /* 目标：不同屏宽、不同 DPR、横屏都不出现挤压、错位、横向溢出 */
 @media (max-width: 460px) {
+  /* 6 套服装在窄屏排成两列，避免卡片被压扁 */
+  .skin-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
   /* 安卓设置页现在是整屏 Activity（非 embedded），去掉外边距和圆角，贴满屏幕 */
   #panel-root { padding: 0; }
   #panel-root.embedded { padding: 0; }
@@ -537,7 +548,8 @@ textarea.input {
 
   .list-item { flex-wrap: wrap; }
   .btn { padding: 7px 12px; }
-  .skin-card img { width: 54px; height: 54px; }
+  .skin-card { padding: 8px 4px; font-size: 11px; }
+  .skin-card img { width: 48px; height: 48px; }
 }
 
 /* 横屏 / 矮屏：把卡片撑满，压缩头部，避免内容被裁掉 */

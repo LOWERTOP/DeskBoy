@@ -5,6 +5,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -12,7 +14,15 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -20,46 +30,93 @@ import android.widget.Switch
 import android.widget.TextView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory
+import androidx.webkit.WebViewAssetLoader
 
 /**
- * APP 首页：把桌宠大小与各类常用配置固定放在首页，不再依赖长按桌宠唤出的面板。
- * 首页整体可滚动，任何屏幕尺寸下都不会出现内容超出/裁切。
+ * APP 首页：底部「首页 / 设置」两个标签页，微信式切换。
+ * - 首页：桌宠大小 + 常用开关 + 启动/关闭（与详细设置同一套卡片视觉）
+ * - 设置：内嵌 panel.html（与长按桌宠打开的详细设置完全同一份页面）
  */
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("pet", Context.MODE_PRIVATE) }
+    private lateinit var contentHost: FrameLayout
+    private lateinit var homeScroll: ScrollView
     private lateinit var configHost: LinearLayout
+    private lateinit var tabBar: LinearLayout
     private var scaleLabel: TextView? = null
+
+    private var web: WebView? = null
+    private var bridgeRef: PetBridge? = null
+    private var tab = 0
+    private val tabIcons = mutableListOf<ImageView>()
+    private val tabLabels = mutableListOf<TextView>()
+
+    // 与 panel.css 保持一致的配色，首页和详细设置视觉统一
+    private val cInk = Color.rgb(30, 41, 59)
+    private val cInk2 = Color.rgb(100, 116, 139)
+    private val cBrand = Color.rgb(58, 132, 255)
+    private val cBrand2 = Color.rgb(37, 99, 235)
+    private val cLine = Color.rgb(226, 232, 240)
+    private val cBg = Color.rgb(248, 250, 255)
+    private val cTabOff = Color.rgb(138, 148, 166)
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val scroll = ScrollView(this).apply {
-            isFillViewport = true
-            setBackgroundColor(Color.rgb(246, 248, 252))
-        }
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(18), dp(18), dp(26))
+            setBackgroundColor(cBg)
         }
-        scroll.addView(root, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        setContentView(scroll)
 
-        root.addView(TextView(this).apply {
-            text = "大壮桌宠 · 安卓版"
-            textSize = 21f
-            setTextColor(Color.rgb(30, 41, 59))
-        })
-        root.addView(TextView(this).apply {
-            text = "桌宠以悬浮窗形式常驻桌面；下面的配置随时可调，不需要长按桌宠。"
-            textSize = 13f
-            setTextColor(Color.rgb(100, 116, 139))
-            setPadding(0, dp(6), 0, dp(14))
-        })
+        contentHost = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        root.addView(contentHost)
 
+        // 首页内容
+        homeScroll = ScrollView(this).apply { isFillViewport = true }
+        val homeRoot = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+        }
+        homeScroll.addView(homeRoot, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        contentHost.addView(homeScroll, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
+        // 顶部头像 + 标题（和详细设置面板头部一致的样式）
+        homeRoot.addView(buildHeader())
         configHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(configHost)
+        homeRoot.addView(configHost)
+
+        // 底部切换栏
+        root.addView(View(this).apply {
+            setBackgroundColor(cLine)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1))
+        })
+        tabBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(58))
+            addView(tabItem(R.drawable.ic_tab_home, "首页", 0))
+            addView(tabItem(R.drawable.ic_tab_settings, "设置", 1))
+        }
+        root.addView(tabBar)
+
+        // 手势条/导航栏安全区
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            tabBar.setPadding(0, 0, 0, insets.systemWindowInsetBottom)
+            insets
+        }
+
+        setContentView(root)
+        updateTabs()
 
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -75,9 +132,166 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------- 顶部标题 ----------
+    private fun buildHeader(): View {
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(2), dp(2), dp(16))
+        }
+        val avatar = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
+            contentDescription = "大壮"
+            try {
+                assets.open("pet/assets/avatar_shy.png").use { stream ->
+                    val bmp = BitmapFactory.decodeStream(stream)
+                    if (bmp != null) {
+                        setImageDrawable(
+                            RoundedBitmapDrawableFactory.create(resources, bmp)
+                                .apply { isCircular = true })
+                    }
+                }
+            } catch (e: Exception) {
+                // 素材缺失时不显示头像，不影响功能
+            }
+        }
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, 0, 0)
+        }
+        texts.addView(TextView(this).apply {
+            text = "大壮桌宠"
+            textSize = 19f
+            setTextColor(cInk)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        })
+        texts.addView(TextView(this).apply {
+            text = "安卓版 · 桌面悬浮桌宠"
+            textSize = 12f
+            setTextColor(cInk2)
+            setPadding(0, dp(3), 0, 0)
+        })
+        head.addView(avatar)
+        head.addView(texts)
+        return head
+    }
+
+    // ---------- 底部标签 ----------
+    private fun tabItem(iconRes: Int, label: String, index: Int): View {
+        val item = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+            isClickable = true
+            setOnClickListener { showTab(index) }
+        }
+        val icon = ImageView(this).apply {
+            setImageResource(iconRes)
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+        }
+        val text = TextView(this).apply {
+            text = label
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(2), 0, 0)
+        }
+        item.addView(icon)
+        item.addView(text)
+        tabIcons.add(icon)
+        tabLabels.add(text)
+        return item
+    }
+
+    private fun updateTabs() {
+        tabIcons.forEachIndexed { i, iv ->
+            iv.setColorFilter(if (i == tab) cBrand else cTabOff)
+        }
+        tabLabels.forEachIndexed { i, tv ->
+            tv.setTextColor(if (i == tab) cBrand else cTabOff)
+            tv.paint.isFakeBoldText = i == tab
+        }
+    }
+
+    private fun showTab(index: Int) {
+        tab = index
+        val usingSettings = index == 1
+        homeScroll.visibility = if (usingSettings) View.GONE else View.VISIBLE
+        if (usingSettings) {
+            ensureWeb()
+            web?.visibility = View.VISIBLE
+            // 打开设置页时暂时收起悬浮桌宠，避免挡住表单
+            PetOverlayService.onPanelOpen(true)
+        } else {
+            web?.visibility = View.GONE
+            PetOverlayService.onPanelOpen(false)
+            rebuild()
+        }
+        updateTabs()
+    }
+
+    /** 懒加载设置页 WebView（与 PanelActivity 加载同一份 panel.html） */
+    private fun ensureWeb() {
+        if (web != null) return
+        val w = WebView(this).apply {
+            setBackgroundColor(cBg)
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                allowFileAccess = true
+                mediaPlaybackRequiresUserGesture = false
+                builtInZoomControls = false
+            }
+        }
+        val bridge = PetBridge(this, w, closeAction = { runOnUiThread { showTab(0) } })
+        bridgeRef = bridge
+        w.addJavascriptInterface(bridge, "PetBridge")
+        val loader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+        w.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest
+            ): WebResourceResponse? {
+                return loader.shouldInterceptRequest(request.url)
+            }
+        }
+        contentHost.addView(w, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        w.loadUrl("https://appassets.androidplatform.net/assets/pet/panel.html?page=home")
+        web = w
+    }
+
     override fun onResume() {
         super.onResume()
-        rebuild()
+        if (tab == 0) rebuild()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (tab == 1) PetOverlayService.onPanelOpen(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // 退到后台时把悬浮桌宠放出来，别让它一直藏着
+        if (tab == 1) PetOverlayService.onPanelOpen(false)
+    }
+
+    override fun onBackPressed() {
+        if (tab == 1) {
+            showTab(0)
+            return
+        }
+        super.onBackPressed()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        PetOverlayService.onPanelOpen(false)
+        bridgeRef = null
+        try { web?.destroy() } catch (e: Exception) { /* 忽略 */ }
+        web = null
     }
 
     // ---------- 首页 UI ----------
@@ -90,7 +304,7 @@ class MainActivity : Activity() {
         scaleLabel = TextView(this).apply {
             text = p.scalePct.toString() + "%"
             textSize = 13f
-            setTextColor(Color.rgb(37, 99, 235))
+            setTextColor(cBrand)
             gravity = Gravity.END
         }
         val scaleHead = LinearLayout(this).apply {
@@ -100,12 +314,14 @@ class MainActivity : Activity() {
         scaleHead.addView(TextView(this).apply {
             text = "拖动滑杆调整桌宠大小"
             textSize = 13f
-            setTextColor(Color.rgb(100, 116, 139))
+            setTextColor(cInk2)
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         scaleHead.addView(scaleLabel)
         val seek = SeekBar(this).apply {
             max = 385
             progress = (p.scalePct - 15).coerceIn(0, 385)
+            progressTintList = ColorStateList.valueOf(cBrand)
+            thumbTintList = ColorStateList.valueOf(cBrand)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
                     scaleLabel?.text = (value + 15).toString() + "%"
@@ -153,37 +369,18 @@ class MainActivity : Activity() {
                         .setAction(PetOverlayService.ACTION_SHOW_PET))
             }
         })
-        act.addView(button("打开完整设置面板", false) {
-            if (!Settings.canDrawOverlays(this)) {
-                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName")))
-                return@button
-            }
-            if (PetOverlayService.running) {
-                PetOverlayService.requestOpenPanel(this, "home")
-            } else {
-                ContextCompat.startForegroundService(this,
-                    Intent(this, PetOverlayService::class.java))
-                handler.postDelayed({
-                    PetOverlayService.requestOpenPanel(this, "home")
-                }, 1200)
-            }
-            moveTaskToBack(true)
-        })
         act.addView(button("关闭悬浮桌宠", false) {
             stopService(Intent(this, PetOverlayService::class.java))
         })
         configHost.addView(act)
     }
 
-    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
-
     private fun card(title: String): LinearLayout {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setPadding(dp(16), dp(13), dp(16), dp(13))
             background = GradientDrawable().apply {
-                cornerRadius = dp(14).toFloat()
+                cornerRadius = dp(16).toFloat()
                 setColor(Color.WHITE)
             }
         }
@@ -194,8 +391,8 @@ class MainActivity : Activity() {
         box.addView(TextView(this).apply {
             text = title
             textSize = 12f
-            setTextColor(Color.rgb(100, 116, 139))
-            setPadding(0, 0, 0, dp(6))
+            setTextColor(cInk2)
+            setPadding(0, 0, 0, dp(4))
         })
         return box
     }
@@ -207,7 +404,7 @@ class MainActivity : Activity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, dp(8))
+            setPadding(0, dp(9), 0, dp(9))
         }
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -216,7 +413,7 @@ class MainActivity : Activity() {
         texts.addView(TextView(this).apply {
             text = title
             textSize = 15f
-            setTextColor(Color.rgb(30, 41, 59))
+            setTextColor(cInk)
         })
         texts.addView(TextView(this).apply {
             text = desc
@@ -226,6 +423,13 @@ class MainActivity : Activity() {
         })
         val sw = Switch(this).apply {
             isChecked = value
+            // 开关颜色跟随品牌蓝，和详细设置里的开关一致
+            thumbTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(cBrand, Color.WHITE))
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(Color.argb(90, 58, 132, 255), Color.rgb(226, 232, 240)))
             setOnCheckedChangeListener { _, v -> onChange(v) }
         }
         row.addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -236,24 +440,17 @@ class MainActivity : Activity() {
     private fun button(text: String, primary: Boolean, onClick: () -> Unit): Button {
         val btn = Button(this).apply {
             this.text = text
-            textSize = 14f
+            textSize = 15f
+            isAllCaps = false
             setOnClickListener { onClick() }
         }
-        if (primary) {
-            btn.background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(Color.rgb(58, 132, 255))
-            }
-            btn.setTextColor(Color.WHITE)
-        } else {
-            btn.background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(Color.rgb(238, 243, 252))
-            }
-            btn.setTextColor(Color.rgb(37, 99, 235))
+        btn.background = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor(if (primary) cBrand else Color.rgb(238, 243, 252))
         }
+        btn.setTextColor(if (primary) Color.WHITE else cBrand2)
         val params = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(46))
         params.bottomMargin = dp(8)
         btn.layoutParams = params
         return btn

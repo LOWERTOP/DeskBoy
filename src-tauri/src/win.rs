@@ -78,6 +78,7 @@ type WinEventProc = unsafe extern "system" fn(isize, u32, isize, i32, i32, u32, 
 #[link(name = "user32")]
 extern "system" {
     fn GetForegroundWindow() -> isize;
+    fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, flags: u32) -> i32;
     fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
     fn IsWindowVisible(hwnd: isize) -> i32;
     fn IsIconic(hwnd: isize) -> i32;
@@ -916,4 +917,77 @@ pub fn audio_peak() -> Option<f64> {
 
 pub fn audio_reset() {
     audio::reset();
+}
+
+// ---------- WebView2 运行库自检 / 自动安装 ----------
+
+const MB_OK: u32 = 0x0;
+const MB_YESNO: u32 = 0x4;
+const MB_ICONERROR: u32 = 0x10;
+const MB_ICONWARNING: u32 = 0x30;
+const IDYES: i32 = 6;
+
+const WEBVIEW2_URL: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
+
+fn msg_box(text: &str, title: &str, flags: u32) -> i32 {
+    let t = wide(text);
+    let c = wide(title);
+    unsafe { MessageBoxW(0, t.as_ptr(), c.as_ptr(), flags) }
+}
+
+/// 精简版系统 / 关掉 Edge 的电脑没有 WebView2 运行库，Tauri 会直接弹英文报错，
+/// 这里先给中文说明，并支持一键下载安装，装好后自动继续启动
+pub fn ensure_webview2() {
+    if tauri::webview_version().is_ok() {
+        return;
+    }
+    let ans = msg_box(
+        "这台电脑缺少 WebView2 运行库（Windows 自带的网页内核），大壮需要它才能显示。\n\n\
+         【是】现在自动下载安装（约 2 MB，需要联网，约 1 分钟）\n\
+         【否】打开官方下载页面，手动安装后再打开大壮",
+        "大壮 · 缺少 WebView2 运行库",
+        MB_YESNO | MB_ICONWARNING,
+    );
+    if ans != IDYES {
+        open_url(WEBVIEW2_URL);
+        std::process::exit(0);
+    }
+    if install_webview2() && tauri::webview_version().is_ok() {
+        return;
+    }
+    msg_box(
+        "自动安装没有完成（可能没联网、被安全软件拦截，或取消了管理员授权）。\n\n\
+         请手动下载安装后重新打开大壮：\nhttps://developer.microsoft.com/microsoft-edge/webview2/",
+        "大壮 · 安装失败",
+        MB_OK | MB_ICONERROR,
+    );
+    std::process::exit(0);
+}
+
+fn open_url(url: &str) {
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+}
+
+/// 下载微软官方 Evergreen 引导程序（约 2MB）并运行它的安装界面
+fn install_webview2() -> bool {
+    let url = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+    let path = std::env::temp_dir().join("MicrosoftEdgeWebview2Setup.exe");
+    let resp = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(600))
+        .build()
+        .and_then(|c| c.get(url).send())
+        .and_then(|r| r.error_for_status())
+        .and_then(|r| r.bytes());
+    let bytes = match resp {
+        Ok(b) if b.len() > 100_000 => b,
+        _ => return false,
+    };
+    if std::fs::write(&path, &bytes).is_err() {
+        return false;
+    }
+    let st = std::process::Command::new(&path).arg("/install").status();
+    let _ = std::fs::remove_file(&path);
+    matches!(st, Ok(s) if s.success())
 }

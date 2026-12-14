@@ -1,4 +1,6 @@
 // 飞向鼠标的袜子：独立小窗自己沿抛物线飞行，命中后炸星星
+import { SKIN_DIRS, DEFAULT_SKIN } from './config.js';
+
 const TAURI = window.__TAURI__;
 const invoke = (cmd, args = {}) => TAURI.core.invoke(cmd, args);
 
@@ -45,16 +47,13 @@ function loadImage(urls) {
   });
 }
 
-async function getSprite(skin, sockBlack) {
-  const key = skin + '|' + (sockBlack ? 1 : 0);
-  if (sprite && spriteKey === key) return sprite;
-  const sub = skin && skin !== 'base' ? skin : '';
-  const urls = [];
-  if (sub && sockBlack) urls.push(`assets/${sub}/black_socks/sockfly.png`);
-  if (sockBlack) urls.push('assets/black_socks/sockfly.png');
-  if (sub) urls.push(`assets/${sub}/sockfly.png`);
-  urls.push('assets/sockfly.png');
-  const img = await loadImage(urls);
+async function getSprite(skin) {
+  const dir = SKIN_DIRS[skin] || SKIN_DIRS[DEFAULT_SKIN];
+  if (sprite && spriteKey === dir) return sprite;
+  const img = await loadImage([
+    `assets/${dir}/sockfly.webp`,
+    `assets/${SKIN_DIRS[DEFAULT_SKIN]}/sockfly.webp`
+  ]);
   if (!img) return null;
   const c = document.createElement('canvas');
   c.width = img.width;
@@ -62,7 +61,7 @@ async function getSprite(skin, sockBlack) {
   const cx = c.getContext('2d');
   cx.drawImage(img, 0, 0);
   sprite = c;
-  spriteKey = key;
+  spriteKey = dir;
   return c;
 }
 
@@ -109,7 +108,7 @@ function frame() {
     const p = (t - fly.t0) / SOCK_FLY_DUR;
     if (p < 1) {
       const x = fly.x0 + (fly.tx - fly.x0) * p;
-      const y = fly.y0 + (fly.ty - fly.y0) * p - 4 * fly.cy * p * (1 - p);
+      const y = fly.y0 + (fly.ty - fly.y0) * p - 4 * fly.arc * p * (1 - p);
       drawSock(fly.scale);
       invoke('sock_move', { cx: x, cy: y });
       requestAnimationFrame(frame);
@@ -136,14 +135,14 @@ function frame() {
 async function onFly(p) {
   // 袜子窗口可能在另一块缩放比例不同的屏幕上，每次飞行前对齐一次 DPR
   if (Math.abs((window.devicePixelRatio || 1) - dpr) > 0.01) setupCanvas();
-  const sp = await getSprite(p.skin || 'base', !!p.sock_black);
+  const sp = await getSprite(p.skin || DEFAULT_SKIN);
   if (!sp) return;
   const y0 = p.y0, ty = p.ty;
   fly = {
     t0: performance.now() / 1000,
     x0: p.x0, y0, tx: p.tx, ty,
     scale: p.scale || 0.4,
-    cy: Math.min(y0, ty) - Math.max(40, 90 * (p.scale || 0.4))
+    arc: Math.max(40, 90 * (p.scale || 0.4)) * dpr
   };
   fx = null;
   requestAnimationFrame(frame);

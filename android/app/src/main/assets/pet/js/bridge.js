@@ -58,8 +58,8 @@ export const bridge = {
       this.info = await TAURI.core.invoke('get_env');
       for (const ev of ['seat', 'hover', 'key', 'volume', 'audio', 'clip',
         'fullscreen', 'panel-open', 'panel-close', 'update-progress',
-        'panel-cmd', 'hotkey', 'drag-state',
-        'download-done', 'download-failed']) {
+        'panel-cmd', 'hotkey', 'drag-state', 'window-sync', 'mouse-shake',
+        'tray-open-panel', 'download-done', 'download-failed']) {
         await TAURI.event.listen(ev, e => dispatch(ev, e.payload));
       }
     } else if (platform === 'android') {
@@ -139,13 +139,19 @@ export const bridge = {
       try {
         const s = JSON.parse(window.PetBridge.getScreen());
         if (s && s.w > 0 && s.h > 0) {
-          return { x: 0, y: 0, w: s.w, h: s.h,
-            work: { x: 0, y: 0, w: s.w, h: s.h } };
+          return { x: 0, y: 0, w: s.w, h: s.h, scale: 1,
+            work: { x: 0, y: 0, w: s.w, h: s.h },
+            monitors: [{ x: 0, y: 0, w: s.w, h: s.h,
+              work_x: 0, work_y: 0, work_w: s.w, work_h: s.h,
+              scale: 1, dpr: window.devicePixelRatio || 1, primary: true }] };
         }
       } catch (e) { /* 忽略，退回窗口尺寸 */ }
     }
-    return { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight,
-      work: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight } };
+    return { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight, scale: 1,
+      work: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight },
+      monitors: [{ x: 0, y: 0, w: window.innerWidth, h: window.innerHeight,
+        work_x: 0, work_y: 0, work_w: window.innerWidth, work_h: window.innerHeight,
+        scale: 1, dpr: window.devicePixelRatio || 1, primary: true }] };
   },
 
   async setHitMask(w, h, cells) {
@@ -182,11 +188,11 @@ export const bridge = {
     try { return await TAURI.core.invoke('cursor_pos'); } catch (e) { return null; }
   },
 
-  async sockStart(x0, y0, tx, ty, scale, skin, sockBlack) {
+  async sockStart(x0, y0, tx, ty, scale, skin) {
     if (!hasTauri) return;
     try {
       await TAURI.core.invoke('sock_start',
-        { x0, y0, tx, ty, scale, skin, sockBlack: !!sockBlack });
+        { x0, y0, tx, ty, scale, skin });
     } catch (e) { /* 忽略 */ }
   },
 
