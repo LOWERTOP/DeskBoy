@@ -180,6 +180,11 @@ class PetOverlayService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_RELOAD -> PetBridge.emit(web, "panel-cmd", "{\"cmd\":\"reload\"}")
+            ACTION_BROADCAST -> {
+                val ev = intent.getStringExtra("event") ?: ""
+                val pl = intent.getStringExtra("payload") ?: "{}"
+                if (ev.isNotEmpty()) PetBridge.emit(web, ev, pl)
+            }
             ACTION_OPEN_PANEL -> setPanel(true, intent.getStringExtra("page") ?: "home")
             ACTION_SHOW_PET -> {
                 showPet(true)
@@ -364,6 +369,7 @@ class PetOverlayService : Service() {
 
     companion object {
         const val ACTION_RELOAD = "com.dazhuang.pet.RELOAD"
+        const val ACTION_BROADCAST = "com.dazhuang.pet.BROADCAST"
         const val ACTION_OPEN_PANEL = "com.dazhuang.pet.OPEN_PANEL"
         const val ACTION_SHOW_PET = "com.dazhuang.pet.SHOW_PET"
         const val ACTION_QUIT = "com.dazhuang.pet.QUIT"
@@ -400,6 +406,17 @@ class PetOverlayService : Service() {
             try {
                 ctx.startService(Intent(ctx, PetOverlayService::class.java)
                     .setAction(ACTION_RELOAD))
+            } catch (_: Exception) {}
+        }
+
+        /** 设置页（独立 WebView）把自己的命令转给悬浮桌宠，避免改完不生效 */
+        fun broadcast(ctx: Context, event: String, payload: String) {
+            if (!running) return
+            try {
+                ctx.startService(Intent(ctx, PetOverlayService::class.java)
+                    .setAction(ACTION_BROADCAST)
+                    .putExtra("event", event)
+                    .putExtra("payload", payload))
             } catch (_: Exception) {}
         }
 

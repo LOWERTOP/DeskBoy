@@ -155,7 +155,15 @@
 
 ### macOS
 
-需在 Mac 上自行构建（见下文构建章节）。首次启动后若提示辅助功能权限，请到「系统设置 → 隐私与安全性 → 辅助功能」勾选 `DaZhuang`。
+- **`DaZhuang_*.dmg`** — 通用二进制（Apple Silicon + Intel），由 GitHub Actions 的 macOS 运行器构建，挂在 [Releases](https://github.com/dazhuang-pet/dazhuang/releases/latest) 页面。
+- 当前版本未做 Apple 签名与公证，首次打开请在 Finder 里右键 →「打开」；若被拦截可执行：
+
+```bash
+xattr -dr com.apple.quarantine /Applications/DaZhuang.app
+```
+
+- 首次启动后若提示辅助功能权限，请到「系统设置 → 隐私与安全性 → 辅助功能」勾选 `DaZhuang`。
+- 也可自行构建：`bash scripts/macos/setup_macos.sh` + `bash scripts/macos/build_macos.sh universal`。
 
 ### 平台能力差异
 
