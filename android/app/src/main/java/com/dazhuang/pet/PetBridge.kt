@@ -26,7 +26,7 @@ class PetBridge(
 ) {
 
     companion object {
-        const val VERSION = "2.1.11"
+        const val VERSION = "2.2.5"
         // 在线更新地址固定内置，不再暴露给用户配置
         const val UPDATE_URL = "https://kejiruanku.cc.cd/dazhuang/latest.json"
 
@@ -51,6 +51,16 @@ class PetBridge(
 
     @JavascriptInterface
     fun loadConfig(): String = prefs.getString("ini", "") ?: ""
+
+    /**
+     * 设置页（独立 WebView / 独立 Activity）把命令转发给悬浮桌宠：
+     * 以前 bridge.emit 在安卓只在当前页面内广播，导致从"应用设置页"改服装、改开关
+     * 桌宠收不到，看起来就是"点完不换装"。
+     */
+    @JavascriptInterface
+    fun notifyPet(event: String, payload: String) {
+        PetOverlayService.broadcast(ctx, event, payload)
+    }
 
     @JavascriptInterface
     fun saveConfig(text: String) {

@@ -50,6 +50,13 @@ android {
     }
 
     buildTypes {
+        // debug 包也统一用固定发布签名：以前 debug 包用的是本机 ~/.android/debug.keystore，
+        // 换机器/换构建环境就换签名，覆盖安装会报"应用签名不一致"
+        debug {
+            if (signingReady) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
