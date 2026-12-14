@@ -1,4 +1,5 @@
 // 飞向鼠标的投掷道具（袜子或自定义道具）：独立小窗沿抛物线飞行，命中后炸星星
+import { SKIN_DIRS, DEFAULT_SKIN } from './config.js';
 import { loadMediaFrames } from './anim_decoder.js';
 
 const TAURI = window.__TAURI__;
@@ -34,23 +35,19 @@ window.addEventListener('error', e => {
   invoke('debug_log', { msg: 'sock ERROR ' + e.message + ' @' + e.lineno }).catch(() => {});
 });
 
-async function getSpriteFrames(skin, sockBlack, spriteUrl) {
-  const useBlack = !!sockBlack && skin !== 'white';
-  const key = spriteUrl ? ('url|' + spriteUrl) : (skin + '|' + (useBlack ? 1 : 0));
+async function getSpriteFrames(skin, spriteUrl) {
+  const dir = SKIN_DIRS[skin] || SKIN_DIRS[DEFAULT_SKIN];
+  const key = spriteUrl ? ('url|' + spriteUrl) : ('skin|' + dir);
   if (spriteFrames && spriteKey === key) return spriteFrames;
 
-  const urls = [];
-  if (spriteUrl) {
-    urls.push(spriteUrl);
-  } else {
-    const sub = skin && skin !== 'base' ? skin : '';
-    if (sub && useBlack) urls.push(`assets/${sub}/black_socks/sockfly.png`);
-    if (useBlack) urls.push('assets/black_socks/sockfly.png');
-    if (sub) urls.push(`assets/${sub}/sockfly.png`);
-    urls.push('assets/sockfly.png');
-  }
+  const urls = spriteUrl
+    ? [spriteUrl]
+    : [
+        `assets/${dir}/sockfly.webp`,
+        `assets/${SKIN_DIRS[DEFAULT_SKIN]}/sockfly.webp`
+      ];
 
-  const media = await loadMediaFrames(urls);
+  const media = await loadMediaFrames(urls, '', { staticOnly: !spriteUrl });
   if (!media || !media.frames.length) return null;
   spriteFrames = media.frames.map(f => {
     const c = document.createElement('canvas');
@@ -146,7 +143,7 @@ function frame() {
 
 async function onFly(p) {
   if (Math.abs((window.devicePixelRatio || 1) - dpr) > 0.01) setupCanvas();
-  const sp = await getSpriteFrames(p.skin || 'base', !!p.sock_black, p.spriteUrl || '');
+  const sp = await getSpriteFrames(p.skin || DEFAULT_SKIN, p.spriteUrl || '');
   if (!sp) return;
   const y0 = p.y0, ty = p.ty;
   fly = {

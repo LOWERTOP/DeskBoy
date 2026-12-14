@@ -1,6 +1,6 @@
 // 渲染引擎：多角色/多帧/动图合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
 import {
-  HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, DWELL
+  HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, DWELL, DEFAULT_SKIN
 } from './config.js';
 import { BUILTIN_DAZHUANG, resolveAssetUrls } from './character.js';
 import { loadMediaFrames } from './anim_decoder.js';
@@ -73,6 +73,25 @@ function sourceHeight(src) {
   return src.naturalHeight || src.videoHeight || src.height || 1;
 }
 
+function normalizeRefCanvas(src, refSize) {
+  if (!Array.isArray(refSize) || refSize.length < 2) return src;
+  const rw = Math.round(Number(refSize[0]) || 0);
+  const rh = Math.round(Number(refSize[1]) || 0);
+  if (rw <= 0 || rh <= 0) return src;
+  const iw = sourceWidth(src);
+  const ih = sourceHeight(src);
+  if (iw === rw && ih === rh) return src;
+  const k = Math.min(rw / iw, rh / ih);
+  const dw = Math.max(1, Math.round(iw * k));
+  const dh = Math.max(1, Math.round(ih * k));
+  const c = makeCanvas(rw, rh);
+  const cx = c.getContext('2d', { willReadFrequently: true });
+  cx.imageSmoothingEnabled = true;
+  cx.imageSmoothingQuality = 'high';
+  cx.drawImage(src, 0, 0, iw, ih, Math.round((rw - dw) / 2), Math.round((rh - dh) / 2), dw, dh);
+  return c;
+}
+
 export class Engine {
   constructor(canvas) {
     this.canvas = canvas;
@@ -85,8 +104,8 @@ export class Engine {
     this.hip = HIP_RATIO;
     this.charSpec = BUILTIN_DAZHUANG;
     this.charId = BUILTIN_DAZHUANG.id;
-    this.variantId = 'base';
-    this.skin = 'base';
+    this.variantId = DEFAULT_SKIN;
+    this.skin = DEFAULT_SKIN;
     this.sockBlack = true;
     this.charRev = 0;
     this.CW = POSE_CANVAS.W;
@@ -132,6 +151,10 @@ export class Engine {
     this.squashK = 1;
     // 拖拽晃动强度（0~1，由指针速度驱动）：越晃挣扎越剧烈，并出现头晕星星
     this.dragShake = 0;
+    // 鼠标摇晃驱动的物理晃动（0~1）+ 惯性摆动的位移/速度
+    this.mouseShake = 0;
+    this.swayX = 0;
+    this.swayVX = 0;
     // 打字流汗：最近按键时间戳 → 每秒按键数 → 汗量
     this.keyTimes = [];
     this.sweat = 0;
@@ -149,7 +172,7 @@ export class Engine {
   }
 
   /**
-   * 支持新签名 load(charSpec, variantId, opts) 与旧签名 load(skin, sockBlack, keepStyle)
+   * 支持新签名 load(charSpec, variantId, opts) 与旧签名 load(skin, keepStyle / sockBlack)
    */
   async load(charSpecOrSkin, variantOrSockBlack, optsOrKeepStyle = {}) {
     let charSpec = charSpecOrSkin;
@@ -157,10 +180,10 @@ export class Engine {
     let opts = optsOrKeepStyle;
     if (!charSpec || typeof charSpec === 'string') {
       charSpec = BUILTIN_DAZHUANG;
-      variantId = typeof charSpecOrSkin === 'string' && charSpecOrSkin ? charSpecOrSkin : 'base';
+      variantId = typeof charSpecOrSkin === 'string' && charSpecOrSkin ? charSpecOrSkin : DEFAULT_SKIN;
       opts = typeof variantOrSockBlack === 'boolean'
         ? { sockBlack: variantOrSockBlack, keepStyle: !!optsOrKeepStyle }
-        : { sockBlack: true, keepStyle: !!optsOrKeepStyle };
+        : { keepStyle: !!variantOrSockBlack || !!(optsOrKeepStyle && optsOrKeepStyle.keepStyle) };
     }
     const keepStyle = !!(opts && opts.keepStyle);
     const sockBlack = opts && opts.sockBlack !== undefined ? !!opts.sockBlack : this.sockBlack;
@@ -185,16 +208,17 @@ export class Engine {
     const anchorY = Number.isFinite(Number(canvasCfg.anchorY)) ? Number(canvasCfg.anchorY) : Math.round(CH * 0.8);
     const headTopY = Number.isFinite(Number(canvasCfg.headTopY)) ? Number(canvasCfg.headTopY) : Math.round(CH * 0.14);
     const feetY = Number.isFinite(Number(canvasCfg.feetY)) ? Number(canvasCfg.feetY) : Math.round(CH * 0.9);
+    const staticOnly = !!charSpec.builtin;
 
     const loadedActions = await Promise.all(charSpec.actions.map(async act => {
       const frameEntries = [];
       for (const f of act.frames) {
         const urls = resolveAssetUrls(charSpec, variantId, f.file, urlOpts);
-        const media = await loadMediaFrames(urls, f.file);
+        const media = await loadMediaFrames(urls, f.file, { staticOnly });
         if (!media || !media.frames.length) continue;
         for (const mf of media.frames) {
           frameEntries.push({
-            source: mf.source,
+            source: normalizeRefCanvas(mf.source, f.refSize),
             dur: mf.dur ?? f.dur ?? act.frameDur ?? 0.24,
             ax: f.ax,
             ay: f.ay,
@@ -207,7 +231,7 @@ export class Engine {
       let closedImg = null;
       if (act.blink && act.blink.mode === 'frame' && act.blink.closedFile) {
         const cUrls = resolveAssetUrls(charSpec, variantId, act.blink.closedFile, urlOpts);
-        const cMedia = await loadMediaFrames(cUrls);
+        const cMedia = await loadMediaFrames(cUrls, act.blink.closedFile, { staticOnly });
         if (cMedia && cMedia.frames.length) closedImg = cMedia.frames[0].source;
       }
       return { act, frameEntries, closedImg };
@@ -259,7 +283,6 @@ export class Engine {
     this.headTopY = headTopY;
     this.feetY = feetY;
     this.hip = clamp(anchorY / CH, 0.3, 0.9);
-
     this.sprites = new Map();
     this.closed = new Map();
     this.actionFrames = new Map();
@@ -359,6 +382,7 @@ export class Engine {
   }
 
   async reloadCharacter(charSpec, variantId, opts = {}) {
+    // 串行化：连续快速换肤/换角色时按点击顺序依次生效，不会出现异步解码先后错位
     const run = async () => {
       const sameDims = this.charSpec && charSpec && charSpec.canvas
         && this.CW === (charSpec.canvas.width || this.CW)
@@ -373,7 +397,8 @@ export class Engine {
   }
 
   async reload(skin, sockBlack) {
-    return this.reloadCharacter(this.charSpec || BUILTIN_DAZHUANG, skin, { sockBlack });
+    return this.reloadCharacter(this.charSpec || BUILTIN_DAZHUANG, skin,
+      sockBlack !== undefined ? { sockBlack } : {});
   }
 
   defaultActionId() {
@@ -996,6 +1021,34 @@ export class Engine {
     return out;
   }
 
+  // 鼠标摇晃强度（0~1），由主进程按“光标来回晃动”的剧烈程度推送
+  setMouseShake(v) {
+    const n = clamp(Number(v) || 0, 0, 1);
+    if (n > this.mouseShake) this.mouseShake = n;
+  }
+
+  // 物理晃动：欠阻尼弹簧跟随正弦驱动，幅度与摇晃强度成正比，停手后自然回正
+  _swayStep(now, dt) {
+    const v = this.mouseShake;
+    const maxAmp = Math.max(2.2, 9 * this.ps);
+    if (v <= 0.004 && Math.abs(this.swayX) < 0.2 && Math.abs(this.swayVX) < 2) {
+      this.swayX = 0;
+      this.swayVX = 0;
+      return 0;
+    }
+    const amp = maxAmp * v;
+    const om = Math.PI * 2 * (3.0 + 3.6 * v);
+    const steps = Math.min(8, Math.max(1, Math.ceil(dt / 0.012)));
+    const h = dt / steps;
+    for (let i = 0; i < steps; i++) {
+      const target = Math.sin((now - dt + h * (i + 1)) * om) * amp;
+      const acc = (target - this.swayX) * 1600 - this.swayVX * 42;
+      this.swayVX = clamp(this.swayVX + acc * h, -maxAmp * 90, maxAmp * 90);
+      this.swayX = clamp(this.swayX + this.swayVX * h, -maxAmp * 1.6, maxAmp * 1.6);
+    }
+    return this.swayX;
+  }
+
   // ---------- 每帧合成 ----------
   render(now) {
     const ctx = this.ctx;
@@ -1075,7 +1128,20 @@ export class Engine {
     if (eff.handTap && eff.handTap.enabled) this._handTap(now, eff.handTap);
     if (eff.shyScratch && eff.shyScratch.enabled) this._shyExtras(now, eff.shyScratch);
     if (eff.blush && eff.blush.enabled) this._blush(now, eff.blush);
-    ctx.drawImage(this.stage, 0, headroom);
+    // 鼠标摇晃 → 身体左右摆动 + 轻微倾角；摇晃越剧烈幅度越大
+    this.mouseShake *= Math.exp(-dt * 2.6);
+    if (this.mouseShake < 0.004) this.mouseShake = 0;
+    const sway = this.dragging ? 0 : this._swayStep(now, dt);
+    if (Math.abs(sway) > 0.2) {
+      const ay = this.hip * petH;
+      ctx.save();
+      ctx.translate(W * 0.5 + sway, headroom + ay);
+      ctx.rotate(sway * 0.0028);
+      ctx.drawImage(this.stage, -W * 0.5, -ay);
+      ctx.restore();
+    } else {
+      ctx.drawImage(this.stage, 0, headroom);
+    }
 
     // 拖拽晃动衰减 + 头晕星星
     if (this.dragging) {

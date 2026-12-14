@@ -65,9 +65,34 @@ export const ACTIONS = [
 export const NO_LOOP = ['typing', 'shy', 'struggle', 'fall', 'tumble', 'sign',
   'sock', 'sock1', 'sock2', 'sock3', 'sock4', 'sock5', 'music', 'music2', 'music3'];
 export const ONESHOT = ['laugh', 'surprise', 'yawn', 'stretch'];
-export const SKINS = [['base', '原版（白背心）'], ['summer', '清凉版'], ['white', '纯白版']];
-export const SKIN_DIRS = { base: '', summer: 'summer', white: 'white' };
-export const SKIN_FIXED_SOCKS = new Set(['white']);
+// 服装（皮肤）：每个选项对应一套完整素材目录，袜子颜色直接画在素材里
+export const SKINS = [
+  ['std_black', '正装 · 黑袜'], ['std_white', '正装 · 白袜'],
+  ['summer_black_socks', '清凉 · 黑袜'], ['summer_white_socks', '清凉 · 白袜'],
+  ['summer_black_shorts', '清凉 · 黑短裤'], ['summer_white_shorts', '清凉 · 白短裤']
+];
+export const SKIN_DIRS = {
+  std_black: 'standard/black_socks',
+  std_white: 'standard/white_socks',
+  summer_black_socks: 'summer/P_black_socks',
+  summer_white_socks: 'summer/P_white_socks',
+  summer_black_shorts: 'summer/S_black_shorts',
+  summer_white_shorts: 'summer/S_white_shorts'
+};
+export const DEFAULT_SKIN = 'std_black';
+
+// 各帧素材的基准像素尺寸：POSE_LAYOUT / EYE_COARSE / EYE_FIXED 都以该坐标系标注。
+// 换装素材若尺寸不同（如高清短裤版），加载时会先等比缩回基准，锚点与眨眼合成无需另行适配
+export const POSE_REF = {
+  glance: [356, 518], doze: [330, 518], sad: [337, 518], phone: [344, 518],
+  bored: [353, 518], blank: [337, 518], surprise: [383, 518], stretch: [340, 518],
+  yawn: [364, 518], laugh: [471, 517], laugh2: [471, 517], typing: [344, 518],
+  shy: [373, 518], struggle: [391, 441], fall: [297, 520], tumble: [472, 221],
+  sign: [394, 525],
+  sock1: [426, 517], sock2: [426, 517], sock3: [426, 517],
+  sock4: [394, 525], sock5: [394, 525],
+  music: [412, 525], music2: [412, 525], music3: [412, 525]
+};
 
 // 睁眼动作的粗略眼位（原图像素坐标），用于合成闭眼帧
 export const EYE_COARSE = {
@@ -93,9 +118,9 @@ export const DEFAULTS = {
     loop: DEFAULT_LOOP.slice(),
     action_order: ACTIONS.map(a => a[0]),
     hide_key: 'Ctrl+Alt+H', clip: 1, music: 1, remember: 1, right_click: 1,
-    music_peak: 0.003, skin: 'base', sock_black: 1,
+    music_peak: 0.003, skin: DEFAULT_SKIN, sock_black: 1,
     action: 'glance', backlight: 30,
-    update_url: '', autostart: 1
+    autostart: 1
   },
   stat: { date: '', touch: 0, keys: 0, secs: 0, total: 0 },
   chars: {}
@@ -147,6 +172,14 @@ export function loadConfig(text, availableKeys) {
       cfg.pet[k] = v.split(',').map(s => s.trim()).filter(Boolean);
     } else cfg.pet[k] = v;
   }
+  // 旧版皮肤键（base/summer/white）迁移到新版服装；纯白版素材已下线，回退到正装
+  const oldSkin = cfg.pet.skin;
+  const legacySkin = {
+    base: cfg.pet.sock_black ? 'std_black' : 'std_white',
+    summer: cfg.pet.sock_black ? 'summer_black_socks' : 'summer_white_socks',
+    white: 'std_white'
+  };
+  cfg.pet.skin = legacySkin[oldSkin] || (SKIN_DIRS[oldSkin] ? oldSkin : DEFAULT_SKIN);
   // 旧版本配置缩放不沿用
   if ((cfg.pet.ver || 0) < 3) cfg.pet.scale = DEFAULT_SCALE;
   cfg.pet.scale = Math.min(SCALE_MAX, Math.max(SCALE_MIN, cfg.pet.scale || DEFAULT_SCALE));
@@ -206,9 +239,17 @@ export function loadConfig(text, availableKeys) {
       action_order: s.action_order ? s.action_order.split(',').map(x => x.trim()).filter(Boolean) : undefined
     };
   }
-  if (!cfg.chars.dazhuang) {
+  if (cfg.chars.dazhuang) {
+    const dz = cfg.chars.dazhuang;
+    const dzLegacy = {
+      base: dz.sock_black ? 'std_black' : 'std_white',
+      summer: dz.sock_black ? 'summer_black_socks' : 'summer_white_socks',
+      white: 'std_white'
+    };
+    dz.variant = dzLegacy[dz.variant] || (SKIN_DIRS[dz.variant] ? dz.variant : cfg.pet.skin || DEFAULT_SKIN);
+  } else {
     cfg.chars.dazhuang = {
-      variant: cfg.pet.skin || 'base',
+      variant: cfg.pet.skin || DEFAULT_SKIN,
       sock_black: cfg.pet.sock_black ? 1 : 0,
       scale: cfg.pet.scale,
       hip: cfg.pet.hip,
@@ -308,11 +349,9 @@ export function serializeConfig(cfg) {
   push('key_log', p.key_log ? '1' : '0');
   push('pin_topmost', p.pin_topmost ? '1' : '0');
   push('music_peak', Number(p.music_peak || 0.003).toFixed(5));
-  push('skin', p.skin);
-  push('sock_black', p.sock_black ? '1' : '0');
+  push('skin', p.skin || DEFAULT_SKIN);
   push('backlight', p.backlight || 0);
   push('action', p.action || 'glance');
-  push('update_url', p.update_url || '');
   push('autostart', p.autostart ? '1' : '0');
   lines.push('', '[stat]');
   lines.push(`date = ${cfg.stat.date || ''}`);

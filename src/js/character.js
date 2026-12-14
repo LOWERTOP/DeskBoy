@@ -1,7 +1,7 @@
 // 角色清单规范、内置大壮适配、URL 解析与运行时角色注册表
 import {
   POSE_CANVAS, STRUGGLE_GRAB, POSE_LAYOUT, FILES, ACTIONS,
-  NO_LOOP, ONESHOT, SKINS, SKIN_DIRS, SKIN_FIXED_SOCKS,
+  NO_LOOP, ONESHOT, SKINS, SKIN_DIRS, DEFAULT_SKIN, POSE_REF,
   EYE_COARSE, EYE_FIXED, DEFAULT_SCALE, DWELL
 } from './config.js';
 import { bridge } from './bridge.js';
@@ -28,7 +28,15 @@ function buildBuiltinDazhuangRaw() {
         ['music', 'hp1'], ['music2', 'hp2'], ['music3', 'hp3'], ['music2', 'hp2']
       ].map(([lk, prefix]) => {
         const lay = POSE_LAYOUT[lk] || { ax: 199, ay: 408, s: 0.96 };
-        return { file: `${prefix}.png`, ax: lay.ax, ay: lay.ay, s: lay.s, dur: 0.24 };
+        const ref = POSE_REF[lk];
+        return {
+          file: `${prefix}.webp`,
+          ax: lay.ax,
+          ay: lay.ay,
+          s: lay.s,
+          dur: 0.24,
+          ...(ref ? { refSize: ref.slice() } : {})
+        };
       });
       actions.push({
         id: 'music',
@@ -55,7 +63,15 @@ function buildBuiltinDazhuangRaw() {
       const durs = [0.46, 0.46, 0.42, 0.52, 0.62];
       const sFrames = ['sock1', 'sock2', 'sock3', 'sock4', 'sock5'].map((k, idx) => {
         const lay = POSE_LAYOUT[k] || { ax: 180, ay: 346, s: 1.08 };
-        return { file: `${k}.png`, ax: lay.ax, ay: lay.ay, s: lay.s, dur: durs[idx] };
+        const ref = POSE_REF[k];
+        return {
+          file: `${k}.webp`,
+          ax: lay.ax,
+          ay: lay.ay,
+          s: lay.s,
+          dur: durs[idx],
+          ...(ref ? { refSize: ref.slice() } : {})
+        };
       });
       actions.push({
         id: 'sock',
@@ -67,7 +83,7 @@ function buildBuiltinDazhuangRaw() {
         frames: sFrames,
         blink: { mode: 'none' },
         projectile: {
-          file: 'sockfly.png',
+          file: 'sockfly.webp',
           launchFrame: 4,
           origin: [0.26, 0.28]
         },
@@ -102,6 +118,7 @@ function buildBuiltinDazhuangRaw() {
       effects.dizzy = { enabled: true, origin: [0.68, 0.14] };
     }
 
+    const ref = POSE_REF[id];
     actions.push({
       id,
       label,
@@ -109,7 +126,7 @@ function buildBuiltinDazhuangRaw() {
       playback: 'loop',
       frameDur: 0.24,
       dwell: DWELL.slice(),
-      frames: [{ file: `${prefix}.png`, ax: lay.ax, ay: lay.ay, s: lay.s }],
+      frames: [{ file: `${prefix}.webp`, ax: lay.ax, ay: lay.ay, s: lay.s, ...(ref ? { refSize: ref.slice() } : {}) }],
       grabPoint: id === 'struggle' ? { ...STRUGGLE_GRAB } : null,
       blink,
       effects
@@ -121,7 +138,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '2.2.2',
+    version: '2.2.5',
     builtin: true,
     avatar: 'avatar_shy.png',
     defaultScale: DEFAULT_SCALE,
@@ -137,8 +154,7 @@ function buildBuiltinDazhuangRaw() {
     variants: SKINS.map(([id, name]) => ({
       id,
       name,
-      dir: SKIN_DIRS[id] || '',
-      fixedSocks: SKIN_FIXED_SOCKS.has(id)
+      dir: SKIN_DIRS[id] || ''
     })),
     bindings: {
       default: 'glance',
@@ -202,12 +218,17 @@ export function normalizeManifest(raw, meta = {}) {
       .map(f => {
         const sN = numOrNull(f.s);
         const durN = numOrNull(f.dur);
+        const refW = Array.isArray(f.refSize) && f.refSize.length >= 2 ? numOrNull(f.refSize[0]) : null;
+        const refH = Array.isArray(f.refSize) && f.refSize.length >= 2 ? numOrNull(f.refSize[1]) : null;
         return {
           file: String(f.file).replace(/\\/g, '/'),
           ax: numOrNull(f.ax),
           ay: numOrNull(f.ay),
           s: sN !== null && sN > 0 ? sN : null,
-          dur: durN !== null && durN > 0 ? durN : null
+          dur: durN !== null && durN > 0 ? durN : null,
+          refSize: (refW !== null && refW > 0 && refH !== null && refH > 0)
+            ? [Math.round(refW), Math.round(refH)]
+            : null
         };
       });
     if (!frames.length) continue;
@@ -307,19 +328,13 @@ export function resolveAssetUrls(charSpec, variantId, relFile, opts = {}) {
   const clean = String(relFile).replace(/\\/g, '/').replace(/^\/+/, '');
   if (/^(https?:|blob:|data:)/i.test(clean)) return [clean];
 
-  // 内置大壮保留原有目录回退规则（sock_black / summer / white）
+  // 内置大壮使用 v2.2.5 六套 WebP 服装目录并回退默认正装
   if (charSpec && charSpec.builtin && charSpec.id === 'dazhuang') {
     const assetRoot = opts.assetRoot || 'assets';
-    const sub = SKIN_DIRS[variantId] || '';
-    const useBlack = (opts.sockBlack !== undefined ? !!opts.sockBlack : true) && !SKIN_FIXED_SOCKS.has(variantId);
-    const dir = sub
-      ? (useBlack ? `${sub}/black_socks` : sub)
-      : (useBlack ? 'black_socks' : '');
-    const urls = [];
-    if (dir) urls.push(joinUrl(assetRoot, `${dir}/${clean}`));
-    if (sub) urls.push(joinUrl(assetRoot, `${sub}/${clean}`));
-    urls.push(joinUrl(assetRoot, clean));
-    return urls;
+    const dir = SKIN_DIRS[variantId] || SKIN_DIRS[DEFAULT_SKIN];
+    const primary = joinUrl(assetRoot, `${dir}/${clean}`);
+    const fallback = joinUrl(assetRoot, `${SKIN_DIRS[DEFAULT_SKIN]}/${clean}`);
+    return fallback !== primary ? [primary, fallback] : [primary];
   }
 
   const variant = (charSpec.variants || []).find(v => v.id === variantId);
@@ -350,9 +365,8 @@ export function resolveAssetUrls(charSpec, variantId, relFile, opts = {}) {
 export function resolveAvatarUrl(charSpec, variantId, opts = {}) {
   if (!charSpec) return 'assets/avatar_shy.png';
   if (charSpec.builtin && charSpec.id === 'dazhuang') {
-    if (variantId === 'white') return resolveAssetUrls(charSpec, variantId, 'e444b9ae.png', opts)[0];
-    if (variantId === 'summer') return resolveAssetUrls(charSpec, variantId, 'e444b9ae.png', opts)[0];
-    return joinUrl(opts.assetRoot || 'assets', 'avatar_shy.png');
+    return resolveAssetUrls(charSpec, variantId || DEFAULT_SKIN, 'e444b9ae.webp', opts)[0]
+      || joinUrl(opts.assetRoot || 'assets', 'avatar_shy.png');
   }
   const rel = charSpec.avatar || (charSpec.actions[0] && charSpec.actions[0].frames[0].file) || '';
   return resolveAssetUrls(charSpec, variantId, rel, opts)[0] || '';

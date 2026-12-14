@@ -26,7 +26,9 @@ class PetBridge(
 ) {
 
     companion object {
-        const val VERSION = "2.1.7"
+        const val VERSION = "2.1.11"
+        // 在线更新地址固定内置，不再暴露给用户配置
+        const val UPDATE_URL = "https://kejiruanku.cc.cd/dazhuang/latest.json"
 
         fun emit(web: WebView, event: String, payload: String) {
             val msg = JSONObject()
@@ -104,8 +106,7 @@ class PetBridge(
     @JavascriptInterface
     fun checkUpdate(): String {
         return try {
-            val url = iniGet(loadConfig(), "pet", "update_url") ?: return "null"
-            if (url.isBlank()) return "null"
+            val url = UPDATE_URL
             val text = httpGet(url)
             val manifest = JSONObject(text)
             val remote = manifest.optString("version", "")
@@ -131,9 +132,7 @@ class PetBridge(
      */
     @JavascriptInterface
     fun downloadUpdate(): String {
-        val ini = loadConfig()
-        val url = iniGet(ini, "pet", "update_url")
-        if (url.isNullOrBlank()) return ""
+        val url = UPDATE_URL
         val context = ctx.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             val part = File(context.filesDir, "update.apk.part")
@@ -231,24 +230,6 @@ class PetBridge(
             requestMethod = "GET"
         }
         return conn.inputStream.bufferedReader().use { it.readText() }
-    }
-
-    private fun iniGet(text: String, section: String, key: String): String? {
-        var cur = ""
-        for (raw in text.lines()) {
-            val line = raw.trim()
-            if (line.isEmpty() || line.startsWith(";") || line.startsWith("#")) continue
-            if (line.startsWith("[") && line.endsWith("]")) {
-                cur = line.substring(1, line.length - 1).trim()
-                continue
-            }
-            if (cur != section) continue
-            val i = line.indexOf('=')
-            if (i > 0 && line.substring(0, i).trim() == key) {
-                return line.substring(i + 1).trim()
-            }
-        }
-        return null
     }
 
     private fun newer(remote: String, local: String): Boolean {
