@@ -5,11 +5,19 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// 发布签名：把 keystore.properties 放在 android/ 目录（storeFile/storePassword/keyAlias/keyPassword）
+// 发布签名：优先读取环境变量（DAZHUANG_STORE_FILE / DAZHUANG_STORE_PASSWORD / DAZHUANG_KEY_ALIAS / DAZHUANG_KEY_PASSWORD）
+// 也可把 keystore.properties 放在 android/ 目录（storeFile/storePassword/keyAlias/keyPassword）
+val envStoreFile = System.getenv("DAZHUANG_STORE_FILE")
+val envStorePassword = System.getenv("DAZHUANG_STORE_PASSWORD")
+val envKeyAlias = System.getenv("DAZHUANG_KEY_ALIAS")
+val envKeyPassword = System.getenv("DAZHUANG_KEY_PASSWORD")
+val hasEnvSigning = !envStoreFile.isNullOrBlank() && !envStorePassword.isNullOrBlank()
+
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) keystorePropsFile.inputStream().use { load(it) }
 }
+val signingReady = hasEnvSigning || keystorePropsFile.exists()
 
 android {
     namespace = "com.dazhuang.pet"
@@ -24,12 +32,19 @@ android {
     }
 
     signingConfigs {
-        if (keystorePropsFile.exists()) {
+        if (signingReady) {
             create("release") {
-                storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
-                storePassword = keystoreProps.getProperty("storePassword")
-                keyAlias = keystoreProps.getProperty("keyAlias")
-                keyPassword = keystoreProps.getProperty("keyPassword")
+                if (hasEnvSigning) {
+                    storeFile = rootProject.file(envStoreFile!!)
+                    storePassword = envStorePassword
+                    keyAlias = envKeyAlias ?: "dazhuang"
+                    keyPassword = envKeyPassword ?: envStorePassword
+                } else {
+                    storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
+                    storePassword = keystoreProps.getProperty("storePassword")
+                    keyAlias = keystoreProps.getProperty("keyAlias")
+                    keyPassword = keystoreProps.getProperty("keyPassword")
+                }
             }
         }
     }
@@ -38,7 +53,7 @@ android {
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (keystorePropsFile.exists()) {
+            if (signingReady) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }

@@ -204,6 +204,18 @@ powershell -ExecutionPolicy Bypass -File scripts\build_android.ps1      # 生成
 powershell -ExecutionPolicy Bypass -File scripts\build_android.ps1 -Release  # 生成 release APK
 ```
 
+发布签名通过环境变量传入（不落盘），把 `dazhuang-release.jks` 放到 `android/` 后：
+
+```powershell
+$env:DAZHUANG_STORE_FILE="dazhuang-release.jks"
+$env:DAZHUANG_STORE_PASSWORD="<你的密码>"
+$env:DAZHUANG_KEY_ALIAS="dazhuang"
+$env:DAZHUANG_KEY_PASSWORD="<你的密码>"
+powershell -ExecutionPolicy Bypass -File scripts\build_android.ps1 -Release
+```
+
+> 签名文件与 `keystore.properties` 均已加入 `.gitignore`，请自行备份 keystore 与密码，丢失后无法对已安装用户做覆盖更新。
+
 ### macOS 打包
 
 ```bash
