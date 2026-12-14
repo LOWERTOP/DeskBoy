@@ -1,4 +1,5 @@
 // 大壮桌宠 · 全平台版后端（Windows / macOS）
+mod characters;
 mod config;
 mod updater;
 
@@ -28,6 +29,7 @@ mod platform {
 
 use serde::Serialize;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -38,16 +40,32 @@ use tauri::{
     tray::TrayIconBuilder,
     AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, State, WebviewWindow,
 };
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
 pub struct AppState {
-    pub config_path: std::path::PathBuf,
+    pub config_path: PathBuf,
+    pub characters_dir: PathBuf,
+    pub dialog_open: AtomicBool,
     pub dragging: AtomicBool,
     pub pin_topmost: AtomicBool,
     pub hit: Mutex<HitMask>,
     pub update: Mutex<Option<updater::UpdateInfo>>,
     pub desired_rects: Mutex<HashMap<String, (i32, i32, f64, f64)>>,
     pub hotkey: Mutex<String>,
+}
+
+struct DialogGuard<'a>(&'a AtomicBool);
+impl<'a> DialogGuard<'a> {
+    fn new(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::Relaxed);
+        Self(flag)
+    }
+}
+impl Drop for DialogGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
 }
 
 #[derive(Default, Clone)]
@@ -62,6 +80,8 @@ struct EnvInfo {
     version: String,
     platform: String,
     config: String,
+    char_protocol_base: String,
+    characters_dir: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -242,10 +262,17 @@ fn apply_rect_on_window(
 
 #[tauri::command]
 fn get_env(state: State<AppState>) -> EnvInfo {
+    let char_protocol_base = if cfg!(windows) {
+        "http://petchar.localhost".to_string()
+    } else {
+        "petchar://localhost".to_string()
+    };
     EnvInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         platform: std::env::consts::OS.to_string(),
         config: config::read(&state.config_path),
+        char_protocol_base,
+        characters_dir: state.characters_dir.to_string_lossy().to_string(),
     }
 }
 
@@ -416,6 +443,7 @@ fn sock_start(
     scale: f64,
     skin: String,
     sock_black: bool,
+    sprite_url: Option<String>,
 ) {
     let Some(sock) = app.get_webview_window("sock") else {
         return;
@@ -434,7 +462,8 @@ fn sock_start(
         "sock-fly",
         serde_json::json!({
             "x0": x0, "y0": y0, "tx": tx, "ty": ty,
-            "scale": scale, "skin": skin, "sock_black": sock_black
+            "scale": scale, "skin": skin, "sock_black": sock_black,
+            "spriteUrl": sprite_url
         }),
     );
 }
@@ -602,6 +631,185 @@ fn download_update(app: AppHandle, state: State<AppState>) -> Result<String, Str
 #[tauri::command]
 fn install_update(app: AppHandle, path: String) -> Result<(), String> {
     updater::install(&app, &path)
+}
+
+#[tauri::command]
+fn list_characters(state: State<AppState>) -> Vec<characters::CharacterEntry> {
+    characters::list_characters(&state.characters_dir)
+}
+
+#[tauri::command]
+async fn import_character_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<characters::CharacterEntry>, String> {
+    let _guard = DialogGuard::new(&state.dialog_open);
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("选择角色文件夹（含 character.json 或纯图片目录）")
+        .blocking_pick_folder();
+    let Some(fp) = picked else {
+        return Ok(None);
+    };
+    let path = fp.into_path().map_err(|e| e.to_string())?;
+    let entry = characters::import_from_folder(&state.characters_dir, &path)?;
+    let _ = app.emit("characters-changed", serde_json::json!({ "id": entry.id }));
+    Ok(Some(entry))
+}
+
+#[tauri::command]
+async fn import_character_zip(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<characters::CharacterEntry>, String> {
+    let _guard = DialogGuard::new(&state.dialog_open);
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("选择角色包 (.zip / .deskboy)")
+        .add_filter("角色压缩包", &["zip", "deskboy"])
+        .blocking_pick_file();
+    let Some(fp) = picked else {
+        return Ok(None);
+    };
+    let path = fp.into_path().map_err(|e| e.to_string())?;
+    let entry = characters::import_from_zip(&state.characters_dir, &path)?;
+    let _ = app.emit("characters-changed", serde_json::json!({ "id": entry.id }));
+    Ok(Some(entry))
+}
+
+#[tauri::command]
+async fn create_character(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Option<characters::CharacterEntry>, String> {
+    let _guard = DialogGuard::new(&state.dialog_open);
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("选择至少一张初始角色图片（支持多选）")
+        .add_filter("图片或动图", &["png", "gif", "webp", "jpg", "jpeg"])
+        .blocking_pick_files();
+    let Some(fps) = picked else {
+        return Ok(None);
+    };
+    let mut paths = Vec::new();
+    for fp in fps {
+        paths.push(fp.into_path().map_err(|e| e.to_string())?);
+    }
+    let entry = characters::create_blank_character(&state.characters_dir, &name, paths)?;
+    let _ = app.emit("characters-changed", serde_json::json!({ "id": entry.id }));
+    Ok(Some(entry))
+}
+
+#[tauri::command]
+async fn pick_action_files(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    multiple: bool,
+) -> Result<Vec<String>, String> {
+    let _guard = DialogGuard::new(&state.dialog_open);
+    let builder = app
+        .dialog()
+        .file()
+        .set_title("选择动作图片或动图")
+        .add_filter("图片或动图", &["png", "gif", "webp", "jpg", "jpeg"]);
+    if multiple {
+        let Some(fps) = builder.blocking_pick_files() else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for fp in fps {
+            out.push(
+                fp.into_path()
+                    .map_err(|e| e.to_string())?
+                    .to_string_lossy()
+                    .to_string(),
+            );
+        }
+        Ok(out)
+    } else {
+        let Some(fp) = builder.blocking_pick_file() else {
+            return Ok(Vec::new());
+        };
+        Ok(vec![fp
+            .into_path()
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .to_string()])
+    }
+}
+
+#[tauri::command]
+fn upsert_character_action(
+    app: AppHandle,
+    state: State<AppState>,
+    char_id: String,
+    action: serde_json::Value,
+    frame_sources: Vec<String>,
+    closed_source: Option<String>,
+    projectile_source: Option<String>,
+    bindings_patch: Option<HashMap<String, bool>>,
+) -> Result<characters::CharacterEntry, String> {
+    let entry = characters::upsert_action(
+        &state.characters_dir,
+        &char_id,
+        action,
+        frame_sources,
+        closed_source,
+        projectile_source,
+        bindings_patch,
+    )?;
+    let _ = app.emit("characters-changed", serde_json::json!({ "id": char_id }));
+    Ok(entry)
+}
+
+#[tauri::command]
+fn delete_character_action(
+    app: AppHandle,
+    state: State<AppState>,
+    char_id: String,
+    action_id: String,
+) -> Result<characters::CharacterEntry, String> {
+    let entry = characters::delete_action(&state.characters_dir, &char_id, &action_id)?;
+    let _ = app.emit("characters-changed", serde_json::json!({ "id": char_id }));
+    Ok(entry)
+}
+
+#[tauri::command]
+fn save_character_manifest(
+    app: AppHandle,
+    state: State<AppState>,
+    char_id: String,
+    manifest: serde_json::Value,
+) -> Result<characters::CharacterEntry, String> {
+    let entry = characters::save_manifest(&state.characters_dir, &char_id, manifest)?;
+    let _ = app.emit("characters-changed", serde_json::json!({ "id": char_id }));
+    Ok(entry)
+}
+
+#[tauri::command]
+fn delete_character(app: AppHandle, state: State<AppState>, char_id: String) -> Result<(), String> {
+    characters::delete_character(&state.characters_dir, &char_id)?;
+    let _ = app.emit("characters-changed", serde_json::json!({ "deleted": char_id }));
+    Ok(())
+}
+
+#[tauri::command]
+fn open_characters_dir(state: State<AppState>) -> Result<(), String> {
+    characters::open_dir_in_os(&state.characters_dir)
+}
+
+#[tauri::command]
+fn open_calibrator(app: AppHandle, char_id: Option<String>) {
+    if let Some(win) = app.get_webview_window("calibrator") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+    let _ = app.emit("calibrator-open", serde_json::json!({ "charId": char_id }));
 }
 
 #[tauri::command]
@@ -977,12 +1185,16 @@ pub fn run() {
     if !config_path.exists() {
         let _ = std::fs::write(&config_path, "");
     }
+    let characters_dir = characters::characters_dir(&config_path);
+    let _ = std::fs::create_dir_all(&characters_dir);
     let init_text = config::read(&config_path);
     let init_pin_topmost = ini_bool(&init_text, "pin_topmost", false);
     let setup_path = config_path.clone();
     tauri::Builder::default()
         .manage(AppState {
             config_path,
+            characters_dir,
+            dialog_open: AtomicBool::new(false),
             dragging: AtomicBool::new(false),
             pin_topmost: AtomicBool::new(init_pin_topmost),
             hit: Mutex::new(HitMask::default()),
@@ -990,6 +1202,11 @@ pub fn run() {
             desired_rects: Mutex::new(HashMap::new()),
             hotkey: Mutex::new(String::new()),
         })
+        .register_uri_scheme_protocol("petchar", |ctx, req| {
+            let state = ctx.app_handle().state::<AppState>();
+            characters::serve_protocol(&state.characters_dir, req)
+        })
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -1017,6 +1234,17 @@ pub fn run() {
             check_update,
             download_update,
             install_update,
+            list_characters,
+            import_character_folder,
+            import_character_zip,
+            create_character,
+            pick_action_files,
+            upsert_character_action,
+            delete_character_action,
+            save_character_manifest,
+            delete_character,
+            open_characters_dir,
+            open_calibrator,
             quit_app,
             debug_log
         ])
@@ -1030,6 +1258,9 @@ pub fn run() {
             if let Some(sock) = app.get_webview_window("sock") {
                 let _ = sock.hide();
                 let _ = sock.set_ignore_cursor_events(true);
+            }
+            if let Some(cal) = app.get_webview_window("calibrator") {
+                let _ = cal.hide();
             }
             let text = config::read(&path);
             let accel = config::ini_get(&text, "pet", "hide_key")
@@ -1104,17 +1335,26 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                     let _ = window.app_handle().emit("panel-close", serde_json::json!({}));
+                } else if window.label() == "calibrator" {
+                    api.prevent_close();
+                    let _ = window.hide();
                 }
             }
             if let tauri::WindowEvent::Focused(false) = event {
                 if window.label() == "panel" {
+                    let dialog_busy = window
+                        .app_handle()
+                        .state::<AppState>()
+                        .dialog_open
+                        .load(Ordering::Relaxed);
                     #[cfg(windows)]
-                    let keep_open = window
-                        .hwnd()
-                        .map(|h| platform::is_panel_or_owned_foreground(h.0 as isize))
-                        .unwrap_or(false);
+                    let keep_open = dialog_busy
+                        || window
+                            .hwnd()
+                            .map(|h| platform::is_panel_or_owned_foreground(h.0 as isize))
+                            .unwrap_or(false);
                     #[cfg(not(windows))]
-                    let keep_open = false;
+                    let keep_open = dialog_busy;
                     if !keep_open {
                         let _ = window.hide();
                         let _ = window.app_handle().emit("panel-close", serde_json::json!({}));

@@ -87,7 +87,8 @@ export const DEFAULT_LOOP = ['glance', 'doze', 'sad', 'phone', 'bored', 'blank',
 
 export const DEFAULTS = {
   pet: {
-    ver: 3, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
+    ver: 4, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
+    character: 'dazhuang',
     follow: 0, pin: 1, seq: 0, key_log: 1, pin_topmost: 0,
     loop: DEFAULT_LOOP.slice(),
     action_order: ACTIONS.map(a => a[0]),
@@ -96,7 +97,8 @@ export const DEFAULTS = {
     action: 'glance', backlight: 30,
     update_url: '', autostart: 1
   },
-  stat: { date: '', touch: 0, keys: 0, secs: 0, total: 0 }
+  stat: { date: '', touch: 0, keys: 0, secs: 0, total: 0 },
+  chars: {}
 };
 
 const BOOL_KEYS = new Set(['follow', 'pin', 'seq', 'clip', 'music', 'remember',
@@ -186,17 +188,109 @@ export function loadConfig(text, availableKeys) {
     const n = parseInt(r.id.slice(1), 10) || 0;
     return Math.max(m, n);
   }, 0);
+  cfg.chars = {};
+  for (const name of ini.order) {
+    if (!name.startsWith('char:')) continue;
+    const cid = name.slice(5).trim();
+    if (!cid) continue;
+    const s = ini.sections[name] || {};
+    const cScale = parseFloat(s.scale);
+    const cHip = parseFloat(s.hip);
+    cfg.chars[cid] = {
+      variant: s.variant || s.skin || '',
+      sock_black: s.sock_black !== undefined ? (boolOf(s.sock_black, true) ? 1 : 0) : 1,
+      scale: Number.isFinite(cScale) ? Math.min(SCALE_MAX, Math.max(SCALE_MIN, cScale)) : undefined,
+      hip: Number.isFinite(cHip) ? Math.min(0.9, Math.max(0.3, cHip)) : undefined,
+      action: s.action || '',
+      loop: s.loop ? s.loop.split(',').map(x => x.trim()).filter(Boolean) : undefined,
+      action_order: s.action_order ? s.action_order.split(',').map(x => x.trim()).filter(Boolean) : undefined
+    };
+  }
+  if (!cfg.chars.dazhuang) {
+    cfg.chars.dazhuang = {
+      variant: cfg.pet.skin || 'base',
+      sock_black: cfg.pet.sock_black ? 1 : 0,
+      scale: cfg.pet.scale,
+      hip: cfg.pet.hip,
+      action: cfg.pet.action || 'glance',
+      loop: cfg.pet.loop.slice(),
+      action_order: cfg.pet.action_order.slice()
+    };
+  }
+  cfg.pet.character = cfg.pet.character || 'dazhuang';
   return cfg;
+}
+
+export function getActiveCharState(cfg, charSpec) {
+  const id = (charSpec && charSpec.id) || (cfg && cfg.pet && cfg.pet.character) || 'dazhuang';
+  if (!cfg.chars) cfg.chars = {};
+  const allIds = (charSpec && Array.isArray(charSpec.actions) && charSpec.actions.length)
+    ? charSpec.actions.map(a => a.id)
+    : ACTIONS.map(a => a[0]);
+  const allowed = new Set(allIds);
+  const defaultLoop = (charSpec && Array.isArray(charSpec.actions) && charSpec.actions.length)
+    ? charSpec.actions.filter(a => a.category !== 'trigger').map(a => a.id)
+    : DEFAULT_LOOP.slice();
+  const variants = (charSpec && Array.isArray(charSpec.variants) && charSpec.variants.length)
+    ? charSpec.variants
+    : [{ id: 'default' }];
+  const cur = cfg.chars[id] || {};
+  let order = Array.isArray(cur.action_order)
+    ? cur.action_order.filter((k, i, a) => allowed.has(k) && a.indexOf(k) === i)
+    : [];
+  order = order.concat(allIds.filter(k => !order.includes(k)));
+  let loop = Array.isArray(cur.loop)
+    ? cur.loop.filter((k, i, a) => allowed.has(k) && a.indexOf(k) === i)
+    : [];
+  if (!loop.length) {
+    loop = defaultLoop.filter(k => allowed.has(k));
+    if (!loop.length) loop = order.slice(0, 1);
+  }
+  const variantIds = new Set(variants.map(v => v.id));
+  const defVariant = variants[0].id;
+  const variant = variantIds.has(cur.variant) ? cur.variant : defVariant;
+  const defAction = (charSpec && charSpec.defaultAction && allowed.has(charSpec.defaultAction))
+    ? charSpec.defaultAction
+    : (order[0] || 'glance');
+  const action = allowed.has(cur.action) ? cur.action : defAction;
+  const defHip = (charSpec && charSpec.canvas && charSpec.canvas.height)
+    ? (charSpec.canvas.anchorY / charSpec.canvas.height)
+    : HIP_RATIO;
+  const scale = Number.isFinite(cur.scale)
+    ? Math.min(SCALE_MAX, Math.max(SCALE_MIN, cur.scale))
+    : Math.min(SCALE_MAX, Math.max(SCALE_MIN, (charSpec && charSpec.defaultScale) || DEFAULT_SCALE));
+  const hip = Number.isFinite(cur.hip) ? Math.min(0.9, Math.max(0.3, cur.hip)) : Math.min(0.9, Math.max(0.3, defHip));
+  const sock_black = cur.sock_black !== undefined ? (cur.sock_black ? 1 : 0) : 1;
+  const out = { variant, sock_black, scale, hip, action, loop, action_order: order };
+  cfg.chars[id] = out;
+  return out;
+}
+
+export function setActiveCharState(cfg, charSpec, patch = {}) {
+  const cur = getActiveCharState(cfg, charSpec);
+  Object.assign(cur, patch);
+  const synced = getActiveCharState(cfg, charSpec);
+  if (charSpec && charSpec.id === 'dazhuang') {
+    cfg.pet.skin = synced.variant;
+    cfg.pet.sock_black = synced.sock_black;
+    cfg.pet.scale = synced.scale;
+    cfg.pet.hip = synced.hip;
+    cfg.pet.action = synced.action;
+    cfg.pet.loop = synced.loop.slice();
+    cfg.pet.action_order = synced.action_order.slice();
+  }
+  return synced;
 }
 
 export function serializeConfig(cfg) {
   const p = cfg.pet;
   const lines = [
-    '; 桌宠唯一配置文件：[pet] 常规设置，[stat] 陪伴统计，[rN] 提醒事项（due=到期时间戳，text=内容）',
+    '; 桌宠唯一配置文件：[pet] 常规设置，[stat] 陪伴统计，[char:<id>] 各角色配置，[rN] 提醒事项（due=到期时间戳，text=内容）',
     '[pet]'
   ];
   const push = (k, v) => lines.push(`${k} = ${v}`);
-  push('ver', p.ver);
+  push('ver', Math.max(4, p.ver || 4));
+  push('character', p.character || 'dazhuang');
   push('x', p.x);
   push('y', p.y);
   push('scale', Number(p.scale).toFixed(3));
@@ -226,6 +320,18 @@ export function serializeConfig(cfg) {
   lines.push(`keys = ${cfg.stat.keys | 0}`);
   lines.push(`secs = ${(cfg.stat.secs || 0).toFixed(1)}`);
   lines.push(`total = ${(cfg.stat.total || 0).toFixed(1)}`);
+  for (const cid of Object.keys(cfg.chars || {})) {
+    const cs = cfg.chars[cid];
+    if (!cs) continue;
+    lines.push('', `[char:${cid}]`);
+    if (cs.variant) lines.push(`variant = ${cs.variant}`);
+    if (cs.sock_black !== undefined) lines.push(`sock_black = ${cs.sock_black ? '1' : '0'}`);
+    if (Number.isFinite(cs.scale)) lines.push(`scale = ${Number(cs.scale).toFixed(3)}`);
+    if (Number.isFinite(cs.hip)) lines.push(`hip = ${Number(cs.hip).toFixed(4)}`);
+    if (cs.action) lines.push(`action = ${cs.action}`);
+    if (Array.isArray(cs.loop)) lines.push(`loop = ${cs.loop.join(',')}`);
+    if (Array.isArray(cs.action_order)) lines.push(`action_order = ${cs.action_order.join(',')}`);
+  }
   for (const r of cfg.reminders || []) {
     lines.push('', `[${r.id}]`);
     lines.push(`due = ${Number(r.due).toFixed(3)}`);
@@ -233,6 +339,12 @@ export function serializeConfig(cfg) {
     lines.push(`daily = ${r.daily ? '1' : '0'}`);
   }
   return lines.join('\n') + '\n';
+}
+
+export function actionLabelFor(charSpec, key) {
+  const hit = charSpec && charSpec.actionMap && charSpec.actionMap.get(key);
+  if (hit && hit.label) return hit.label;
+  return actionLabel(key);
 }
 
 export function actionLabel(key) {

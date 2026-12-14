@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "大壮桌宠默认权限",
-  "windows": ["pet", "panel", "sock"],
+  "windows": ["pet", "panel", "sock", "calibrator"],
   "permissions": [
     "core:default",
     "core:event:default",
@@ -16,6 +16,7 @@
     "core:menu:default",
     "autostart:allow-enable",
     "autostart:allow-disable",
-    "autostart:allow-is-enabled"
+    "autostart:allow-is-enabled",
+    "dialog:default"
   ]
 }
