@@ -358,6 +358,11 @@
       </div>
       <button id="btnToggleMatte">智能抠图</button>
       <button id="btnResetOne">还原当前</button>
+      <button id="btnSaveTop" class="ok" title="保存当前角色的锚点、体型与抠图修改 (Ctrl+S)">保存修改</button>
+      <label class="field" id="autoSaveWrap" title="调整锚点、体型或画布后自动保存">
+        <input type="checkbox" id="chkAutoSave" checked> 自动保存
+      </label>
+      <span class="tag" id="saveStatusBadge">已保存</span>
     </div>
 
     <div class="matte-bar" id="matteBar" hidden>
@@ -419,8 +424,8 @@
           <option value="magenta">底色: 品红查边</option>
         </select>
         <button id="btnMatteCompare" title="切换显示未抠图原图进行前后对比">对比原图</button>
-        <label class="field" title="应用抠图后自动按透明包围盒调整锚点与体型倍率">
-          <input type="checkbox" id="matteAutoFit" checked> 应用后自动适配
+        <label class="field" title="开启后应用抠图会自动按新透明区域重算锚点和体型倍率；默认关闭以保留手动调整好的位置">
+          <input type="checkbox" id="matteAutoFit"> 应用后重算锚点与体型
         </label>
       </div>
       <div class="toolbar-group">

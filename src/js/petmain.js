@@ -345,7 +345,11 @@ async function applyConfig(cfg, initial) {
           engine.prevAct = def;
           engine.dwellUntil = now() + 2.5;
         }
-        engine.setHip(cs.hip);
+        const specHip = clamp((charSpec.canvas.anchorY || 480) / Math.max(64, charSpec.canvas.height || 600), 0.3, 0.9);
+        cs.hip = specHip;
+        S.cfg.pet.hip = specHip;
+        setActiveCharState(S.cfg, charSpec, { hip: specHip });
+        engine.setHip(specHip);
         engine.setScale(cs.scale);
       }
     } catch (err) {

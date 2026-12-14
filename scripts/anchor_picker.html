@@ -58,6 +58,8 @@
   button:hover, select:hover { border-color: var(--accent); }
   button.primary { background: #0284c7; border-color: #0ea5e9; color: #fff; font-weight: 600; }
   button.primary:hover { background: #0369a1; }
+  button.ok { background: #15803d; border-color: #22c55e; color: #fff; font-weight: 600; }
+  button.ok:hover { background: #166534; }
   button.active { background: rgba(56,189,248,0.22); border-color: var(--accent); color: #fff; }
   input[type="number"] { width: 66px; cursor: text; padding: 4px 6px; text-align: center; }
   input[type="url"] { cursor: text; user-select: text; }
@@ -355,6 +357,11 @@
       </div>
       <button id="btnToggleMatte">智能抠图</button>
       <button id="btnResetOne">还原当前</button>
+      <button id="btnSaveTop" class="ok" title="保存当前角色的锚点、体型与抠图草稿 (Ctrl+S)">保存草稿</button>
+      <label class="field" title="调整锚点、体型或画布后自动保存草稿">
+        <input type="checkbox" id="chkAutoSave" checked> 自动保存
+      </label>
+      <span class="tag" id="saveStatusBadge">已保存</span>
     </div>
 
     <div class="matte-bar" id="matteBar" hidden>
@@ -416,8 +423,8 @@
           <option value="magenta">底色: 品红查边</option>
         </select>
         <button id="btnMatteCompare" title="切换显示未抠图原图进行前后对比">对比原图</button>
-        <label class="field" title="应用抠图后自动按透明包围盒调整锚点与体型倍率">
-          <input type="checkbox" id="matteAutoFit" checked> 应用后自动适配
+        <label class="field" title="开启后应用抠图会自动按新透明区域重算锚点和体型倍率；默认关闭以保留手动调整好的位置">
+          <input type="checkbox" id="matteAutoFit"> 应用后重算锚点与体型
         </label>
       </div>
       <div class="toolbar-group">
@@ -901,18 +908,21 @@
     }, { id: 'dazhuang', baseUrl });
   }
 
+  const numOrNull = v => (v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v))) ? Number(v) : null;
+
   function normalizeManifest(raw, meta = {}) {
     const src = raw && typeof raw === 'object' ? raw : {};
     const id = String(meta.id || src.id || 'custom').trim() || 'custom';
     const c = src.canvas || {};
     const width = Math.max(64, Number(c.width) || 600);
     const height = Math.max(64, Number(c.height) || 600);
+    const axN = numOrNull(c.anchorX), ayN = numOrNull(c.anchorY), headN = numOrNull(c.headTopY), feetN = numOrNull(c.feetY);
     const canvas = {
       width, height,
-      anchorX: Number.isFinite(Number(c.anchorX)) ? Number(c.anchorX) : Math.round(width * 0.5),
-      anchorY: Number.isFinite(Number(c.anchorY)) ? Number(c.anchorY) : Math.round(height * 0.8),
-      headTopY: Number.isFinite(Number(c.headTopY)) ? Number(c.headTopY) : Math.round(height * 0.14),
-      feetY: Number.isFinite(Number(c.feetY)) ? Number(c.feetY) : Math.round(height * 0.9)
+      anchorX: axN !== null ? axN : Math.round(width * 0.5),
+      anchorY: ayN !== null ? ayN : Math.round(height * 0.8),
+      headTopY: headN !== null ? headN : Math.round(height * 0.14),
+      feetY: feetN !== null ? feetN : Math.round(height * 0.9)
     };
     const variants = (Array.isArray(src.variants) && src.variants.length
       ? src.variants : [{ id: 'default', name: '默认', dir: '' }])
@@ -922,29 +932,32 @@
       if (!a || !a.id) continue;
       const frames = (Array.isArray(a.frames) && a.frames.length ? a.frames : (a.file ? [{ file: a.file }] : []))
         .filter(f => f && f.file)
-        .map(f => ({
-          file: String(f.file).replace(/\\/g, '/'),
-          ax: Number.isFinite(Number(f.ax)) ? Number(f.ax) : null,
-          ay: Number.isFinite(Number(f.ay)) ? Number(f.ay) : null,
-          s: Number.isFinite(Number(f.s)) && Number(f.s) > 0 ? Number(f.s) : null,
-          dur: Number.isFinite(Number(f.dur)) && Number(f.dur) > 0 ? Number(f.dur) : null
-        }));
+        .map(f => {
+          const sN = numOrNull(f.s), durN = numOrNull(f.dur);
+          return {
+            file: String(f.file).replace(/\\/g, '/'),
+            ax: numOrNull(f.ax), ay: numOrNull(f.ay),
+            s: sN !== null && sN > 0 ? sN : null, dur: durN !== null && durN > 0 ? durN : null
+          };
+        });
       if (!frames.length) continue;
+      const gx = a.grabPoint ? numOrNull(a.grabPoint.x) : null, gy = a.grabPoint ? numOrNull(a.grabPoint.y) : null;
       actions.push({
         id: String(a.id), label: String(a.label || a.id),
         category: a.category || 'idle', playback: a.playback || 'loop',
         frameDur: Number(a.frameDur) || 0.24, dwell: a.dwell || [8, 18],
-        frames, grabPoint: a.grabPoint || null, blink: a.blink || { mode: 'none' },
-        projectile: a.projectile || null, effects: a.effects || {}
+        frames, grabPoint: (gx !== null && gy !== null) ? { x: gx, y: gy } : null,
+        blink: a.blink || { mode: 'none' }, projectile: a.projectile || null, effects: a.effects || {}
       });
     }
     const actionMap = new Map(actions.map(a => [a.id, a]));
+    const defScaleN = numOrNull(src.defaultScale);
     return {
       schemaVersion: Number(src.schemaVersion) || 1,
       id, name: String(src.name || id), version: String(src.version || '1.0.0'),
       builtin: !!src.builtin || id === 'dazhuang',
       avatar: String(src.avatar || (actions[0] ? actions[0].frames[0].file : '')),
-      defaultScale: Number(src.defaultScale) || 0.35,
+      defaultScale: defScaleN !== null && defScaleN > 0 ? defScaleN : 0.35,
       defaultAction: src.defaultAction || (actions[0] ? actions[0].id : ''),
       canvas, variants, bindings: { ...(src.bindings || {}) },
       actions, actionMap,
@@ -992,9 +1005,52 @@
   };
   let mattePreviewCache = { key: '', canvas: null };
   let matteScheduleTimer = 0;
+  let lastSavedManifestJson = '';
+  let autoSaveTimer = 0;
+  let autoSaveEnabled = true;
+  let userTouchedSinceLoad = false;
   const assetKey = (v, r) => `${v}::${String(r || '').replace(/\\/g, '/')}`;
   const frameKey = (v, a, i) => `${v}::${a}::${i}`;
   const ensurePngExt = p => String(p).replace(/\.(jpe?g|gif|webp)$/i, '.png');
+
+  function isDirty() {
+    if (!curSpec) return false;
+    if (JSON.stringify(buildExportManifest()) !== lastSavedManifestJson) return true;
+    for (const item of editedAssets.values()) if (item && !item.savedDraft) return true;
+    return false;
+  }
+  function updateSaveUI(mode = null) {
+    const b = $('saveStatusBadge'); if (!b) return;
+    if (mode === 'saving') { b.textContent = '保存中…'; b.style.color = '#38bdf8'; }
+    else if (isDirty()) { b.textContent = '未保存 *'; b.style.color = '#fbbf24'; }
+    else { b.textContent = '已保存'; b.style.color = '#4ade80'; }
+  }
+  async function saveDraftChanges({ manual = false, silent = false } = {}) {
+    if (!curSpec) return false;
+    clearTimeout(autoSaveTimer);
+    if (manual && matteOpen && matteState.previewActive && matteState.dirty) {
+      const act = curSpec.actionMap.get(curActId);
+      if (act) {
+        const res = await applyMatteToFrame(act, curFrameIdx, { matteOpts: matteState, skipAutoFit: !$('matteAutoFit').checked });
+        if (!res.ok) return setToast('抠图结果全透明，已取消保存', true);
+        renderActionList(); syncMatteControlsUI();
+      }
+    }
+    const json = JSON.stringify(buildExportManifest());
+    try { localStorage.setItem('deskboy.calibrator.draft.' + curSessionKey, json); } catch (_) {}
+    for (const item of editedAssets.values()) if (item) item.savedDraft = true;
+    lastSavedManifestJson = json;
+    updateExportBox(); updateSaveUI();
+    if (manual && !silent) setToast('已保存配置草稿（请点「导出角色 ZIP」或「下载 JSON」打包带走）');
+    return true;
+  }
+  function markDirtyAndScheduleAutoSave() {
+    userTouchedSinceLoad = true;
+    updateExportBox(); updateSaveUI();
+    clearTimeout(autoSaveTimer);
+    if (!autoSaveEnabled) return;
+    autoSaveTimer = setTimeout(() => { if (autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true }); }, 500);
+  }
 
   function setToast(msg, isErr = false) {
     const el = $('toast'); el.textContent = msg; el.style.color = isErr ? '#f87171' : '#4ade80';
@@ -1537,14 +1593,17 @@
   }
 
   function loadSpec(spec, label, key) {
-    clearEditingCaches();
+    clearTimeout(autoSaveTimer); clearEditingCaches(); userTouchedSinceLoad = false;
     curSpec = normalizeManifest(JSON.parse(JSON.stringify(spec)), { id: spec.id, baseUrl: spec.baseUrl, blobMap: spec.blobMap });
-    initialSpecJson = JSON.stringify(buildExportManifest());
+    initialSpecJson = JSON.stringify(buildExportManifest()); lastSavedManifestJson = initialSpecJson;
     curSessionKey = key || curSpec.id;
     if (label) sessionChars.set(curSessionKey, { spec: curSpec, label });
     curVariant = curSpec.variants[0]?.id || 'default';
     curActId = curSpec.defaultAction || curSpec.actions[0]?.id || '';
-    renderSelectors(); syncCanvasInputs(); renderActionList(); selectAction(curActId, true);
+    renderSelectors(); syncCanvasInputs(); renderActionList();
+    selectAction(curActId, true).then(() => {
+      if (!userTouchedSinceLoad) { lastSavedManifestJson = JSON.stringify(buildExportManifest()); updateSaveUI(); }
+    });
   }
 
   async function ensureExpandedGifFrames(act, variantId, rawList) {
@@ -1688,7 +1747,7 @@
     }
     if (editMode === 'grab') act.grabPoint = { x: Math.round(px), y: Math.round(py) };
     else { const f = effectiveFrame(act, curFrameIdx); f.ax = Math.round(px); f.ay = Math.round(py); }
-    await syncInputs(); refreshRow(curActId); drawEditor(); drawPreviews();
+    await syncInputs(); refreshRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
   }
 
   $('editCanvas').addEventListener('pointerdown', e => {
@@ -1724,7 +1783,10 @@
     });
     if (best >= 0) { matteState.seeds.splice(best, 1); bumpMattePreview(); setToast('已移除该镂空点'); }
   });
-  window.addEventListener('pointerup', () => { draggingPt = false; curStroke = null; });
+  window.addEventListener('pointerup', () => {
+    const wasDrag = draggingPt; draggingPt = false; curStroke = null;
+    if (wasDrag && ['anchor', 'grab'].includes(editMode) && autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true });
+  });
   $('canvasWrap').addEventListener('wheel', e => {
     if (!curSpec) return; e.preventDefault(); setZoom(zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12));
   }, { passive: false });
@@ -1739,32 +1801,45 @@
     $(id).addEventListener('input', () => {
       const v = parseInt($(id).value, 10); if (!Number.isFinite(v)) return;
       curSpec.canvas[k] = v; $('canvasBadge').textContent = `${curSpec.canvas.width}×${curSpec.canvas.height}`;
-      updateExportBox(); drawPreviews();
+      drawPreviews(); markDirtyAndScheduleAutoSave();
     });
+    $(id).addEventListener('change', () => { if (autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true }); });
   }
   $('inAx').addEventListener('input', () => {
     const v = parseInt($('inAx').value, 10), act = curSpec.actionMap.get(curActId);
     if (!Number.isFinite(v) || !act) return;
     if (editMode === 'grab') (act.grabPoint = act.grabPoint || { x: 0, y: 0 }).x = v;
     else effectiveFrame(act, curFrameIdx).ax = v;
-    refreshRow(curActId); updateExportBox(); drawEditor(); drawPreviews();
+    refreshRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
   });
+  $('inAx').addEventListener('change', () => { if (autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true }); });
   $('inAy').addEventListener('input', () => {
     const v = parseInt($('inAy').value, 10), act = curSpec.actionMap.get(curActId);
     if (!Number.isFinite(v) || !act) return;
     if (editMode === 'grab') (act.grabPoint = act.grabPoint || { x: 0, y: 0 }).y = v;
     else effectiveFrame(act, curFrameIdx).ay = v;
-    refreshRow(curActId); updateExportBox(); drawEditor(); drawPreviews();
+    refreshRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
   });
-  function setBodyScale(val) {
+  $('inAy').addEventListener('change', () => { if (autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true }); });
+  function setBodyScale(val, { syncNumberInput = true } = {}) {
     const v = clamp(Math.round(val * 100) / 100, 0.01, 20), act = curSpec.actionMap.get(curActId);
     if (!act) return;
     effectiveFrame(act, curFrameIdx).s = v;
-    $('inS').value = v.toFixed(2); $('inSRange').value = clamp(v, 0.02, 8);
-    refreshRow(curActId); updateExportBox(); drawEditor(); drawPreviews();
+    if (syncNumberInput) $('inS').value = v.toFixed(2);
+    $('inSRange').value = clamp(v, 0.02, 8);
+    refreshRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
   }
-  $('inS').addEventListener('input', () => { const v = parseFloat($('inS').value); if (Number.isFinite(v) && v >= 0.01 && v <= 20) setBodyScale(v); });
-  $('inSRange').addEventListener('input', () => { const v = parseFloat($('inSRange').value); if (Number.isFinite(v)) setBodyScale(v); });
+  $('inS').addEventListener('input', () => { const v = parseFloat($('inS').value); if (Number.isFinite(v) && v >= 0.01 && v <= 20) setBodyScale(v, { syncNumberInput: false }); });
+  const commitBodyScaleInput = () => {
+    const act = curSpec?.actionMap.get(curActId), v = parseFloat($('inS').value);
+    if (Number.isFinite(v)) setBodyScale(v, { syncNumberInput: true });
+    else if (act) { const f = effectiveFrame(act, curFrameIdx); $('inS').value = (Number.isFinite(f.s) ? f.s : 1).toFixed(2); }
+    if (autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true });
+  };
+  $('inS').addEventListener('change', commitBodyScaleInput);
+  $('inS').addEventListener('blur', commitBodyScaleInput);
+  $('inSRange').addEventListener('input', () => { const v = parseFloat($('inSRange').value); if (Number.isFinite(v)) setBodyScale(v, { syncNumberInput: true }); });
+  $('inSRange').addEventListener('change', () => { if (autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true }); });
 
   $('btnAutoFitOne').onclick = async () => {
     const act = curSpec.actionMap.get(curActId); if (!act) return;
@@ -1772,7 +1847,7 @@
     const mf = media[Math.min(curFrameIdx, media.length - 1)]; if (!mf) return;
     const fit = computeAutoFit(mf.source, curSpec.canvas), f = effectiveFrame(act, curFrameIdx);
     f.ax = fit.ax; f.ay = fit.ay; f.s = fit.s;
-    await syncInputs(); refreshRow(curActId); await drawEditor(); drawPreviews();
+    await syncInputs(); refreshRow(curActId); await drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
     setToast(`已自动适配「${act.label}」：s=${fit.s.toFixed(2)}, 锚点=(${fit.ax}, ${fit.ay})`);
   };
   $('btnAutoFitAll').onclick = async () => {
@@ -1784,7 +1859,7 @@
         act.frames[i].ax = fit.ax; act.frames[i].ay = fit.ay; act.frames[i].s = fit.s;
       }
     }
-    renderActionList(); await syncInputs(); await drawEditor(); drawPreviews();
+    renderActionList(); await syncInputs(); await drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
     setToast(`已为全部 ${curSpec.actions.length} 个动作自动匹配最佳大小`);
   };
 
@@ -1835,7 +1910,7 @@
       if (!res.ok) return setToast('抠图结果全透明，已取消应用（请减小容差或关闭边缘去底）', true);
       mattePreviewCache = { key: '', canvas: null };
       if (['eyedropper', 'hole', 'erase', 'restore'].includes(editMode)) setEditMode('anchor');
-      renderActionList(); syncMatteControlsUI(); await syncInputs(); await drawEditor(); drawPreviews();
+      renderActionList(); syncMatteControlsUI(); await syncInputs(); await drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
       setToast(`已将抠图结果应用到「${act.label}」（后续仍可继续调羽化/容差覆盖）`);
     } catch (err) { setToast('应用抠图失败：' + (err.message || err), true); }
   };
@@ -1859,7 +1934,7 @@
       }
       mattePreviewCache = { key: '', canvas: null };
       if (['eyedropper', 'hole', 'erase', 'restore'].includes(editMode)) setEditMode('anchor');
-      renderActionList(); syncMatteControlsUI(); await syncInputs(); await drawEditor(); drawPreviews();
+      renderActionList(); syncMatteControlsUI(); await syncInputs(); await drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
       setToast(skipped ? `已完成 ${cnt} 帧抠图，${skipped} 帧因全透明已跳过` : `已批量完成 ${cnt} 帧智能抠图`, cnt === 0);
     } catch (err) { setToast('批量抠图失败：' + (err.message || err), true); }
   };
@@ -1874,7 +1949,7 @@
     frameMatteMap.delete(frameKey(curVariant, curActId, curFrameIdx)); compareOriginal = false; curStroke = null; mattePreviewCache = { key: '', canvas: null };
     const rawList = await getRawActionMedia(curSpec, curVariant, act);
     loadMatteStateForCurrentFrame(rawList[Math.min(curFrameIdx, rawList.length - 1)]?.source || null, false);
-    renderActionList(); await syncInputs(); await drawEditor(); drawPreviews(); setToast('已还原当前帧未抠图原图');
+    renderActionList(); await syncInputs(); await drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave(); setToast('已还原当前帧未抠图原图');
   };
   $('btnDownloadPng').onclick = async () => {
     const act = curSpec.actionMap.get(curActId); if (!act) return;
@@ -1903,11 +1978,16 @@
     const act = curSpec.actionMap.get(curActId); if (!act) return;
     const f = effectiveFrame(act, curFrameIdx);
     act.frames.forEach(x => { x.ax = f.ax; x.ay = f.ay; x.s = f.s; });
-    updateExportBox(); setToast('已把当前帧定位同步到本动作全部帧');
+    markDirtyAndScheduleAutoSave(); setToast('已把当前帧定位同步到本动作全部帧');
   };
   $('modeAnchor').onclick = () => setEditMode('anchor');
   $('modeGrab').onclick = () => setEditMode('grab');
-  $('btnClearGrab').onclick = () => { const act = curSpec.actionMap.get(curActId); if (act) { act.grabPoint = null; setEditMode('anchor'); drawEditor(); } };
+  $('btnClearGrab').onclick = () => { const act = curSpec.actionMap.get(curActId); if (act) { act.grabPoint = null; setEditMode('anchor'); drawEditor(); markDirtyAndScheduleAutoSave(); } };
+  $('btnSaveTop').onclick = () => saveDraftChanges({ manual: true });
+  $('chkAutoSave').onchange = () => {
+    autoSaveEnabled = !!$('chkAutoSave').checked;
+    if (autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true });
+  };
   $('tabSeat').onclick = () => { previewTab = 'seat'; $('tabSeat').classList.add('active'); $('tabGrid').classList.remove('active'); $('seatCanvas').style.display = 'block'; $('gridCanvas').style.display = 'none'; $('seatOpts').style.display = 'flex'; drawPreviews(); };
   $('tabGrid').onclick = () => { previewTab = 'grid'; $('tabGrid').classList.add('active'); $('tabSeat').classList.remove('active'); $('seatCanvas').style.display = 'none'; $('gridCanvas').style.display = 'block'; $('seatOpts').style.display = 'none'; drawPreviews(); };
   $('btnGhost').onclick = () => { ghostOn = !ghostOn; $('btnGhost').classList.toggle('active', ghostOn); drawSeatPreview(); };
@@ -1917,7 +1997,10 @@
     $('btnCycle').classList.add('active');
     cycleTimer = setInterval(() => { const i = (curSpec.actions.findIndex(a => a.id === curActId) + 1) % curSpec.actions.length; selectAction(curSpec.actions[i].id); }, 950);
   };
-  $('charSelect').onchange = () => { const k = $('charSelect').value; if (sessionChars.has(k)) loadSpec(sessionChars.get(k).spec, null, k); };
+  $('charSelect').onchange = async () => {
+    if (autoSaveEnabled && isDirty()) await saveDraftChanges({ manual: false, silent: true });
+    const k = $('charSelect').value; if (sessionChars.has(k)) loadSpec(sessionChars.get(k).spec, null, k);
+  };
   $('varSelect').onchange = async () => {
     curVariant = $('varSelect').value; compareOriginal = false; mattePreviewCache = { key: '', canvas: null };
     hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 }; renderActionList(); await selectAction(curActId, false);
@@ -1959,7 +2042,7 @@
     });
     const act = { id: aid, label: base, category: 'idle', playback: 'loop', frameDur: 0.24, dwell: [8, 18], frames, grabPoint: null };
     curSpec.actions.push(act); curSpec.actionMap.set(aid, act);
-    renderActionList(); await selectAction(aid, true); setToast(`已追加动作「${aid}」`);
+    renderActionList(); await selectAction(aid, true); markDirtyAndScheduleAutoSave(); setToast(`已追加动作「${aid}」`);
   }
   $('btnPickImgs').onclick = () => $('inImgs').click();
   $('inImgs').onchange = async e => { await appendImages(e.target.files); e.target.value = ''; };
@@ -2046,13 +2129,15 @@
     if (origObj.avatar) curSpec.avatar = origObj.avatar;
     cur.frames = normOrig.frames; cur.grabPoint = normOrig.grabPoint || null;
     curFrameIdx = 0; compareOriginal = false; mattePreviewCache = { key: '', canvas: null };
-    renderActionList(); await selectAction(curActId, false); setToast(`已还原 ${curActId}`);
+    renderActionList(); await selectAction(curActId, false); markDirtyAndScheduleAutoSave(); setToast(`已还原 ${curActId}`);
   };
   $('btnResetAll').onclick = () => {
+    try { localStorage.removeItem('deskboy.calibrator.draft.' + curSessionKey); } catch (_) {}
     loadSpec(normalizeManifest(JSON.parse(initialSpecJson), { id: curSpec.id, baseUrl: curSpec.baseUrl, blobMap: curSpec.blobMap }), null, curSessionKey);
     setToast('已恢复初始参数');
   };
   window.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveDraftChanges({ manual: true }); return; }
     if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
     const step = e.shiftKey ? 5 : 1; let dx = 0, dy = 0;
     if (e.key === 'ArrowLeft') dx = -step; else if (e.key === 'ArrowRight') dx = step;
@@ -2061,8 +2146,10 @@
     const act = curSpec.actionMap.get(curActId); if (!act) return;
     if (editMode === 'grab') { act.grabPoint = act.grabPoint || { x: 0, y: 0 }; act.grabPoint.x += dx; act.grabPoint.y += dy; }
     else { const f = effectiveFrame(act, curFrameIdx); f.ax = (f.ax || 0) + dx; f.ay = (f.ay || 0) + dy; }
-    syncInputs(); refreshRow(curActId); drawEditor(); drawPreviews();
+    syncInputs(); refreshRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
   });
+  window.addEventListener('pagehide', () => { if (autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true }); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true }); });
 
   const builtinLocal = makeBuiltinDazhuang('');
   sessionChars.set('dazhuang', { spec: builtinLocal, label: '大壮（内置 / 本地）' });
