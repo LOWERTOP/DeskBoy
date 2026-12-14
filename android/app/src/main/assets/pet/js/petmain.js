@@ -1121,7 +1121,7 @@ function endRemind(cancelled) {
   if (cancelled) bridge.sockHide();
 }
 
-function launchProjectile(throwMeta) {
+function launchProjectile(throwMeta, opts = {}) {
   if (!bridge.isDesktop()) return;
   const rid = S.remind && S.remind.id;
   const proj = throwMeta && throwMeta.projectile;
@@ -1136,7 +1136,9 @@ function launchProjectile(throwMeta) {
   bridge.cursorPos().then(cur => {
     if (!cur) return;
     // 取光标是异步的：期间提醒可能已被双击取消，取消后不再飞出一只
-    if (!S.remind || S.remind.id !== rid) return;
+    // 手动预览触发（opts.preview）不依赖提醒状态，动作仍在播放即飞
+    if (!opts.preview && (!S.remind || S.remind.id !== rid)) return;
+    if (opts.preview && engine.act !== opts.action) return;
     bridge.sockStart(x0, y0, cur[0], cur[1], engine.scale,
       engine.variantId || S.cfg.pet.skin, spriteUrl);
   }).catch(() => { /* 取不到光标就不飞 */ });
@@ -1199,6 +1201,21 @@ async function onPanelCmd(p) {
         S.typingActive = false;
         S.shyActive = false;
         engine.setAction(p.action, now(), { dwell: 4 });
+        // 手动触发投掷动作（如扔袜子）时同步飞出道具到鼠标，与提醒自动触发走同一链路
+        const meta = engine.getActionMeta(p.action);
+        if ((meta && meta.projectile) || p.action === engine.resolveBinding('remindThrow')) {
+          const frames = engine.actionFrames.get(p.action) || [];
+          const durs = frames.map(f => Math.max(0.05, f.dur || (meta && meta.frameDur) || 0.45));
+          const launchIdx = meta && meta.projectile
+            ? Math.min(durs.length - 1, meta.projectile.launchFrame || 0)
+            : Math.max(0, durs.length - 1);
+          let launchAt = 0;
+          for (let i = 0; i < launchIdx; i++) launchAt += durs[i];
+          const act = p.action;
+          setTimeout(() => {
+            if (engine.act === act) launchProjectile(meta, { preview: true, action: act });
+          }, launchAt * 1000);
+        }
       }
       break;
     case 'scale': {

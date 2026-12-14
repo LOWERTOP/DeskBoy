@@ -68,12 +68,15 @@ export const ONESHOT = ['laugh', 'surprise', 'yawn', 'stretch'];
 // 服装（皮肤）：每个选项对应一套完整素材目录，袜子颜色直接画在素材里
 export const SKINS = [
   ['std_black', '正装 · 黑袜'], ['std_white', '正装 · 白袜'],
+  ['vest_black', '背心 · 黑袜'], ['vest_white', '背心 · 白袜'],
   ['summer_black_socks', '清凉 · 黑袜'], ['summer_white_socks', '清凉 · 白袜'],
   ['summer_black_shorts', '清凉 · 黑短裤'], ['summer_white_shorts', '清凉 · 白短裤']
 ];
 export const SKIN_DIRS = {
   std_black: 'standard/black_socks',
   std_white: 'standard/white_socks',
+  vest_black: 'vest/black_socks',
+  vest_white: 'vest/white_socks',
   summer_black_socks: 'summer/P_black_socks',
   summer_white_socks: 'summer/P_white_socks',
   summer_black_shorts: 'summer/S_black_shorts',
