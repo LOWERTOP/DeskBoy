@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DeskBoy · 形象与锚点可视化校准器（独立版）</title>
+<title>DeskBoy · 角色助手（独立版）</title>
 <style>
   :root {
     --bg: #16181d;
@@ -271,6 +271,14 @@
     user-select: text;
   }
   .export-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; }
+  .export-dir-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-size: 11.5px; color: var(--muted);
+    background: #171a21; border: 1px solid var(--border); border-radius: 6px;
+    padding: 4px 8px;
+  }
+  .export-dir-row button { padding: 3px 7px; font-size: 11px; }
+  .export-dir-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .toast { font-size: 11.5px; color: #4ade80; min-height: 16px; }
   button.danger { background: #7f1d1d; border-color: #dc2626; color: #fee2e2; }
   button.danger:hover { background: #991b1b; border-color: #ef4444; }
@@ -303,7 +311,7 @@
 <body>
 <header>
   <div class="title">
-    <span>DeskBoy · 形象与锚点可视化校准器</span>
+    <span>DeskBoy · 角色助手（独立版）</span>
     <span class="badge" id="canvasBadge">600×712</span>
     <span class="badge" id="imgSizeBadge" style="color:#cbd5e1;border-color:var(--border);background:var(--panel-2)">-</span>
   </div>
@@ -500,6 +508,13 @@
           <button id="btnResetAll">重置</button>
         </div>
       </div>
+      <div class="export-dir-row">
+        <span class="export-dir-text" id="exportDirLabel" title="未设置默认导出路径">默认导出路径：未设置（保存时手动选择）</span>
+        <div style="display:flex;gap:4px;flex-shrink:0">
+          <button id="btnSetExportDir" title="设置导出 ZIP/JSON 时的默认起始文件夹">设置默认路径</button>
+          <button id="btnClearExportDir" title="清除默认导出路径" style="display:none">清除</button>
+        </div>
+      </div>
       <textarea id="outBox" spellcheck="false" placeholder="实时生成完整 character.json；也可粘贴 character.json 或旧版 POSE_LAYOUT 后点「导入文本」"></textarea>
       <div class="toast" id="toast">已就绪：支持自由缩放、智能抠图羽化、重名自动处理与 JSON/ZIP 导入导出</div>
     </div>
@@ -509,7 +524,7 @@
 <div class="modal-mask" id="guideModal" hidden>
   <div class="modal-box">
     <div class="modal-head">
-      <span>校准器使用与导入导出引导（独立版）</span>
+      <span>角色助手使用与导入导出引导（独立版）</span>
       <button id="btnGuideCloseX">✕</button>
     </div>
     <div class="modal-body">
@@ -523,9 +538,9 @@
         • 调 <b>体型 s</b> 让所有动作人物大小一致（看右侧“落坐窗沿预览”中的浅灰叠影即可对比基准姿势）。<br>
         • 需要去白边/白底时点顶部 <b>智能抠图</b>，调整容差/羽化后点击「应用到当前帧」或「批量抠全部」。
       </div>
-      <div class="guide-step"><b>3. 重命名、删除与打包导出</b><br>
+      <div class="guide-step"><b>3. 重命名、删除与导出路径</b><br>
         • 导入后的自定义角色可点顶部 <b>重命名</b> 或 <b>删除角色</b>。<br>
-        • <b>下载 JSON / 复制 JSON</b> 仅保存参数配置文件；<b>导出角色 ZIP</b> 会将图片素材 + 参数一起打包，方便导入 DeskBoy 桌面端或重新分享。
+        • 点击 <b>导出角色 ZIP</b> 或 <b>下载 JSON</b> 时会弹出保存位置选择框；也可点击下方 <b>设置默认路径</b> 预设导出目录。
       </div>
       <div class="guide-step"><b>快捷键</b>：方向键微调 1px · Shift+方向键微调 5px · Ctrl+S 保存草稿 · 画布滚轮缩放视图</div>
     </div>
@@ -992,7 +1007,7 @@
       ]
     });
     return normalizeManifest({
-      schemaVersion: 1, id: 'dazhuang', name: '大壮', version: '2.2.6', builtin: true,
+      schemaVersion: 1, id: 'dazhuang', name: '大壮', version: '2.2.6.01', builtin: true,
       defaultScale: 0.3, defaultAction: 'glance',
       canvas: { width: 600, height: 712, anchorX: 284, anchorY: 496, headTopY: 125, feetY: 605 },
       variants: [
@@ -2558,6 +2573,98 @@
   };
   $('btnLoadGithub').onclick = () => { loadSpec(makeBuiltinDazhuang(GITHUB_ASSETS), '大壮（GitHub 在线）', 'dazhuang_online'); setToast('已切换到 GitHub 在线素材源'); };
 
+  let browserExportDirHandle = null;
+  function openPrefsDb() {
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    return new Promise(resolve => {
+      try {
+        const req = indexedDB.open('deskboy-helper-prefs', 1);
+        req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains('kv')) req.result.createObjectStore('kv'); };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (_) { resolve(null); }
+    });
+  }
+  async function idbGetPref(key) {
+    const db = await openPrefsDb(); if (!db) return null;
+    return new Promise(resolve => {
+      try { const r = db.transaction('kv', 'readonly').objectStore('kv').get(key); r.onsuccess = () => resolve(r.result || null); r.onerror = () => resolve(null); } catch (_) { resolve(null); }
+    });
+  }
+  async function idbSetPref(key, val) {
+    const db = await openPrefsDb(); if (!db) return;
+    await new Promise(resolve => {
+      try {
+        const tx = db.transaction('kv', 'readwrite'), st = tx.objectStore('kv');
+        if (val == null) st.delete(key); else st.put(val, key);
+        tx.oncomplete = () => resolve(); tx.onerror = () => resolve();
+      } catch (_) { resolve(); }
+    });
+  }
+  function updateExportDirUI() {
+    const lbl = $('exportDirLabel'), clr = $('btnClearExportDir');
+    if (!lbl) return;
+    if (browserExportDirHandle && browserExportDirHandle.name) {
+      lbl.textContent = `默认导出目录：${browserExportDirHandle.name}`;
+      lbl.title = `浏览器默认起始文件夹：${browserExportDirHandle.name}`;
+      if (clr) clr.style.display = 'inline-block';
+    } else {
+      lbl.textContent = '默认导出路径：未设置（保存时手动选择）';
+      lbl.title = typeof window.showSaveFilePicker === 'function' ? '导出时弹出保存位置窗口，也可设置默认起始目录' : '当前浏览器不支持目录选择，将直接下载';
+      if (clr) clr.style.display = 'none';
+    }
+  }
+  async function initExportDirPrefs() {
+    try {
+      const h = await idbGetPref('export_dir_handle');
+      if (h && h.kind === 'directory') browserExportDirHandle = h;
+    } catch (_) {}
+    updateExportDirUI();
+  }
+  async function pickDefaultExportDir() {
+    try {
+      if (typeof window.showDirectoryPicker !== 'function') {
+        return setToast('当前浏览器不支持默认目录选择（保存时仍可手动选择位置或直接下载）', true);
+      }
+      const h = await window.showDirectoryPicker({ mode: 'readwrite' });
+      if (h) { browserExportDirHandle = h; await idbSetPref('export_dir_handle', h); updateExportDirUI(); setToast(`已设置默认导出目录：${h.name}`); }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      setToast('设置默认路径失败：' + (err.message || err), true);
+    }
+  }
+  async function clearDefaultExportDir() {
+    browserExportDirHandle = null; await idbSetPref('export_dir_handle', null);
+    updateExportDirUI(); setToast('已清除默认导出目录');
+  }
+  async function saveFileWithDialog({ defaultName, filterName, filterExts, mimeType, bytesOrBlob }) {
+    if (typeof window.showSaveFilePicker === 'function') {
+      const acceptExts = (filterExts || []).map(e => (e.startsWith('.') ? e : '.' + e));
+      const pickerOpts = {
+        suggestedName: defaultName,
+        types: acceptExts.length ? [{ description: filterName || '文件', accept: { [mimeType || 'application/octet-stream']: acceptExts } }] : undefined
+      };
+      let handle = null;
+      try {
+        handle = await window.showSaveFilePicker({ ...pickerOpts, startIn: browserExportDirHandle || 'downloads' });
+      } catch (err) {
+        if (err && err.name === 'AbortError') return { saved: false, cancelled: true };
+        if (browserExportDirHandle) {
+          try { handle = await window.showSaveFilePicker(pickerOpts); }
+          catch (err2) { if (err2 && err2.name === 'AbortError') return { saved: false, cancelled: true }; throw err2; }
+        } else { throw err; }
+      }
+      const w = await handle.createWritable(); await w.write(bytesOrBlob); await w.close();
+      return { saved: true, path: handle.name || defaultName };
+    }
+    const blob = bytesOrBlob instanceof Blob ? bytesOrBlob : new Blob([bytesOrBlob], { type: mimeType || 'application/octet-stream' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = defaultName; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    return { saved: true, fallback: true, path: defaultName };
+  }
+  if ($('btnSetExportDir')) $('btnSetExportDir').onclick = pickDefaultExportDir;
+  if ($('btnClearExportDir')) $('btnClearExportDir').onclick = clearDefaultExportDir;
+
   $('btnExportZip').onclick = async () => {
     try {
       const manifest = buildExportManifest(), entries = [{ path: 'character.json', data: JSON.stringify(manifest, null, 2) }], added = new Set(['character.json']);
@@ -2589,16 +2696,30 @@
         if (act.blink?.closedFile) await pushAsset(act.blink.closedFile);
         if (act.projectile?.file) await pushAsset(act.projectile.file);
       }
-      const a = document.createElement('a'); a.href = URL.createObjectURL(buildZipBlob(entries));
-      a.download = `${curSpec.id || 'character'}.zip`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-      setToast(`已导出完整角色包 ${curSpec.id}.zip（${entries.length} 个文件）`);
+      const res = await saveFileWithDialog({
+        defaultName: `${curSpec.id || 'character'}.zip`,
+        filterName: '角色压缩包 (.zip)',
+        filterExts: ['zip', 'deskboy'],
+        mimeType: 'application/zip',
+        bytesOrBlob: buildZipBlob(entries)
+      });
+      if (!res.saved) return setToast('已取消导出 ZIP');
+      setToast(`已导出完整角色包（${entries.length} 个文件）：${res.path}`);
     } catch (err) { setToast('导出 ZIP 失败：' + err.message, true); }
   };
-  $('btnDownload').onclick = () => {
-    updateExportBox();
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([$('outBox').value], { type: 'application/json;charset=utf-8' }));
-    a.download = 'character.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-    setToast('已下载 character.json');
+  $('btnDownload').onclick = async () => {
+    try {
+      updateExportBox();
+      const res = await saveFileWithDialog({
+        defaultName: 'character.json',
+        filterName: 'JSON 配置文件 (.json)',
+        filterExts: ['json'],
+        mimeType: 'application/json',
+        bytesOrBlob: new Blob([$('outBox').value], { type: 'application/json;charset=utf-8' })
+      });
+      if (!res.saved) return setToast('已取消保存 character.json');
+      setToast(`已保存 JSON：${res.path}`);
+    } catch (err) { setToast('导出 JSON 失败：' + err.message, true); }
   };
   $('btnCopy').onclick = async () => {
     updateExportBox(); let ok = false; try { await navigator.clipboard.writeText($('outBox').value); ok = true; } catch (_) {}
@@ -2651,6 +2772,7 @@
   sessionChars.set('dazhuang', { spec: builtinLocal, label: '大壮（内置 / 本地）' });
   sessionChars.set('dazhuang_online', { spec: makeBuiltinDazhuang(GITHUB_ASSETS), label: '大壮（GitHub 在线）' });
   loadSpec(builtinLocal, null, 'dazhuang');
+  initExportDirPrefs();
   setInterval(() => {
     if (previewTab === 'seat' && animOn && curSpec) {
       const a = curSpec.actionMap.get(curActId);

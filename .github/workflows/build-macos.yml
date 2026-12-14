@@ -58,6 +58,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 || \
-            gh release create "${GITHUB_REF_NAME}" --title "大壮桌宠 ${GITHUB_REF_NAME}" --notes "macOS 免安装包（未签名）"
-          gh release upload "${GITHUB_REF_NAME}" out/*.dmg out/DaZhuang.app.zip --clobber
+          TAG="${GITHUB_REF_NAME}"
+          PRE_FLAG=""
+          if [[ "$TAG" == *-* ]] || [[ "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            PRE_FLAG="--prerelease"
+          fi
+          gh release view "${TAG}" >/dev/null 2>&1 || \
+            gh release create "${TAG}" --title "DeskBoy ${TAG}$([ -n "$PRE_FLAG" ] && echo ' Pre-Release')" --notes "DeskBoy ${TAG} macOS 通用包（未签名）" ${PRE_FLAG}
+          gh release upload "${TAG}" out/*.dmg out/DaZhuang.app.zip --clobber

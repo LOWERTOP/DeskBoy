@@ -328,6 +328,32 @@ export const bridge = {
     if (hasTauri) return await TAURI.core.invoke('open_characters_dir');
   },
 
+  async getExportDir() {
+    if (hasTauri) return await TAURI.core.invoke('get_export_dir');
+    return '';
+  },
+
+  async setExportDir(dir) {
+    if (hasTauri) return await TAURI.core.invoke('set_export_dir', { dir: String(dir || '') });
+    return '';
+  },
+
+  async pickExportDir() {
+    if (hasTauri) return await TAURI.core.invoke('pick_export_dir');
+    return null;
+  },
+
+  async saveExportFile({ defaultName, filterName = '文件', filterExts = [], bytes }) {
+    if (!hasTauri) return null;
+    const arr = bytes instanceof Uint8Array ? Array.from(bytes) : Array.from(new Uint8Array(bytes));
+    return await TAURI.core.invoke('save_export_file', {
+      defaultName: String(defaultName || 'export.bin'),
+      filterName: String(filterName || '文件'),
+      filterExts: Array.isArray(filterExts) ? filterExts : [],
+      bytes: arr
+    });
+  },
+
   async openCalibrator(charId = null) {
     if (hasTauri) return await TAURI.core.invoke('open_calibrator', { charId });
   },

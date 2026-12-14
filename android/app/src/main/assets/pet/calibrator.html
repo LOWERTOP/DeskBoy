@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DeskBoy · 形象与锚点校准器</title>
+<title>DeskBoy · 角色助手</title>
 <style>
   :root {
     --bg: #16181d;
@@ -272,6 +272,14 @@
     user-select: text;
   }
   .export-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; }
+  .export-dir-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-size: 11.5px; color: var(--muted);
+    background: #171a21; border: 1px solid var(--border); border-radius: 6px;
+    padding: 4px 8px;
+  }
+  .export-dir-row button { padding: 3px 7px; font-size: 11px; }
+  .export-dir-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .toast { font-size: 11.5px; color: #4ade80; min-height: 16px; }
   button.danger { background: #7f1d1d; border-color: #dc2626; color: #fee2e2; }
   button.danger:hover { background: #991b1b; border-color: #ef4444; }
@@ -304,7 +312,7 @@
 <body>
 <header>
   <div class="title">
-    <span>DeskBoy · 形象与锚点校准器</span>
+    <span>DeskBoy · 角色助手</span>
     <span class="badge" id="canvasBadge">600×712</span>
     <span class="badge" id="imgSizeBadge" style="color:#cbd5e1;border-color:var(--border);background:var(--panel-2)">-</span>
   </div>
@@ -502,6 +510,13 @@
           <button id="btnResetAll">重置</button>
         </div>
       </div>
+      <div class="export-dir-row">
+        <span class="export-dir-text" id="exportDirLabel" title="未设置默认导出路径">默认导出路径：未设置（保存时手动选择）</span>
+        <div style="display:flex;gap:4px;flex-shrink:0">
+          <button id="btnSetExportDir" title="设置导出 ZIP/JSON 时的默认起始文件夹">设置默认路径</button>
+          <button id="btnClearExportDir" title="清除默认导出路径" style="display:none">清除</button>
+        </div>
+      </div>
       <textarea id="outBox" spellcheck="false" placeholder="实时生成的 character.json；也可粘贴 character.json 或旧版 POSE_LAYOUT 后点「导入文本」"></textarea>
       <div class="toast" id="toast">已就绪：支持自由缩放、智能抠图羽化、重名自动处理与 JSON/ZIP 导入导出</div>
     </div>
@@ -511,7 +526,7 @@
 <div class="modal-mask" id="guideModal" hidden>
   <div class="modal-box">
     <div class="modal-head">
-      <span>校准器使用与导入导出引导</span>
+      <span>角色助手使用与导入导出引导</span>
       <button id="btnGuideCloseX">✕</button>
     </div>
     <div class="modal-body">
@@ -525,9 +540,9 @@
         • 调 <b>体型 s</b> 让所有动作人物大小一致（看右侧“落坐窗沿预览”中的浅灰叠影即可对比基准姿势）。<br>
         • 需要去白边/白底时点顶部 <b>智能抠图</b>，调整容差/羽化后点击「应用到当前帧」或「批量抠全部」。
       </div>
-      <div class="guide-step"><b>3. 保存、重命名与导出</b><br>
+      <div class="guide-step"><b>3. 保存、重命名与导出路径</b><br>
         • 导入后的临时角色可点顶部 <b>重命名</b> 或 <b>删除角色</b>，桌面端点 <b>保存并安装</b> 即可写入磁盘并热更新到桌宠。<br>
-        • <b>下载 JSON / 复制 JSON</b> 仅保存参数配置文件；<b>导出角色 ZIP</b> 会将图片素材 + 参数一起打包，方便分享或重新导入。
+        • 点击 <b>导出角色 ZIP</b> 或 <b>下载 JSON</b> 时均会弹出保存位置选择框；也可点右侧 <b>设置默认路径</b> 预设导出目录。
       </div>
       <div class="guide-step"><b>快捷键</b>：方向键微调 1px · Shift+方向键微调 5px · Ctrl+S 保存 · 画布滚轮缩放视图</div>
     </div>
