@@ -23,6 +23,9 @@ src-tauri/debug_err.log
 android/*.jks
 android/keystore.properties
 
+# 运行期生成的配置
+release/*/pet.ini
+
 # 系统文件
 .DS_Store
 Thumbs.db
