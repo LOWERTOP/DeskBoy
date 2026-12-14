@@ -58,10 +58,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "${{ github.ref_name }}"
+          $isPre = ($tag -match '(-|^v?\d+\.\d+\.\d+\.\d+)')
           $files = Get-ChildItem dist-assets/* | ForEach-Object { $_.FullName }
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @files --clobber
+            if ($isPre) { gh release edit $tag --prerelease }
           } else {
-            gh release create $tag @files --title "DeskBoy $tag" --notes "DeskBoy $tag Windows MSVC release"
+            $args = @($tag) + $files + @('--title', $(if ($isPre) { "DeskBoy $tag Pre-Release" } else { "DeskBoy $tag" }), '--notes', "DeskBoy $tag Windows MSVC release")
+            if ($isPre) { $args += '--prerelease' }
+            gh release create @args
           }

@@ -671,7 +671,7 @@ function renderActions() {
         ${bridge.isDesktop() ? `
         <div class="btn-row" style="margin-top:8px">
           ${canEdit ? '<button class="btn primary" id="btn-add-action">+ 添加动作</button>' : ''}
-          <button class="btn" id="btn-open-cal">打开锚点校准器</button>
+          <button class="btn" id="btn-open-cal">打开角色助手</button>
         </div>` : ''}
         ${!canEdit && bridge.isDesktop() ? '<div class="hint">内置「大壮」动作集不可直接修改；在「外观」导入或新建自定义角色即可自由增删动作与绑定事件。</div>' : ''}
       </div>
@@ -843,7 +843,7 @@ function renderLook() {
           <button class="btn primary" id="btn-imp-dir">导入文件夹</button>
           <button class="btn" id="btn-imp-zip">导入 ZIP</button>
           <button class="btn" id="btn-new-char">新建角色</button>
-          <button class="btn ghost" id="btn-cal">锚点校准器</button>
+          <button class="btn ghost" id="btn-cal">角色助手</button>
           <button class="btn ghost" id="btn-char-dir">打开目录</button>
           ${!activeChar.builtin ? '<button class="btn" id="btn-rename-char">重命名角色</button><button class="btn danger" id="btn-del-char">删除当前角色</button>' : ''}
         </div>
@@ -929,7 +929,7 @@ function renderLook() {
             </div>
             <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-top:2px;cursor:pointer">
               <input type="checkbox" id="nc-open-cal" checked>
-              <span>创建后立即打开校准器（自由缩放 / 锚点 / 智能抠图）</span>
+              <span>创建后立即打开角色助手（自由缩放 / 锚点 / 智能抠图）</span>
             </label>
             <div class="hint">点击「选择图片并创建」后，请选择至少一张待机图片（支持 PNG / GIF / WebP / JPG，可多选）。</div>`,
           footHtml: `

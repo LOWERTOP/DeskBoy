@@ -1,4 +1,4 @@
-// 形象与锚点校准器：自由视图缩放、宽范围体型适配、非破坏性智能抠图与羽化
+// 角色助手：自由视图缩放、宽范围体型适配、非破坏性智能抠图与羽化
 import { bridge } from './bridge.js';
 import { DEFAULT_SKIN } from './config.js';
 import {
@@ -2840,6 +2840,195 @@ $('chkAutoSave').onchange = () => {
   }
 };
 
+let desktopExportDir = '';
+let browserExportDirHandle = null;
+
+function openPrefsDb() {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise(resolve => {
+    try {
+      const req = indexedDB.open('deskboy-helper-prefs', 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains('kv')) req.result.createObjectStore('kv');
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch (_) { resolve(null); }
+  });
+}
+
+async function idbGetPref(key) {
+  const db = await openPrefsDb();
+  if (!db) return null;
+  return new Promise(resolve => {
+    try {
+      const tx = db.transaction('kv', 'readonly');
+      const req = tx.objectStore('kv').get(key);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    } catch (_) { resolve(null); }
+  });
+}
+
+async function idbSetPref(key, val) {
+  const db = await openPrefsDb();
+  if (!db) return;
+  await new Promise(resolve => {
+    try {
+      const tx = db.transaction('kv', 'readwrite');
+      if (val === null || val === undefined) tx.objectStore('kv').delete(key);
+      else tx.objectStore('kv').put(val, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch (_) { resolve(); }
+  });
+}
+
+function updateExportDirUI() {
+  const lbl = $('exportDirLabel');
+  const clearBtn = $('btnClearExportDir');
+  if (!lbl) return;
+  if (bridge.isDesktop()) {
+    if (desktopExportDir) {
+      lbl.textContent = `默认导出路径：${desktopExportDir}`;
+      lbl.title = desktopExportDir;
+      if (clearBtn) clearBtn.style.display = 'inline-block';
+    } else {
+      lbl.textContent = '默认导出路径：未设置（保存时手动选择）';
+      lbl.title = '点击右侧按钮可设置默认导出目录';
+      if (clearBtn) clearBtn.style.display = 'none';
+    }
+  } else if (browserExportDirHandle && browserExportDirHandle.name) {
+    lbl.textContent = `默认导出目录：${browserExportDirHandle.name}`;
+    lbl.title = `浏览器默认起始文件夹：${browserExportDirHandle.name}`;
+    if (clearBtn) clearBtn.style.display = 'inline-block';
+  } else {
+    lbl.textContent = '默认导出路径：未设置（保存时手动选择）';
+    lbl.title = typeof window.showSaveFilePicker === 'function'
+      ? '导出时弹出保存位置窗口，也可设置默认起始目录'
+      : '当前浏览器不支持目录选择，将直接下载到系统下载目录';
+    if (clearBtn) clearBtn.style.display = 'none';
+  }
+}
+
+async function initExportDirPrefs() {
+  try {
+    if (bridge.isDesktop()) {
+      desktopExportDir = (await bridge.getExportDir()) || '';
+    } else {
+      const handle = await idbGetPref('export_dir_handle');
+      if (handle && handle.kind === 'directory') browserExportDirHandle = handle;
+    }
+  } catch (_) {}
+  updateExportDirUI();
+}
+
+async function pickDefaultExportDir() {
+  try {
+    if (bridge.isDesktop()) {
+      const dir = await bridge.pickExportDir();
+      if (dir) {
+        desktopExportDir = dir;
+        updateExportDirUI();
+        setToast(`已设置默认导出路径：${dir}`);
+      }
+      return;
+    }
+    if (typeof window.showDirectoryPicker !== 'function') {
+      return setToast('当前浏览器不支持默认目录选择（保存时可手动选路径或直接下载）', true);
+    }
+    const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    if (handle) {
+      browserExportDirHandle = handle;
+      await idbSetPref('export_dir_handle', handle);
+      updateExportDirUI();
+      setToast(`已设置默认导出目录：${handle.name}`);
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    setToast('设置默认路径失败：' + (err.message || err), true);
+  }
+}
+
+async function clearDefaultExportDir() {
+  try {
+    if (bridge.isDesktop()) {
+      await bridge.setExportDir('');
+      desktopExportDir = '';
+    } else {
+      browserExportDirHandle = null;
+      await idbSetPref('export_dir_handle', null);
+    }
+    updateExportDirUI();
+    setToast('已清除默认导出路径');
+  } catch (err) {
+    setToast('清除失败：' + (err.message || err), true);
+  }
+}
+
+async function saveFileWithDialog({ defaultName, filterName, filterExts, mimeType, bytesOrBlob }) {
+  if (bridge.isDesktop()) {
+    const bytes = bytesOrBlob instanceof Blob
+      ? new Uint8Array(await bytesOrBlob.arrayBuffer())
+      : (bytesOrBlob instanceof Uint8Array ? bytesOrBlob : new TextEncoder().encode(String(bytesOrBlob)));
+    const savedPath = await bridge.saveExportFile({
+      defaultName,
+      filterName,
+      filterExts,
+      bytes
+    });
+    if (!savedPath) return { saved: false, cancelled: true };
+    return { saved: true, path: savedPath };
+  }
+
+  if (typeof window.showSaveFilePicker === 'function') {
+    const acceptExts = (filterExts || []).map(e => (e.startsWith('.') ? e : '.' + e));
+    const pickerOpts = {
+      suggestedName: defaultName,
+      types: acceptExts.length ? [{
+        description: filterName || '文件',
+        accept: { [mimeType || 'application/octet-stream']: acceptExts }
+      }] : undefined
+    };
+    let handle = null;
+    try {
+      handle = await window.showSaveFilePicker({
+        ...pickerOpts,
+        startIn: browserExportDirHandle || 'downloads'
+      });
+    } catch (err) {
+      if (err && err.name === 'AbortError') return { saved: false, cancelled: true };
+      if (browserExportDirHandle) {
+        try {
+          handle = await window.showSaveFilePicker(pickerOpts);
+        } catch (err2) {
+          if (err2 && err2.name === 'AbortError') return { saved: false, cancelled: true };
+          throw err2;
+        }
+      } else {
+        throw err;
+      }
+    }
+    const writable = await handle.createWritable();
+    await writable.write(bytesOrBlob);
+    await writable.close();
+    return { saved: true, path: handle.name || defaultName };
+  }
+
+  const blob = bytesOrBlob instanceof Blob
+    ? bytesOrBlob
+    : new Blob([bytesOrBlob], { type: mimeType || 'application/octet-stream' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = defaultName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  return { saved: true, fallback: true, path: defaultName };
+}
+
+if ($('btnSetExportDir')) $('btnSetExportDir').onclick = pickDefaultExportDir;
+if ($('btnClearExportDir')) $('btnClearExportDir').onclick = clearDefaultExportDir;
+
 $('btnExportZip').onclick = async () => {
   try {
     const manifest = buildExportManifest();
@@ -2910,26 +3099,37 @@ $('btnExportZip').onclick = async () => {
     }
 
     const blob = buildZipBlob(entries);
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `${curSpec.id || 'character'}.zip`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-    setToast(`已导出完整角色包 ${curSpec.id}.zip（${entries.length} 个文件）`);
+    const defaultName = `${curSpec.id || 'character'}.zip`;
+    const res = await saveFileWithDialog({
+      defaultName,
+      filterName: '角色压缩包 (.zip)',
+      filterExts: ['zip', 'deskboy'],
+      mimeType: 'application/zip',
+      bytesOrBlob: blob
+    });
+    if (!res.saved) return setToast('已取消导出 ZIP');
+    setToast(`已导出完整角色包（${entries.length} 个文件）：${res.path}`);
   } catch (err) {
     setToast('导出 ZIP 失败：' + err.message, true);
   }
 };
 
-$('btnDownload').onclick = () => {
-  updateExportBox();
-  const blob = new Blob([$('outBox').value], { type: 'application/json;charset=utf-8' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'character.json';
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-  setToast('已下载 character.json');
+$('btnDownload').onclick = async () => {
+  try {
+    updateExportBox();
+    const blob = new Blob([$('outBox').value], { type: 'application/json;charset=utf-8' });
+    const res = await saveFileWithDialog({
+      defaultName: 'character.json',
+      filterName: 'JSON 配置文件 (.json)',
+      filterExts: ['json'],
+      mimeType: 'application/json',
+      bytesOrBlob: blob
+    });
+    if (!res.saved) return setToast('已取消保存 character.json');
+    setToast(`已保存 JSON：${res.path}`);
+  } catch (err) {
+    setToast('导出 JSON 失败：' + err.message, true);
+  }
 };
 
 $('btnCopy').onclick = async () => {
@@ -3023,6 +3223,7 @@ window.addEventListener('keydown', e => {
 
 async function boot() {
   await bridge.init();
+  await initExportDirPrefs();
   await registry.refresh();
   const params = new URLSearchParams(location.search);
   const reqId = params.get('char') || 'dazhuang';

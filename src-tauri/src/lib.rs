@@ -29,7 +29,7 @@ mod platform {
 
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -260,6 +260,8 @@ fn apply_rect_on_window(
     }
 }
 
+const APP_VERSION: &str = "2.2.6.01";
+
 #[tauri::command]
 fn get_env(state: State<AppState>) -> EnvInfo {
     let char_protocol_base = if cfg!(windows) {
@@ -268,7 +270,7 @@ fn get_env(state: State<AppState>) -> EnvInfo {
         "petchar://localhost".to_string()
     };
     EnvInfo {
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: APP_VERSION.to_string(),
         platform: std::env::consts::OS.to_string(),
         config: config::read(&state.config_path),
         char_protocol_base,
@@ -615,8 +617,7 @@ fn check_update(state: State<AppState>) -> Result<Option<updater::UpdateInfo>, S
     let text = config::read(&state.config_path);
     let custom = config::ini_get(&text, "pet", "update_url").unwrap_or_default();
     let url = if custom.trim().is_empty() { UPDATE_URL } else { custom.trim() };
-    let current = env!("CARGO_PKG_VERSION");
-    let info = updater::check(url, current)?;
+    let info = updater::check(url, APP_VERSION)?;
     if let Ok(mut slot) = state.update.lock() {
         *slot = info.clone();
     }
@@ -833,6 +834,139 @@ fn delete_character(app: AppHandle, state: State<AppState>, char_id: String) -> 
 #[tauri::command]
 fn open_characters_dir(state: State<AppState>) -> Result<(), String> {
     characters::open_dir_in_os(&state.characters_dir)
+}
+
+fn calibrator_prefs_path(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("calibrator_prefs.json")
+}
+
+fn read_export_dir(config_path: &Path) -> String {
+    let Ok(raw) = std::fs::read_to_string(calibrator_prefs_path(config_path)) else {
+        return String::new();
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return String::new();
+    };
+    let dir = val
+        .get("export_dir")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if !dir.is_empty() && Path::new(&dir).is_dir() {
+        dir
+    } else {
+        String::new()
+    }
+}
+
+fn write_export_dir(config_path: &Path, dir: &str) -> Result<String, String> {
+    let trimmed = dir.trim().to_string();
+    if !trimmed.is_empty() && !Path::new(&trimmed).is_dir() {
+        return Err("默认导出路径不存在或不是文件夹".to_string());
+    }
+    let p = calibrator_prefs_path(config_path);
+    if let Some(parent) = p.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut obj = std::fs::read_to_string(&p)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    if trimmed.is_empty() {
+        obj.remove("export_dir");
+    } else {
+        obj.insert("export_dir".to_string(), serde_json::Value::String(trimmed.clone()));
+    }
+    let text = serde_json::to_string_pretty(&serde_json::Value::Object(obj))
+        .map_err(|e| e.to_string())?;
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
+    if std::fs::rename(&tmp, &p).is_err() {
+        std::fs::write(&p, text.as_bytes()).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(trimmed)
+}
+
+#[tauri::command]
+fn get_export_dir(state: State<AppState>) -> String {
+    read_export_dir(&state.config_path)
+}
+
+#[tauri::command]
+fn set_export_dir(state: State<AppState>, dir: String) -> Result<String, String> {
+    write_export_dir(&state.config_path, &dir)
+}
+
+#[tauri::command]
+async fn pick_export_dir(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let _guard = DialogGuard::new(&state.dialog_open);
+    let mut builder = app
+        .dialog()
+        .file()
+        .set_title("选择角色助手默认导出文件夹");
+    let cur = read_export_dir(&state.config_path);
+    if !cur.is_empty() {
+        builder = builder.set_directory(PathBuf::from(&cur));
+    }
+    let Some(fp) = builder.blocking_pick_folder() else {
+        return Ok(None);
+    };
+    let path = fp.into_path().map_err(|e| e.to_string())?;
+    let path_str = path.to_string_lossy().to_string();
+    write_export_dir(&state.config_path, &path_str)?;
+    Ok(Some(path_str))
+}
+
+#[tauri::command]
+async fn save_export_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    default_name: String,
+    filter_name: String,
+    filter_exts: Vec<String>,
+    bytes: Vec<u8>,
+) -> Result<Option<String>, String> {
+    let _guard = DialogGuard::new(&state.dialog_open);
+    let mut builder = app
+        .dialog()
+        .file()
+        .set_title("选择导出保存位置")
+        .set_file_name(default_name.trim());
+    let cur_dir = read_export_dir(&state.config_path);
+    if !cur_dir.is_empty() {
+        builder = builder.set_directory(PathBuf::from(&cur_dir));
+    }
+    let ext_refs: Vec<&str> = filter_exts.iter().map(|s| s.as_str()).collect();
+    if !ext_refs.is_empty() {
+        builder = builder.add_filter(&filter_name, &ext_refs);
+    }
+    let Some(fp) = builder.blocking_save_file() else {
+        return Ok(None);
+    };
+    let mut path = fp.into_path().map_err(|e| e.to_string())?;
+    if path.extension().is_none() {
+        if let Some(first_ext) = filter_exts.first().filter(|s| !s.is_empty()) {
+            path.set_extension(first_ext);
+        }
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension(format!(
+        "{}.tmp",
+        path.extension().and_then(|e| e.to_str()).unwrap_or("dat")
+    ));
+    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    if std::fs::rename(&tmp, &path).is_err() {
+        std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(Some(path.to_string_lossy().to_string()))
 }
 
 #[tauri::command]
@@ -1308,6 +1442,10 @@ pub fn run() {
             rename_character,
             delete_character,
             open_characters_dir,
+            get_export_dir,
+            set_export_dir,
+            pick_export_dir,
+            save_export_file,
             open_calibrator,
             quit_app,
             debug_log
