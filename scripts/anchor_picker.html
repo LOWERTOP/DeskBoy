@@ -61,6 +61,11 @@
   button.active { background: rgba(56,189,248,0.22); border-color: var(--accent); color: #fff; }
   input[type="number"] { width: 66px; cursor: text; padding: 4px 6px; text-align: center; }
   input[type="url"] { cursor: text; user-select: text; }
+  input[type="range"] { accent-color: var(--accent); cursor: pointer; }
+  input[type="color"] {
+    width: 28px; height: 26px; padding: 1px; border: 1px solid var(--border);
+    border-radius: 6px; background: var(--panel-2); cursor: pointer;
+  }
 
   .source-bar {
     padding: 7px 14px;
@@ -78,7 +83,7 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 270px 1fr 420px;
+    grid-template-columns: 265px 1fr 415px;
   }
   aside {
     background: var(--panel);
@@ -126,6 +131,7 @@
   .pose-coord { font-size: 11px; color: var(--muted); font-family: Consolas, monospace; }
   .tag { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(56,189,248,0.16); color: #7dd3fc; }
   .tag.bind { background: rgba(34,197,94,0.16); color: #86efac; }
+  .tag.matte { background: rgba(251,191,36,0.18); color: #fde047; }
 
   .editor-pane {
     display: flex;
@@ -141,8 +147,19 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: 7px 10px;
   }
+  .matte-bar {
+    padding: 8px 12px;
+    background: #1b202b;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+  }
+  .matte-bar[hidden] { display: none; }
+  .slider-val { min-width: 36px; text-align: right; color: var(--text); font-family: Consolas, monospace; font-size: 11.5px; }
   .canvas-wrap {
     flex: 1;
     overflow: auto;
@@ -169,6 +186,7 @@
     box-shadow: 0 12px 36px rgba(0,0,0,0.55);
     border: 1px solid var(--border);
   }
+  #editCanvas.eyedropper { cursor: copy; }
   .statusbar {
     height: 30px;
     padding: 0 14px;
@@ -225,7 +243,7 @@
   }
   textarea {
     width: 100%;
-    height: 92px;
+    height: 84px;
     background: #111318;
     color: #cbd5e1;
     border: 1px solid var(--border);
@@ -244,6 +262,7 @@
   <div class="title">
     <span>DeskBoy · 形象与锚点可视化校准器</span>
     <span class="badge" id="canvasBadge">600×712</span>
+    <span class="badge" id="imgSizeBadge" style="color:#cbd5e1;border-color:var(--border);background:var(--panel-2)">-</span>
   </div>
   <div class="toolbar-group">
     <input type="file" id="inDir" webkitdirectory multiple hidden>
@@ -258,18 +277,18 @@
 <div class="source-bar">
   <div class="field">
     <span>形象来源</span>
-    <select id="charSelect" style="min-width:170px"></select>
+    <select id="charSelect" style="min-width:165px"></select>
   </div>
   <div class="field">
     <span>变体</span>
-    <select id="varSelect" style="min-width:110px"></select>
+    <select id="varSelect" style="min-width:105px"></select>
   </div>
   <div class="field" id="sockWrap">
     <button id="btnSockBlack" class="active">黑袜</button>
   </div>
   <div class="field" style="flex:1;min-width:240px">
     <span>在线 URL</span>
-    <input type="url" id="remoteUrl" style="flex:1;min-width:160px" placeholder="https://.../character.json">
+    <input type="url" id="remoteUrl" style="flex:1;min-width:150px" placeholder="https://.../character.json">
     <button id="btnLoadUrl">在线加载</button>
     <button id="btnLoadGithub">GitHub 在线示例</button>
   </div>
@@ -290,11 +309,14 @@
 
   <section class="editor-pane">
     <div class="subbar">
-      <div class="field"><span>缩放</span>
-        <button data-zoom="0.75">0.75x</button>
-        <button data-zoom="1">1x</button>
-        <button data-zoom="1.5" class="active">1.5x</button>
-        <button data-zoom="2">2x</button>
+      <div class="field">
+        <span>视图</span>
+        <button id="btnZoomFit" title="自适应画布窗口大小">自适应</button>
+        <button id="btnZoomOut" title="缩小视图">-</button>
+        <input type="range" id="zoomRange" min="5" max="800" step="1" value="150" style="width:92px">
+        <button id="btnZoomIn" title="放大视图">+</button>
+        <input type="number" id="inZoomPct" min="5" max="1600" step="5" value="150" style="width:62px"><span>%</span>
+        <button id="btnZoom100">100%</button>
       </div>
       <div class="field" id="frameCtrl" style="display:none">
         <span>帧</span>
@@ -309,15 +331,68 @@
       </div>
       <div class="field">ax <input type="number" id="inAx" step="1"></div>
       <div class="field">ay <input type="number" id="inAy" step="1"></div>
-      <div class="field">s <input type="number" id="inS" step="0.01" min="0.1" max="5.0"></div>
+      <div class="field">
+        <span>体型 s</span>
+        <input type="range" id="inSRange" min="0.02" max="8" step="0.01" value="1" style="width:82px">
+        <input type="number" id="inS" step="0.01" min="0.01" max="20" style="width:64px">
+        <button id="btnAutoFitOne">自动适配</button>
+        <button id="btnAutoFitAll">全部适配</button>
+      </div>
+      <button id="btnToggleMatte">智能抠图</button>
       <button id="btnResetOne">还原当前</button>
     </div>
+
+    <div class="matte-bar" id="matteBar" hidden>
+      <div class="field">
+        <span>模式</span>
+        <select id="matteMode">
+          <option value="flood">边缘泛洪（保留内部同色）</option>
+          <option value="global">全局去色</option>
+        </select>
+      </div>
+      <div class="field">
+        <span>背景色</span>
+        <input type="color" id="matteColor" value="#ffffff">
+        <button id="modeEyedropper">吸管/点选镂空</button>
+        <button id="btnSampleBg">自动采样</button>
+        <button id="btnBgWhite">纯白</button>
+        <button id="btnBgGreen">绿幕</button>
+        <button id="btnClearSeeds" style="display:none">清除点选</button>
+      </div>
+      <div class="field">
+        <span>容差</span>
+        <input type="range" id="matteTol" min="0" max="140" step="1" value="32" style="width:82px">
+        <span class="slider-val" id="matteTolVal">32</span>
+      </div>
+      <div class="field">
+        <span>羽化</span>
+        <input type="range" id="matteFeather" min="0" max="20" step="0.5" value="2" style="width:82px">
+        <span class="slider-val" id="matteFeatherVal">2.0px</span>
+      </div>
+      <div class="field">
+        <span>收缩</span>
+        <input type="range" id="matteErode" min="0" max="6" step="1" value="0" style="width:62px">
+        <span class="slider-val" id="matteErodeVal">0px</span>
+      </div>
+      <div class="field">
+        <span>去杂边</span>
+        <input type="range" id="matteDefringe" min="0" max="100" step="5" value="70" style="width:66px">
+        <span class="slider-val" id="matteDefringeVal">70%</span>
+      </div>
+      <div class="toolbar-group">
+        <button id="btnMatteApplyOne" class="primary">应用到当前帧</button>
+        <button id="btnMatteApplyAll">批量抠全部</button>
+        <button id="btnMatteRestore">还原原图</button>
+        <button id="btnDownloadPng">下载当前PNG</button>
+      </div>
+    </div>
+
     <div class="canvas-wrap" id="canvasWrap">
       <canvas id="editCanvas" class="checker"></canvas>
     </div>
     <div class="statusbar">
       <span id="hoverInfo">鼠标坐标: -</span>
-      <span>点击/拖动定位 · 方向键 ±1px · Shift+方向键 ±5px · 支持拖入 PNG/GIF/WebP</span>
+      <span>滚轮缩放视图 · 点击/拖动定位 · 方向键 ±1px · Shift+方向键 ±5px · 拖入图片</span>
     </div>
   </section>
 
@@ -340,7 +415,8 @@
     <div class="export-box">
       <div class="export-actions">
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button id="btnDownload" class="primary">下载 character.json</button>
+          <button id="btnExportZip">导出角色 ZIP</button>
+          <button id="btnDownload" class="primary">下载 JSON</button>
           <button id="btnCopy">复制 JSON</button>
         </div>
         <div style="display:flex;gap:6px">
@@ -349,7 +425,7 @@
         </div>
       </div>
       <textarea id="outBox" spellcheck="false" placeholder="实时生成完整 character.json；也可粘贴 character.json 或旧版 POSE_LAYOUT 后点「导入文本」"></textarea>
-      <div class="toast" id="toast">已就绪：可切换在线/内置形象，或直接拖入/导入本地角色文件夹与 ZIP</div>
+      <div class="toast" id="toast">已就绪：支持自由缩放、智能抠图羽化、本地文件夹/ZIP 与在线加载</div>
     </div>
   </section>
 </main>
@@ -360,6 +436,7 @@
   const LOCAL_ASSETS = '../src/assets';
   const IMAGE_EXT_RE = /\.(png|gif|webp|jpg|jpeg)$/i;
   const ANIM_MIME = { gif: 'image/gif', webp: 'image/webp', apng: 'image/apng' };
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
   const BINDING_LABELS = {
     default: '默认待机', drag: '拎起拖拽', throwFly: '抛出飞行', throwLand: '落地翻滚',
@@ -385,6 +462,233 @@
     tumble: { ax: 215, ay: 166, s: 1.16, file: 'tumble.png', label: '落地翻滚' },
     sign: { ax: 195, ay: 378, s: 1.08, file: 'sign.png', label: '举牌提醒' }
   };
+
+  // ---------------- 内联智能抠图与自动适配 ----------------
+  function sourceToCanvas(source) {
+    const w = source.naturalWidth || source.videoWidth || source.width || 1;
+    const h = source.naturalHeight || source.videoHeight || source.height || 1;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    c.getContext('2d', { willReadFrequently: true }).drawImage(source, 0, 0, w, h);
+    return c;
+  }
+
+  function computeOpaqueBounds(source, alphaThreshold = 10) {
+    const c = sourceToCanvas(source);
+    const { data, width: w, height: h } = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
+    let minX = w, minY = h, maxX = -1, maxY = -1;
+    for (let y = 0; y < h; y++) {
+      const row = y * w * 4;
+      for (let x = 0; x < w; x++) {
+        if (data[row + x * 4 + 3] > alphaThreshold) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < minX || maxY < minY) return { minX: 0, minY: 0, maxX: w - 1, maxY: h - 1, w, h, cx: w * 0.5, bottomY: h * 0.85, empty: true };
+    const bw = maxX - minX + 1, bh = maxY - minY + 1;
+    return { minX, minY, maxX, maxY, w: bw, h: bh, cx: minX + bw * 0.5, bottomY: maxY, empty: false };
+  }
+
+  function computeAutoFit(source, canvasCfg) {
+    const b = computeOpaqueBounds(source);
+    const cw = Math.max(64, Number(canvasCfg.width) || 600);
+    const ch = Math.max(64, Number(canvasCfg.height) || 600);
+    const anchorY = Number.isFinite(Number(canvasCfg.anchorY)) ? Number(canvasCfg.anchorY) : ch * 0.8;
+    const targetW = cw * 0.76;
+    const targetH = Math.min(ch * 0.72, Math.max(ch * 0.45, anchorY * 0.90));
+    const rawS = Math.min(targetW / Math.max(1, b.w), targetH / Math.max(1, b.h));
+    const s = clamp(Math.round(rawS * 100) / 100, 0.01, 20);
+    return { s, ax: Math.round(b.cx), ay: Math.round(b.bottomY), bounds: b };
+  }
+
+  function sampleCornerBgColor(source) {
+    const c = sourceToCanvas(source);
+    const w = c.width, h = c.height;
+    const data = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+    const pts = [
+      [0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1],
+      [Math.floor(w / 2), 0], [Math.floor(w / 2), h - 1],
+      [0, Math.floor(h / 2)], [w - 1, Math.floor(h / 2)]
+    ];
+    const buckets = new Map();
+    for (const [x, y] of pts) {
+      const i = (y * w + x) * 4;
+      if (data[i + 3] < 128) continue;
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      const key = `${r >> 4},${g >> 4},${b >> 4}`;
+      const e = buckets.get(key) || { count: 0, sr: 0, sg: 0, sb: 0 };
+      e.count++; e.sr += r; e.sg += g; e.sb += b;
+      buckets.set(key, e);
+    }
+    let best = null;
+    for (const e of buckets.values()) if (!best || e.count > best.count) best = e;
+    return best ? [Math.round(best.sr / best.count), Math.round(best.sg / best.count), Math.round(best.sb / best.count)] : [255, 255, 255];
+  }
+
+  function colorDist(r, g, b, tr, tg, tb) {
+    const dr = r - tr, dg = g - tg, db = b - tb;
+    return Math.sqrt(2 * dr * dr + 4 * dg * dg + 3 * db * db) / 3;
+  }
+
+  function separableErode(alpha, w, h, radius) {
+    const tmp = new Uint8Array(w * h), out = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        let m = 255;
+        for (let xx = Math.max(0, x - radius); xx <= Math.min(w - 1, x + radius); xx++) if (alpha[row + xx] < m) m = alpha[row + xx];
+        tmp[row + x] = m;
+      }
+    }
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        let m = 255;
+        for (let yy = Math.max(0, y - radius); yy <= Math.min(h - 1, y + radius); yy++) if (tmp[yy * w + x] < m) m = tmp[yy * w + x];
+        out[row + x] = m;
+      }
+    }
+    return out;
+  }
+
+  function boxBlurPass(src, dst, w, h, r) {
+    const horiz = new Float32Array(w * h), win = r * 2 + 1;
+    for (let y = 0; y < h; y++) {
+      const row = y * w; let sum = 0;
+      for (let k = -r; k <= r; k++) sum += src[row + clamp(k, 0, w - 1)];
+      for (let x = 0; x < w; x++) {
+        horiz[row + x] = sum / win;
+        sum += src[row + clamp(x + r + 1, 0, w - 1)] - src[row + clamp(x - r, 0, w - 1)];
+      }
+    }
+    for (let x = 0; x < w; x++) {
+      let sum = 0;
+      for (let k = -r; k <= r; k++) sum += horiz[clamp(k, 0, h - 1) * w + x];
+      for (let y = 0; y < h; y++) {
+        dst[y * w + x] = sum / win;
+        sum += horiz[clamp(y + r + 1, 0, h - 1) * w + x] - horiz[clamp(y - r, 0, h - 1) * w + x];
+      }
+    }
+  }
+
+  function removeBackground(source, opts) {
+    const c = sourceToCanvas(source);
+    const w = c.width, h = c.height, n = w * h;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    const img = ctx.getImageData(0, 0, w, h), src = img.data;
+    const out = new Uint8ClampedArray(src);
+    const [tr, tg, tb] = opts.color || [255, 255, 255];
+    const tol = clamp(Number(opts.tolerance) || 32, 0, 160);
+    const feather = clamp(Number(opts.feather) || 0, 0, 20);
+    const erode = clamp(Math.round(Number(opts.erode) || 0), 0, 6);
+    const defringe = clamp(Number(opts.defringe ?? 0.7), 0, 1);
+    const softBand = Math.max(6, tol * 0.35), maxDist = tol + softBand;
+    const origAlpha = new Uint8Array(n);
+    for (let i = 0; i < n; i++) origAlpha[i] = src[i * 4 + 3];
+    let alpha = new Uint8Array(n);
+
+    if (opts.mode !== 'global') {
+      const visited = new Uint8Array(n), queue = new Int32Array(n);
+      let head = 0, tail = 0;
+      const tryPush = idx => {
+        if (visited[idx]) return;
+        const p = idx * 4;
+        if (origAlpha[idx] < 16 || colorDist(src[p], src[p + 1], src[p + 2], tr, tg, tb) <= maxDist) {
+          visited[idx] = 1; queue[tail++] = idx;
+        }
+      };
+      for (let x = 0; x < w; x++) { tryPush(x); tryPush((h - 1) * w + x); }
+      for (let y = 1; y < h - 1; y++) { tryPush(y * w); tryPush(y * w + w - 1); }
+      for (const s of (opts.seeds || [])) {
+        tryPush(clamp(Math.round(s[1]), 0, h - 1) * w + clamp(Math.round(s[0]), 0, w - 1));
+      }
+      while (head < tail) {
+        const idx = queue[head++], x = idx % w, y = (idx / w) | 0;
+        if (x > 0) tryPush(idx - 1); if (x + 1 < w) tryPush(idx + 1);
+        if (y > 0) tryPush(idx - w); if (y + 1 < h) tryPush(idx + w);
+      }
+      for (let i = 0; i < n; i++) {
+        if (!visited[i]) alpha[i] = origAlpha[i];
+        else {
+          const p = i * 4, d = colorDist(src[p], src[p + 1], src[p + 2], tr, tg, tb);
+          alpha[i] = Math.round(origAlpha[i] * clamp((d - tol) / softBand, 0, 1));
+        }
+      }
+    } else {
+      for (let i = 0; i < n; i++) {
+        const p = i * 4, d = colorDist(src[p], src[p + 1], src[p + 2], tr, tg, tb);
+        alpha[i] = Math.round(origAlpha[i] * clamp((d - tol) / softBand, 0, 1));
+      }
+    }
+    if (erode > 0) alpha = separableErode(alpha, w, h, erode);
+    if (feather > 0.05) {
+      const r = Math.max(1, Math.round(feather)), fSrc = new Float32Array(n), fDst = new Float32Array(n);
+      for (let i = 0; i < n; i++) fSrc[i] = alpha[i];
+      boxBlurPass(fSrc, fDst, w, h, r);
+      boxBlurPass(fDst, fSrc, w, h, Math.max(1, Math.round(r * 0.6)));
+      for (let i = 0; i < n; i++) alpha[i] = Math.min(alpha[i], clamp(Math.round(fSrc[i]), 0, 255));
+    }
+    for (let i = 0; i < n; i++) {
+      const a = alpha[i], p = i * 4;
+      out[p + 3] = a;
+      if (defringe > 0 && a > 0 && a < 245) {
+        const mix = clamp((1 - a / 255) * defringe, 0, 0.90), inv = 1 - mix;
+        out[p] = clamp(Math.round((out[p] - tr * mix) / inv), 0, 255);
+        out[p + 1] = clamp(Math.round((out[p + 1] - tg * mix) / inv), 0, 255);
+        out[p + 2] = clamp(Math.round((out[p + 2] - tb * mix) / inv), 0, 255);
+      }
+    }
+    ctx.putImageData(new ImageData(out, w, h), 0, 0);
+    return c;
+  }
+
+  async function canvasToPngBytes(canvas) {
+    const blob = await new Promise((res, rej) => canvas.toBlob(b => (b ? res(b) : rej(new Error('PNG 编码失败'))), 'image/png'));
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1); t[i] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function crc32(bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  function buildZipBlob(entries) {
+    const enc = new TextEncoder(), parts = [], centrals = [];
+    let offset = 0;
+    for (const item of entries) {
+      const nb = enc.encode(String(item.path).replace(/^\/+/, ''));
+      const data = item.data instanceof Uint8Array ? item.data : enc.encode(item.data);
+      const crc = crc32(data);
+      const lfh = new Uint8Array(30 + nb.length), lv = new DataView(lfh.buffer);
+      lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(6, 0x0800, true);
+      lv.setUint32(14, crc, true); lv.setUint32(18, data.length, true); lv.setUint32(22, data.length, true);
+      lv.setUint16(26, nb.length, true); lfh.set(nb, 30); parts.push(lfh, data);
+
+      const cd = new Uint8Array(46 + nb.length), cv = new DataView(cd.buffer);
+      cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true); cv.setUint16(8, 0x0800, true);
+      cv.setUint32(16, crc, true); cv.setUint32(20, data.length, true); cv.setUint32(24, data.length, true);
+      cv.setUint16(28, nb.length, true); cv.setUint32(42, offset, true); cd.set(nb, 46); centrals.push(cd);
+      offset += lfh.length + data.length;
+    }
+    const cdSize = centrals.reduce((a, c) => a + c.length, 0);
+    const eocd = new Uint8Array(22), ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, entries.length, true); ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, cdSize, true); ev.setUint32(16, offset, true);
+    return new Blob([...parts, ...centrals, eocd], { type: 'application/zip' });
+  }
 
   function makeBuiltinDazhuang(baseUrl = '') {
     const actions = Object.entries(DAZHUANG_LAYOUT).map(([id, v]) => ({
@@ -487,6 +791,8 @@
   const $ = id => document.getElementById(id);
   const sessionChars = new Map();
   const mediaCache = new Map();
+  const editedAssets = new Map();
+
   let curSpec = null;
   let curSessionKey = 'dazhuang';
   let initialSpecJson = '';
@@ -502,12 +808,23 @@
   let cycleTimer = null;
   let draggingPt = false;
 
-  function setToast(msg, isErr = false) {
-    const el = $('toast');
-    el.textContent = msg;
-    el.style.color = isErr ? '#f87171' : '#4ade80';
-  }
+  let matteOpen = false;
+  let matteState = { mode: 'flood', color: [255, 255, 255], seeds: [], tolerance: 32, feather: 2.0, erode: 0, defringe: 0.7 };
+  let mattePreviewCache = { key: '', canvas: null };
+  let matteScheduleTimer = 0;
 
+  function setToast(msg, isErr = false) {
+    const el = $('toast'); el.textContent = msg; el.style.color = isErr ? '#f87171' : '#4ade80';
+  }
+  function rgbToHex([r, g, b]) {
+    return '#' + [r, g, b].map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join('');
+  }
+  function hexToRgb(hex) {
+    const m = String(hex || '').match(/^#?([0-9a-f]{6})$/i);
+    if (!m) return [255, 255, 255];
+    const n = parseInt(m[1], 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
   function sanitizeId(raw, fb = 'char') {
     const s = String(raw || '').toLowerCase().replace(/[\s.]+/g, '_').replace(/[^a-z0-9_-]/g, '').replace(/^[_-]+|[_-]+$/g, '');
     return (s && s !== 'dazhuang') ? s.slice(0, 48) : `${fb}_custom`;
@@ -519,8 +836,7 @@
     if (/^(https?:|blob:|data:)/i.test(clean)) return [clean];
     if (spec.builtin && spec.id === 'dazhuang') {
       const v = spec.variants.find(x => x.id === variantId) || spec.variants[0];
-      const sub = v ? v.dir : '';
-      const useBlack = sockBlack && !(v && v.fixedSocks);
+      const sub = v ? v.dir : '', useBlack = sockBlack && !(v && v.fixedSocks);
       const dir = sub ? (useBlack ? `${sub}/black_socks` : sub) : (useBlack ? 'black_socks' : '');
       const roots = spec.baseUrl ? [spec.baseUrl] : [LOCAL_ASSETS, GITHUB_ASSETS];
       const urls = [];
@@ -537,10 +853,7 @@
     const cands = vDir ? [`${vDir}/${clean}`, `${vDir}/${fname}`, clean] : [clean];
     if (spec.blobMap instanceof Map) {
       const out = [];
-      for (const c of cands) {
-        const hit = spec.blobMap.get(c) || spec.blobMap.get(c.toLowerCase());
-        if (hit) out.push(hit);
-      }
+      for (const c of cands) { const h = spec.blobMap.get(c) || spec.blobMap.get(c.toLowerCase()); if (h) out.push(h); }
       if (out.length) return out;
     }
     const base = (spec.baseUrl || LOCAL_ASSETS).replace(/\/+$/, '');
@@ -565,16 +878,13 @@
                 const frames = [];
                 for (let i = 0; i < cnt; i++) {
                   const res = await dec.decode({ frameIndex: i });
-                  const vf = res.image;
-                  const c = document.createElement('canvas');
-                  c.width = vf.displayWidth || vf.codedWidth;
-                  c.height = vf.displayHeight || vf.codedHeight;
+                  const vf = res.image, c = document.createElement('canvas');
+                  c.width = vf.displayWidth || vf.codedWidth; c.height = vf.displayHeight || vf.codedHeight;
                   c.getContext('2d').drawImage(vf, 0, 0, c.width, c.height);
                   frames.push({ source: c, w: c.width, h: c.height, dur: Math.max(0.02, (vf.duration || 100000) / 1e6) });
                   vf.close();
                 }
-                dec.close();
-                return frames;
+                dec.close(); return frames;
               }
               dec.close();
             }
@@ -583,56 +893,55 @@
       }
       const img = await new Promise(res => {
         const im = new Image();
-        try {
-          const r = new URL(url, location.href);
-          if (r.protocol !== 'file:' && r.origin !== location.origin) im.crossOrigin = 'anonymous';
-        } catch (_) {}
-        im.onload = () => res(im);
-        im.onerror = () => res(null);
-        im.src = url;
+        try { const r = new URL(url, location.href); if (r.protocol !== 'file:' && r.origin !== location.origin) im.crossOrigin = 'anonymous'; } catch (_) {}
+        im.onload = () => res(im); im.onerror = () => res(null); im.src = url;
       });
       if (img) return [{ source: img, w: img.naturalWidth || img.width, h: img.naturalHeight || img.height, dur: null }];
     }
     return [];
   }
 
-  async function getActionMedia(spec, variantId, act) {
+  async function getRawActionMedia(spec, variantId, act) {
     const out = [];
     for (const f of act.frames) {
       const urls = resolveUrls(spec, variantId, f.file);
       const key = `${spec.id}|${variantId}|${sockBlack ? 1 : 0}|${urls[0] || f.file}`;
       let list = mediaCache.get(key);
-      if (!list) {
-        list = await decodeMedia(urls, f.file);
-        if (list.length) mediaCache.set(key, list);
-      }
-      for (const m of list) {
-        out.push({ ...m, dur: m.dur ?? f.dur ?? act.frameDur ?? 0.24, frameCfg: f });
-      }
+      if (!list) { list = await decodeMedia(urls, f.file); if (list.length) mediaCache.set(key, list); }
+      for (const m of list) out.push({ ...m, dur: m.dur ?? f.dur ?? act.frameDur ?? 0.24, frameCfg: f, relFile: f.file });
     }
     return out;
   }
 
+  async function getActionMedia(spec, variantId, act, allowLiveMatte = true) {
+    const rawList = await getRawActionMedia(spec, variantId, act);
+    return rawList.map((m, idx) => {
+      const edited = editedAssets.get(m.relFile);
+      let src = edited || m.source;
+      if (allowLiveMatte && matteOpen && act.id === curActId && idx === curFrameIdx && !edited) {
+        const mk = JSON.stringify([m.relFile, idx, matteState]);
+        if (mattePreviewCache.key !== mk || !mattePreviewCache.canvas) {
+          mattePreviewCache = { key: mk, canvas: removeBackground(m.source, matteState) };
+        }
+        src = mattePreviewCache.canvas;
+      }
+      return { ...m, source: src, w: src.naturalWidth || src.width || m.w, h: src.naturalHeight || src.height || m.h };
+    });
+  }
+
   async function parseZipBlob(blob) {
-    const buf = await blob.arrayBuffer();
-    const view = new DataView(buf);
-    const bytes = new Uint8Array(buf);
+    const buf = await blob.arrayBuffer(), view = new DataView(buf), bytes = new Uint8Array(buf);
     let eocd = -1;
     for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
       if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
     }
     if (eocd < 0) throw new Error('无效 ZIP 文件');
-    const total = view.getUint16(eocd + 10, true);
-    let ptr = view.getUint32(eocd + 16, true);
-    const dec = new TextDecoder('utf-8');
-    const out = [];
+    const total = view.getUint16(eocd + 10, true); let ptr = view.getUint32(eocd + 16, true);
+    const dec = new TextDecoder('utf-8'), out = [];
     for (let i = 0; i < total; i++) {
       if (view.getUint32(ptr, true) !== 0x02014b50) break;
-      const method = view.getUint16(ptr + 10, true);
-      const compSize = view.getUint32(ptr + 20, true);
-      const nLen = view.getUint16(ptr + 28, true);
-      const eLen = view.getUint16(ptr + 30, true);
-      const cLen = view.getUint16(ptr + 32, true);
+      const method = view.getUint16(ptr + 10, true), compSize = view.getUint32(ptr + 20, true);
+      const nLen = view.getUint16(ptr + 28, true), eLen = view.getUint16(ptr + 30, true), cLen = view.getUint16(ptr + 32, true);
       const lfh = view.getUint32(ptr + 42, true);
       const name = dec.decode(bytes.subarray(ptr + 46, ptr + 46 + nLen)).replace(/\\/g, '/');
       ptr += 46 + nLen + eLen + cLen;
@@ -643,8 +952,7 @@
       let data;
       if (method === 0) data = comp;
       else if (method === 8) {
-        const ds = new DecompressionStream('deflate-raw');
-        const w = ds.writable.getWriter(); w.write(comp); w.close();
+        const ds = new DecompressionStream('deflate-raw'), w = ds.writable.getWriter(); w.write(comp); w.close();
         data = new Uint8Array(await new Response(ds.readable).arrayBuffer());
       } else continue;
       out.push({ path: name, data });
@@ -662,29 +970,21 @@
         if (files.every(f => f.path.startsWith(pre))) files = files.map(f => ({ ...f, path: f.path.slice(pre.length) }));
       }
     }
-    const blobMap = new Map();
-    let manifestJson = null;
+    const blobMap = new Map(); let manifestJson = null;
     for (const f of files) {
-      if (f.path === 'character.json') {
-        manifestJson = JSON.parse(f.file ? await f.file.text() : new TextDecoder('utf-8').decode(f.data));
-        continue;
-      }
+      if (f.path === 'character.json') { manifestJson = JSON.parse(f.file ? await f.file.text() : new TextDecoder('utf-8').decode(f.data)); continue; }
       if (!IMAGE_EXT_RE.test(f.path)) continue;
       const url = URL.createObjectURL(f.file || new Blob([f.data], {
-        type: /\.gif$/i.test(f.path) ? 'image/gif'
-          : /\.webp$/i.test(f.path) ? 'image/webp'
-          : /\.png$/i.test(f.path) ? 'image/png' : 'image/jpeg'
+        type: /\.gif$/i.test(f.path) ? 'image/gif' : /\.webp$/i.test(f.path) ? 'image/webp' : /\.png$/i.test(f.path) ? 'image/png' : 'image/jpeg'
       }));
-      blobMap.set(f.path, url);
-      blobMap.set(f.path.toLowerCase(), url);
+      blobMap.set(f.path, url); blobMap.set(f.path.toLowerCase(), url);
     }
     if (!manifestJson) {
       const imgs = files.filter(f => IMAGE_EXT_RE.test(f.path) && !f.path.startsWith('variants/'));
       if (!imgs.length) throw new Error('未找到 character.json 或图片素材');
       const seqCnt = new Map();
       const items = imgs.map(f => {
-        const stem = f.path.split('/').pop().replace(/\.[^.]+$/, '');
-        const m = stem.match(/^(.*?)[_\-\s]*(\d+)$/);
+        const stem = f.path.split('/').pop().replace(/\.[^.]+$/, ''), m = stem.match(/^(.*?)[_\-\s]*(\d+)$/);
         if (m && m[1]) seqCnt.set(m[1].toLowerCase(), (seqCnt.get(m[1].toLowerCase()) || 0) + 1);
         return { path: f.path, stem, m };
       });
@@ -692,9 +992,7 @@
       for (const it of items) {
         if (it.stem.toLowerCase() === 'avatar' || it.stem.toLowerCase().endsWith('_closed')) continue;
         let aid = sanitizeId(it.stem, 'act'), idx = 0;
-        if (it.m && it.m[1] && (seqCnt.get(it.m[1].toLowerCase()) || 0) >= 2) {
-          aid = sanitizeId(it.m[1], 'act'); idx = Number(it.m[2]);
-        }
+        if (it.m && it.m[1] && (seqCnt.get(it.m[1].toLowerCase()) || 0) >= 2) { aid = sanitizeId(it.m[1], 'act'); idx = Number(it.m[2]); }
         if (!grouped.has(aid)) grouped.set(aid, []);
         grouped.get(aid).push({ idx, path: it.path });
       }
@@ -705,8 +1003,7 @@
       }
       const id = sanitizeId(sourceName, 'custom');
       manifestJson = {
-        schemaVersion: 1, id, name: sourceName || id, defaultScale: 0.35,
-        defaultAction: actions[0].id,
+        schemaVersion: 1, id, name: sourceName || id, defaultScale: 0.35, defaultAction: actions[0].id,
         canvas: { width: 600, height: 600, anchorX: 300, anchorY: 480, headTopY: 80, feetY: 540 },
         variants: [{ id: 'default', name: '默认', dir: '' }], bindings: { default: actions[0].id }, actions
       };
@@ -714,22 +1011,35 @@
     return normalizeManifest(manifestJson, { id: manifestJson.id || sanitizeId(sourceName, 'custom'), blobMap });
   }
 
-  function effectiveFrame(act, idx) {
-    return act.frames[Math.min(idx, act.frames.length - 1)] || act.frames[0];
+  function effectiveFrame(act, idx) { return act.frames[Math.min(idx, act.frames.length - 1)] || act.frames[0]; }
+
+  function setZoom(nextZoom) {
+    zoom = clamp(Number(nextZoom) || 1, 0.05, 16);
+    const pct = Math.round(zoom * 100);
+    $('inZoomPct').value = pct;
+    $('zoomRange').value = clamp(pct, 5, 800);
+    drawEditor();
+  }
+
+  async function fitZoomToView() {
+    const act = curSpec && curSpec.actionMap.get(curActId); if (!act) return;
+    const media = await getActionMedia(curSpec, curVariant, act);
+    const mf = media[Math.min(curFrameIdx, media.length - 1)]; if (!mf) return;
+    const wrap = $('canvasWrap');
+    const fit = Math.min(Math.max(120, wrap.clientWidth - 48) / mf.w, Math.max(120, wrap.clientHeight - 48) / mf.h);
+    setZoom(clamp(Math.round(fit * 100) / 100, 0.05, 8));
   }
 
   function buildExportManifest() {
     return {
-      schemaVersion: curSpec.schemaVersion,
-      id: curSpec.id, name: curSpec.name, version: curSpec.version,
+      schemaVersion: curSpec.schemaVersion, id: curSpec.id, name: curSpec.name, version: curSpec.version,
       avatar: curSpec.avatar, defaultScale: curSpec.defaultScale, defaultAction: curSpec.defaultAction,
       canvas: { ...curSpec.canvas },
       variants: curSpec.variants.map(v => ({ id: v.id, name: v.name, dir: v.dir })),
       bindings: { ...curSpec.bindings },
       actions: curSpec.actions.map(a => {
         const o = {
-          id: a.id, label: a.label, category: a.category, playback: a.playback,
-          frameDur: a.frameDur, dwell: a.dwell,
+          id: a.id, label: a.label, category: a.category, playback: a.playback, frameDur: a.frameDur, dwell: a.dwell,
           frames: a.frames.map(f => {
             const fo = { file: f.file };
             if (Number.isFinite(f.ax)) fo.ax = Math.round(f.ax);
@@ -745,18 +1055,12 @@
       })
     };
   }
-
-  function updateExportBox() {
-    $('outBox').value = JSON.stringify(buildExportManifest(), null, 2);
-  }
+  function updateExportBox() { $('outBox').value = JSON.stringify(buildExportManifest(), null, 2); }
 
   function renderSelectors() {
-    const sel = $('charSelect');
-    sel.innerHTML = '';
+    const sel = $('charSelect'); sel.innerHTML = '';
     for (const [k, item] of sessionChars) {
-      const opt = document.createElement('option');
-      opt.value = k; opt.textContent = item.label;
-      sel.appendChild(opt);
+      const opt = document.createElement('option'); opt.value = k; opt.textContent = item.label; sel.appendChild(opt);
     }
     if (sessionChars.has(curSessionKey)) sel.value = curSessionKey;
     const vs = $('varSelect');
@@ -768,22 +1072,19 @@
 
   function syncCanvasInputs() {
     const c = curSpec.canvas;
-    $('cW').value = c.width; $('cH').value = c.height;
-    $('cAx').value = c.anchorX; $('cAy').value = c.anchorY;
+    $('cW').value = c.width; $('cH').value = c.height; $('cAx').value = c.anchorX; $('cAy').value = c.anchorY;
     $('cHead').value = c.headTopY; $('cFeet').value = c.feetY;
     $('canvasBadge').textContent = `${c.width}×${c.height}`;
   }
 
   function renderActionList() {
-    const list = $('poseList');
-    list.innerHTML = '';
+    const list = $('poseList'); list.innerHTML = '';
     for (const act of curSpec.actions) {
-      const f0 = act.frames[0];
-      const thumb = resolveUrls(curSpec, curVariant, f0.file)[0] || '';
+      const f0 = act.frames[0], thumb = resolveUrls(curSpec, curVariant, f0.file)[0] || '';
       const binds = Object.entries(curSpec.bindings).filter(([, v]) => v === act.id).map(([k]) => BINDING_LABELS[k] || k);
+      const hasEdited = act.frames.some(fr => editedAssets.has(fr.file));
       const item = document.createElement('div');
-      item.className = 'pose-item' + (act.id === curActId ? ' active' : '');
-      item.dataset.key = act.id;
+      item.className = 'pose-item' + (act.id === curActId ? ' active' : ''); item.dataset.key = act.id;
       item.innerHTML = `
         <img src="${thumb}" alt="">
         <div class="pose-meta">
@@ -791,9 +1092,10 @@
             <span>${act.label}</span>
             <span style="color:var(--muted);font-weight:400;font-size:11px">${act.id}</span>
             ${act.frames.length > 1 ? `<span class="tag">${act.frames.length}帧</span>` : ''}
+            ${hasEdited ? '<span class="tag matte">已抠图</span>' : ''}
             ${binds.map(b => `<span class="tag bind">${b}</span>`).join('')}
           </div>
-          <div class="pose-coord">(${f0.ax ?? 'auto'}, ${f0.ay ?? 'auto'}) · s=${(f0.s ?? 1).toFixed(2)}</div>
+          <div class="pose-coord">(${f0.ax ?? 'auto'}, ${f0.ay ?? 'auto'}) · s=${Number.isFinite(f0.s) ? f0.s.toFixed(2) : 'auto'}</div>
         </div>`;
       item.onclick = () => selectAction(act.id);
       list.appendChild(item);
@@ -801,19 +1103,17 @@
   }
 
   function refreshRow(actId) {
-    const item = document.querySelector(`.pose-item[data-key="${actId}"]`);
-    const act = curSpec.actionMap.get(actId);
+    const item = document.querySelector(`.pose-item[data-key="${actId}"]`), act = curSpec.actionMap.get(actId);
     if (!item || !act) return;
     const f = effectiveFrame(act, curFrameIdx);
-    item.querySelector('.pose-coord').textContent = `(${f.ax ?? 'auto'}, ${f.ay ?? 'auto'}) · s=${(f.s ?? 1).toFixed(2)}`;
+    item.querySelector('.pose-coord').textContent = `(${f.ax ?? 'auto'}, ${f.ay ?? 'auto'}) · s=${Number.isFinite(f.s) ? f.s.toFixed(2) : 'auto'}`;
   }
 
-  async function selectAction(actId) {
+  async function selectAction(actId, fitView = false) {
     if (!curSpec.actionMap.has(actId)) actId = curSpec.actions[0]?.id || '';
-    curActId = actId; curFrameIdx = 0;
+    curActId = actId; curFrameIdx = 0; mattePreviewCache = { key: '', canvas: null };
     document.querySelectorAll('.pose-item').forEach(el => el.classList.toggle('active', el.dataset.key === actId));
-    const act = curSpec.actionMap.get(curActId);
-    if (!act) return;
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
     const media = await getActionMedia(curSpec, curVariant, act);
     const fc = $('frameCtrl');
     if (act.frames.length > 1 || media.length > 1) {
@@ -822,29 +1122,45 @@
       $('frameSelect').innerHTML = Array.from({ length: cnt }, (_, i) => `<option value="${i}">帧 ${i + 1}/${cnt}</option>`).join('');
       $('frameSelect').value = '0';
     } else fc.style.display = 'none';
+    if (matteOpen && media[0]) { matteState.color = sampleCornerBgColor(media[0].source); $('matteColor').value = rgbToHex(matteState.color); }
     await syncInputs();
-    await drawEditor();
+    if (fitView) await fitZoomToView(); else await drawEditor();
     drawPreviews();
   }
 
+  function setEditMode(m) {
+    editMode = m;
+    $('modeAnchor').classList.toggle('active', m === 'anchor');
+    $('modeGrab').classList.toggle('active', m === 'grab');
+    $('modeEyedropper').classList.toggle('active', m === 'eyedropper');
+    $('editCanvas').classList.toggle('eyedropper', m === 'eyedropper');
+    if (m !== 'eyedropper') syncInputs();
+  }
+
   async function syncInputs() {
-    const act = curSpec.actionMap.get(curActId);
-    if (!act) return;
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
     const f = effectiveFrame(act, curFrameIdx);
     const media = await getActionMedia(curSpec, curVariant, act);
     const mf = media[Math.min(curFrameIdx, media.length - 1)];
-    if (!Number.isFinite(f.ax)) f.ax = mf ? Math.round(mf.w * 0.5) : 150;
-    if (!Number.isFinite(f.ay)) f.ay = mf ? Math.round(mf.h * 0.85) : 300;
-    if (!Number.isFinite(f.s)) f.s = 1.0;
+    if (mf) $('imgSizeBadge').textContent = `原图 ${mf.w}×${mf.h}`;
+    if ((!Number.isFinite(f.ax) || !Number.isFinite(f.ay) || !Number.isFinite(f.s)) && mf) {
+      const fit = computeAutoFit(mf.source, curSpec.canvas);
+      if (!Number.isFinite(f.ax)) f.ax = fit.ax;
+      if (!Number.isFinite(f.ay)) f.ay = fit.ay;
+      if (!Number.isFinite(f.s)) {
+        const cw = curSpec.canvas.width, ch = curSpec.canvas.height;
+        f.s = (mf.w > cw * 0.92 || mf.h > ch * 0.92 || (fit.bounds.w < cw * 0.22 && fit.bounds.h < ch * 0.22)) ? fit.s : 1.0;
+      }
+    }
+    if (!Number.isFinite(f.ax)) f.ax = 150; if (!Number.isFinite(f.ay)) f.ay = 300; if (!Number.isFinite(f.s)) f.s = 1.0;
     if (editMode === 'grab') {
       if (!act.grabPoint) act.grabPoint = { x: Math.round(f.ax), y: 12 };
-      $('inAx').value = Math.round(act.grabPoint.x);
-      $('inAy').value = Math.round(act.grabPoint.y);
+      $('inAx').value = Math.round(act.grabPoint.x); $('inAy').value = Math.round(act.grabPoint.y);
     } else {
-      $('inAx').value = Math.round(f.ax);
-      $('inAy').value = Math.round(f.ay);
+      $('inAx').value = Math.round(f.ax); $('inAy').value = Math.round(f.ay);
     }
     $('inS').value = f.s.toFixed(2);
+    $('inSRange').value = clamp(f.s, 0.02, 8);
     $('btnClearGrab').style.display = act.grabPoint ? 'inline-block' : 'none';
     updateExportBox();
   }
@@ -857,22 +1173,18 @@
     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(ctx.canvas.width, y); ctx.moveTo(x, 0); ctx.lineTo(x, ctx.canvas.height); ctx.stroke();
     ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2); ctx.stroke();
     ctx.font = 'bold 11px Consolas, sans-serif';
-    const tw = ctx.measureText(label).width;
-    const lx = Math.min(ctx.canvas.width - tw - 10, x + 10), ly = Math.max(18, y - 10);
+    const tw = ctx.measureText(label).width, lx = Math.min(ctx.canvas.width - tw - 10, x + 10), ly = Math.max(18, y - 10);
     ctx.fillStyle = 'rgba(15,18,24,0.85)'; ctx.fillRect(lx - 4, ly - 13, tw + 8, 17);
-    ctx.fillStyle = color; ctx.fillText(label, lx, ly);
-    ctx.restore();
+    ctx.fillStyle = color; ctx.fillText(label, lx, ly); ctx.restore();
   }
 
   async function drawEditor() {
-    const act = curSpec.actionMap.get(curActId);
-    if (!act) return;
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
     const media = await getActionMedia(curSpec, curVariant, act);
-    const mf = media[Math.min(curFrameIdx, media.length - 1)];
-    if (!mf) return;
+    const mf = media[Math.min(curFrameIdx, media.length - 1)]; if (!mf) return;
+    $('imgSizeBadge').textContent = `原图 ${mf.w}×${mf.h}`;
     const c = $('editCanvas');
-    c.width = Math.max(1, Math.round(mf.w * zoom));
-    c.height = Math.max(1, Math.round(mf.h * zoom));
+    c.width = Math.max(1, Math.round(mf.w * zoom)); c.height = Math.max(1, Math.round(mf.h * zoom));
     const ctx = c.getContext('2d');
     ctx.clearRect(0, 0, c.width, c.height);
     ctx.imageSmoothingEnabled = zoom < 1;
@@ -880,18 +1192,23 @@
     const f = effectiveFrame(act, curFrameIdx);
     drawCrosshair(ctx, f.ax * zoom, f.ay * zoom, '#00f0ff', `锚点 (${f.ax}, ${f.ay})`);
     if (act.grabPoint) drawCrosshair(ctx, act.grabPoint.x * zoom, act.grabPoint.y * zoom, '#39ff14', `抓点 (${act.grabPoint.x}, ${act.grabPoint.y})`);
+    if (matteOpen && matteState.seeds.length) {
+      ctx.save();
+      for (const [sx, sy] of matteState.seeds) {
+        ctx.fillStyle = '#fbbf24'; ctx.strokeStyle = '#111827'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(sx * zoom, sy * zoom, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+      ctx.restore();
+    }
   }
 
   async function drawSeatPreview() {
-    const c = $('seatCanvas'), ctx = c.getContext('2d'), cv = curSpec.canvas;
-    const scale = c.width / cv.width;
-    c.height = Math.round(cv.height * scale);
-    ctx.clearRect(0, 0, c.width, c.height);
+    const c = $('seatCanvas'), ctx = c.getContext('2d'), cv = curSpec.canvas, scale = c.width / cv.width;
+    c.height = Math.round(cv.height * scale); ctx.clearRect(0, 0, c.width, c.height);
     const ax = cv.anchorX * scale, ay = cv.anchorY * scale;
     ctx.fillStyle = '#252932'; ctx.fillRect(0, ay, c.width, c.height - ay);
     ctx.fillStyle = '#303643'; ctx.fillRect(14, ay, c.width - 28, 28);
-    ctx.fillStyle = '#64748b'; ctx.font = '11px sans-serif';
-    ctx.fillText('模拟窗口上边缘（落坐基准线）', 22, ay + 18);
+    ctx.fillStyle = '#64748b'; ctx.font = '11px sans-serif'; ctx.fillText('模拟窗口上边缘（落坐基准线）', 22, ay + 18);
     const defId = curSpec.bindings.default || curSpec.defaultAction;
     if (ghostOn && defId && curActId !== defId && curSpec.actionMap.has(defId)) {
       const ga = curSpec.actionMap.get(defId), gm = await getActionMedia(curSpec, curVariant, ga);
@@ -928,61 +1245,122 @@
     const cv = curSpec.canvas, s = Math.min((cw - 14) / cv.width, (ch - 30) / cv.height);
     for (let i = 0; i < list.length; i++) {
       const act = list[i], ox = (i % cols) * cw, oy = Math.floor(i / cols) * ch, baseY = oy + 12 + cv.anchorY * s;
-      ctx.fillStyle = act.id === curActId ? 'rgba(56,189,248,0.12)' : '#222630';
-      ctx.fillRect(ox + 3, oy + 3, cw - 6, ch - 6);
-      ctx.strokeStyle = act.id === curActId ? '#38bdf8' : '#2f3442';
-      ctx.strokeRect(ox + 3, oy + 3, cw - 6, ch - 6);
-      ctx.strokeStyle = 'rgba(0,240,255,0.45)';
-      ctx.beginPath(); ctx.moveTo(ox + 6, baseY); ctx.lineTo(ox + cw - 6, baseY); ctx.stroke();
+      ctx.fillStyle = act.id === curActId ? 'rgba(56,189,248,0.12)' : '#222630'; ctx.fillRect(ox + 3, oy + 3, cw - 6, ch - 6);
+      ctx.strokeStyle = act.id === curActId ? '#38bdf8' : '#2f3442'; ctx.strokeRect(ox + 3, oy + 3, cw - 6, ch - 6);
+      ctx.strokeStyle = 'rgba(0,240,255,0.45)'; ctx.beginPath(); ctx.moveTo(ox + 6, baseY); ctx.lineTo(ox + cw - 6, baseY); ctx.stroke();
       const media = await getActionMedia(curSpec, curVariant, act);
       if (media[0]) {
         const f = act.frames[0], fs = f.s || 1;
         const fax = Number.isFinite(f.ax) ? f.ax : media[0].w * 0.5, fay = Number.isFinite(f.ay) ? f.ay : media[0].h * 0.85;
         ctx.drawImage(media[0].source, ox + cw / 2 - fax * fs * s, baseY - fay * fs * s, media[0].w * fs * s, media[0].h * fs * s);
       }
-      ctx.fillStyle = '#cbd5e1'; ctx.font = '11px sans-serif';
-      ctx.fillText(act.label, ox + 8, oy + ch - 10);
+      ctx.fillStyle = '#cbd5e1'; ctx.font = '11px sans-serif'; ctx.fillText(act.label, ox + 8, oy + ch - 10);
     }
   }
 
   function drawPreviews() { previewTab === 'seat' ? drawSeatPreview() : drawGridPreview(); }
 
   function loadSpec(spec, label, key) {
+    editedAssets.clear(); mattePreviewCache = { key: '', canvas: null };
     curSpec = normalizeManifest(JSON.parse(JSON.stringify(spec)), { id: spec.id, baseUrl: spec.baseUrl, blobMap: spec.blobMap });
     initialSpecJson = JSON.stringify(buildExportManifest());
     curSessionKey = key || curSpec.id;
     if (label) sessionChars.set(curSessionKey, { spec: curSpec, label });
     curVariant = curSpec.variants[0]?.id || 'default';
     curActId = curSpec.defaultAction || curSpec.actions[0]?.id || '';
-    renderSelectors(); syncCanvasInputs(); renderActionList(); selectAction(curActId);
+    renderSelectors(); syncCanvasInputs(); renderActionList(); selectAction(curActId, true);
   }
 
-  function applyPt(px, py) {
-    const act = curSpec.actionMap.get(curActId);
-    if (!act) return;
+  function updateActionFileRef(oldRel, newRel, blobUrl) {
+    if (curSpec.blobMap instanceof Map) { curSpec.blobMap.set(newRel, blobUrl); curSpec.blobMap.set(newRel.toLowerCase(), blobUrl); }
+    if (oldRel === newRel) return;
+    if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
+    for (const a of curSpec.actions) {
+      for (const f of a.frames) if (f.file === oldRel) f.file = newRel;
+      if (a.blink?.closedFile === oldRel) a.blink.closedFile = newRel;
+      if (a.projectile?.file === oldRel) a.projectile.file = newRel;
+    }
+  }
+
+  async function applyMatteToFrame(act, fIdx) {
+    const f = effectiveFrame(act, fIdx);
+    const rawList = await getRawActionMedia(curSpec, curVariant, act);
+    const rawItem = rawList[Math.min(fIdx, rawList.length - 1)];
+    if (!rawItem) return null;
+    const matted = removeBackground(rawItem.source, matteState);
+    const oldRel = f.file, newRel = String(oldRel).replace(/\.(jpe?g)$/i, '.png');
+    const url = URL.createObjectURL(new Blob([await canvasToPngBytes(matted)], { type: 'image/png' }));
+    editedAssets.set(newRel, matted);
+    updateActionFileRef(oldRel, newRel, url);
+    const fit = computeAutoFit(matted, curSpec.canvas);
+    f.ax = fit.ax; f.ay = fit.ay;
+    const cw = curSpec.canvas.width, ch = curSpec.canvas.height;
+    if (matted.width > cw * 0.92 || matted.height > ch * 0.92 || (fit.bounds.w < cw * 0.22 && fit.bounds.h < ch * 0.22)) f.s = fit.s;
+    return matted;
+  }
+
+  function scheduleMattePreview() {
+    clearTimeout(matteScheduleTimer);
+    matteScheduleTimer = setTimeout(async () => {
+      mattePreviewCache = { key: '', canvas: null };
+      await drawEditor(); drawPreviews();
+    }, 40);
+  }
+  function syncMatteLabels() {
+    $('matteTolVal').textContent = String(matteState.tolerance);
+    $('matteFeatherVal').textContent = `${Number(matteState.feather).toFixed(1)}px`;
+    $('matteErodeVal').textContent = `${matteState.erode}px`;
+    $('matteDefringeVal').textContent = `${Math.round(matteState.defringe * 100)}%`;
+    $('btnClearSeeds').style.display = matteState.seeds.length ? 'inline-block' : 'none';
+    $('btnClearSeeds').textContent = `清除点选(${matteState.seeds.length})`;
+  }
+
+  async function applyPt(px, py, isDown) {
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
+    if (editMode === 'eyedropper') {
+      if (!isDown) return;
+      const rawList = await getRawActionMedia(curSpec, curVariant, act);
+      const rawItem = rawList[Math.min(curFrameIdx, rawList.length - 1)]; if (!rawItem) return;
+      const rc = sourceToCanvas(rawItem.source);
+      const ix = clamp(Math.round(px), 0, rc.width - 1), iy = clamp(Math.round(py), 0, rc.height - 1);
+      const d = rc.getContext('2d', { willReadFrequently: true }).getImageData(ix, iy, 1, 1).data;
+      matteState.color = [d[0], d[1], d[2]]; $('matteColor').value = rgbToHex(matteState.color);
+      if (matteState.mode === 'flood') { matteState.seeds.push([ix, iy]); syncMatteLabels(); }
+      matteOpen = true; $('matteBar').hidden = false; $('btnToggleMatte').classList.add('active');
+      scheduleMattePreview();
+      return setToast(`已取色 rgb(${d[0]}, ${d[1]}, ${d[2]})`);
+    }
     if (editMode === 'grab') act.grabPoint = { x: Math.round(px), y: Math.round(py) };
     else { const f = effectiveFrame(act, curFrameIdx); f.ax = Math.round(px); f.ay = Math.round(py); }
-    syncInputs(); refreshRow(curActId); drawEditor(); drawPreviews();
+    await syncInputs(); refreshRow(curActId); drawEditor(); drawPreviews();
   }
 
   $('editCanvas').addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
-    draggingPt = true; $('editCanvas').setPointerCapture(e.pointerId);
+    draggingPt = true; if (editMode !== 'eyedropper') $('editCanvas').setPointerCapture(e.pointerId);
     const r = $('editCanvas').getBoundingClientRect();
-    applyPt((e.clientX - r.left) / zoom, (e.clientY - r.top) / zoom);
+    applyPt((e.clientX - r.left) / zoom, (e.clientY - r.top) / zoom, true);
   });
   $('editCanvas').addEventListener('pointermove', e => {
     const r = $('editCanvas').getBoundingClientRect();
     const x = (e.clientX - r.left) / zoom, y = (e.clientY - r.top) / zoom;
     $('hoverInfo').textContent = `鼠标坐标: (${Math.round(x)}, ${Math.round(y)})`;
-    if (draggingPt) applyPt(x, y);
+    if (draggingPt && editMode !== 'eyedropper') applyPt(x, y, false);
   });
-  $('editCanvas').addEventListener('pointerup', () => { draggingPt = false; });
+  window.addEventListener('pointerup', () => { draggingPt = false; });
+  $('canvasWrap').addEventListener('wheel', e => {
+    if (!curSpec) return; e.preventDefault(); setZoom(zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12));
+  }, { passive: false });
+  $('btnZoomFit').onclick = () => fitZoomToView();
+  $('btnZoom100').onclick = () => setZoom(1);
+  $('btnZoomOut').onclick = () => setZoom(zoom / 1.25);
+  $('btnZoomIn').onclick = () => setZoom(zoom * 1.25);
+  $('zoomRange').oninput = () => setZoom(parseFloat($('zoomRange').value) / 100);
+  $('inZoomPct').onchange = () => setZoom((parseFloat($('inZoomPct').value) || 100) / 100);
 
   for (const [id, k] of [['cW', 'width'], ['cH', 'height'], ['cAx', 'anchorX'], ['cAy', 'anchorY'], ['cHead', 'headTopY'], ['cFeet', 'feetY']]) {
     $(id).addEventListener('input', () => {
-      const v = parseInt($(id).value, 10);
-      if (!Number.isFinite(v)) return;
+      const v = parseInt($(id).value, 10); if (!Number.isFinite(v)) return;
       curSpec.canvas[k] = v; $('canvasBadge').textContent = `${curSpec.canvas.width}×${curSpec.canvas.height}`;
       updateExportBox(); drawPreviews();
     });
@@ -1001,30 +1379,102 @@
     else effectiveFrame(act, curFrameIdx).ay = v;
     refreshRow(curActId); updateExportBox(); drawEditor(); drawPreviews();
   });
-  $('inS').addEventListener('input', () => {
-    const v = parseFloat($('inS').value), act = curSpec.actionMap.get(curActId);
-    if (!Number.isFinite(v) || v < 0.1 || v > 5 || !act) return;
-    effectiveFrame(act, curFrameIdx).s = Math.round(v * 100) / 100;
+  function setBodyScale(val) {
+    const v = clamp(Math.round(val * 100) / 100, 0.01, 20), act = curSpec.actionMap.get(curActId);
+    if (!act) return;
+    effectiveFrame(act, curFrameIdx).s = v;
+    $('inS').value = v.toFixed(2); $('inSRange').value = clamp(v, 0.02, 8);
     refreshRow(curActId); updateExportBox(); drawEditor(); drawPreviews();
-  });
-  document.querySelectorAll('[data-zoom]').forEach(b => b.onclick = () => {
-    zoom = parseFloat(b.dataset.zoom);
-    document.querySelectorAll('[data-zoom]').forEach(x => x.classList.toggle('active', x === b));
-    drawEditor();
-  });
-  $('frameSelect').onchange = () => { curFrameIdx = parseInt($('frameSelect').value, 10) || 0; syncInputs(); drawEditor(); drawPreviews(); };
+  }
+  $('inS').addEventListener('input', () => { const v = parseFloat($('inS').value); if (Number.isFinite(v) && v >= 0.01 && v <= 20) setBodyScale(v); });
+  $('inSRange').addEventListener('input', () => { const v = parseFloat($('inSRange').value); if (Number.isFinite(v)) setBodyScale(v); });
+
+  $('btnAutoFitOne').onclick = async () => {
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
+    const media = await getActionMedia(curSpec, curVariant, act);
+    const mf = media[Math.min(curFrameIdx, media.length - 1)]; if (!mf) return;
+    const fit = computeAutoFit(mf.source, curSpec.canvas), f = effectiveFrame(act, curFrameIdx);
+    f.ax = fit.ax; f.ay = fit.ay; f.s = fit.s;
+    await syncInputs(); refreshRow(curActId); await drawEditor(); drawPreviews();
+    setToast(`已自动适配「${act.label}」：s=${fit.s.toFixed(2)}, 锚点=(${fit.ax}, ${fit.ay})`);
+  };
+  $('btnAutoFitAll').onclick = async () => {
+    for (const act of curSpec.actions) {
+      const media = await getActionMedia(curSpec, curVariant, act, false);
+      for (let i = 0; i < act.frames.length; i++) {
+        const mf = media[Math.min(i, media.length - 1)]; if (!mf) continue;
+        const fit = computeAutoFit(mf.source, curSpec.canvas);
+        act.frames[i].ax = fit.ax; act.frames[i].ay = fit.ay; act.frames[i].s = fit.s;
+      }
+    }
+    renderActionList(); await syncInputs(); await drawEditor(); drawPreviews();
+    setToast(`已为全部 ${curSpec.actions.length} 个动作自动匹配最佳大小`);
+  };
+
+  $('btnToggleMatte').onclick = async () => {
+    matteOpen = !matteOpen; $('matteBar').hidden = !matteOpen; $('btnToggleMatte').classList.toggle('active', matteOpen);
+    if (matteOpen) {
+      const act = curSpec.actionMap.get(curActId), media = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
+      const mf = media[Math.min(curFrameIdx, media.length - 1)];
+      if (mf) { matteState.color = sampleCornerBgColor(mf.source); $('matteColor').value = rgbToHex(matteState.color); }
+      syncMatteLabels(); scheduleMattePreview();
+    } else { if (editMode === 'eyedropper') setEditMode('anchor'); await drawEditor(); drawPreviews(); }
+  };
+  $('matteMode').onchange = () => { matteState.mode = $('matteMode').value; scheduleMattePreview(); };
+  $('matteColor').oninput = () => { matteState.color = hexToRgb($('matteColor').value); scheduleMattePreview(); };
+  $('modeEyedropper').onclick = () => setEditMode(editMode === 'eyedropper' ? 'anchor' : 'eyedropper');
+  $('btnSampleBg').onclick = async () => {
+    const act = curSpec.actionMap.get(curActId), media = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
+    const mf = media[Math.min(curFrameIdx, media.length - 1)]; if (!mf) return;
+    matteState.color = sampleCornerBgColor(mf.source); $('matteColor').value = rgbToHex(matteState.color); scheduleMattePreview();
+  };
+  $('btnBgWhite').onclick = () => { matteState.color = [255, 255, 255]; $('matteColor').value = '#ffffff'; scheduleMattePreview(); };
+  $('btnBgGreen').onclick = () => { matteState.color = [0, 255, 0]; $('matteColor').value = '#00ff00'; scheduleMattePreview(); };
+  $('btnClearSeeds').onclick = () => { matteState.seeds = []; syncMatteLabels(); scheduleMattePreview(); };
+  $('matteTol').oninput = () => { matteState.tolerance = Number($('matteTol').value); syncMatteLabels(); scheduleMattePreview(); };
+  $('matteFeather').oninput = () => { matteState.feather = Number($('matteFeather').value); syncMatteLabels(); scheduleMattePreview(); };
+  $('matteErode').oninput = () => { matteState.erode = Number($('matteErode').value); syncMatteLabels(); scheduleMattePreview(); };
+  $('matteDefringe').oninput = () => { matteState.defringe = Number($('matteDefringe').value) / 100; syncMatteLabels(); scheduleMattePreview(); };
+
+  $('btnMatteApplyOne').onclick = async () => {
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
+    await applyMatteToFrame(act, curFrameIdx); mattePreviewCache = { key: '', canvas: null };
+    if (editMode === 'eyedropper') setEditMode('anchor');
+    renderActionList(); await syncInputs(); await drawEditor(); drawPreviews();
+    setToast(`已将抠图结果应用到「${act.label}」`);
+  };
+  $('btnMatteApplyAll').onclick = async () => {
+    let cnt = 0;
+    for (const act of curSpec.actions) for (let i = 0; i < act.frames.length; i++) if (await applyMatteToFrame(act, i)) cnt++;
+    mattePreviewCache = { key: '', canvas: null }; if (editMode === 'eyedropper') setEditMode('anchor');
+    renderActionList(); await syncInputs(); await drawEditor(); drawPreviews();
+    setToast(`已批量完成 ${cnt} 帧抠图并自动适配锚点`);
+  };
+  $('btnMatteRestore').onclick = async () => {
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
+    editedAssets.delete(effectiveFrame(act, curFrameIdx).file);
+    matteState.seeds = []; mattePreviewCache = { key: '', canvas: null }; syncMatteLabels();
+    renderActionList(); await syncInputs(); await drawEditor(); drawPreviews(); setToast('已还原当前帧原图');
+  };
+  $('btnDownloadPng').onclick = async () => {
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
+    const media = await getActionMedia(curSpec, curVariant, act, true);
+    const mf = media[Math.min(curFrameIdx, media.length - 1)]; if (!mf) return;
+    const bytes = await canvasToPngBytes(sourceToCanvas(mf.source));
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+    a.download = `${act.id}_${curFrameIdx + 1}_matted.png`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  };
+
+  $('frameSelect').onchange = async () => { curFrameIdx = parseInt($('frameSelect').value, 10) || 0; mattePreviewCache = { key: '', canvas: null }; await syncInputs(); await drawEditor(); drawPreviews(); };
   $('btnSyncFrames').onclick = () => {
     const act = curSpec.actionMap.get(curActId); if (!act) return;
     const f = effectiveFrame(act, curFrameIdx);
     act.frames.forEach(x => { x.ax = f.ax; x.ay = f.ay; x.s = f.s; });
     updateExportBox(); setToast('已把当前帧定位同步到本动作全部帧');
   };
-  $('modeAnchor').onclick = () => { editMode = 'anchor'; $('modeAnchor').classList.add('active'); $('modeGrab').classList.remove('active'); syncInputs(); };
-  $('modeGrab').onclick = () => { editMode = 'grab'; $('modeGrab').classList.add('active'); $('modeAnchor').classList.remove('active'); syncInputs(); };
-  $('btnClearGrab').onclick = () => {
-    const act = curSpec.actionMap.get(curActId);
-    if (act) { act.grabPoint = null; editMode = 'anchor'; $('modeAnchor').classList.add('active'); $('modeGrab').classList.remove('active'); syncInputs(); drawEditor(); }
-  };
+  $('modeAnchor').onclick = () => setEditMode('anchor');
+  $('modeGrab').onclick = () => setEditMode('grab');
+  $('btnClearGrab').onclick = () => { const act = curSpec.actionMap.get(curActId); if (act) { act.grabPoint = null; setEditMode('anchor'); drawEditor(); } };
   $('tabSeat').onclick = () => { previewTab = 'seat'; $('tabSeat').classList.add('active'); $('tabGrid').classList.remove('active'); $('seatCanvas').style.display = 'block'; $('gridCanvas').style.display = 'none'; $('seatOpts').style.display = 'flex'; drawPreviews(); };
   $('tabGrid').onclick = () => { previewTab = 'grid'; $('tabGrid').classList.add('active'); $('tabSeat').classList.remove('active'); $('seatCanvas').style.display = 'none'; $('gridCanvas').style.display = 'block'; $('seatOpts').style.display = 'none'; drawPreviews(); };
   $('btnGhost').onclick = () => { ghostOn = !ghostOn; $('btnGhost').classList.toggle('active', ghostOn); drawSeatPreview(); };
@@ -1032,10 +1482,7 @@
   $('btnCycle').onclick = () => {
     if (cycleTimer) { clearInterval(cycleTimer); cycleTimer = null; $('btnCycle').classList.remove('active'); return; }
     $('btnCycle').classList.add('active');
-    cycleTimer = setInterval(() => {
-      const i = (curSpec.actions.findIndex(a => a.id === curActId) + 1) % curSpec.actions.length;
-      selectAction(curSpec.actions[i].id);
-    }, 950);
+    cycleTimer = setInterval(() => { const i = (curSpec.actions.findIndex(a => a.id === curActId) + 1) % curSpec.actions.length; selectAction(curSpec.actions[i].id); }, 950);
   };
   $('charSelect').onchange = () => { const k = $('charSelect').value; if (sessionChars.has(k)) loadSpec(sessionChars.get(k).spec, null, k); };
   $('varSelect').onchange = () => { curVariant = $('varSelect').value; renderActionList(); drawEditor(); drawPreviews(); };
@@ -1046,8 +1493,7 @@
     try {
       const first = files[0].webkitRelativePath || files[0].name;
       const spec = await buildSpecFromVirtualFiles(files.map(f => ({ path: f.webkitRelativePath || f.name, file: f })), first.split('/')[0]);
-      loadSpec(spec, `${spec.name}（本地目录）`, spec.id);
-      setToast(`已载入本地目录「${spec.name}」`);
+      loadSpec(spec, `${spec.name}（本地目录）`, spec.id); setToast(`已载入本地目录「${spec.name}」`);
     } catch (err) { setToast('导入失败：' + err.message, true); }
   };
   $('btnPickZip').onclick = () => $('inZip').click();
@@ -1056,8 +1502,7 @@
     try {
       const entries = await parseZipBlob(file);
       const spec = await buildSpecFromVirtualFiles(entries, file.name.replace(/\.(zip|deskboy)$/i, ''));
-      loadSpec(spec, `${spec.name}（ZIP）`, spec.id);
-      setToast(`已载入 ZIP「${spec.name}」`);
+      loadSpec(spec, `${spec.name}（ZIP）`, spec.id); setToast(`已载入 ZIP「${spec.name}」`);
     } catch (err) { setToast('解析 ZIP 失败：' + err.message, true); }
   };
   async function appendImages(fileList) {
@@ -1065,8 +1510,7 @@
     if (!files.length) return setToast('未识别到图片文件', true);
     if (curSpec.builtin) {
       const spec = await buildSpecFromVirtualFiles(files.map(f => ({ path: f.name, file: f })), 'custom_pet');
-      loadSpec(spec, `${spec.name}（本地图片）`, spec.id);
-      return setToast(`已创建新角色「${spec.name}」`);
+      loadSpec(spec, `${spec.name}（本地图片）`, spec.id); return setToast(`已创建新角色「${spec.name}」`);
     }
     if (!(curSpec.blobMap instanceof Map)) curSpec.blobMap = new Map();
     const base = files[0].name.replace(/\.[^.]+$/, '').replace(/[_\-\s]*\d+$/, '') || 'new_action';
@@ -1075,11 +1519,11 @@
     const frames = files.map(f => {
       const rel = `actions/${f.name}`, url = URL.createObjectURL(f);
       curSpec.blobMap.set(rel, url); curSpec.blobMap.set(rel.toLowerCase(), url);
-      return { file: rel, ax: null, ay: null, s: 1.0, dur: null };
+      return { file: rel, ax: null, ay: null, s: null, dur: null };
     });
     const act = { id: aid, label: base, category: 'idle', playback: 'loop', frameDur: 0.24, dwell: [8, 18], frames, grabPoint: null };
     curSpec.actions.push(act); curSpec.actionMap.set(aid, act);
-    renderActionList(); await selectAction(aid); setToast(`已追加动作「${aid}」`);
+    renderActionList(); await selectAction(aid, true); setToast(`已追加动作「${aid}」`);
   }
   $('btnPickImgs').onclick = () => $('inImgs').click();
   $('inImgs').onchange = async e => { await appendImages(e.target.files); e.target.value = ''; };
@@ -1090,28 +1534,43 @@
   $('btnLoadUrl').onclick = async () => {
     const url = $('remoteUrl').value.trim(); if (!url) return setToast('请输入远程 character.json 地址', true);
     try {
-      setToast('正在在线加载…');
-      const r = await fetch(url); if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const j = await r.json();
-      const spec = normalizeManifest(j, { id: j.id || 'online_char', baseUrl: new URL('.', url).href });
-      loadSpec(spec, `${spec.name}（在线）`, spec.id);
-      setToast(`已在线加载「${spec.name}」`);
+      setToast('正在在线加载…'); const r = await fetch(url); if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json(), spec = normalizeManifest(j, { id: j.id || 'online_char', baseUrl: new URL('.', url).href });
+      loadSpec(spec, `${spec.name}（在线）`, spec.id); setToast(`已在线加载「${spec.name}」`);
     } catch (err) { setToast('在线加载失败：' + err.message, true); }
   };
-  $('btnLoadGithub').onclick = () => {
-    loadSpec(makeBuiltinDazhuang(GITHUB_ASSETS), '大壮（GitHub 在线）', 'dazhuang_online');
-    setToast('已切换到 GitHub 在线素材源');
+  $('btnLoadGithub').onclick = () => { loadSpec(makeBuiltinDazhuang(GITHUB_ASSETS), '大壮（GitHub 在线）', 'dazhuang_online'); setToast('已切换到 GitHub 在线素材源'); };
+
+  $('btnExportZip').onclick = async () => {
+    try {
+      const manifest = buildExportManifest(), entries = [{ path: 'character.json', data: JSON.stringify(manifest, null, 2) }], added = new Set(['character.json']);
+      const pushAsset = async (rel, fb = null) => {
+        if (!rel || added.has(rel)) return; added.add(rel);
+        if (editedAssets.has(rel)) { entries.push({ path: rel, data: await canvasToPngBytes(editedAssets.get(rel)) }); return; }
+        if (fb) { entries.push({ path: rel, data: await canvasToPngBytes(fb) }); return; }
+        const urls = resolveUrls(curSpec, curVariant, rel);
+        if (urls[0]) { const r = await fetch(urls[0]); if (r.ok) entries.push({ path: rel, data: new Uint8Array(await r.arrayBuffer()) }); }
+      };
+      if (curSpec.avatar) await pushAsset(curSpec.avatar);
+      for (const act of curSpec.actions) {
+        const media = await getActionMedia(curSpec, curVariant, act, false);
+        for (let i = 0; i < act.frames.length; i++) await pushAsset(act.frames[i].file, media[i] ? sourceToCanvas(media[i].source) : null);
+        if (act.blink?.closedFile) await pushAsset(act.blink.closedFile);
+        if (act.projectile?.file) await pushAsset(act.projectile.file);
+      }
+      const a = document.createElement('a'); a.href = URL.createObjectURL(buildZipBlob(entries));
+      a.download = `${curSpec.id || 'character'}.zip`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      setToast(`已导出完整角色包 ${curSpec.id}.zip（${entries.length} 个文件）`);
+    } catch (err) { setToast('导出 ZIP 失败：' + err.message, true); }
   };
   $('btnDownload').onclick = () => {
     updateExportBox();
-    const blob = new Blob([$('outBox').value], { type: 'application/json;charset=utf-8' });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'character.json'; a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([$('outBox').value], { type: 'application/json;charset=utf-8' }));
+    a.download = 'character.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1500);
     setToast('已下载 character.json');
   };
   $('btnCopy').onclick = async () => {
-    updateExportBox();
-    let ok = false; try { await navigator.clipboard.writeText($('outBox').value); ok = true; } catch (_) {}
+    updateExportBox(); let ok = false; try { await navigator.clipboard.writeText($('outBox').value); ok = true; } catch (_) {}
     if (!ok) { $('outBox').select(); ok = document.execCommand('copy'); }
     setToast(ok ? '已复制 character.json 到剪贴板' : '请全选下方文本复制');
   };
@@ -1129,17 +1588,16 @@
         if (parsed.STRUGGLE_GRAB && curSpec.actionMap.has('struggle')) {
           curSpec.actionMap.get('struggle').grabPoint = { x: Math.round(parsed.STRUGGLE_GRAB.x), y: Math.round(parsed.STRUGGLE_GRAB.y) };
         }
-        renderActionList(); syncInputs(); drawEditor(); drawPreviews();
-        return setToast('已导入旧版 POSE_LAYOUT');
+        renderActionList(); syncInputs(); drawEditor(); drawPreviews(); return setToast('已导入旧版 POSE_LAYOUT');
       }
       loadSpec(normalizeManifest(parsed, { id: curSpec.id, baseUrl: curSpec.baseUrl, blobMap: curSpec.blobMap }), null, curSessionKey);
       setToast('已导入 character.json');
     } catch (err) { setToast('JSON 解析失败：' + err.message, true); }
   };
   $('btnResetOne').onclick = () => {
-    const orig = JSON.parse(initialSpecJson).actions.find(a => a.id === curActId);
-    const cur = curSpec.actionMap.get(curActId);
+    const orig = JSON.parse(initialSpecJson).actions.find(a => a.id === curActId), cur = curSpec.actionMap.get(curActId);
     if (!orig || !cur) return;
+    for (const fr of cur.frames) editedAssets.delete(fr.file);
     cur.frames = orig.frames; cur.grabPoint = orig.grabPoint || null;
     refreshRow(curActId); syncInputs(); drawEditor(); drawPreviews(); setToast(`已还原 ${curActId}`);
   };
@@ -1149,11 +1607,9 @@
   };
   window.addEventListener('keydown', e => {
     if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
-    const step = e.shiftKey ? 5 : 1;
-    let dx = 0, dy = 0;
+    const step = e.shiftKey ? 5 : 1; let dx = 0, dy = 0;
     if (e.key === 'ArrowLeft') dx = -step; else if (e.key === 'ArrowRight') dx = step;
-    else if (e.key === 'ArrowUp') dy = -step; else if (e.key === 'ArrowDown') dy = step;
-    else return;
+    else if (e.key === 'ArrowUp') dy = -step; else if (e.key === 'ArrowDown') dy = step; else return;
     e.preventDefault();
     const act = curSpec.actionMap.get(curActId); if (!act) return;
     if (editMode === 'grab') { act.grabPoint = act.grabPoint || { x: 0, y: 0 }; act.grabPoint.x += dx; act.grabPoint.y += dy; }

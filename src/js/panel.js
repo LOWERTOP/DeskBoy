@@ -459,8 +459,8 @@ function openActionEditorModal(existingAct) {
           value="${existingAct ? (existingAct.frameDur || 0.24) : 0.24}">
       </div>
       <div class="form-field">
-        <label for="act-s">体型缩放 s（默认 1.0）</label>
-        <input class="input left" id="act-s" type="number" step="0.01" min="0.1" max="5"
+        <label for="act-s">体型缩放 s（0.01 ~ 20）</label>
+        <input class="input left" id="act-s" type="number" step="0.01" min="0.01" max="20"
           value="${Number.isFinite(f0.s) ? f0.s : ''}" placeholder="自动">
       </div>
       <div class="form-field">
@@ -902,7 +902,11 @@ function renderLook() {
               <label for="new-char-name">角色名称</label>
               <input class="input left" id="new-char-name" placeholder="例如：橘猫摩摩" autofocus>
             </div>
-            <div class="hint">点击「选择图片并创建」后，请选择至少一张待机图片（支持 PNG / GIF / WebP，可多选）。</div>`,
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-top:2px;cursor:pointer">
+              <input type="checkbox" id="nc-open-cal" checked>
+              <span>创建后立即打开校准器（自由缩放 / 锚点 / 智能抠图）</span>
+            </label>
+            <div class="hint">点击「选择图片并创建」后，请选择至少一张待机图片（支持 PNG / GIF / WebP / JPG，可多选）。</div>`,
           footHtml: `
             <button type="button" class="btn ghost" id="nc-cancel">取消</button>
             <button type="button" class="btn primary" id="nc-ok">选择图片并创建</button>`,
@@ -910,12 +914,14 @@ function renderLook() {
             dlg.querySelector('#nc-cancel').addEventListener('click', () => dlg.close('cancel'));
             dlg.querySelector('#nc-ok').addEventListener('click', async () => {
               const name = dlg.querySelector('#new-char-name').value.trim();
+              const openCal = dlg.querySelector('#nc-open-cal').checked;
               if (!name) return toast('请输入角色名称');
               try {
                 const entry = await bridge.createCharacter(name);
                 if (entry) {
                   dlg.close('ok');
                   await switchToImported(entry);
+                  if (openCal) bridge.openCalibrator(entry.id);
                 }
               } catch (err) { toast('创建失败：' + err); }
             });
