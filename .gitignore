@@ -19,6 +19,10 @@ __pycache__/
 src-tauri/debug_out.log
 src-tauri/debug_err.log
 
+# Android 签名文件（不入库）
+android/*.jks
+android/keystore.properties
+
 # 系统文件
 .DS_Store
 Thumbs.db

@@ -58,7 +58,7 @@ export const bridge = {
       this.info = await TAURI.core.invoke('get_env');
       for (const ev of ['seat', 'hover', 'key', 'volume', 'audio', 'clip',
         'fullscreen', 'panel-open', 'panel-close', 'update-progress',
-        'panel-cmd', 'hotkey', 'drag-state', 'window-sync',
+        'panel-cmd', 'hotkey', 'drag-state', 'window-sync', 'mouse-shake',
         'tray-open-panel', 'download-done', 'download-failed']) {
         await TAURI.event.listen(ev, e => dispatch(ev, e.payload));
       }
@@ -188,11 +188,11 @@ export const bridge = {
     try { return await TAURI.core.invoke('cursor_pos'); } catch (e) { return null; }
   },
 
-  async sockStart(x0, y0, tx, ty, scale, skin, sockBlack) {
+  async sockStart(x0, y0, tx, ty, scale, skin) {
     if (!hasTauri) return;
     try {
       await TAURI.core.invoke('sock_start',
-        { x0, y0, tx, ty, scale, skin, sockBlack: !!sockBlack });
+        { x0, y0, tx, ty, scale, skin });
     } catch (e) { /* 忽略 */ }
   },
 

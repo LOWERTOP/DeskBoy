@@ -1,0 +1,17 @@
+{
+  "version": "2.2.5",
+  "notes": "6 套服装素材重构（WebP）、多屏高DPI坐标、事件驱动置顶、统一着地锚点、动作预览、拖拽摇晃物理、WebView2 自检安装（APK 已签名）",
+  "pub_date": "2026-12-14T04:45:55Z",
+  "platforms": {
+    "windows-x86_64": {
+      "url": "DaZhuang-Setup.exe",
+      "sha256": "5611fc6fb580a00c1884cb8e6bf5149a8049810225f2df7e5e346ba900c4935a",
+      "size": 28021095
+    },
+    "android": {
+      "url": "DaZhuang.apk",
+      "sha256": "be51d1ea0538d5fdca633a13f70fbfb82c2332c7e032bb7f6fc6a4f16cf60c7d",
+      "size": 25551328
+    }
+  }
+}
