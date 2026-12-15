@@ -132,7 +132,7 @@ function buildBuiltinDazhuangRaw() {
       ? { mode: 'auto', eyeFixed: EYE_FIXED[id] }
       : (EYE_COARSE[id] ? { mode: 'auto', eyeCoarse: EYE_COARSE[id] } : { mode: 'none' });
 
-    const effects = { legSwing: !['tumble', 'huglegs', 'sniff', 'sitgrieve', 'scratch', 'footup'].includes(id) };
+    const effects = { legSwing: !['tumble', 'huglegs', 'sniff', 'sitgrieve', 'scratch', 'footup', 'liechin', 'liehead', 'lieknee'].includes(id) }; // 侧卧不摆腿
     if (['huglegs', 'sniff', 'sitgrieve', 'scratch', 'footup'].includes(id)) effects.hugSway = { enabled: true }; // 委屈类：轻晃+抽泣微颤
     if (id === 'typing') {
       effects.handTap = {

@@ -42,7 +42,11 @@ export const POSE_LAYOUT = {
   sniff:    { ax: 248, ay: 416, s: 1.00 },
   sitgrieve:{ ax: 212, ay: 398, s: 1.00 },
   scratch:  { ax: 212, ay: 398, s: 1.00 },
-  footup:   { ax: 207, ay: 383, s: 1.08 }
+  footup:   { ax: 207, ay: 383, s: 1.08 },
+  // 新增侧卧三动作（640x400基准）：锚点=身体下边缘中点，躺任务栏上贴边不悬空不沉陷
+  liechin:  { ax: 332, ay: 390, s: 0.88 },
+  liehead:  { ax: 332, ay: 390, s: 0.88 },
+  lieknee:  { ax: 332, ay: 390, s: 0.88 }
 };
 
 // 动作：键名 → 素材前缀
@@ -57,7 +61,8 @@ export const FILES = [
   ['sock4', 'sock4'], ['sock5', 'sock5'],
   ['music', 'hp1'], ['music2', 'hp2'], ['music3', 'hp3'],
   ['huglegs', 'huglegs'], ['sniff', 'sniff'], ['sitgrieve', 'sitgrieve'],
-  ['scratch', 'scratch'], ['footup', 'footup']
+  ['scratch', 'scratch'], ['footup', 'footup'],
+  ['liechin', 'liechin'], ['liehead', 'liehead'], ['lieknee', 'lieknee']
 ];
 
 export const ACTIONS = [
@@ -69,7 +74,8 @@ export const ACTIONS = [
   ['tumble', '落地翻滚'], ['sign', '举牌提醒'], ['sock', '扔袜子'],
   ['music', '戴耳机听歌'], ['huglegs', '委屈抱腿'],
   ['sniff', '闻袜委屈'], ['sitgrieve', '委屈静坐'],
-  ['scratch', '挠头委屈'], ['footup', '抬脚委屈']
+  ['scratch', '挠头委屈'], ['footup', '抬脚委屈'],
+  ['liechin', '侧卧托腮'], ['liehead', '侧卧撑头'], ['lieknee', '侧卧扶膝']
 ];
 
 export const NO_LOOP = ['typing', 'shy', 'struggle', 'fall', 'tumble', 'sign',
@@ -108,7 +114,8 @@ export const POSE_REF = {
   sock4: [394, 525], sock5: [394, 525],
   music: [412, 525], music2: [412, 525], music3: [412, 525],
   huglegs: [426, 525], sniff: [426, 525], sitgrieve: [426, 525],
-  scratch: [426, 525], footup: [426, 525]
+  scratch: [426, 525], footup: [426, 525],
+  liechin: [640, 400], liehead: [640, 400], lieknee: [640, 400]
 };
 
 // 睁眼动作的粗略眼位（原图像素坐标），用于合成闭眼帧
@@ -125,7 +132,10 @@ export const EYE_COARSE = {
   sock1: [[205, 132, 247, 166], [255, 130, 301, 162]],
   sock2: [[201, 98, 245, 132], [251, 100, 297, 134]],
   sock3: [[225, 114, 263, 148], [271, 110, 308, 144]],
-  sock5: [[121, 66, 179, 102], [179, 68, 221, 102]]
+  sock5: [[121, 66, 179, 102], [179, 68, 221, 102]],
+  liechin: [[490, 110, 545, 165], [545, 125, 595, 175]],
+  liehead: [[490, 165, 545, 220], [545, 180, 595, 230]],
+  lieknee: [[470, 65, 525, 120], [525, 80, 580, 135]]
 };
 export const EYE_FIXED = {
   typing: [[159, 167, 189, 190], [211, 164, 250, 187]],
@@ -144,7 +154,7 @@ export const DEFAULT_LOOP = ACTIONS.map(a => a[0]).filter(k => !NO_LOOP.includes
 
 export const DEFAULTS = {
   pet: {
-    ver: 5, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
+    ver: 6, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
     character: 'dazhuang',
     follow: 0, pin: 0, seq: 0, key_log: 1, pin_topmost: 0,
     loop: DEFAULT_LOOP.slice(),
@@ -232,11 +242,11 @@ export function loadConfig(text, availableKeys) {
   order = order.concat(avail.filter(k => !order.includes(k)));
   cfg.pet.action_order = order;
   let loop = (cfg.pet.loop || []).filter((k, i, a) => allowed.has(k) && a.indexOf(k) === i);
-  // ver<5 迁移：默认激活全部非触发动作，已有用户配置补入缺失的非触发动作（仅一次，保存后 ver=5 不再补）
-  const migrateLoopV5 = (cfg.pet.ver || 0) < 5;
+  // ver<6 迁移：默认激活全部非触发动作，已有用户配置补入缺失的非触发动作（仅一次，保存后 ver=6 不再补）
+  const migrateLoopV5 = (cfg.pet.ver || 0) < 6;
   if (migrateLoopV5) {
     for (const k of DEFAULT_LOOP) if (allowed.has(k) && !loop.includes(k)) loop.push(k);
-    cfg.pet.ver = 5;
+    cfg.pet.ver = 6;
   }
   if (!loop.length) {
     loop = DEFAULT_LOOP.filter(k => allowed.has(k));
@@ -292,7 +302,7 @@ export function loadConfig(text, availableKeys) {
       summer_white_shorts: 'summer_white_inner'
     };
     dz.variant = dzLegacy[dz.variant] || (SKIN_DIRS[dz.variant] ? dz.variant : cfg.pet.skin || DEFAULT_SKIN);
-    // ver<5 迁移同步补入角色级 loop（pet.loop 已在上方补齐并置 ver=5，此处以补齐后的为准合并）
+    // ver<6 迁移同步补入角色级 loop（pet.loop 已在上方补齐并置 ver=5，此处以补齐后的为准合并）
     if (migrateLoopV5) {
       if (Array.isArray(dz.loop)) {
         for (const k of cfg.pet.loop) if (!dz.loop.includes(k)) dz.loop.push(k);
@@ -381,7 +391,7 @@ export function serializeConfig(cfg) {
     '[pet]'
   ];
   const push = (k, v) => lines.push(`${k} = ${v}`);
-  push('ver', Math.max(5, p.ver || 5));
+  push('ver', Math.max(6, p.ver || 6));
   push('character', p.character || 'dazhuang');
   push('x', p.x);
   push('y', p.y);

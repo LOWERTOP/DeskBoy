@@ -41,6 +41,7 @@ const S = {
   panelOpen: false, volAt: 0, lastVolume: null,
   fullscreen: false,
   holdStartAt: 0, holdX: 0, holdY: 0, holdRing: null, lastPtrAt: 0,
+  hoverPreview: null, // 动作界面划过预览: {restore, remain} 移开恢复原动作
   lastTapAt: 0
 };
 
@@ -1312,6 +1313,30 @@ async function onPanelCmd(p) {
         S.shyActive = false;
         engine.setAction(p.action, now(), { dwell: 4 });
         // 手动预览投掷：飞袜发射由 tick 的 updateThrowMirror 在抛掷帧统一处理
+      }
+      break;
+    case 'preview-hover':
+      // 动作界面鼠标划过/长按预览：实时切到该动作并保持，移开(preview-end)恢复原动作
+      if (p.action && engine.hasAction(p.action) && !S.dragging && !S.phys && !S.remind) {
+        if (!S.hoverPreview) {
+          S.hoverPreview = { restore: engine.act, remain: Math.max(2, engine.dwellUntil - now()) };
+        }
+        if (engine.act !== p.action) {
+          S.typingActive = false;
+          S.shyActive = false;
+          engine.setAction(p.action, now(), { dwell: 3600 });
+        } else {
+          engine.dwellUntil = now() + 3600;
+        }
+      }
+      break;
+    case 'preview-end':
+      if (S.hoverPreview) {
+        const hp = S.hoverPreview;
+        S.hoverPreview = null;
+        if (!S.dragging && !S.phys && !S.remind && engine.hasAction(hp.restore)) {
+          engine.setAction(hp.restore, now(), { dwell: hp.remain });
+        }
       }
       break;
     case 'scale': {
