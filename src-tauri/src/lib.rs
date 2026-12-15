@@ -474,7 +474,7 @@ fn cursor_pos() -> Option<(f64, f64)> {
     platform::cursor_desktop()
 }
 
-const SOCK_BOX: f64 = 360.0; // 与 sock.js BOX 同步,命中特效大窗
+const SOCK_BOX: f64 = 180.0; // 与 sock.js BOX 同步,命中特效大窗
 
 #[tauri::command]
 fn sock_start(

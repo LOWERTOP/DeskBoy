@@ -5,7 +5,7 @@ import { loadMediaFrames } from './anim_decoder.js';
 const TAURI = window.__TAURI__;
 const invoke = (cmd, args = {}) => TAURI.core.invoke(cmd, args);
 
-const BOX = 360; // 命中特效大窗:星爆/冲击波/弹字需足够画布(与 Rust SOCK_BOX、tauri.conf 同步)
+const BOX = 180; // 命中特效大窗:星爆/冲击波/弹字需足够画布(与 Rust SOCK_BOX、tauri.conf 同步)
 const SOCK_FLY_DUR = 0.5;
 const FX_DUR = 1.15;
 
@@ -88,7 +88,7 @@ function easeOut(t) { return 1 - Math.pow(1 - t, 3); }
 function drawImpact(t, elapsed) {
   ctx.clearRect(0, 0, BOX, BOX);
   const cx = BOX / 2, cy = BOX / 2;
-  const k = Math.min(1.6, Math.max(0.85, fx.scale * 2.4)); // 特效独立下限,不随桌宠小缩放缩水
+  const k = Math.min(0.8, Math.max(0.425, fx.scale * 1.2)); // 特效独立下限,不随桌宠小缩放缩水
   // 1) 中心闪光(前 18%)
   if (t < 0.18) {
     const ft = t / 0.18;
@@ -139,8 +139,8 @@ function drawImpact(t, elapsed) {
     const sp = activeSprite(elapsed);
     if (sp) {
       const sq = Math.sin(Math.min(1, t / 0.45) * Math.PI);
-      const w = sp.width * fx.scale * 1.6 * (1 + 0.55 * sq);
-      const h = sp.height * fx.scale * 1.6 * (1 - 0.4 * sq);
+      const w = sp.width * fx.scale * 0.8 * (1 + 0.55 * sq);
+      const h = sp.height * fx.scale * 0.8 * (1 - 0.4 * sq);
       ctx.save();
       ctx.globalAlpha = 1 - Math.max(0, (t - 0.3) / 0.15);
       ctx.drawImage(sp, cx - w / 2, cy - h / 2, w, h);
@@ -216,7 +216,7 @@ function frame() {
       return;
     }
     // 震屏:命中后 0.3 秒窗口抖动衰减
-    const shake = age < 0.3 ? (1 - age / 0.3) * 14 : 0;
+    const shake = age < 0.3 ? (1 - age / 0.3) * 7 : 0;
     invoke('sock_move', {
       cx: fx.tx + (Math.random() * 2 - 1) * shake,
       cy: fx.ty + (Math.random() * 2 - 1) * shake
