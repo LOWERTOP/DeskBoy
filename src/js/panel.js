@@ -409,8 +409,7 @@ function renderHome() {
         <div class="row"><div class="grow"><div class="label">右键菜单</div><div class="desc">右键角色打开这个设置面板</div></div>${switchHtml(p.right_click !== 0, 'right_click')}</div>
         <div class="row"><div class="grow"><div class="label">键盘监听</div><div class="desc">敲键盘时大壮做打字姿态（关掉省点 CPU）</div></div>${switchHtml(p.key_log !== 0, 'key_log')}</div>
         <div class="row"><div class="grow"><div class="label">全屏置顶</div><div class="desc">所有应用（含全屏）之上，重刷频率加快</div></div>${switchHtml(p.pin_topmost !== 0, 'pin_topmost')}</div>
-        <div class="row"><div class="grow"><div class="label">跟随窗口</div><div class="desc">自动坐到前台窗口上边缘</div></div>${switchHtml(!!p.follow, 'follow')}</div>
-        <div class="row"><div class="grow"><div class="label">固定到窗体</div><div class="desc">固定后不再跟随窗口移动</div></div>${switchHtml(!!p.pin, 'pin')}</div>
+        <div class="row"><div class="grow"><div class="label">吸附窗口</div><div class="desc">坐到窗口上边缘并跟随移动；窗口关闭自动掉落任务栏。拖到窗口顶也可吸附，关闭则固定在原地</div></div>${switchHtml(!!p.follow, 'follow')}</div>
         <div class="row"><div class="grow"><div class="label">剪贴板提醒</div><div class="desc">复制内容后点角色即可加提醒</div></div>${switchHtml(!!p.clip, 'clip')}</div>
         <div class="row"><div class="grow"><div class="label">听歌检测</div><div class="desc">扬声器出声时自动戴耳机（仅 Windows）</div></div>${switchHtml(!!p.music, 'music')}</div>
         <div class="row"><div class="grow"><div class="label">开机自启</div><div class="desc">登录系统后自动启动桌宠</div></div>${switchHtml(!!p.autostart, 'autostart')}</div>

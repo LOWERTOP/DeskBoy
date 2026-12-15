@@ -123,7 +123,7 @@ export const DEFAULTS = {
   pet: {
     ver: 4, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
     character: 'dazhuang',
-    follow: 0, pin: 1, seq: 0, key_log: 1, pin_topmost: 0,
+    follow: 0, pin: 0, seq: 0, key_log: 1, pin_topmost: 0,
     loop: DEFAULT_LOOP.slice(),
     action_order: ACTIONS.map(a => a[0]),
     hide_key: 'Ctrl+Alt+H', clip: 1, music: 1, remember: 1, right_click: 1,
@@ -199,6 +199,9 @@ export function loadConfig(text, availableKeys) {
     cfg.pet.hip = HIP_RATIO;
   }
   cfg.pet.hip = Math.min(0.9, Math.max(0.3, cfg.pet.hip || HIP_RATIO));
+  // 跟随窗口+固定到窗体合并为吸附窗口(follow)：旧配置 follow=1且pin=1 表示固定不动，迁移为吸附关
+  if (cfg.pet.follow && cfg.pet.pin) cfg.pet.follow = 0;
+  cfg.pet.pin = 0;
 
   const avail = availableKeys && availableKeys.length ? availableKeys : ACTIONS.map(a => a[0]);
   const allowed = new Set(avail);
@@ -350,7 +353,7 @@ export function serializeConfig(cfg) {
   push('scale', Number(p.scale).toFixed(3));
   push('hip', Number(p.hip).toFixed(4));
   push('follow', p.follow ? '1' : '0');
-  push('pin', p.pin ? '1' : '0');
+  push('pin', '0'); // 已合并入吸附窗口(follow)，旧字段保留兼容
   push('seq', p.seq ? '1' : '0');
   push('loop', p.loop.join(','));
   push('action_order', p.action_order.join(','));

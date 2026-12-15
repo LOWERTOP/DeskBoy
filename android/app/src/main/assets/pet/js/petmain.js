@@ -35,7 +35,7 @@ const S = {
   musicOn: false, musicLoudT0: 0, musicLoudLast: 0, noteAt: 0, audioAt: 0,
   remind: null, lastKey: 0, hidden: false, autoHidden: false,
   clipText: '', clipAt: 0, followPausedUntil: 0,
-  seat: null, seatDirty: false, statSaveAt: 0, maskAt: 0, lastMask: null,
+  seat: null, seatDirty: false, attached: null, dropHoldId: 0, statSaveAt: 0, maskAt: 0, lastMask: null,
   lastMaskAct: '', lastMaskScale: 0,
   lastRenderAt: 0, saveAt: 0, dirty: false,
   panelOpen: false, volAt: 0, lastVolume: null,
@@ -546,6 +546,12 @@ function glideTo(tx, ty) {
 
 function onSeat(rect) {
   if (!rect) return;
+  // 吸附目标关闭/最小化掉落任务栏后，不自动跳到新前台窗口；
+  // 等前台再变化（用户主动切窗口）或拖拽吸附后才恢复跟随
+  if (S.dropHoldId && !rect.is_taskbar && rect.id === S.dropHoldId) return;
+  if (rect.gone) S.dropHoldId = rect.next_id || -1;
+  else if (!rect.is_taskbar) S.dropHoldId = 0;
+  S.attached = rect.is_taskbar ? { kind: 'taskbar' } : { kind: 'window', id: rect.id || 0 };
   S.seat = rect;
   S.seatDirty = true;
   applySeat();
@@ -557,7 +563,7 @@ function applySeat() {
   const rect = S.seat;
   if (!S.seatDirty || !rect || !S.ready || !S.cfg) return;
   if (S.dragging || S.phys || S.remind || S.panelOpen || S.slide) return; // slide中保留dirty，滑完主循环补
-  if (!S.cfg.pet.follow || S.cfg.pet.pin) return;
+  if (!S.cfg.pet.follow) return;
   if (now() < S.followPausedUntil) return;
   S.seatDirty = false;
 
@@ -593,7 +599,7 @@ function applySeat() {
   // 窗口最大化时窗口顶边在屏幕外，桌宠只能落回地面：这里走自由落体 + 落地翻滚，
   // 不再用匀速平移，视觉上和"松手抛出"一致
   const flyAct = engine.resolveBinding('throwFly');
-  if (!cross && ty - S.y > 60 * s && Math.abs(ty - bottom) < 2 && flyAct && engine.hasAction(flyAct)) {
+  if (!cross && ty - S.y > 12 * s && Math.abs(ty - bottom) < 2 && flyAct && engine.hasAction(flyAct)) {
     S.slide = null;
     S.x = Math.round(tx);
     S.phys = {
@@ -789,6 +795,8 @@ function onPointerUp() {
   engine.dragging = false;
   bridge.setDragging(false);
   const snapped = !!(S.snap && grab && grab.moved);
+  if (snapped) { S.attached = S.snap.kind === 'taskbar' ? { kind: 'taskbar' } : { kind: 'window', id: (S.snap.rect && S.snap.rect.id) || 0 }; S.dropHoldId = 0; }
+  else if (grab && grab.moved) S.attached = null;
   S.snap = null; S.snapRect = null;
   const [vx, vy] = snapped ? [0, 0] : dragVelocity();
   const speed = Math.hypot(vx, vy);
@@ -806,7 +814,7 @@ function onPointerUp() {
     S.cfg.pet.x = S.x;
     S.cfg.pet.y = S.y;
     S.dirty = true;
-    if (!snapped && S.cfg.pet.follow && !S.cfg.pet.pin) bridge.requestSeat(); // 已吸附落座不被前台窗口覆盖
+    if (!snapped && S.cfg.pet.follow) bridge.requestSeat(); // 已吸附落座不被前台窗口覆盖
   }
 }
 
@@ -844,7 +852,7 @@ function abortDrag() {
   S.cfg.pet.x = S.x;
   S.cfg.pet.y = S.y;
   S.dirty = true;
-  if (S.cfg.pet.follow && !S.cfg.pet.pin) bridge.requestSeat();
+  if (S.cfg.pet.follow) bridge.requestSeat();
   log('drag aborted');
 }
 
