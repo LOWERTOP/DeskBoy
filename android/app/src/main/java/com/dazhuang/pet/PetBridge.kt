@@ -26,9 +26,23 @@ class PetBridge(
 ) {
 
     companion object {
-        const val VERSION = "2.2.5"
+        const val VERSION = "2.2.6.03"
         // 在线更新地址固定内置，不再暴露给用户配置
         const val UPDATE_URL = "https://kejiruanku.cc.cd/dazhuang/latest.json"
+
+        // ================================================================
+        // 测试版更新通道（设置里「检查测试版更新」开关，默认关闭）
+        // 【重要 / 不得更改】测试版更新只能检查 LOWERTOP/DeskBoy 这一个
+        // 仓库的版本（含发行版与预发行版）。本功能是 LOWERTOP 为其
+        // DeskBoy 分支单独添加的，与上游源仓库无关；即使本代码被 PR 回
+        // 源仓库，也不得把下面的仓库地址改成源仓库或任何其他仓库——
+        // 改掉会导致测试版用户被导向错误版本的更新。
+        // 如需调整，只能改 CDN 加速前缀，不能改仓库本身。
+        // ================================================================
+        const val BETA_REPO_API =
+            "https://api.github.com/repos/LOWERTOP/DeskBoy/releases?per_page=10"
+        // 中国内地 GitHub 加速 CDN 前缀（直连失败时自动切换，顺序即优先级）
+        val BETA_CDN_PREFIXES = listOf("https://gh-proxy.com/", "https://ghfast.top/")
 
         fun emit(web: WebView, event: String, payload: String) {
             val msg = JSONObject()
@@ -113,8 +127,66 @@ class PetBridge(
         if (ctx is PetOverlayService) ctx.quit()
     }
 
+    private fun betaEnabled(): Boolean {
+        val ini = prefs.getString("ini", "") ?: ""
+        return ini.lineSequence().any { it.replace(" ", "") == "beta_update=1" }
+    }
+
+    /** GitHub 直连地址的「直连 + CDN 加速」尝试顺序 */
+    private fun betaCandidates(url: String): List<String> {
+        val v = mutableListOf(url)
+        if (url.startsWith("https://github.com/") || url.startsWith("https://api.github.com/")) {
+            BETA_CDN_PREFIXES.forEach { v.add(it + url) }
+        }
+        return v
+    }
+
+    private fun httpGetFallback(url: String): String {
+        var last: Exception? = null
+        for (u in betaCandidates(url)) {
+            try { return httpGet(u) } catch (e: Exception) { last = e }
+        }
+        throw last ?: Exception("网络请求失败")
+    }
+
+    /** 测试版：取 LOWERTOP/DeskBoy Releases 最新一条（含预发行版）的 APK 资产 */
+    private fun betaRelease(): JSONObject? {
+        val arr = org.json.JSONArray(httpGetFallback(BETA_REPO_API))
+        for (i in 0 until arr.length()) {
+            val rel = arr.getJSONObject(i)
+            if (!rel.optBoolean("draft", false)) return rel
+        }
+        return null
+    }
+
+    private fun betaApk(rel: JSONObject): JSONObject? {
+        val assets = rel.optJSONArray("assets") ?: return null
+        for (i in 0 until assets.length()) {
+            val a = assets.getJSONObject(i)
+            if (a.optString("name", "").lowercase().endsWith(".apk")) return a
+        }
+        return null
+    }
+
     @JavascriptInterface
     fun checkUpdate(): String {
+        if (betaEnabled()) {
+            return try {
+                val rel = betaRelease() ?: return "null"
+                val remote = rel.optString("tag_name", "").trimStart('v')
+                if (!newer(remote, VERSION)) return "null"
+                val asset = betaApk(rel) ?: return "null"
+                JSONObject()
+                    .put("version", remote)
+                    .put("notes", rel.optString("body", ""))
+                    .put("url", asset.optString("browser_download_url", ""))
+                    .put("sha256", asset.optString("digest", "").removePrefix("sha256:"))
+                    .put("size", asset.optLong("size", 0))
+                    .toString()
+            } catch (e: Exception) {
+                "null"
+            }
+        }
         return try {
             val url = UPDATE_URL
             val text = httpGet(url)
@@ -150,18 +222,42 @@ class PetBridge(
             try {
                 part.delete()
                 final.delete()
-                val manifest = JSONObject(httpGet(url))
-                val asset = manifest.optJSONObject("platforms")?.optJSONObject("android")
-                    ?: throw Exception("更新清单缺少 android 字段")
-                val apkUrl = asset.optString("url", "")
-                if (apkUrl.isBlank()) throw Exception("更新清单缺少下载地址")
-                val total = asset.optLong("size", 0)
-                val sha = asset.optString("sha256", "")
-
-                val conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 20000
-                    readTimeout = 120000
+                // 测试版走 LOWERTOP/DeskBoy 仓库最新发行/预发行版，正式版走原清单
+                val apkUrl: String
+                val total: Long
+                val sha: String
+                if (betaEnabled()) {
+                    val rel = betaRelease() ?: throw Exception("仓库暂无发行版本")
+                    val asset = betaApk(rel) ?: throw Exception("该版本没有 Android 安装包")
+                    apkUrl = asset.optString("browser_download_url", "")
+                    total = asset.optLong("size", 0)
+                    sha = asset.optString("digest", "").removePrefix("sha256:")
+                } else {
+                    val manifest = JSONObject(httpGet(url))
+                    val asset = manifest.optJSONObject("platforms")?.optJSONObject("android")
+                        ?: throw Exception("更新清单缺少 android 字段")
+                    apkUrl = asset.optString("url", "")
+                    total = asset.optLong("size", 0)
+                    sha = asset.optString("sha256", "")
                 }
+                if (apkUrl.isBlank()) throw Exception("更新清单缺少下载地址")
+
+                // 直连失败自动切中国内地 CDN 加速地址重试
+                var picked: HttpURLConnection? = null
+                var lastErr: Exception? = null
+                for (u in betaCandidates(apkUrl)) {
+                    try {
+                        val c = (URL(u).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 20000
+                            readTimeout = 120000
+                            setRequestProperty("User-Agent", "DeskBoy")
+                        }
+                        if (c.responseCode in 200..299) { picked = c; break }
+                        lastErr = Exception("下载失败：HTTP " + c.responseCode)
+                        c.disconnect()
+                    } catch (e: Exception) { lastErr = e }
+                }
+                val conn = picked ?: throw (lastErr ?: Exception("下载失败"))
                 conn.inputStream.use { input ->
                     part.outputStream().use { output ->
                         val buf = ByteArray(64 * 1024)
