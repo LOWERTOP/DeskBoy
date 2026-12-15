@@ -12,32 +12,32 @@ export const FPS = 30;
 
 // 各动作原图像素坐标系下的“着地/屁股”定位锚点 (ax, ay) 及等比例体型校正系数 s
 export const POSE_LAYOUT = {
-  glance:   { ax: 184, ay: 385, s: 1.00 },
-  doze:     { ax: 157, ay: 385, s: 1.00 },
-  sad:      { ax: 157, ay: 390, s: 0.99 },
-  phone:    { ax: 143, ay: 376, s: 1.00 },
-  bored:    { ax: 144, ay: 376, s: 1.00 },
-  blank:    { ax: 137, ay: 373, s: 1.00 },
-  surprise: { ax: 151, ay: 373, s: 1.00 },
-  stretch:  { ax: 127, ay: 386, s: 1.18 }, // 原图因举手被等比缩小，按 1.18x 还原与坐姿一致体型
-  yawn:     { ax: 140, ay: 367, s: 1.00 },
-  laugh:    { ax: 179, ay: 380, s: 1.00 },
-  laugh2:   { ax: 173, ay: 379, s: 1.00 },
-  typing:   { ax: 147, ay: 376, s: 1.00 },
-  shy:      { ax: 203, ay: 387, s: 0.98 },
+  glance:   { ax: 184, ay: 390, s: 1.00 },
+  doze:     { ax: 165, ay: 390, s: 1.00 },
+  sad:      { ax: 165, ay: 392, s: 0.99 },
+  phone:    { ax: 168, ay: 382, s: 1.00 },
+  bored:    { ax: 168, ay: 382, s: 1.00 },
+  blank:    { ax: 162, ay: 380, s: 1.00 },
+  surprise: { ax: 173, ay: 380, s: 1.00 },
+  stretch:  { ax: 152, ay: 390, s: 1.18 }, // 原图因举手被等比缩小，按 1.18x 还原与坐姿一致体型
+  yawn:     { ax: 163, ay: 378, s: 1.00 },
+  laugh:    { ax: 180, ay: 386, s: 1.00 },
+  laugh2:   { ax: 175, ay: 385, s: 1.00 },
+  typing:   { ax: 165, ay: 383, s: 1.00 },
+  shy:      { ax: 203, ay: 392, s: 0.98 },
   struggle: { ax: 144, ay: 283, s: 1.23 },
   fall:     { ax: 160, ay: 352, s: 1.19 },
   tumble:   { ax: 215, ay: 166, s: 1.16 },
-  sign:     { ax: 195, ay: 378, s: 1.08 },
-  sock1:    { ax: 269, ay: 348, s: 1.07 },
-  sock2:    { ax: 177, ay: 346, s: 1.10 },
-  sock3:    { ax: 243, ay: 351, s: 1.09 },
-  sock4:    { ax: 147, ay: 346, s: 1.08 },
-  sock5:    { ax: 171, ay: 334, s: 1.09 },
+  sign:     { ax: 195, ay: 383, s: 1.08 },
+  sock1:    { ax: 258, ay: 352, s: 1.07 },
+  sock2:    { ax: 188, ay: 350, s: 1.10 },
+  sock3:    { ax: 243, ay: 354, s: 1.09 },
+  sock4:    { ax: 158, ay: 352, s: 1.08 },
+  sock5:    { ax: 171, ay: 340, s: 1.09 },
   music:    { ax: 199, ay: 408, s: 0.96 },
   music2:   { ax: 199, ay: 409, s: 0.96 },
   music3:   { ax: 200, ay: 410, s: 0.96 },
-  huglegs:  { ax: 287, ay: 454, s: 1.00 } // 锚点=臀部正中间最下方边缘（9套帧实测臀底 x284-294/y453-454）
+  huglegs:  { ax: 272, ay: 454, s: 1.00 } // 锚点=臀部正中间最下方边缘（臀部底边中心，y453-454）
 };
 
 // 动作：键名 → 素材前缀
