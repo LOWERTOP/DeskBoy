@@ -176,7 +176,21 @@ pub fn install(app: &AppHandle, path: &str) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new(path)
+        // 不能先拉起安装器再退出：NSIS 启动即检查 DaZhuang.exe 是否运行，
+        // 旧进程还在（尤其以管理员运行时普通权限安装器 taskkill 被拒）
+        // 会报 "Insufficient permissions to close DaZhuang"。
+        // 改由独立 cmd 助手等本进程退出后再启动安装器；助手继承本进程
+        // 权限令牌，旧版若管理员运行，安装器同为管理员权限。
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = format!(
+            "ping -n 3 127.0.0.1 >nul & start \"\" \"{}\"",
+            path.replace('"', "")
+        );
+        std::process::Command::new("cmd")
+            .args(["/C", &script])
+            .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| e.to_string())?;
     }
