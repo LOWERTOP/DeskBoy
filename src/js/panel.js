@@ -260,7 +260,7 @@ async function save() {
     const keep = ['character', 'scale', 'loop', 'action_order', 'seq', 'follow', 'pin', 'clip',
       'music', 'remember', 'skin', 'hide_key',
       'autostart', 'backlight', 'music_peak', 'right_click',
-      'key_log', 'pin_topmost'];
+      'key_log', 'pin_topmost', 'beta_update'];
     const pet = {};
     for (const k of keep) pet[k] = cfg.pet[k];
     const wait = waitApplied();
