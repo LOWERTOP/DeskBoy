@@ -59,7 +59,8 @@ export const bridge = {
       for (const ev of ['seat', 'hover', 'key', 'volume', 'audio', 'clip',
         'fullscreen', 'panel-open', 'panel-close', 'update-progress',
         'panel-cmd', 'hotkey', 'drag-state', 'window-sync', 'mouse-shake',
-        'tray-open-panel', 'download-done', 'download-failed']) {
+        'tray-open-panel', 'download-done', 'download-failed',
+        'characters-changed', 'calibrator-open', 'calibrator-hide']) {
         await TAURI.event.listen(ev, e => dispatch(ev, e.payload));
       }
     } else if (platform === 'android') {
@@ -191,16 +192,24 @@ export const bridge = {
     if (hasAndroid && window.PetBridge.showPet) window.PetBridge.showPet(!!show);
   },
 
+  async snapTarget(x0, x1, y, tol) {
+    if (!hasTauri) return null;
+    try { return await TAURI.core.invoke('snap_target', { x0, x1, y, tol }); } catch (e) { return null; }
+  },
+
   async cursorPos() {
     if (!hasTauri) return null;
     try { return await TAURI.core.invoke('cursor_pos'); } catch (e) { return null; }
   },
 
-  async sockStart(x0, y0, tx, ty, scale, skin) {
+  async sockStart(x0, y0, tx, ty, scale, skin, spriteOrSockBlack = '', maybeSpriteUrl = '') {
     if (!hasTauri) return;
+    const spriteUrl = typeof spriteOrSockBlack === 'string'
+      ? spriteOrSockBlack
+      : (typeof maybeSpriteUrl === 'string' ? maybeSpriteUrl : '');
     try {
       await TAURI.core.invoke('sock_start',
-        { x0, y0, tx, ty, scale, skin });
+        { x0, y0, tx, ty, scale, skin, spriteUrl: spriteUrl || null });
     } catch (e) { /* 忽略 */ }
   },
 
@@ -252,6 +261,106 @@ export const bridge = {
     if (hasAndroid && window.PetBridge.installUpdate) {
       return window.PetBridge.installUpdate(path || '');
     }
+  },
+
+  charProtocolBase() {
+    if (this.info && this.info.char_protocol_base) return this.info.char_protocol_base;
+    return /Win/i.test(navigator.platform || '') ? 'http://petchar.localhost' : 'petchar://localhost';
+  },
+
+  async listCharacters() {
+    if (hasTauri) return await TAURI.core.invoke('list_characters');
+    return [];
+  },
+
+  async importCharacterFolder() {
+    if (hasTauri) return await TAURI.core.invoke('import_character_folder');
+    return null;
+  },
+
+  async importCharacterZip() {
+    if (hasTauri) return await TAURI.core.invoke('import_character_zip');
+    return null;
+  },
+
+  async createCharacter(name) {
+    if (hasTauri) return await TAURI.core.invoke('create_character', { name });
+    return null;
+  },
+
+  async pickActionFiles(multiple = true) {
+    if (hasTauri) return await TAURI.core.invoke('pick_action_files', { multiple: !!multiple });
+    return [];
+  },
+
+  async upsertCharacterAction({ charId, action, frameSources = [], closedSource = null, projectileSource = null, bindingsPatch = null }) {
+    if (hasTauri) {
+      return await TAURI.core.invoke('upsert_character_action', {
+        charId, action, frameSources, closedSource, projectileSource, bindingsPatch
+      });
+    }
+    return null;
+  },
+
+  async deleteCharacterAction(charId, actionId) {
+    if (hasTauri) return await TAURI.core.invoke('delete_character_action', { charId, actionId });
+    return null;
+  },
+
+  async saveCharacterManifest(charId, manifest) {
+    if (hasTauri) return await TAURI.core.invoke('save_character_manifest', { charId, manifest });
+    return null;
+  },
+
+  async saveCharacterAsset(charId, relPath, bytes, emitEvent = true) {
+    if (hasTauri) {
+      const arr = bytes instanceof Uint8Array ? Array.from(bytes) : Array.from(new Uint8Array(bytes));
+      return await TAURI.core.invoke('save_character_asset', { charId, relPath, bytes: arr, emitEvent: !!emitEvent });
+    }
+    return null;
+  },
+
+  async renameCharacter(charId, name) {
+    if (hasTauri) return await TAURI.core.invoke('rename_character', { charId, name });
+    return null;
+  },
+
+  async deleteCharacter(charId) {
+    if (hasTauri) return await TAURI.core.invoke('delete_character', { charId });
+  },
+
+  async openCharactersDir() {
+    if (hasTauri) return await TAURI.core.invoke('open_characters_dir');
+  },
+
+  async getExportDir() {
+    if (hasTauri) return await TAURI.core.invoke('get_export_dir');
+    return '';
+  },
+
+  async setExportDir(dir) {
+    if (hasTauri) return await TAURI.core.invoke('set_export_dir', { dir: String(dir || '') });
+    return '';
+  },
+
+  async pickExportDir() {
+    if (hasTauri) return await TAURI.core.invoke('pick_export_dir');
+    return null;
+  },
+
+  async saveExportFile({ defaultName, filterName = '文件', filterExts = [], bytes }) {
+    if (!hasTauri) return null;
+    const arr = bytes instanceof Uint8Array ? Array.from(bytes) : Array.from(new Uint8Array(bytes));
+    return await TAURI.core.invoke('save_export_file', {
+      defaultName: String(defaultName || 'export.bin'),
+      filterName: String(filterName || '文件'),
+      filterExts: Array.isArray(filterExts) ? filterExts : [],
+      bytes: arr
+    });
+  },
+
+  async openCalibrator(charId = null) {
+    if (hasTauri) return await TAURI.core.invoke('open_calibrator', { charId });
   },
 
   async quit() {

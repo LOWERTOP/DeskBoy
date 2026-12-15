@@ -1,0 +1,3280 @@
+// 角色助手：自由视图缩放、宽范围体型适配、非破坏性智能抠图与羽化
+import { bridge } from './bridge.js';
+import { DEFAULT_SKIN } from './config.js';
+import {
+  BUILTIN_DAZHUANG, BINDING_SLOTS, CharacterRegistry,
+  normalizeManifest, resolveAssetUrls, inferLegacyRefSize
+} from './character.js';
+import { loadMediaFrames } from './anim_decoder.js';
+import {
+  sourceToCanvas, computeOpaqueBounds, computeAutoFit, analyzeBackground,
+  removeBackground, removeBackgroundPreview, canvasToPngBytes, buildZipBlob
+} from './matting.js';
+
+const GITHUB_ASSETS_BASE = 'https://raw.githubusercontent.com/LOWERTOP/DeskBoy/main/src/assets';
+const IMAGE_EXT_RE = /\.(png|gif|webp|jpg|jpeg)$/i;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+const registry = new CharacterRegistry();
+const sessionChars = new Map();
+const mediaCache = new Map();
+const editedAssets = new Map(); // assetKey -> { relFile, diskRelPath, origRel, canvas, thumbUrl, pngBytes }
+const rawSourceBackup = new Map(); // assetKey -> { origRel, diskRelPath, frames: [{ source, w, h, dur }] }
+const pendingRawBlobs = new Map(); // diskRelPath -> Uint8Array
+const frameMatteMap = new Map(); // frameKey -> state
+
+let curSpec = null;
+let curSessionKey = 'dazhuang';
+let initialSpecJson = '';
+let curVariant = DEFAULT_SKIN;
+let curActId = 'glance';
+let curFrameIdx = 0;
+let zoom = 1.5;
+let editMode = 'anchor'; // 'anchor' | 'grab' | 'eyedropper' | 'hole' | 'erase' | 'restore'
+let previewTab = 'seat'; // 'seat' | 'grid'
+let ghostOn = true;
+let animOn = true;
+let cycleTimer = null;
+let draggingPt = false;
+let animTimer = 0;
+let editorRenderSeq = 0;
+let lastSavedManifestJson = '';
+let saveInFlight = false;
+let savePromise = null;
+let saveQueued = false;
+let autoSaveTimer = 0;
+let autoSaveEnabled = true;
+let userTouchedSinceLoad = false;
+
+// 抠图实时状态
+let matteOpen = false;
+let compareOriginal = false;
+let matteBgStyle = 'checker';
+let brushSize = 18;
+let curStroke = null;
+let lastHoverPt = null;
+let matteVersion = 1;
+let hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+
+let matteState = {
+  mode: 'flood',
+  color: [255, 255, 255],
+  includeEdges: true,
+  seeds: [],
+  strokes: [],
+  undoStack: [],
+  tolerance: 32,
+  feather: 2.0,
+  erode: 0,
+  defringe: 0.7,
+  previewActive: false,
+  dirty: false
+};
+let mattePreviewCache = { key: '', canvas: null };
+let matteScheduleTimer = 0;
+
+const $ = id => document.getElementById(id);
+
+function setToast(msg, isErr = false) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.style.color = isErr ? '#f87171' : '#4ade80';
+}
+
+function rgbToHex([r, g, b]) {
+  return '#' + [r, g, b].map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join('');
+}
+
+function hexToRgb(hex) {
+  const m = String(hex || '').match(/^#?([0-9a-f]{6})$/i);
+  if (!m) return [255, 255, 255];
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function assetKey(variantId, relFile) {
+  return `${variantId}::${String(relFile || '').replace(/\\/g, '/')}`;
+}
+
+function frameKey(variantId, actId, fIdx) {
+  return `${variantId}::${actId}::${fIdx}`;
+}
+
+function getVariantObj(spec, variantId) {
+  return (spec && spec.variants || []).find(v => v.id === variantId) || null;
+}
+
+function resolveDiskRelPath(spec, variantId, relFile, loadedUrl = '') {
+  const clean = String(relFile || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const v = getVariantObj(spec, variantId);
+  const vDir = v && v.dir ? v.dir.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : '';
+  if (!vDir || clean.startsWith(vDir + '/')) return clean;
+  if (loadedUrl && loadedUrl.includes(`/${vDir}/`)) {
+    const fname = clean.split('/').pop();
+    if (loadedUrl.includes(`/${vDir}/${clean}`)) return `${vDir}/${clean}`;
+    return `${vDir}/${fname}`;
+  }
+  return clean;
+}
+
+const RESERVED_IDS = new Set(['dazhuang', 'dazhuang_online', 'builtin', 'default', 'assets']);
+const RESERVED_NAMES = new Set(['大壮', 'dazhuang', '默认大壮']);
+
+function isReservedId(id) {
+  return RESERVED_IDS.has(String(id || '').trim().toLowerCase());
+}
+
+function isReservedName(name) {
+  return RESERVED_NAMES.has(String(name || '').trim().toLowerCase());
+}
+
+function sanitizeId(raw, fallback = 'char') {
+  const s = String(raw || '').toLowerCase()
+    .replace(/[\s.]+/g, '_')
+    .replace(/[^a-z0-9_-]/g, '')
+    .replace(/^[_-]+|[_-]+$/g, '');
+  if (!s) return `${fallback}_custom`;
+  if (isReservedId(s)) return `${s}_custom`;
+  return s.slice(0, 48);
+}
+
+function collectUsedCharIds(excludeKey = null) {
+  const ids = new Set(RESERVED_IDS);
+  for (const c of registry.list()) {
+    if (c && c.id && c.id !== excludeKey) ids.add(c.id.toLowerCase());
+  }
+  for (const [k, item] of sessionChars) {
+    if (k === excludeKey) continue;
+    ids.add(k.toLowerCase());
+    if (item && item.spec && item.spec.id) ids.add(item.spec.id.toLowerCase());
+  }
+  return ids;
+}
+
+function collectUsedCharNames(excludeKey = null) {
+  const names = new Set(['大壮', 'dazhuang', '默认大壮']);
+  for (const c of registry.list()) {
+    if (c && c.id !== excludeKey && c.name) names.add(c.name.trim().toLowerCase());
+  }
+  for (const [k, item] of sessionChars) {
+    if (k === excludeKey) continue;
+    if (item && item.spec && item.spec.name) names.add(item.spec.name.trim().toLowerCase());
+  }
+  return names;
+}
+
+function allocateUniqueCharMeta(rawId, rawName, fallbackSlug = 'custom', excludeKey = null) {
+  const usedIds = collectUsedCharIds(excludeKey);
+  const usedNames = collectUsedCharNames(excludeKey);
+
+  const reqIdClean = String(rawId || '').trim();
+  const baseId = sanitizeId(reqIdClean || rawName || fallbackSlug, fallbackSlug);
+  let id = baseId;
+  let idIdx = 2;
+  while (usedIds.has(id.toLowerCase())) {
+    id = `${baseId.slice(0, 42)}-${idIdx++}`;
+  }
+  const idChanged = id.toLowerCase() !== reqIdClean.toLowerCase();
+
+  const reqName = String(rawName || '').trim() || id;
+  let name = reqName;
+  if (usedNames.has(name.toLowerCase())) {
+    if (isReservedName(reqName)) {
+      let cand = `${reqName} (自定义)`;
+      let n = 2;
+      while (usedNames.has(cand.toLowerCase())) cand = `${reqName} (自定义 ${n++})`;
+      name = cand;
+    } else {
+      let n = 2;
+      let cand = `${reqName} (${n++})`;
+      while (usedNames.has(cand.toLowerCase())) cand = `${reqName} (${n++})`;
+      name = cand;
+    }
+  }
+  const nameChanged = name !== reqName;
+  const notice = (idChanged || nameChanged)
+    ? `检测到与内置或已有资源重名，已自动重命名为「${name}」（ID: ${id}）`
+    : '';
+  return { id, name, idChanged, nameChanged, notice };
+}
+
+function splitFrameStem(stem) {
+  const m = String(stem || '').match(/^(.*?)[_\-\s]*(\d+)$/);
+  if (!m || !m[1]) return null;
+  return { base: m[1], idx: Number(m[2]) };
+}
+
+function guessBindingSlot(id) {
+  const k = id.toLowerCase();
+  if (['idle', 'glance', 'default', 'stand', 'sit'].includes(k)) return 'default';
+  if (['drag', 'struggle', 'pick', 'picked', 'grab', 'hold'].includes(k)) return 'drag';
+  if (['fall', 'fly', 'throwfly', 'throw_fly'].includes(k)) return 'throwFly';
+  if (['tumble', 'land', 'throwland', 'throw_land'].includes(k)) return 'throwLand';
+  if (['typing', 'type', 'keyboard', 'work'].includes(k)) return 'typing';
+  if (['shy', 'hover', 'blush', 'pet'].includes(k)) return 'hover';
+  if (['music', 'listen', 'hp', 'headphone', 'sing'].includes(k)) return 'music';
+  if (['sign', 'remind', 'board'].includes(k)) return 'remindBoard';
+  if (['sock', 'throw', 'throw_prop'].includes(k)) return 'remindThrow';
+  return null;
+}
+
+// ---------------- 浏览器零依赖 ZIP 解压 ----------------
+async function inflateRawBytes(bytes) {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('当前环境不支持 DecompressionStream，无法解压 DEFLATE ZIP');
+  }
+  const ds = new DecompressionStream('deflate-raw');
+  const writer = ds.writable.getWriter();
+  writer.write(bytes);
+  writer.close();
+  const buf = await new Response(ds.readable).arrayBuffer();
+  return new Uint8Array(buf);
+}
+
+async function parseZipBlob(blob) {
+  const buf = await blob.arrayBuffer();
+  const view = new DataView(buf);
+  const bytes = new Uint8Array(buf);
+  let eocd = -1;
+  const minOff = Math.max(0, bytes.length - 65557);
+  for (let i = bytes.length - 22; i >= minOff; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('无效的 ZIP 文件（未找到中央目录）');
+  const totalEntries = view.getUint16(eocd + 10, true);
+  const cdOffset = view.getUint32(eocd + 16, true);
+  const utf8Dec = new TextDecoder('utf-8');
+  const entries = [];
+  let ptr = cdOffset;
+  for (let i = 0; i < totalEntries; i++) {
+    if (view.getUint32(ptr, true) !== 0x02014b50) break;
+    const method = view.getUint16(ptr + 10, true);
+    const compSize = view.getUint32(ptr + 20, true);
+    const nameLen = view.getUint16(ptr + 28, true);
+    const extraLen = view.getUint16(ptr + 30, true);
+    const commentLen = view.getUint16(ptr + 32, true);
+    const lfhOff = view.getUint32(ptr + 42, true);
+    const name = utf8Dec.decode(bytes.subarray(ptr + 46, ptr + 46 + nameLen)).replace(/\\/g, '/');
+    ptr += 46 + nameLen + extraLen + commentLen;
+    if (name.endsWith('/') || name.startsWith('__MACOSX/') || name.includes('..')) continue;
+    if (view.getUint32(lfhOff, true) !== 0x04034b50) continue;
+    const lNameLen = view.getUint16(lfhOff + 26, true);
+    const lExtraLen = view.getUint16(lfhOff + 28, true);
+    const dataStart = lfhOff + 30 + lNameLen + lExtraLen;
+    const compData = bytes.subarray(dataStart, dataStart + compSize);
+    let rawData;
+    if (method === 0) rawData = compData;
+    else if (method === 8) rawData = await inflateRawBytes(compData);
+    else continue;
+    entries.push({ path: name, data: rawData });
+  }
+  return entries;
+}
+
+function unwrapTopFolder(paths) {
+  if (paths.some(p => p.path === 'character.json')) return paths;
+  const tops = new Set(paths.map(p => p.path.split('/')[0]).filter(Boolean));
+  if (tops.size === 1) {
+    const prefix = Array.from(tops)[0] + '/';
+    if (paths.every(p => p.path.startsWith(prefix))) {
+      return paths.map(p => ({ ...p, path: p.path.slice(prefix.length) }));
+    }
+  }
+  return paths;
+}
+
+function sanitizeImportedManifest(manifest, blobMap) {
+  let repaired = false;
+  delete manifest.builtin;
+
+  const allPaths = [];
+  const lowerPathMap = new Map();
+  const baseNameMap = new Map();
+  const seenCanon = new Set();
+  for (const k of blobMap.keys()) {
+    const low = k.toLowerCase();
+    if (seenCanon.has(low)) continue;
+    seenCanon.add(low);
+    allPaths.push(k);
+    lowerPathMap.set(low, k);
+    const fname = k.split('/').pop().toLowerCase();
+    if (!baseNameMap.has(fname)) baseNameMap.set(fname, k);
+  }
+
+  // 过滤不存在的 variants 目录（如从内置大壮导出的 character.json 带有 standard/summer 目录，但包内图片在根目录）
+  let keptDirs = [];
+  if (Array.isArray(manifest.variants)) {
+    const kept = [];
+    for (const v of manifest.variants) {
+      if (!v || typeof v !== 'object') continue;
+      const vDir = String(v.dir || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      const hasFiles = vDir
+        ? allPaths.some(p => p.toLowerCase().startsWith(vDir.toLowerCase() + '/'))
+        : allPaths.length > 0;
+      if (hasFiles) {
+        kept.push(v);
+        keptDirs.push(vDir);
+      } else {
+        repaired = true;
+      }
+    }
+    if (!kept.length) {
+      kept.push({ id: 'default', name: '默认', dir: '' });
+      keptDirs = [''];
+      repaired = true;
+    }
+    manifest.variants = kept;
+  }
+  if (!keptDirs.length) keptDirs = [''];
+
+  const resolveRelInMap = rawRel => {
+    const clean = String(rawRel || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!clean) return null;
+    for (const vd of keptDirs) {
+      const cand = vd ? `${vd}/${clean}` : clean;
+      const actual = lowerPathMap.get(cand.toLowerCase());
+      if (actual) return clean;
+    }
+    const exact = lowerPathMap.get(clean.toLowerCase());
+    if (exact) return exact;
+    const fname = clean.split('/').pop().toLowerCase();
+    return baseNameMap.get(fname) || null;
+  };
+
+  let firstFrameRel = '';
+  if (Array.isArray(manifest.actions)) {
+    for (const act of manifest.actions) {
+      if (!act) continue;
+      if (Array.isArray(act.frames)) {
+        for (const f of act.frames) {
+          if (!f || !f.file) continue;
+          const fixed = resolveRelInMap(f.file);
+          if (fixed) {
+            if (fixed !== f.file) { f.file = fixed; repaired = true; }
+            if (!firstFrameRel) firstFrameRel = fixed;
+          }
+        }
+      }
+      if (act.blink && act.blink.closedFile) {
+        const fixedClosed = resolveRelInMap(act.blink.closedFile);
+        if (fixedClosed && fixedClosed !== act.blink.closedFile) {
+          act.blink.closedFile = fixedClosed;
+          repaired = true;
+        }
+      }
+      if (act.projectile && act.projectile.file) {
+        const fixedProj = resolveRelInMap(act.projectile.file);
+        if (fixedProj && fixedProj !== act.projectile.file) {
+          act.projectile.file = fixedProj;
+          repaired = true;
+        }
+      }
+    }
+  }
+
+  const avResolved = manifest.avatar ? resolveRelInMap(manifest.avatar) : null;
+  if (!avResolved) {
+    const nextAv = firstFrameRel || allPaths[0] || '';
+    if (nextAv && manifest.avatar !== nextAv) {
+      manifest.avatar = nextAv;
+      repaired = true;
+    }
+  } else if (avResolved !== manifest.avatar) {
+    manifest.avatar = avResolved;
+    repaired = true;
+  }
+
+  return repaired;
+}
+
+async function buildSpecFromVirtualFiles(rawFiles, sourceName) {
+  const files = unwrapTopFolder(
+    rawFiles
+      .map(f => ({ ...f, path: f.path.replace(/\\/g, '/').replace(/^\/+/, '') }))
+      .filter(f => f.path && !f.path.startsWith('__MACOSX/') && !f.path.split('/').pop().startsWith('.'))
+  );
+  const blobMap = new Map();
+  const rawFileMap = new Map();
+  let manifestJson = null;
+
+  for (const f of files) {
+    if (f.path === 'character.json') {
+      const txt = f.file ? await f.file.text() : new TextDecoder('utf-8').decode(f.data);
+      manifestJson = JSON.parse(txt);
+      continue;
+    }
+    if (!IMAGE_EXT_RE.test(f.path)) continue;
+    rawFileMap.set(f.path, f.file || f.data);
+    const blob = f.file || new Blob([f.data], {
+      type: /\.gif$/i.test(f.path) ? 'image/gif'
+        : /\.webp$/i.test(f.path) ? 'image/webp'
+        : /\.png$/i.test(f.path) ? 'image/png' : 'image/jpeg'
+    });
+    const url = URL.createObjectURL(blob);
+    blobMap.set(f.path, url);
+    blobMap.set(f.path.toLowerCase(), url);
+  }
+
+  if (!manifestJson) {
+    const imgs = files.filter(f => IMAGE_EXT_RE.test(f.path) && !f.path.startsWith('variants/'));
+    if (!imgs.length) throw new Error('未找到 character.json 或图片素材');
+    let avatar = '';
+    const closedMap = new Map();
+    const normal = [];
+    for (const f of imgs) {
+      const fname = f.path.split('/').pop();
+      const stem = fname.replace(/\.[^.]+$/, '');
+      const low = stem.toLowerCase();
+      if (low === 'avatar') { avatar = f.path; continue; }
+      if (low.endsWith('_closed')) { closedMap.set(low.slice(0, -7), f.path); continue; }
+      normal.push({ stem, path: f.path });
+    }
+    if (!normal.length && avatar) normal.push({ stem: 'idle', path: avatar });
+
+    const seqCount = new Map();
+    for (const item of normal) {
+      const sp = splitFrameStem(item.stem);
+      if (sp) {
+        const k = sp.base.toLowerCase();
+        seqCount.set(k, (seqCount.get(k) || 0) + 1);
+      }
+    }
+    const grouped = new Map();
+    for (const item of normal) {
+      const sp = splitFrameStem(item.stem);
+      let aid = sanitizeId(item.stem, 'act');
+      let idx = 0;
+      if (sp && (seqCount.get(sp.base.toLowerCase()) || 0) >= 2) {
+        aid = sanitizeId(sp.base, 'act');
+        idx = sp.idx;
+      }
+      if (!grouped.has(aid)) grouped.set(aid, []);
+      grouped.get(aid).push({ idx, path: item.path });
+    }
+
+    const actions = [];
+    const bindings = {};
+    for (const [aid, list] of grouped) {
+      list.sort((a, b) => a.idx - b.idx || a.path.localeCompare(b.path));
+      if (!avatar) avatar = list[0].path;
+      const slot = guessBindingSlot(aid);
+      if (slot && !bindings[slot]) bindings[slot] = aid;
+      const closedFile = closedMap.get(aid.toLowerCase());
+      actions.push({
+        id: aid,
+        label: aid,
+        category: slot && slot !== 'default' ? 'trigger' : 'idle',
+        playback: 'loop',
+        frameDur: 0.24,
+        dwell: [8, 18],
+        frames: list.map(x => ({ file: x.path })),
+        blink: closedFile ? { mode: 'frame', closedFile } : { mode: 'none' }
+      });
+    }
+    manifestJson = {
+      schemaVersion: 1,
+      id: sanitizeId(sourceName, 'custom'),
+      name: sourceName || 'custom',
+      version: '1.0.0',
+      avatar,
+      defaultScale: 0.35,
+      defaultAction: bindings.default || actions[0].id,
+      canvas: { width: 600, height: 600, anchorX: 300, anchorY: 480, headTopY: 80, feetY: 540 },
+      variants: [{ id: 'default', name: '默认', dir: '' }],
+      bindings,
+      actions
+    };
+  }
+
+  const meta = allocateUniqueCharMeta(manifestJson.id, manifestJson.name || sourceName, sourceName || 'custom');
+  manifestJson.id = meta.id;
+  manifestJson.name = meta.name;
+  const repaired = sanitizeImportedManifest(manifestJson, blobMap);
+
+  const spec = normalizeManifest(manifestJson, {
+    id: meta.id,
+    blobMap,
+    rawFileMap
+  });
+  const notices = [];
+  if (meta.notice) notices.push(meta.notice);
+  if (repaired) notices.push('已自动清理无效变体/封面路径');
+  spec._notice = notices.join('；');
+  return spec;
+}
+
+// ---------------- 媒体加载（原图不可变备份 + 已抠图缓存 + 实时预览） ----------------
+function assetRootFor(spec) {
+  if (spec.baseUrl) return spec.baseUrl;
+  return location.pathname.includes('/scripts/') ? '../src/assets' : 'assets';
+}
+
+function normalizeRefCanvas(src, refSize) {
+  if (!Array.isArray(refSize) || refSize.length < 2) return src;
+  const rw = Math.round(Number(refSize[0]) || 0);
+  const rh = Math.round(Number(refSize[1]) || 0);
+  if (rw <= 0 || rh <= 0) return src;
+  const iw = src.naturalWidth || src.videoWidth || src.width || 1;
+  const ih = src.naturalHeight || src.videoHeight || src.height || 1;
+  if (iw === rw && ih === rh) return src;
+  const k = Math.min(rw / iw, rh / ih);
+  const dw = Math.max(1, Math.round(iw * k));
+  const dh = Math.max(1, Math.round(ih * k));
+  const c = document.createElement('canvas');
+  c.width = rw;
+  c.height = rh;
+  const cx = c.getContext('2d', { willReadFrequently: true });
+  cx.imageSmoothingEnabled = true;
+  cx.imageSmoothingQuality = 'high';
+  cx.drawImage(src, 0, 0, iw, ih, Math.round((rw - dw) / 2), Math.round((rh - dh) / 2), dw, dh);
+  return c;
+}
+
+async function getRawActionMedia(spec, variantId, act) {
+  const staticOnly = !!(spec && spec.builtin);
+  const out = [];
+  for (let i = 0; i < act.frames.length; i++) {
+    const f = act.frames[i];
+    const ak = assetKey(variantId, f.file);
+    const backup = rawSourceBackup.get(ak);
+    if (backup && backup.frames && backup.frames.length) {
+      for (const bf of backup.frames) {
+        out.push({
+          source: bf.source,
+          w: bf.w,
+          h: bf.h,
+          dur: bf.dur ?? f.dur ?? act.frameDur ?? 0.24,
+          frameCfg: f,
+          relFile: f.file,
+          origRel: backup.origRel || f.file,
+          diskRelPath: backup.diskRelPath || resolveDiskRelPath(spec, variantId, f.file),
+          loadedUrl: ''
+        });
+      }
+      continue;
+    }
+
+    const urls = resolveAssetUrls(spec, variantId, f.file, {
+      assetRoot: assetRootFor(spec),
+      baseUrl: spec.baseUrl
+    });
+    const key = `${spec.id}|${variantId}|${spec.rev || 0}|${urls[0] || f.file}`;
+    let media = mediaCache.get(key);
+    if (!media) {
+      media = await loadMediaFrames(urls, f.file, { staticOnly });
+      if (media) mediaCache.set(key, media);
+    }
+    if (!media) continue;
+    const diskRelPath = resolveDiskRelPath(spec, variantId, f.file, media.url || urls[0] || '');
+    for (let mi = 0; mi < media.frames.length; mi++) {
+      const mf = media.frames[mi];
+      const rawW = mf.source.naturalWidth || mf.source.width || 1;
+      const rawH = mf.source.naturalHeight || mf.source.height || 1;
+      const effRef = inferLegacyRefSize(f.file, rawW, rawH, f);
+      if (effRef && !f.refSize) {
+        f.refSize = effRef;
+        if (!userTouchedSinceLoad) {
+          lastSavedManifestJson = JSON.stringify(buildExportManifest());
+          updateSaveUI();
+        }
+      }
+      const src = normalizeRefCanvas(mf.source, effRef);
+      out.push({
+        source: src,
+        w: src.naturalWidth || src.width || 1,
+        h: src.naturalHeight || src.height || 1,
+        dur: mf.dur ?? f.dur ?? act.frameDur ?? 0.24,
+        frameCfg: f,
+        relFile: f.file,
+        origRel: f.file,
+        diskRelPath,
+        loadedUrl: media.url || urls[0] || ''
+      });
+    }
+  }
+  return out;
+}
+
+function getMatteConfigForFrame(variantId, actId, fIdx, fallbackRawSource = null) {
+  const fk = frameKey(variantId, actId, fIdx);
+  if (frameMatteMap.has(fk)) return frameMatteMap.get(fk);
+  const bg = fallbackRawSource
+    ? analyzeBackground(fallbackRawSource)
+    : { hasOpaqueBg: true, color: [255, 255, 255] };
+  return {
+    mode: matteState.mode,
+    color: bg.color.slice(),
+    includeEdges: bg.hasOpaqueBg,
+    seeds: [],
+    strokes: [],
+    undoStack: [],
+    tolerance: matteState.tolerance,
+    feather: matteState.feather,
+    erode: matteState.erode,
+    defringe: matteState.defringe,
+    previewActive: false,
+    dirty: false
+  };
+}
+
+function saveCurrentMatteStateToMap() {
+  if (!curSpec || !curActId) return;
+  frameMatteMap.set(frameKey(curVariant, curActId, curFrameIdx), {
+    mode: matteState.mode,
+    color: matteState.color.slice(),
+    includeEdges: matteState.includeEdges,
+    seeds: matteState.seeds.map(s => (Array.isArray(s) ? s.slice() : { ...s, color: s.color ? s.color.slice() : null })),
+    strokes: matteState.strokes.map(st => ({ ...st, points: st.points.map(p => p.slice()) })),
+    undoStack: matteState.undoStack.slice(),
+    tolerance: matteState.tolerance,
+    feather: matteState.feather,
+    erode: matteState.erode,
+    defringe: matteState.defringe,
+    previewActive: matteState.previewActive,
+    dirty: matteState.dirty
+  });
+}
+
+function loadMatteStateForCurrentFrame(rawSource, forcePreviewWhenUnedited = false) {
+  const fk = frameKey(curVariant, curActId, curFrameIdx);
+  const existing = frameMatteMap.get(fk);
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  const f = act ? effectiveFrameParams(act, curFrameIdx) : null;
+  const isEdited = !!(f && editedAssets.has(assetKey(curVariant, f.file)));
+
+  if (existing) {
+    matteState = {
+      mode: existing.mode,
+      color: existing.color.slice(),
+      includeEdges: existing.includeEdges,
+      seeds: existing.seeds.map(s => (Array.isArray(s) ? s.slice() : { ...s, color: s.color ? s.color.slice() : null })),
+      strokes: existing.strokes.map(st => ({ ...st, points: st.points.map(p => p.slice()) })),
+      undoStack: existing.undoStack.slice(),
+      tolerance: existing.tolerance,
+      feather: existing.feather,
+      erode: existing.erode,
+      defringe: existing.defringe,
+      previewActive: existing.previewActive || (forcePreviewWhenUnedited && !isEdited),
+      dirty: existing.dirty || (forcePreviewWhenUnedited && !isEdited)
+    };
+  } else {
+    const bg = rawSource
+      ? analyzeBackground(rawSource)
+      : { hasOpaqueBg: true, color: [255, 255, 255], tainted: false };
+    const shouldPreview = forcePreviewWhenUnedited && !isEdited;
+    matteState = {
+      mode: matteState.mode,
+      color: bg.color.slice(),
+      includeEdges: bg.hasOpaqueBg,
+      seeds: [],
+      strokes: [],
+      undoStack: [],
+      tolerance: matteState.tolerance,
+      feather: matteState.feather,
+      erode: matteState.erode,
+      defringe: matteState.defringe,
+      previewActive: shouldPreview,
+      dirty: shouldPreview
+    };
+    if (bg.tainted) {
+      setToast('当前图源受跨域限制无法读取像素，请点击「导出 ZIP」前改用本地导入或本地服务', true);
+    } else if (forcePreviewWhenUnedited && !isEdited && !bg.hasOpaqueBg) {
+      setToast('检测到当前素材原本为透明底：已关闭边缘去底以防误伤白色衣服，可用「羽化 / 收缩 / 点选镂空 / 擦除笔」修边');
+    }
+  }
+  syncMatteControlsUI();
+}
+
+function matteCacheKey(relFile, frameIdx) {
+  return `${matteVersion}|${curVariant}|${relFile}|${frameIdx}`;
+}
+
+async function getActionMedia(spec, variantId, act, allowLiveMatte = true) {
+  const rawList = await getRawActionMedia(spec, variantId, act);
+  return rawList.map((m, idx) => {
+    const edited = editedAssets.get(assetKey(variantId, m.relFile));
+    let src = (compareOriginal && act.id === curActId && idx === curFrameIdx)
+      ? m.source
+      : (edited ? edited.canvas : m.source);
+
+    if (
+      allowLiveMatte
+      && matteOpen
+      && !compareOriginal
+      && matteState.previewActive
+      && act.id === curActId
+      && idx === curFrameIdx
+    ) {
+      const mk = matteCacheKey(m.relFile, idx);
+      if (mattePreviewCache.key !== mk || !mattePreviewCache.canvas) {
+        try {
+          mattePreviewCache = { key: mk, canvas: removeBackgroundPreview(m.source, matteState, 960) };
+        } catch (err) {
+          setToast(err.message || '抠图预览失败', true);
+          mattePreviewCache = { key: mk, canvas: null };
+        }
+      }
+      if (mattePreviewCache.canvas) src = mattePreviewCache.canvas;
+    }
+
+    return {
+      ...m,
+      source: src,
+      w: m.w,
+      h: m.h
+    };
+  });
+}
+
+function effectiveFrameParams(act, frameIdx) {
+  return act.frames[Math.min(frameIdx, act.frames.length - 1)] || act.frames[0];
+}
+
+// ---------------- 视图自由缩放 ----------------
+function applyZoomUI() {
+  const pct = Math.round(zoom * 100);
+  $('inZoomPct').value = pct;
+  $('zoomRange').value = clamp(pct, 5, 800);
+}
+
+function setZoom(nextZoom) {
+  zoom = clamp(Number(nextZoom) || 1, 0.05, 16);
+  applyZoomUI();
+  drawEditor();
+}
+
+async function fitZoomToView() {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act) return;
+  const media = await getActionMedia(curSpec, curVariant, act);
+  const mf = media[Math.min(curFrameIdx, media.length - 1)];
+  if (!mf) return;
+  const wrap = $('canvasWrap');
+  const availW = Math.max(120, wrap.clientWidth - 48);
+  const availH = Math.max(120, wrap.clientHeight - 48);
+  const fit = Math.min(availW / mf.w, availH / mf.h);
+  setZoom(clamp(Math.round(fit * 100) / 100, 0.05, 8));
+}
+
+function syncCanvasInputs() {
+  const c = curSpec.canvas;
+  $('cW').value = c.width;
+  $('cH').value = c.height;
+  $('cAx').value = c.anchorX;
+  $('cAy').value = c.anchorY;
+  $('cHead').value = c.headTopY;
+  $('cFeet').value = c.feetY;
+  $('canvasBadge').textContent = `${c.width}×${c.height}`;
+}
+
+function buildExportManifest() {
+  const raw = JSON.parse(JSON.stringify(curSpec.raw || {}));
+  delete raw.builtin;
+  raw.schemaVersion = curSpec.schemaVersion || 1;
+  raw.id = curSpec.id;
+  raw.name = curSpec.name;
+  raw.version = curSpec.version || '1.0.0';
+  if (curSpec.avatar) raw.avatar = curSpec.avatar;
+  raw.defaultScale = curSpec.defaultScale;
+  raw.defaultAction = curSpec.defaultAction;
+  raw.canvas = { ...curSpec.canvas };
+  raw.variants = curSpec.variants.map(v => ({ id: v.id, name: v.name, dir: v.dir }));
+  raw.bindings = { ...curSpec.bindings };
+  raw.actions = curSpec.actions.map(a => {
+    const obj = {
+      id: a.id,
+      label: a.label,
+      category: a.category,
+      playback: a.playback,
+      frameDur: a.frameDur,
+      dwell: a.dwell,
+      frames: a.frames.map(f => {
+        const fo = { file: f.file };
+        if (Number.isFinite(f.ax)) fo.ax = Math.round(f.ax);
+        if (Number.isFinite(f.ay)) fo.ay = Math.round(f.ay);
+        if (Number.isFinite(f.s)) fo.s = Math.round(f.s * 100) / 100;
+        if (Number.isFinite(f.dur)) fo.dur = f.dur;
+        if (Array.isArray(f.refSize) && f.refSize.length >= 2) {
+          fo.refSize = [Math.round(f.refSize[0]), Math.round(f.refSize[1])];
+        }
+        return fo;
+      }),
+      blink: a.blink,
+      effects: a.effects
+    };
+    if (a.grabPoint) obj.grabPoint = { x: Math.round(a.grabPoint.x), y: Math.round(a.grabPoint.y) };
+    if (a.projectile) obj.projectile = a.projectile;
+    return obj;
+  });
+  return raw;
+}
+
+function updateExportBox() {
+  $('outBox').value = JSON.stringify(buildExportManifest(), null, 2);
+}
+
+function isDesktopWritable() {
+  return bridge.isDesktop() && !!curSpec && !curSpec.builtin && !curSpec.baseUrl;
+}
+
+function isDirty() {
+  if (!curSpec) return false;
+  if (JSON.stringify(buildExportManifest()) !== lastSavedManifestJson) return true;
+  if (pendingRawBlobs.size > 0) return true;
+  const desk = isDesktopWritable();
+  for (const item of editedAssets.values()) {
+    if (!item) continue;
+    if (desk ? !item.savedToDisk : !item.savedDraft) return true;
+  }
+  return false;
+}
+
+function canAutoSaveNow() {
+  if (!curSpec) return false;
+  if (bridge.isDesktop()) {
+    return (isDesktopWritable() && !!curSpec.installed) || curSpec.builtin || !!curSpec.baseUrl;
+  }
+  return true;
+}
+
+function updateSaveUI(mode = null) {
+  const badge = $('saveStatusBadge');
+  const topBtn = $('btnSaveTop');
+  const bottomBtn = $('btnSaveTauri');
+  const desktopCustom = isDesktopWritable();
+  if (topBtn) {
+    topBtn.textContent = desktopCustom
+      ? (curSpec.installed ? '保存修改' : '保存并安装')
+      : '保存草稿';
+  }
+  if (bottomBtn) {
+    bottomBtn.style.display = desktopCustom ? 'inline-block' : 'none';
+    bottomBtn.textContent = curSpec && curSpec.installed ? '保存到角色并热生效' : '保存并安装到桌宠';
+  }
+  if (!badge) return;
+  if (mode === 'saving') {
+    badge.textContent = '保存中…';
+    badge.style.color = '#38bdf8';
+  } else if (mode === 'error') {
+    badge.textContent = '保存失败';
+    badge.style.color = '#f87171';
+  } else if (isDirty()) {
+    badge.textContent = '未保存 *';
+    badge.style.color = '#fbbf24';
+  } else {
+    badge.textContent = '已保存';
+    badge.style.color = '#4ade80';
+  }
+}
+
+async function saveAllChanges({ manual = false, silent = false } = {}) {
+  if (!curSpec) return false;
+  clearTimeout(autoSaveTimer);
+  if (saveInFlight) {
+    saveQueued = true;
+    return savePromise;
+  }
+  saveInFlight = true;
+  savePromise = (async () => {
+    const topBtn = $('btnSaveTop');
+    const bottomBtn = $('btnSaveTauri');
+    if (manual && topBtn) topBtn.disabled = true;
+    if (manual && bottomBtn) bottomBtn.disabled = true;
+    try {
+      do {
+        saveQueued = false;
+        if (manual && matteOpen && matteState.previewActive && matteState.dirty) {
+          const curAct = curSpec.actionMap.get(curActId);
+          if (curAct) {
+            const skipAutoFit = !$('matteAutoFit').checked;
+            const res = await applyMatteToFrame(curAct, curFrameIdx, {
+              matteOpts: matteState,
+              skipAutoFit
+            });
+            if (!res.ok) {
+              updateSaveUI('error');
+              setToast('当前抠图结果全透明，已中止保存', true);
+              return false;
+            }
+            renderActionList();
+            syncMatteControlsUI();
+          }
+        }
+
+        updateSaveUI('saving');
+        const manifest = buildExportManifest();
+        const manifestJson = JSON.stringify(manifest);
+
+        if (isDesktopWritable()) {
+          if (!curSpec.installed && !manual) {
+            try { localStorage.setItem('deskboy.calibrator.draft.' + curSessionKey, manifestJson); } catch (_) {}
+            for (const item of editedAssets.values()) if (item) item.savedDraft = true;
+            lastSavedManifestJson = manifestJson;
+            updateSaveUI();
+            continue;
+          }
+
+          const readRawBytes = async rawEntry => {
+            if (!rawEntry) return null;
+            if (rawEntry instanceof Uint8Array) return rawEntry;
+            if (typeof rawEntry.arrayBuffer === 'function') return new Uint8Array(await rawEntry.arrayBuffer());
+            return null;
+          };
+
+          if (!curSpec.installed) {
+            await registry.refresh();
+            if (registry.list().some(c => c.id === curSpec.id) || isReservedId(curSpec.id)) {
+              const nextMeta = allocateUniqueCharMeta(curSpec.id, curSpec.name, 'custom', curSessionKey);
+              curSpec.id = nextMeta.id;
+              curSpec.name = nextMeta.name;
+              manifest.id = curSpec.id;
+              manifest.name = curSpec.name;
+            }
+            const uploadedRels = new Set();
+            const failedRels = [];
+            // 先从原始虚拟文件映射中无损上传全部素材（涵盖所有变体目录）
+            if (curSpec.rawFileMap instanceof Map) {
+              for (const [relPath, rawItem] of curSpec.rawFileMap.entries()) {
+                const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+                if (!cleanRel || uploadedRels.has(cleanRel)) continue;
+                const ed = editedAssets.get(assetKey(curVariant, cleanRel));
+                const edBytes = ed ? (ed.pngBytes || await canvasToPngBytes(ed.canvas)) : null;
+                const bytes = edBytes || await readRawBytes(rawItem);
+                if (bytes && bytes.length) {
+                  await bridge.saveCharacterAsset(curSpec.id, cleanRel, bytes, false);
+                  uploadedRels.add(cleanRel);
+                  if (ed) ed.savedToDisk = true;
+                }
+              }
+            }
+            const uploadIfNeeded = async (rel, required = false) => {
+              if (!rel) return;
+              const ak = assetKey(curVariant, rel);
+              const ed = editedAssets.get(ak);
+              const diskRel = ed ? (ed.diskRelPath || resolveDiskRelPath(curSpec, curVariant, rel)) : resolveDiskRelPath(curSpec, curVariant, rel);
+              if (uploadedRels.has(diskRel)) return;
+              if (ed) {
+                const bytes = ed.pngBytes || await canvasToPngBytes(ed.canvas);
+                await bridge.saveCharacterAsset(curSpec.id, diskRel, bytes, false);
+                uploadedRels.add(diskRel);
+                ed.savedToDisk = true;
+                return;
+              }
+              if (pendingRawBlobs.has(diskRel)) {
+                await bridge.saveCharacterAsset(curSpec.id, diskRel, pendingRawBlobs.get(diskRel), false);
+                uploadedRels.add(diskRel);
+                pendingRawBlobs.delete(diskRel);
+                return;
+              }
+              if (curSpec.rawFileMap instanceof Map) {
+                const rawHit = curSpec.rawFileMap.get(diskRel) || curSpec.rawFileMap.get(rel);
+                const bytes = await readRawBytes(rawHit);
+                if (bytes && bytes.length) {
+                  await bridge.saveCharacterAsset(curSpec.id, diskRel, bytes, false);
+                  uploadedRels.add(diskRel);
+                  return;
+                }
+              }
+              const urls = resolveAssetUrls(curSpec, curVariant, rel, {
+                assetRoot: assetRootFor(curSpec), baseUrl: curSpec.baseUrl
+              });
+              for (const u of urls) {
+                try {
+                  const resp = await fetch(u);
+                  if (resp.ok) {
+                    await bridge.saveCharacterAsset(curSpec.id, diskRel, new Uint8Array(await resp.arrayBuffer()), false);
+                    uploadedRels.add(diskRel);
+                    return;
+                  }
+                } catch (_) {}
+              }
+              if (required) failedRels.push(diskRel);
+            };
+            if (curSpec.avatar) await uploadIfNeeded(curSpec.avatar, false);
+            for (const a of curSpec.actions) {
+              for (const fr of a.frames) await uploadIfNeeded(fr.file, true);
+              if (a.blink && a.blink.closedFile) await uploadIfNeeded(a.blink.closedFile, false);
+              if (a.projectile && a.projectile.file) await uploadIfNeeded(a.projectile.file, false);
+            }
+            if (failedRels.length) {
+              throw new Error(`以下动作素材未能写入磁盘（已中止覆盖清单以防热更新损坏）：${failedRels.slice(0, 3).join(', ')}`);
+            }
+          } else {
+            for (const [diskRel, bytes] of Array.from(pendingRawBlobs.entries())) {
+              await bridge.saveCharacterAsset(curSpec.id, diskRel, bytes, false);
+              pendingRawBlobs.delete(diskRel);
+            }
+            for (const item of editedAssets.values()) {
+              if (item && !item.savedToDisk) {
+                const pngBytes = item.pngBytes || await canvasToPngBytes(item.canvas);
+                await bridge.saveCharacterAsset(curSpec.id, item.diskRelPath || item.relFile, pngBytes, false);
+                item.savedToDisk = true;
+              }
+            }
+          }
+
+          const wasTemp = !curSpec.installed;
+          const oldSessionKey = curSessionKey;
+          const entry = await bridge.saveCharacterManifest(curSpec.id, manifest);
+          if (wasTemp) {
+            sessionChars.delete(oldSessionKey);
+            try { localStorage.removeItem('deskboy.calibrator.draft.' + oldSessionKey); } catch (_) {}
+            if (curSpec.blobMap instanceof Map) {
+              for (const u of new Set(curSpec.blobMap.values())) {
+                if (typeof u === 'string' && u.startsWith('blob:')) URL.revokeObjectURL(u);
+              }
+              curSpec.blobMap = null;
+            }
+            curSpec.rawFileMap = null;
+          }
+          curSpec.installed = true;
+          curSpec.rev = (entry && entry.rev) || (curSpec.rev + 1);
+          curSessionKey = curSpec.id;
+          lastSavedManifestJson = JSON.stringify(buildExportManifest());
+          initialSpecJson = lastSavedManifestJson;
+          mediaCache.clear();
+          await registry.refresh();
+          renderSourceSelectors();
+          renderActionList();
+          updateExportBox();
+          updateSaveUI();
+          if (!silent) {
+            setToast(`已保存「${curSpec.name}」的锚点、体型与素材并热生效！`);
+          }
+        } else {
+          try {
+            localStorage.setItem('deskboy.calibrator.draft.' + curSessionKey, manifestJson);
+          } catch (_) {}
+          for (const item of editedAssets.values()) if (item) item.savedDraft = true;
+          lastSavedManifestJson = manifestJson;
+          updateExportBox();
+          updateSaveUI();
+          if (manual) {
+            const tip = curSpec.builtin
+              ? '内置「大壮」不可直接覆盖安装，已暂存草稿（可点「导出角色 ZIP」或「下载 JSON」）'
+              : (bridge.isDesktop()
+                ? '在线 URL 角色已暂存草稿，请先导入为本地角色后再直接热保存'
+                : '已保存配置草稿（浏览器预览模式请点「导出角色 ZIP」或「下载 JSON」落盘）');
+            setToast(tip);
+          }
+        }
+      } while (saveQueued);
+      return true;
+    } catch (err) {
+      updateSaveUI('error');
+      if (!silent) setToast('保存失败：' + (err.message || err), true);
+      return false;
+    } finally {
+      saveInFlight = false;
+      if (manual && topBtn) topBtn.disabled = false;
+      if (manual && bottomBtn) bottomBtn.disabled = false;
+    }
+  })();
+  return savePromise;
+}
+
+function markDirtyAndScheduleAutoSave({ immediate = false } = {}) {
+  userTouchedSinceLoad = true;
+  updateExportBox();
+  updateSaveUI('dirty');
+  clearTimeout(autoSaveTimer);
+  if (!autoSaveEnabled || !canAutoSaveNow()) return;
+  if (immediate) {
+    saveAllChanges({ manual: false, silent: true });
+  } else {
+    autoSaveTimer = setTimeout(() => {
+      if (autoSaveEnabled && canAutoSaveNow() && isDirty()) {
+        saveAllChanges({ manual: false, silent: true });
+      }
+    }, 500);
+  }
+}
+
+function actionBindingBadges(actId) {
+  const out = [];
+  for (const s of BINDING_SLOTS) {
+    if (curSpec.bindings && curSpec.bindings[s.key] === actId) out.push(s.label);
+  }
+  return out;
+}
+
+function canModifyCurCharMeta() {
+  return !!curSpec && !curSpec.builtin && curSessionKey !== 'dazhuang_online';
+}
+
+function renderSourceSelectors() {
+  const sel = $('charSelect');
+  const all = new Map();
+  all.set(BUILTIN_DAZHUANG.id, { spec: BUILTIN_DAZHUANG, label: '大壮（内置）' });
+  for (const c of registry.list()) {
+    if (c.id !== 'dazhuang') all.set(c.id, { spec: c, label: `${c.name}（已安装）` });
+  }
+  for (const [key, item] of sessionChars) {
+    all.set(key, item);
+  }
+
+  sel.innerHTML = '';
+  for (const [key, item] of all) {
+    const opt = document.createElement('option');
+    opt.value = key;
+    opt.textContent = item.label;
+    sel.appendChild(opt);
+  }
+  if (all.has(curSessionKey)) sel.value = curSessionKey;
+  else if (curSpec && all.has(curSpec.id)) sel.value = curSpec.id;
+
+  const vSel = $('varSelect');
+  const vars = (curSpec && curSpec.variants && curSpec.variants.length)
+    ? curSpec.variants : [{ id: 'default', name: '默认' }];
+  vSel.innerHTML = vars.map(v => `<option value="${v.id}">${v.name}</option>`).join('');
+  if (!vars.some(v => v.id === curVariant)) curVariant = vars[0].id;
+  vSel.value = curVariant;
+
+  const canModify = canModifyCurCharMeta();
+  if ($('btnRenameChar')) $('btnRenameChar').style.display = canModify ? 'inline-block' : 'none';
+  if ($('btnDeleteChar')) $('btnDeleteChar').style.display = canModify ? 'inline-block' : 'none';
+
+  updateSaveUI();
+}
+
+function bindThumbFallback(img, urls, spec, relFile) {
+  const list = Array.isArray(urls) ? urls.filter(Boolean) : [];
+  if (spec && spec.blobMap instanceof Map && relFile) {
+    const fname = String(relFile).split('/').pop().toLowerCase();
+    for (const [k, u] of spec.blobMap.entries()) {
+      if (k.split('/').pop().toLowerCase() === fname && u && !list.includes(u)) list.push(u);
+    }
+  }
+  let idx = 0;
+  img.addEventListener('error', () => {
+    idx += 1;
+    if (idx < list.length) {
+      img.src = list[idx];
+    } else {
+      img.style.visibility = 'hidden';
+    }
+  });
+  if (list[0]) img.src = list[0];
+  else img.style.visibility = 'hidden';
+}
+
+function renderActionList() {
+  const list = $('poseList');
+  list.innerHTML = '';
+  for (const act of curSpec.actions) {
+    const item = document.createElement('div');
+    item.className = 'pose-item' + (act.id === curActId ? ' active' : '');
+    item.dataset.key = act.id;
+    const f0 = act.frames[0] || {};
+    const edited0 = editedAssets.get(assetKey(curVariant, f0.file));
+    const thumbUrls = edited0 ? [edited0.thumbUrl] : resolveAssetUrls(curSpec, curVariant, f0.file, {
+      assetRoot: assetRootFor(curSpec),
+      baseUrl: curSpec.baseUrl
+    });
+    const binds = actionBindingBadges(act.id);
+    const hasEdited = act.frames.some(fr => editedAssets.has(assetKey(curVariant, fr.file)));
+    const axStr = Number.isFinite(f0.ax) ? f0.ax : 'auto';
+    const ayStr = Number.isFinite(f0.ay) ? f0.ay : 'auto';
+    const sStr = Number.isFinite(f0.s) ? f0.s.toFixed(2) : 'auto';
+    item.innerHTML = `
+      <img alt="">
+      <div class="pose-meta">
+        <div class="pose-name">
+          <span>${act.label}</span>
+          <span style="color:var(--muted);font-weight:400;font-size:11px">${act.id}</span>
+          ${act.frames.length > 1 ? `<span class="tag">${act.frames.length}帧</span>` : ''}
+          ${hasEdited ? '<span class="tag matte">已抠图</span>' : ''}
+          ${binds.map(b => `<span class="tag bind">${b}</span>`).join('')}
+        </div>
+        <div class="pose-coord">(${axStr}, ${ayStr}) · s=${sStr}</div>
+      </div>`;
+    bindThumbFallback(item.querySelector('img'), thumbUrls, curSpec, f0.file);
+    item.onclick = () => selectAction(act.id);
+    list.appendChild(item);
+  }
+}
+
+function refreshListRow(actId) {
+  const item = document.querySelector(`.pose-item[data-key="${actId}"]`);
+  const act = curSpec.actionMap.get(actId);
+  if (!item || !act) return;
+  const f = effectiveFrameParams(act, curFrameIdx);
+  const axStr = Number.isFinite(f.ax) ? f.ax : 'auto';
+  const ayStr = Number.isFinite(f.ay) ? f.ay : 'auto';
+  const sStr = Number.isFinite(f.s) ? f.s.toFixed(2) : 'auto';
+  item.querySelector('.pose-coord').textContent = `(${axStr}, ${ayStr}) · s=${sStr}`;
+}
+
+async function selectAction(actId, fitView = false) {
+  if (!curSpec.actionMap.has(actId)) {
+    actId = curSpec.actions[0] ? curSpec.actions[0].id : '';
+  }
+  curActId = actId;
+  curFrameIdx = 0;
+  compareOriginal = false;
+  curStroke = null;
+  hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+  mattePreviewCache = { key: '', canvas: null };
+  document.querySelectorAll('.pose-item').forEach(el => el.classList.toggle('active', el.dataset.key === actId));
+  const act = curSpec.actionMap.get(curActId);
+  if (!act) return;
+
+  const rawList = await getRawActionMedia(curSpec, curVariant, act);
+  const fc = $('frameCtrl');
+  if (act.frames.length > 1 || rawList.length > 1) {
+    fc.style.display = 'flex';
+    const sel = $('frameSelect');
+    const count = Math.max(act.frames.length, rawList.length);
+    sel.innerHTML = Array.from({ length: count }, (_, i) =>
+      `<option value="${i}">帧 ${i + 1}/${count}</option>`).join('');
+    sel.value = '0';
+  } else {
+    fc.style.display = 'none';
+  }
+
+  if (matteOpen) {
+    const rawItem = rawList[0];
+    loadMatteStateForCurrentFrame(rawItem ? rawItem.source : null, true);
+  } else {
+    syncMatteStatusBadge();
+  }
+
+  await syncInputs();
+  if (fitView) await fitZoomToView();
+  else await drawEditor();
+  drawPreviews();
+}
+
+function setEditMode(m) {
+  editMode = m;
+  $('modeAnchor').classList.toggle('active', m === 'anchor');
+  $('modeGrab').classList.toggle('active', m === 'grab');
+  $('modeEyedropper').classList.toggle('active', m === 'eyedropper');
+  $('modeHole').classList.toggle('active', m === 'hole');
+  $('modeErase').classList.toggle('active', m === 'erase');
+  $('modeRestore').classList.toggle('active', m === 'restore');
+  $('brushSizeWrap').style.display = (m === 'erase' || m === 'restore') ? 'flex' : 'none';
+  const c = $('editCanvas');
+  c.classList.toggle('eyedropper', m === 'eyedropper');
+  c.classList.toggle('hole', m === 'hole');
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  $('btnClearGrab').style.display = (act && act.grabPoint) ? 'inline-block' : 'none';
+  if (!['eyedropper', 'hole', 'erase', 'restore'].includes(m)) syncInputs();
+}
+
+async function syncInputs() {
+  const act = curSpec.actionMap.get(curActId);
+  if (!act) return;
+  const f = effectiveFrameParams(act, curFrameIdx);
+  const media = await getActionMedia(curSpec, curVariant, act);
+  const mf = media[Math.min(curFrameIdx, media.length - 1)];
+  if (mf) $('imgSizeBadge').textContent = `原图 ${mf.w}×${mf.h}`;
+
+  if ((!Number.isFinite(f.ax) || !Number.isFinite(f.ay) || !Number.isFinite(f.s)) && mf) {
+    const fit = computeAutoFit(mf.source, curSpec.canvas);
+    if (!Number.isFinite(f.ax)) f.ax = fit.ax;
+    if (!Number.isFinite(f.ay)) f.ay = fit.ay;
+    if (!Number.isFinite(f.s)) {
+      const cw = curSpec.canvas.width, ch = curSpec.canvas.height;
+      f.s = (mf.w > cw * 0.92 || mf.h > ch * 0.92 || (fit.bounds.w < cw * 0.22 && fit.bounds.h < ch * 0.22))
+        ? fit.s : 1.0;
+    }
+  }
+  if (!Number.isFinite(f.ax)) f.ax = 150;
+  if (!Number.isFinite(f.ay)) f.ay = 300;
+  if (!Number.isFinite(f.s)) f.s = 1.0;
+
+  if (editMode === 'grab') {
+    if (!act.grabPoint) act.grabPoint = { x: Math.round(f.ax), y: 12 };
+    $('inAx').value = Math.round(act.grabPoint.x);
+    $('inAy').value = Math.round(act.grabPoint.y);
+  } else {
+    $('inAx').value = Math.round(f.ax);
+    $('inAy').value = Math.round(f.ay);
+  }
+  $('inS').value = f.s.toFixed(2);
+  $('inSRange').value = clamp(f.s, 0.02, 8);
+  $('btnClearGrab').style.display = act.grabPoint ? 'inline-block' : 'none';
+  updateExportBox();
+}
+
+function drawCrosshair(ctx, x, y, color, label) {
+  ctx.save();
+  ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(x - 22, y); ctx.lineTo(x + 22, y);
+  ctx.moveTo(x, y - 22); ctx.lineTo(x, y + 22);
+  ctx.stroke();
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(0, y); ctx.lineTo(ctx.canvas.width, y);
+  ctx.moveTo(x, 0); ctx.lineTo(x, ctx.canvas.height);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(x, y, 6, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.font = 'bold 11px Consolas, sans-serif';
+  const tw = ctx.measureText(label).width;
+  const lx = Math.min(ctx.canvas.width - tw - 10, x + 10);
+  const ly = Math.max(18, y - 10);
+  ctx.fillStyle = 'rgba(15,18,24,0.85)';
+  ctx.fillRect(lx - 4, ly - 13, tw + 8, 17);
+  ctx.fillStyle = color;
+  ctx.fillText(label, lx, ly);
+  ctx.restore();
+}
+
+function applyCanvasBgClass() {
+  const c = $('editCanvas');
+  c.classList.remove('checker', 'bg-dark', 'bg-white', 'bg-black', 'bg-magenta');
+  c.classList.add(matteBgStyle === 'checker' ? 'checker' : `bg-${matteBgStyle}`);
+}
+
+async function drawEditor() {
+  const seq = ++editorRenderSeq;
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act) return;
+  const media = await getActionMedia(curSpec, curVariant, act);
+  if (seq !== editorRenderSeq) return;
+  const mf = media[Math.min(curFrameIdx, media.length - 1)];
+  if (!mf) return;
+
+  $('imgSizeBadge').textContent = `原图 ${mf.w}×${mf.h}`;
+  applyCanvasBgClass();
+  const c = $('editCanvas');
+  c.width = Math.max(1, Math.round(mf.w * zoom));
+  c.height = Math.max(1, Math.round(mf.h * zoom));
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, c.width, c.height);
+  ctx.imageSmoothingEnabled = zoom < 1;
+  ctx.drawImage(mf.source, 0, 0, c.width, c.height);
+
+  const f = effectiveFrameParams(act, curFrameIdx);
+  const ax = Number.isFinite(f.ax) ? f.ax : Math.round(mf.w * 0.5);
+  const ay = Number.isFinite(f.ay) ? f.ay : Math.round(mf.h * 0.85);
+  drawCrosshair(ctx, ax * zoom, ay * zoom, '#00f0ff', `锚点 (${ax}, ${ay})`);
+  if (act.grabPoint) {
+    drawCrosshair(ctx, act.grabPoint.x * zoom, act.grabPoint.y * zoom, '#39ff14',
+      `抓点 (${act.grabPoint.x}, ${act.grabPoint.y})`);
+  }
+  if (matteOpen && matteState.seeds.length) {
+    ctx.save();
+    for (const s of matteState.seeds) {
+      const sx = Array.isArray(s) ? s[0] : s.x;
+      const sy = Array.isArray(s) ? s[1] : s.y;
+      ctx.fillStyle = '#fbbf24';
+      ctx.strokeStyle = '#111827';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(sx * zoom, sy * zoom, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  if (matteOpen && (editMode === 'erase' || editMode === 'restore') && lastHoverPt) {
+    ctx.save();
+    ctx.strokeStyle = editMode === 'erase' ? '#f87171' : '#4ade80';
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.arc(lastHoverPt[0] * zoom, lastHoverPt[1] * zoom, Math.max(2, brushSize * zoom), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function pickAnimFrame(media, act, tSec) {
+  if (!media.length) return null;
+  if (media.length === 1 || !animOn) {
+    const idx = Math.min(curFrameIdx, media.length - 1);
+    return { item: media[idx], idx };
+  }
+  const durs = media.map(m => Math.max(0.03, m.dur || act.frameDur || 0.24));
+  const total = durs.reduce((a, b) => a + b, 0);
+  let t = tSec % total;
+  for (let i = 0; i < media.length; i++) {
+    if (t < durs[i] || i === media.length - 1) return { item: media[i], idx: i };
+    t -= durs[i];
+  }
+  return { item: media[0], idx: 0 };
+}
+
+async function drawSeatPreview() {
+  const c = $('seatCanvas');
+  const ctx = c.getContext('2d');
+  const cv = curSpec.canvas;
+  const scale = c.width / cv.width;
+  c.height = Math.round(cv.height * scale);
+  ctx.clearRect(0, 0, c.width, c.height);
+
+  const ax = cv.anchorX * scale;
+  const ay = cv.anchorY * scale;
+
+  ctx.fillStyle = '#252932';
+  ctx.fillRect(0, ay, c.width, c.height - ay);
+  ctx.fillStyle = '#303643';
+  ctx.fillRect(14, ay, c.width - 28, 28);
+  ctx.fillStyle = '#64748b';
+  ctx.font = '11px sans-serif';
+  ctx.fillText('模拟窗口上边缘（落坐基准线）', 22, ay + 18);
+
+  const defId = curSpec.bindings.default || curSpec.defaultAction;
+  if (ghostOn && defId && curActId !== defId && curSpec.actionMap.has(defId)) {
+    const gAct = curSpec.actionMap.get(defId);
+    const gm = await getActionMedia(curSpec, curVariant, gAct);
+    if (gm[0]) {
+      const gf = gAct.frames[0];
+      const gax = Number.isFinite(gf.ax) ? gf.ax : gm[0].w * 0.5;
+      const gay = Number.isFinite(gf.ay) ? gf.ay : gm[0].h * 0.85;
+      const gs = Number.isFinite(gf.s) ? gf.s : 1;
+      const dx = (cv.anchorX - gax * gs) * scale;
+      const dy = (cv.anchorY - gay * gs) * scale;
+      ctx.save();
+      ctx.globalAlpha = 0.26;
+      ctx.drawImage(gm[0].source, dx, dy, gm[0].w * gs * scale, gm[0].h * gs * scale);
+      ctx.restore();
+    }
+  }
+
+  const act = curSpec.actionMap.get(curActId);
+  if (act) {
+    const media = await getActionMedia(curSpec, curVariant, act);
+    const picked = pickAnimFrame(media, act, performance.now() / 1000);
+    if (picked && picked.item) {
+      const mf = picked.item;
+      const f = mf.frameCfg || effectiveFrameParams(act, picked.idx);
+      const fax = Number.isFinite(f.ax) ? f.ax : mf.w * 0.5;
+      const fay = Number.isFinite(f.ay) ? f.ay : mf.h * 0.85;
+      const fs = Number.isFinite(f.s) ? f.s : 1;
+      const dx = (cv.anchorX - fax * fs) * scale;
+      const dy = (cv.anchorY - fay * fs) * scale;
+      ctx.drawImage(mf.source, dx, dy, mf.w * fs * scale, mf.h * fs * scale);
+    }
+  }
+
+  ctx.strokeStyle = '#00f0ff';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(0, ay); ctx.lineTo(c.width, ay);
+  ctx.moveTo(ax, ay - 14); ctx.lineTo(ax, ay + 14);
+  ctx.stroke();
+}
+
+async function drawGridPreview() {
+  const c = $('gridCanvas');
+  const ctx = c.getContext('2d');
+  const list = curSpec.actions;
+  const cols = 4;
+  const rows = Math.max(1, Math.ceil(list.length / cols));
+  const cellW = 165, cellH = 190;
+  c.width = cols * cellW;
+  c.height = rows * cellH;
+  ctx.clearRect(0, 0, c.width, c.height);
+
+  const cv = curSpec.canvas;
+  const s = Math.min((cellW - 14) / cv.width, (cellH - 30) / cv.height);
+  for (let i = 0; i < list.length; i++) {
+    const act = list[i];
+    const col = i % cols, row = Math.floor(i / cols);
+    const ox = col * cellW, oy = row * cellH;
+    const baseY = oy + 12 + cv.anchorY * s;
+
+    ctx.fillStyle = act.id === curActId ? 'rgba(56,189,248,0.12)' : '#222630';
+    ctx.fillRect(ox + 3, oy + 3, cellW - 6, cellH - 6);
+    ctx.strokeStyle = act.id === curActId ? '#38bdf8' : '#2f3442';
+    ctx.strokeRect(ox + 3, oy + 3, cellW - 6, cellH - 6);
+
+    ctx.strokeStyle = 'rgba(0,240,255,0.45)';
+    ctx.beginPath();
+    ctx.moveTo(ox + 6, baseY); ctx.lineTo(ox + cellW - 6, baseY);
+    ctx.stroke();
+
+    const media = await getActionMedia(curSpec, curVariant, act);
+    if (media[0]) {
+      const f = act.frames[0];
+      const fax = Number.isFinite(f.ax) ? f.ax : media[0].w * 0.5;
+      const fay = Number.isFinite(f.ay) ? f.ay : media[0].h * 0.85;
+      const fs = Number.isFinite(f.s) ? f.s : 1;
+      const dx = ox + cellW / 2 - fax * fs * s;
+      const dy = baseY - fay * fs * s;
+      ctx.drawImage(media[0].source, dx, dy, media[0].w * fs * s, media[0].h * fs * s);
+    }
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '11px sans-serif';
+    ctx.fillText(act.label, ox + 8, oy + cellH - 10);
+  }
+}
+
+function drawPreviews() {
+  if (previewTab === 'seat') drawSeatPreview();
+  else drawGridPreview();
+}
+
+function clearEditingCaches() {
+  for (const item of editedAssets.values()) {
+    if (item && item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
+  }
+  editedAssets.clear();
+  rawSourceBackup.clear();
+  pendingRawBlobs.clear();
+  frameMatteMap.clear();
+  hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+  mattePreviewCache = { key: '', canvas: null };
+  compareOriginal = false;
+  curStroke = null;
+}
+
+function loadCharacterSpec(spec, labelInSession = null, sessionKey = null, preserveState = null) {
+  clearTimeout(autoSaveTimer);
+  clearEditingCaches();
+  userTouchedSinceLoad = false;
+  curSpec = normalizeManifest(JSON.parse(JSON.stringify(spec.raw || spec)), {
+    id: spec.id,
+    rev: spec.rev || 0,
+    installed: !!spec.installed,
+    isBuiltin: !!spec.builtin,
+    baseUrl: spec.baseUrl || '',
+    blobMap: spec.blobMap || null,
+    rawFileMap: spec.rawFileMap || null
+  });
+  initialSpecJson = JSON.stringify(buildExportManifest());
+  lastSavedManifestJson = initialSpecJson;
+  curSessionKey = sessionKey || curSpec.id;
+  if (labelInSession) {
+    sessionChars.set(curSessionKey, { spec: curSpec, label: labelInSession });
+  }
+  curVariant = (preserveState && preserveState.variant && curSpec.variants.some(v => v.id === preserveState.variant))
+    ? preserveState.variant
+    : ((curSpec.variants[0] && curSpec.variants[0].id) || 'default');
+  curActId = (preserveState && preserveState.actId && curSpec.actionMap.has(preserveState.actId))
+    ? preserveState.actId
+    : (curSpec.defaultAction || (curSpec.actions[0] && curSpec.actions[0].id) || '');
+
+  renderSourceSelectors();
+  syncCanvasInputs();
+  renderActionList();
+  selectAction(curActId, !preserveState).then(async () => {
+    if (preserveState && preserveState.frameIdx > 0) {
+      const act = curSpec.actionMap.get(curActId);
+      if (act && preserveState.frameIdx < act.frames.length) {
+        curFrameIdx = preserveState.frameIdx;
+        $('frameSelect').value = String(curFrameIdx);
+        await syncInputs();
+        await drawEditor();
+        drawPreviews();
+      }
+    }
+    if (!userTouchedSinceLoad) {
+      lastSavedManifestJson = JSON.stringify(buildExportManifest());
+      updateSaveUI();
+    }
+  });
+}
+
+async function appendPickedImageFiles(fileList) {
+  const files = Array.from(fileList || []).filter(f => IMAGE_EXT_RE.test(f.name));
+  if (!files.length) return setToast('未识别到 PNG / GIF / WebP / JPG 图片', true);
+  if (curSpec.builtin) {
+    const spec = await buildSpecFromVirtualFiles(files.map(f => ({ path: f.name, file: f })), 'custom_pet');
+    loadCharacterSpec(spec, `${spec.name}（本地图片）`, spec.id);
+    const tip = spec._notice ? `已创建新角色「${spec.name}」· ${spec._notice}` : `已创建新角色「${spec.name}」并载入 ${files.length} 张素材`;
+    setToast(tip);
+    return;
+  }
+
+  if (!(curSpec.blobMap instanceof Map)) curSpec.blobMap = new Map();
+  const baseRaw = files[0].name.replace(/\.[^.]+$/, '').replace(/[_\-\s]*\d+$/, '') || 'new_action';
+  let aid = sanitizeId(baseRaw, 'act');
+  let n = 2;
+  while (curSpec.actionMap.has(aid)) { aid = `${sanitizeId(baseRaw, 'act')}_${n++}`; }
+
+  const frames = [];
+  for (const f of files) {
+    const extMatch = f.name.match(/(\.[^.]+)$/);
+    const ext = extMatch ? extMatch[1].toLowerCase() : '.png';
+    const stem = f.name.slice(0, f.name.length - ext.length) || 'pose';
+    let rel = `actions/${stem}${ext}`;
+    let kIdx = 2;
+    while (curSpec.blobMap.has(rel) || curSpec.blobMap.has(rel.toLowerCase()) || pendingRawBlobs.has(rel)) {
+      rel = `actions/${stem}_${kIdx++}${ext}`;
+    }
+    const url = URL.createObjectURL(f);
+    const rawBytes = new Uint8Array(await f.arrayBuffer());
+    curSpec.blobMap.set(rel, url);
+    curSpec.blobMap.set(rel.toLowerCase(), url);
+    if (curSpec.rawFileMap instanceof Map) curSpec.rawFileMap.set(rel, rawBytes);
+    if (curSpec.installed) {
+      pendingRawBlobs.set(resolveDiskRelPath(curSpec, curVariant, rel), rawBytes);
+    }
+    frames.push({ file: rel, ax: null, ay: null, s: null, dur: null });
+  }
+  const act = {
+    id: aid, label: baseRaw, category: 'idle', playback: 'loop',
+    frameDur: 0.24, dwell: [8, 18], frames, grabPoint: null,
+    blink: { mode: 'none' }, projectile: null, effects: {}
+  };
+  curSpec.actions.push(act);
+  curSpec.actionMap.set(aid, act);
+  renderSourceSelectors();
+  renderActionList();
+  await selectAction(aid, true);
+  markDirtyAndScheduleAutoSave();
+  setToast(`已追加动作「${act.label}」（${frames.length} 帧）`);
+}
+
+// ---------------- 抠图交互、多帧 GIF 展开与批量应用 ----------------
+function ensurePngExt(relPath) {
+  return String(relPath).replace(/\.(jpe?g|gif|webp)$/i, '.png');
+}
+
+function blobUrlFromBytes(bytes) {
+  return URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+}
+
+async function ensureExpandedGifFrames(act, variantId, rawList) {
+  if (act.frames.length !== 1 || rawList.length <= 1) return rawList;
+  const baseFrame = act.frames[0];
+  const stem = ensurePngExt(baseFrame.file).replace(/\.png$/i, '');
+  const diskBase = resolveDiskRelPath(curSpec, variantId, baseFrame.file, rawList[0].loadedUrl || '');
+  const diskStem = ensurePngExt(diskBase).replace(/\.png$/i, '');
+  if (!(curSpec.blobMap instanceof Map)) curSpec.blobMap = new Map();
+
+  const newFrames = [];
+  for (let i = 0; i < rawList.length; i++) {
+    const mf = rawList[i];
+    const rel = `${stem}_f${i + 1}.png`;
+    const diskRel = `${diskStem}_f${i + 1}.png`;
+    const frameObj = {
+      file: rel,
+      ax: baseFrame.ax,
+      ay: baseFrame.ay,
+      s: baseFrame.s,
+      dur: mf.dur ?? baseFrame.dur ?? act.frameDur ?? 0.24
+    };
+    rawSourceBackup.set(assetKey(variantId, rel), {
+      origRel: baseFrame.file,
+      diskRelPath: diskRel,
+      frames: [{ source: mf.source, w: mf.w, h: mf.h, dur: frameObj.dur }]
+    });
+    const pngBytes = await canvasToPngBytes(sourceToCanvas(mf.source));
+    const url = blobUrlFromBytes(pngBytes);
+    curSpec.blobMap.set(rel, url);
+    curSpec.blobMap.set(rel.toLowerCase(), url);
+    if (curSpec.installed) pendingRawBlobs.set(diskRel, pngBytes);
+    newFrames.push(frameObj);
+  }
+  act.frames = newFrames;
+  if (curSpec.avatar === baseFrame.file && newFrames[0]) {
+    curSpec.avatar = newFrames[0].file;
+  }
+  const sel = $('frameSelect');
+  if (sel) {
+    sel.innerHTML = newFrames.map((_, i) => `<option value="${i}">帧 ${i + 1}/${newFrames.length}</option>`).join('');
+    sel.value = String(clamp(curFrameIdx, 0, newFrames.length - 1));
+  }
+  return await getRawActionMedia(curSpec, variantId, act);
+}
+
+async function applyMatteToFrame(act, fIdx, opts = {}) {
+  let rawList = await getRawActionMedia(curSpec, curVariant, act);
+  if (!rawList.length) return { ok: false, reason: 'missing' };
+  if (act.frames.length === 1 && rawList.length > 1) {
+    rawList = await ensureExpandedGifFrames(act, curVariant, rawList);
+  }
+  const safeIdx = Math.min(fIdx, act.frames.length - 1);
+  const f = act.frames[safeIdx];
+  const rawItem = rawList[Math.min(safeIdx, rawList.length - 1)];
+  if (!rawItem) return { ok: false, reason: 'missing' };
+
+  const oldRel = f.file;
+  const origRel = rawItem.origRel || oldRel;
+  const newRel = ensurePngExt(oldRel);
+  const diskOld = rawItem.diskRelPath || resolveDiskRelPath(curSpec, curVariant, oldRel, rawItem.loadedUrl);
+  const diskNew = ensurePngExt(diskOld);
+
+  const backupPayload = {
+    origRel: rawItem.origRel || origRel,
+    diskRelPath: diskOld,
+    frames: [{ source: rawItem.source, w: rawItem.w, h: rawItem.h, dur: rawItem.dur }]
+  };
+  rawSourceBackup.set(assetKey(curVariant, origRel), backupPayload);
+  rawSourceBackup.set(assetKey(curVariant, oldRel), backupPayload);
+  rawSourceBackup.set(assetKey(curVariant, newRel), { ...backupPayload, diskRelPath: diskNew });
+
+  const frameOpts = opts.matteOpts || getMatteConfigForFrame(curVariant, act.id, safeIdx, rawItem.source);
+  const matted = removeBackground(rawItem.source, frameOpts);
+  const bounds = computeOpaqueBounds(matted);
+  if (bounds.empty) {
+    return { ok: false, reason: 'empty' };
+  }
+
+  const pngBytes = await canvasToPngBytes(matted);
+  const url = blobUrlFromBytes(pngBytes);
+  const prevEdited = editedAssets.get(assetKey(curVariant, oldRel));
+  if (prevEdited && prevEdited.thumbUrl) URL.revokeObjectURL(prevEdited.thumbUrl);
+  if (oldRel !== newRel) editedAssets.delete(assetKey(curVariant, oldRel));
+
+  editedAssets.set(assetKey(curVariant, newRel), {
+    relFile: newRel,
+    diskRelPath: diskNew,
+    origRel,
+    canvas: matted,
+    thumbUrl: url,
+    pngBytes,
+    savedToDisk: false,
+    savedDraft: false
+  });
+
+  if (oldRel !== newRel) {
+    f.file = newRel;
+    if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
+    if (curSpec.blobMap instanceof Map) {
+      curSpec.blobMap.set(newRel, url);
+      curSpec.blobMap.set(newRel.toLowerCase(), url);
+    }
+  }
+
+  if (!opts.skipAutoFit) {
+    const fit = computeAutoFit(matted, curSpec.canvas);
+    f.ax = fit.ax;
+    f.ay = fit.ay;
+    const cw = curSpec.canvas.width, ch = curSpec.canvas.height;
+    if (!Number.isFinite(f.s) || matted.width > cw * 0.92 || matted.height > ch * 0.92
+      || (fit.bounds.w < cw * 0.22 && fit.bounds.h < ch * 0.22)) {
+      f.s = fit.s;
+    }
+  }
+
+  if (act.id === curActId && safeIdx === curFrameIdx) {
+    matteState.dirty = false;
+    matteState.previewActive = false;
+    compareOriginal = false;
+    saveCurrentMatteStateToMap();
+  }
+  return { ok: true, canvas: matted };
+}
+
+function bumpMattePreview() {
+  matteVersion++;
+  matteState.previewActive = true;
+  matteState.dirty = true;
+  compareOriginal = false;
+  saveCurrentMatteStateToMap();
+  syncMatteControlsUI();
+  scheduleMattePreview();
+}
+
+function scheduleMattePreview() {
+  clearTimeout(matteScheduleTimer);
+  matteScheduleTimer = setTimeout(async () => {
+    mattePreviewCache = { key: '', canvas: null };
+    await drawEditor();
+    drawPreviews();
+  }, 35);
+}
+
+function syncMatteStatusBadge() {
+  const badge = $('matteStatusBadge');
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  const f = act ? effectiveFrameParams(act, curFrameIdx) : null;
+  const isEdited = !!(f && editedAssets.has(assetKey(curVariant, f.file)));
+  $('btnMatteCompare').classList.toggle('active', compareOriginal);
+
+  if (compareOriginal) {
+    badge.textContent = '对比原图';
+    badge.style.color = '#38bdf8';
+  } else if (matteOpen && matteState.previewActive && matteState.dirty) {
+    badge.textContent = !matteState.includeEdges && !matteState.seeds.length && !matteState.strokes.length
+      ? '透明底修边' : '预览中（未应用）';
+    badge.style.color = '#fde047';
+  } else if (isEdited) {
+    badge.textContent = '已应用';
+    badge.style.color = '#4ade80';
+  } else {
+    badge.textContent = '原图';
+    badge.style.color = '#cbd5e1';
+  }
+}
+
+function syncMatteControlsUI() {
+  $('matteMode').value = matteState.mode;
+  $('matteColor').value = rgbToHex(matteState.color);
+  $('matteEdges').checked = !!matteState.includeEdges;
+  $('matteTol').value = String(matteState.tolerance);
+  $('matteFeather').value = String(matteState.feather);
+  $('matteErode').value = String(matteState.erode);
+  $('matteDefringe').value = String(Math.round(matteState.defringe * 100));
+  $('matteTolVal').textContent = String(matteState.tolerance);
+  $('matteFeatherVal').textContent = `${Number(matteState.feather).toFixed(1)}px`;
+  $('matteErodeVal').textContent = `${matteState.erode}px`;
+  $('matteDefringeVal').textContent = `${Math.round(matteState.defringe * 100)}%`;
+  $('matteBrushVal').textContent = `${brushSize}px`;
+
+  const hasSelections = matteState.seeds.length > 0 || matteState.strokes.length > 0;
+  $('btnClearSeeds').style.display = hasSelections ? 'inline-block' : 'none';
+  $('btnClearSeeds').textContent = `清除选区(${matteState.seeds.length + matteState.strokes.length})`;
+  $('btnMatteUndo').style.display = matteState.undoStack.length ? 'inline-block' : 'none';
+  syncMatteStatusBadge();
+}
+
+// ---------------- 鼠标画布取色、点选镂空、画笔擦除与恢复 ----------------
+async function getRawSampleForCurrentFrame() {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act) return null;
+  const rawList = await getRawActionMedia(curSpec, curVariant, act);
+  const rawItem = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+  if (!rawItem) return null;
+  const key = `${curVariant}|${act.id}|${curFrameIdx}|${rawItem.relFile}`;
+  if (hoverSample.key !== key) {
+    try {
+      const c = sourceToCanvas(rawItem.source);
+      const img = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
+      hoverSample = { key, canvas: c, data: img.data, w: c.width, h: c.height };
+    } catch (_) {
+      return null;
+    }
+  }
+  return hoverSample;
+}
+
+async function applyPointClick(px, py, isDown) {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act) return;
+
+  if (editMode === 'eyedropper') {
+    if (!isDown) return;
+    const sample = await getRawSampleForCurrentFrame();
+    if (!sample) return setToast('无法读取当前图片像素（可能受跨域限制）', true);
+    const ix = clamp(Math.round(px), 0, sample.w - 1);
+    const iy = clamp(Math.round(py), 0, sample.h - 1);
+    const p = (iy * sample.w + ix) * 4;
+    const r = sample.data[p], g = sample.data[p + 1], b = sample.data[p + 2], a = sample.data[p + 3];
+    if (a < 16) {
+      return setToast('点击位置原本就是透明像素，请点击有颜色的背景区域', true);
+    }
+    matteState.color = [r, g, b];
+    matteState.includeEdges = true;
+    matteOpen = true;
+    $('matteBar').hidden = false;
+    $('btnToggleMatte').classList.add('active');
+    bumpMattePreview();
+    setToast(`已采样背景色 rgb(${r}, ${g}, ${b})`);
+    return;
+  }
+
+  if (editMode === 'hole') {
+    if (!isDown) return;
+    const sample = await getRawSampleForCurrentFrame();
+    if (!sample) return setToast('无法读取当前图片像素', true);
+    const ix = clamp(Math.round(px), 0, sample.w - 1);
+    const iy = clamp(Math.round(py), 0, sample.h - 1);
+    const p = (iy * sample.w + ix) * 4;
+    const r = sample.data[p], g = sample.data[p + 1], b = sample.data[p + 2], a = sample.data[p + 3];
+    if (a < 16) {
+      return setToast('该位置原本已经是透明区域', true);
+    }
+    matteState.mode = 'flood';
+    matteState.seeds.push({ x: ix, y: iy, color: [r, g, b] });
+    matteState.undoStack.push('seed');
+    matteOpen = true;
+    $('matteBar').hidden = false;
+    $('btnToggleMatte').classList.add('active');
+    bumpMattePreview();
+    setToast(`已添加封闭镂空点 (${ix}, ${iy}) · rgb(${r}, ${g}, ${b})（右键黄点可取消）`);
+    return;
+  }
+
+  if (editMode === 'erase' || editMode === 'restore') {
+    const sample = await getRawSampleForCurrentFrame();
+    const w = sample ? sample.w : 2000;
+    const h = sample ? sample.h : 2000;
+    const ix = clamp(Math.round(px), 0, w - 1);
+    const iy = clamp(Math.round(py), 0, h - 1);
+    if (isDown) {
+      curStroke = { type: editMode, radius: brushSize, softness: 0.35, points: [[ix, iy]] };
+      matteState.strokes.push(curStroke);
+      matteState.undoStack.push('stroke');
+      bumpMattePreview();
+    } else if (curStroke) {
+      const last = curStroke.points[curStroke.points.length - 1];
+      const dx = ix - last[0], dy = iy - last[1];
+      if (dx * dx + dy * dy >= Math.max(4, brushSize * brushSize * 0.04)) {
+        curStroke.points.push([ix, iy]);
+        bumpMattePreview();
+      }
+    }
+    return;
+  }
+
+  if (editMode === 'grab') {
+    act.grabPoint = { x: Math.round(px), y: Math.round(py) };
+  } else {
+    const f = effectiveFrameParams(act, curFrameIdx);
+    f.ax = Math.round(px);
+    f.ay = Math.round(py);
+  }
+  await syncInputs();
+  refreshListRow(curActId);
+  drawEditor();
+  drawPreviews();
+  markDirtyAndScheduleAutoSave();
+}
+
+function eventToImgPt(ev) {
+  const c = $('editCanvas');
+  const r = c.getBoundingClientRect();
+  return [(ev.clientX - r.left) / zoom, (ev.clientY - r.top) / zoom];
+}
+
+$('editCanvas').addEventListener('pointerdown', ev => {
+  if (ev.button !== 0) return;
+  draggingPt = true;
+  if (!['eyedropper', 'hole'].includes(editMode)) $('editCanvas').setPointerCapture(ev.pointerId);
+  const [x, y] = eventToImgPt(ev);
+  lastHoverPt = [x, y];
+  applyPointClick(x, y, true);
+});
+
+$('editCanvas').addEventListener('pointermove', async ev => {
+  const [x, y] = eventToImgPt(ev);
+  lastHoverPt = [x, y];
+  const ix = Math.round(x), iy = Math.round(y);
+  let info = `鼠标坐标: (${ix}, ${iy})`;
+  if (matteOpen) {
+    const sample = await getRawSampleForCurrentFrame();
+    if (sample && ix >= 0 && iy >= 0 && ix < sample.w && iy < sample.h) {
+      const p = (iy * sample.w + ix) * 4;
+      const hex = rgbToHex([sample.data[p], sample.data[p + 1], sample.data[p + 2]]);
+      info += ` · 原图 ${hex} α=${sample.data[p + 3]}`;
+    }
+  }
+  $('hoverInfo').textContent = info;
+  if (draggingPt && !['eyedropper', 'hole'].includes(editMode)) {
+    applyPointClick(x, y, false);
+  } else if (matteOpen && (editMode === 'erase' || editMode === 'restore')) {
+    drawEditor();
+  }
+});
+
+$('editCanvas').addEventListener('pointerleave', () => {
+  lastHoverPt = null;
+  if (matteOpen && (editMode === 'erase' || editMode === 'restore')) drawEditor();
+});
+
+$('editCanvas').addEventListener('contextmenu', ev => {
+  if (!matteOpen || !matteState.seeds.length) return;
+  ev.preventDefault();
+  const [x, y] = eventToImgPt(ev);
+  const thresh = 14 / zoom;
+  let bestIdx = -1, bestDist = thresh * thresh;
+  matteState.seeds.forEach((s, i) => {
+    const sx = Array.isArray(s) ? s[0] : s.x;
+    const sy = Array.isArray(s) ? s[1] : s.y;
+    const d2 = (sx - x) * (sx - x) + (sy - y) * (sy - y);
+    if (d2 <= bestDist) { bestDist = d2; bestIdx = i; }
+  });
+  if (bestIdx >= 0) {
+    matteState.seeds.splice(bestIdx, 1);
+    bumpMattePreview();
+    setToast('已移除该镂空点');
+  }
+});
+
+window.addEventListener('pointerup', () => {
+  const wasDragging = draggingPt;
+  draggingPt = false;
+  curStroke = null;
+  if (wasDragging && ['anchor', 'grab'].includes(editMode) && autoSaveEnabled && canAutoSaveNow() && isDirty()) {
+    saveAllChanges({ manual: false, silent: true });
+  }
+});
+
+$('canvasWrap').addEventListener('wheel', ev => {
+  if (!curSpec) return;
+  ev.preventDefault();
+  const factor = ev.deltaY < 0 ? 1.12 : 1 / 1.12;
+  setZoom(zoom * factor);
+}, { passive: false });
+
+$('btnZoomFit').onclick = () => fitZoomToView();
+$('btnZoom100').onclick = () => setZoom(1);
+$('btnZoomOut').onclick = () => setZoom(zoom / 1.25);
+$('btnZoomIn').onclick = () => setZoom(zoom * 1.25);
+$('zoomRange').oninput = () => setZoom(parseFloat($('zoomRange').value) / 100);
+$('inZoomPct').onchange = () => setZoom((parseFloat($('inZoomPct').value) || 100) / 100);
+
+for (const [id, key] of [['cW', 'width'], ['cH', 'height'], ['cAx', 'anchorX'], ['cAy', 'anchorY'], ['cHead', 'headTopY'], ['cFeet', 'feetY']]) {
+  $(id).addEventListener('input', () => {
+    const v = parseInt($(id).value, 10);
+    if (!Number.isFinite(v)) return;
+    curSpec.canvas[key] = v;
+    $('canvasBadge').textContent = `${curSpec.canvas.width}×${curSpec.canvas.height}`;
+    drawPreviews();
+    markDirtyAndScheduleAutoSave();
+  });
+  $(id).addEventListener('change', () => {
+    if (autoSaveEnabled && canAutoSaveNow() && isDirty()) saveAllChanges({ manual: false, silent: true });
+  });
+}
+
+$('inAx').addEventListener('input', () => {
+  const v = parseInt($('inAx').value, 10);
+  const act = curSpec.actionMap.get(curActId);
+  if (!Number.isFinite(v) || !act) return;
+  if (editMode === 'grab') {
+    act.grabPoint = act.grabPoint || { x: 0, y: 0 };
+    act.grabPoint.x = v;
+  } else {
+    effectiveFrameParams(act, curFrameIdx).ax = v;
+  }
+  refreshListRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
+});
+$('inAx').addEventListener('change', () => {
+  if (autoSaveEnabled && canAutoSaveNow() && isDirty()) saveAllChanges({ manual: false, silent: true });
+});
+
+$('inAy').addEventListener('input', () => {
+  const v = parseInt($('inAy').value, 10);
+  const act = curSpec.actionMap.get(curActId);
+  if (!Number.isFinite(v) || !act) return;
+  if (editMode === 'grab') {
+    act.grabPoint = act.grabPoint || { x: 0, y: 0 };
+    act.grabPoint.y = v;
+  } else {
+    effectiveFrameParams(act, curFrameIdx).ay = v;
+  }
+  refreshListRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
+});
+$('inAy').addEventListener('change', () => {
+  if (autoSaveEnabled && canAutoSaveNow() && isDirty()) saveAllChanges({ manual: false, silent: true });
+});
+
+function setBodyScale(val, { syncNumberInput = true } = {}) {
+  const v = clamp(Math.round(val * 100) / 100, 0.01, 20);
+  const act = curSpec.actionMap.get(curActId);
+  if (!act) return;
+  effectiveFrameParams(act, curFrameIdx).s = v;
+  if (syncNumberInput) $('inS').value = v.toFixed(2);
+  $('inSRange').value = clamp(v, 0.02, 8);
+  refreshListRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
+}
+
+$('inS').addEventListener('input', () => {
+  const v = parseFloat($('inS').value);
+  if (Number.isFinite(v) && v >= 0.01 && v <= 20) {
+    setBodyScale(v, { syncNumberInput: false });
+  }
+});
+const commitBodyScaleInput = () => {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  const v = parseFloat($('inS').value);
+  if (Number.isFinite(v)) {
+    setBodyScale(v, { syncNumberInput: true });
+  } else if (act) {
+    const f = effectiveFrameParams(act, curFrameIdx);
+    $('inS').value = (Number.isFinite(f.s) ? f.s : 1).toFixed(2);
+  }
+  if (autoSaveEnabled && canAutoSaveNow() && isDirty()) saveAllChanges({ manual: false, silent: true });
+};
+$('inS').addEventListener('change', commitBodyScaleInput);
+$('inS').addEventListener('blur', commitBodyScaleInput);
+
+$('inSRange').addEventListener('input', () => {
+  const v = parseFloat($('inSRange').value);
+  if (Number.isFinite(v)) setBodyScale(v, { syncNumberInput: true });
+});
+$('inSRange').addEventListener('change', () => {
+  if (autoSaveEnabled && canAutoSaveNow() && isDirty()) saveAllChanges({ manual: false, silent: true });
+});
+
+$('btnAutoFitOne').onclick = async () => {
+  const act = curSpec.actionMap.get(curActId);
+  if (!act) return;
+  const media = await getActionMedia(curSpec, curVariant, act);
+  const mf = media[Math.min(curFrameIdx, media.length - 1)];
+  if (!mf) return;
+  const fit = computeAutoFit(mf.source, curSpec.canvas);
+  const f = effectiveFrameParams(act, curFrameIdx);
+  f.ax = fit.ax; f.ay = fit.ay; f.s = fit.s;
+  await syncInputs(); refreshListRow(curActId); await drawEditor(); drawPreviews();
+  markDirtyAndScheduleAutoSave();
+  setToast(`已自动适配「${act.label}」：s=${fit.s.toFixed(2)}, 锚点=(${fit.ax}, ${fit.ay})`);
+};
+
+$('btnAutoFitAll').onclick = async () => {
+  for (const act of curSpec.actions) {
+    const media = await getActionMedia(curSpec, curVariant, act, false);
+    for (let i = 0; i < act.frames.length; i++) {
+      const mf = media[Math.min(i, media.length - 1)];
+      if (!mf) continue;
+      const fit = computeAutoFit(mf.source, curSpec.canvas);
+      act.frames[i].ax = fit.ax;
+      act.frames[i].ay = fit.ay;
+      act.frames[i].s = fit.s;
+    }
+  }
+  renderActionList(); await syncInputs(); await drawEditor(); drawPreviews();
+  markDirtyAndScheduleAutoSave();
+  setToast(`已为全部 ${curSpec.actions.length} 个动作自动匹配最佳大小与落脚点`);
+};
+
+$('btnToggleMatte').onclick = async () => {
+  matteOpen = !matteOpen;
+  $('matteBar').hidden = !matteOpen;
+  $('btnToggleMatte').classList.toggle('active', matteOpen);
+  if (matteOpen) {
+    const act = curSpec.actionMap.get(curActId);
+    const rawList = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
+    const mf = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+    loadMatteStateForCurrentFrame(mf ? mf.source : null, true);
+    if (matteState.previewActive) {
+      matteVersion++;
+      mattePreviewCache = { key: '', canvas: null };
+    }
+    await drawEditor();
+    drawPreviews();
+  } else {
+    compareOriginal = false;
+    if (['eyedropper', 'hole', 'erase', 'restore'].includes(editMode)) setEditMode('anchor');
+    syncMatteStatusBadge();
+    await drawEditor();
+    drawPreviews();
+  }
+};
+
+$('matteMode').onchange = () => { matteState.mode = $('matteMode').value; bumpMattePreview(); };
+$('matteEdges').onchange = () => { matteState.includeEdges = $('matteEdges').checked; bumpMattePreview(); };
+$('matteColor').oninput = () => {
+  matteState.color = hexToRgb($('matteColor').value);
+  matteState.includeEdges = true;
+  bumpMattePreview();
+};
+$('modeEyedropper').onclick = () => setEditMode(editMode === 'eyedropper' ? 'anchor' : 'eyedropper');
+$('modeHole').onclick = () => setEditMode(editMode === 'hole' ? 'anchor' : 'hole');
+$('modeErase').onclick = () => setEditMode(editMode === 'erase' ? 'anchor' : 'erase');
+$('modeRestore').onclick = () => setEditMode(editMode === 'restore' ? 'anchor' : 'restore');
+$('matteBrush').oninput = () => {
+  brushSize = Number($('matteBrush').value) || 18;
+  $('matteBrushVal').textContent = `${brushSize}px`;
+  if (editMode === 'erase' || editMode === 'restore') drawEditor();
+};
+
+$('btnSampleBg').onclick = async () => {
+  const act = curSpec.actionMap.get(curActId);
+  const rawList = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
+  const mf = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+  if (!mf) return;
+  const bg = analyzeBackground(mf.source);
+  matteState.color = bg.color;
+  matteState.includeEdges = bg.hasOpaqueBg;
+  bumpMattePreview();
+  if (!bg.hasOpaqueBg) {
+    setToast('四周已是透明底：已关闭「去除边缘底色」，仅保留点选镂空与边缘修整');
+  } else {
+    setToast(`已自动采样背景色 rgb(${bg.color.join(', ')})`);
+  }
+};
+$('btnBgWhite').onclick = () => { matteState.color = [255, 255, 255]; matteState.includeEdges = true; bumpMattePreview(); };
+$('btnBgGreen').onclick = () => { matteState.color = [0, 255, 0]; matteState.includeEdges = true; bumpMattePreview(); };
+
+$('btnMatteUndo').onclick = () => {
+  const lastType = matteState.undoStack.pop();
+  if (!lastType) return;
+  if (lastType === 'seed') matteState.seeds.pop();
+  else if (lastType === 'stroke') matteState.strokes.pop();
+  bumpMattePreview();
+};
+
+$('btnClearSeeds').onclick = () => {
+  matteState.seeds = [];
+  matteState.strokes = [];
+  matteState.undoStack = [];
+  bumpMattePreview();
+};
+
+$('matteTol').oninput = () => { matteState.tolerance = Number($('matteTol').value); bumpMattePreview(); };
+$('matteFeather').oninput = () => { matteState.feather = Number($('matteFeather').value); bumpMattePreview(); };
+$('matteErode').oninput = () => { matteState.erode = Number($('matteErode').value); bumpMattePreview(); };
+$('matteDefringe').oninput = () => { matteState.defringe = Number($('matteDefringe').value) / 100; bumpMattePreview(); };
+
+$('matteBgPreview').onchange = () => {
+  matteBgStyle = $('matteBgPreview').value || 'checker';
+  applyCanvasBgClass();
+};
+
+$('btnMatteCompare').onclick = async () => {
+  compareOriginal = !compareOriginal;
+  syncMatteStatusBadge();
+  await drawEditor();
+  drawPreviews();
+};
+
+$('btnMatteApplyOne').onclick = async () => {
+  const act = curSpec.actionMap.get(curActId);
+  if (!act) return;
+  try {
+    const res = await applyMatteToFrame(act, curFrameIdx, {
+      matteOpts: matteState,
+      skipAutoFit: !$('matteAutoFit').checked
+    });
+    if (!res.ok) {
+      return setToast('抠图结果全透明，已取消应用（请减小容差、关闭边缘去底或重新取色）', true);
+    }
+    mattePreviewCache = { key: '', canvas: null };
+    if (['eyedropper', 'hole', 'erase', 'restore'].includes(editMode)) setEditMode('anchor');
+    renderActionList();
+    syncMatteControlsUI();
+    await syncInputs();
+    await drawEditor();
+    drawPreviews();
+    markDirtyAndScheduleAutoSave();
+    setToast(`已将抠图结果应用到「${act.label}」（后续仍可继续调整羽化/容差覆盖）`);
+  } catch (err) {
+    setToast('应用抠图失败：' + (err.message || err), true);
+  }
+};
+
+$('btnMatteApplyAll').onclick = async () => {
+  let count = 0;
+  let skipped = 0;
+  const skipFit = !$('matteAutoFit').checked;
+  const globalPreset = {
+    mode: matteState.mode,
+    tolerance: matteState.tolerance,
+    feather: matteState.feather,
+    erode: matteState.erode,
+    defringe: matteState.defringe
+  };
+  try {
+    for (const act of curSpec.actions) {
+      let rawList = await getRawActionMedia(curSpec, curVariant, act);
+      if (act.frames.length === 1 && rawList.length > 1) {
+        rawList = await ensureExpandedGifFrames(act, curVariant, rawList);
+      }
+      for (let i = 0; i < act.frames.length; i++) {
+        const mf = rawList[Math.min(i, rawList.length - 1)];
+        if (!mf) continue;
+        const fk = frameKey(curVariant, act.id, i);
+        let frameOpts;
+        if (act.id === curActId && i === curFrameIdx) {
+          frameOpts = { ...matteState };
+        } else if (frameMatteMap.has(fk)) {
+          frameOpts = { ...frameMatteMap.get(fk), ...globalPreset };
+        } else {
+          const bg = analyzeBackground(mf.source);
+          frameOpts = {
+            ...globalPreset,
+            color: bg.color,
+            includeEdges: bg.hasOpaqueBg,
+            seeds: [],
+            strokes: []
+          };
+        }
+        const res = await applyMatteToFrame(act, i, { matteOpts: frameOpts, skipAutoFit: skipFit });
+        if (res.ok) count++;
+        else skipped++;
+      }
+    }
+    mattePreviewCache = { key: '', canvas: null };
+    if (['eyedropper', 'hole', 'erase', 'restore'].includes(editMode)) setEditMode('anchor');
+    renderActionList();
+    syncMatteControlsUI();
+    await syncInputs();
+    await drawEditor();
+    drawPreviews();
+    markDirtyAndScheduleAutoSave();
+    if (skipped > 0) {
+      setToast(`已完成 ${count} 帧抠图，另有 ${skipped} 帧因结果全透明已自动跳过`, count === 0);
+    } else {
+      setToast(`已批量完成 ${count} 帧智能抠图`);
+    }
+  } catch (err) {
+    setToast('批量抠图失败：' + (err.message || err), true);
+  }
+};
+
+$('btnMatteRestore').onclick = async () => {
+  const act = curSpec.actionMap.get(curActId);
+  if (!act) return;
+  const f = effectiveFrameParams(act, curFrameIdx);
+  const ak = assetKey(curVariant, f.file);
+  const prev = editedAssets.get(ak);
+  if (prev) {
+    if (prev.thumbUrl) URL.revokeObjectURL(prev.thumbUrl);
+    editedAssets.delete(ak);
+  }
+  const backup = rawSourceBackup.get(ak);
+  if (backup && backup.origRel && backup.origRel !== f.file && ensurePngExt(backup.origRel) === f.file) {
+    const oldRel = f.file;
+    f.file = backup.origRel;
+    if (curSpec.avatar === oldRel) curSpec.avatar = backup.origRel;
+  }
+  frameMatteMap.delete(frameKey(curVariant, curActId, curFrameIdx));
+  compareOriginal = false;
+  curStroke = null;
+  mattePreviewCache = { key: '', canvas: null };
+
+  const rawList = await getRawActionMedia(curSpec, curVariant, act);
+  const rawItem = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+  loadMatteStateForCurrentFrame(rawItem ? rawItem.source : null, false);
+
+  renderActionList();
+  await syncInputs();
+  await drawEditor();
+  drawPreviews();
+  markDirtyAndScheduleAutoSave();
+  setToast('已还原当前帧未抠图原图');
+};
+
+$('btnDownloadPng').onclick = async () => {
+  const act = curSpec.actionMap.get(curActId);
+  if (!act) return;
+  const wasCompare = compareOriginal;
+  compareOriginal = false;
+  const media = await getActionMedia(curSpec, curVariant, act, true);
+  compareOriginal = wasCompare;
+  const mf = media[Math.min(curFrameIdx, media.length - 1)];
+  if (!mf) return;
+  try {
+    const c = sourceToCanvas(mf.source);
+    const bytes = await canvasToPngBytes(c);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+    a.download = `${act.id}_${curFrameIdx + 1}_matted.png`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    setToast('已下载透明底 PNG');
+  } catch (err) {
+    setToast('导出 PNG 失败：' + (err.message || err), true);
+  }
+};
+
+$('frameSelect').onchange = async () => {
+  curFrameIdx = parseInt($('frameSelect').value, 10) || 0;
+  compareOriginal = false;
+  curStroke = null;
+  hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+  mattePreviewCache = { key: '', canvas: null };
+  if (matteOpen) {
+    const act = curSpec.actionMap.get(curActId);
+    const rawList = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
+    const mf = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+    loadMatteStateForCurrentFrame(mf ? mf.source : null, true);
+  }
+  await syncInputs();
+  await drawEditor();
+  drawPreviews();
+};
+
+$('btnSyncFrames').onclick = () => {
+  const act = curSpec.actionMap.get(curActId);
+  if (!act) return;
+  const f = effectiveFrameParams(act, curFrameIdx);
+  for (const fr of act.frames) {
+    fr.ax = f.ax; fr.ay = f.ay; fr.s = f.s;
+  }
+  markDirtyAndScheduleAutoSave();
+  setToast('已把当前帧定位同步到本动作全部帧');
+};
+
+$('modeAnchor').onclick = () => setEditMode('anchor');
+$('modeGrab').onclick = () => setEditMode('grab');
+$('btnClearGrab').onclick = () => {
+  const act = curSpec.actionMap.get(curActId);
+  if (act) {
+    act.grabPoint = null;
+    setEditMode('anchor');
+    drawEditor();
+    markDirtyAndScheduleAutoSave();
+    setToast('已清除抓点');
+  }
+};
+
+$('tabSeat').onclick = () => {
+  previewTab = 'seat';
+  $('tabSeat').classList.add('active');
+  $('tabGrid').classList.remove('active');
+  $('seatCanvas').style.display = 'block';
+  $('gridCanvas').style.display = 'none';
+  $('seatOpts').style.display = 'flex';
+  drawPreviews();
+};
+$('tabGrid').onclick = () => {
+  previewTab = 'grid';
+  $('tabGrid').classList.add('active');
+  $('tabSeat').classList.remove('active');
+  $('seatCanvas').style.display = 'none';
+  $('gridCanvas').style.display = 'block';
+  $('seatOpts').style.display = 'none';
+  drawPreviews();
+};
+
+$('btnGhost').onclick = () => {
+  ghostOn = !ghostOn;
+  $('btnGhost').classList.toggle('active', ghostOn);
+  drawSeatPreview();
+};
+$('btnAnim').onclick = () => {
+  animOn = !animOn;
+  $('btnAnim').classList.toggle('active', animOn);
+  drawSeatPreview();
+};
+$('btnCycle').onclick = () => {
+  if (cycleTimer) {
+    clearInterval(cycleTimer); cycleTimer = null;
+    $('btnCycle').classList.remove('active');
+    return;
+  }
+  $('btnCycle').classList.add('active');
+  cycleTimer = setInterval(() => {
+    const idx = (curSpec.actions.findIndex(a => a.id === curActId) + 1) % curSpec.actions.length;
+    selectAction(curSpec.actions[idx].id);
+  }, 950);
+};
+
+$('charSelect').onchange = async () => {
+  const id = $('charSelect').value;
+  if (isDirty() && canAutoSaveNow()) {
+    await saveAllChanges({ manual: false, silent: true });
+  }
+  if (sessionChars.has(id)) {
+    loadCharacterSpec(sessionChars.get(id).spec, null, id);
+  } else {
+    loadCharacterSpec(registry.get(id), null, id);
+  }
+};
+
+$('varSelect').onchange = async () => {
+  curVariant = $('varSelect').value;
+  compareOriginal = false;
+  mattePreviewCache = { key: '', canvas: null };
+  hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+  renderActionList();
+  await selectAction(curActId, false);
+};
+
+function openConfirmDialog({ title, html, onConfirm }) {
+  $('confirmTitle').textContent = title || '确认操作';
+  $('confirmMsg').innerHTML = html || '';
+  $('confirmModal').hidden = false;
+  const close = () => { $('confirmModal').hidden = true; };
+  $('btnConfirmCancel').onclick = close;
+  $('btnConfirmCloseX').onclick = close;
+  $('confirmModal').onclick = e => { if (e.target === $('confirmModal')) close(); };
+  $('btnConfirmOk').onclick = async () => {
+    close();
+    if (onConfirm) await onConfirm();
+  };
+}
+
+function openRenameDialog() {
+  if (!canModifyCurCharMeta()) return setToast('内置「大壮」不可重命名', true);
+  const inp = $('renameInput');
+  const errEl = $('renameErr');
+  errEl.textContent = '';
+  inp.value = curSpec.name || '';
+  $('renameModal').hidden = false;
+  inp.focus();
+  inp.select();
+  const close = () => { $('renameModal').hidden = true; };
+  const submit = async () => {
+    const nextName = inp.value.trim();
+    if (!nextName) { errEl.textContent = '角色名称不能为空'; return; }
+    if (isReservedName(nextName)) { errEl.textContent = '不能与内置角色“大壮”重名，请换一个名称'; return; }
+    const taken = collectUsedCharNames(curSpec.installed ? curSpec.id : curSessionKey);
+    if (taken.has(nextName.toLowerCase())) {
+      errEl.textContent = `已存在名为“${nextName}”的角色，请换一个名称`;
+      return;
+    }
+    if (nextName === curSpec.name) { close(); return; }
+    try {
+      if (curSpec.installed && bridge.isDesktop()) {
+        const entry = await bridge.renameCharacter(curSpec.id, nextName);
+        curSpec.name = nextName;
+        if (curSpec.raw) curSpec.raw.name = nextName;
+        curSpec.rev = (entry && entry.rev) || (curSpec.rev + 1);
+        lastSavedManifestJson = JSON.stringify(buildExportManifest());
+        initialSpecJson = lastSavedManifestJson;
+        await registry.refresh();
+        renderSourceSelectors();
+        updateExportBox();
+        updateSaveUI();
+      } else {
+        curSpec.name = nextName;
+        if (curSpec.raw) curSpec.raw.name = nextName;
+        if (sessionChars.has(curSessionKey)) {
+          const item = sessionChars.get(curSessionKey);
+          const tag = item.label.match(/（[^）]+）$/)?.[0] || '（临时）';
+          item.label = `${nextName}${tag}`;
+          item.spec.name = nextName;
+        }
+        renderSourceSelectors();
+        markDirtyAndScheduleAutoSave();
+      }
+      close();
+      setToast(`已重命名为「${nextName}」`);
+    } catch (err) {
+      errEl.textContent = String(err.message || err);
+    }
+  };
+  $('btnRenameCancel').onclick = close;
+  $('btnRenameCloseX').onclick = close;
+  $('renameModal').onclick = e => { if (e.target === $('renameModal')) close(); };
+  $('btnRenameOk').onclick = submit;
+  inp.onkeydown = e => {
+    if (e.key === 'Enter') { e.preventDefault(); submit(); }
+    else if (e.key === 'Escape') { e.preventDefault(); close(); }
+  };
+}
+
+function deleteCurrentCharacter() {
+  if (!canModifyCurCharMeta()) return setToast('内置「大壮」不可删除', true);
+  const targetName = curSpec.name || curSpec.id;
+  const targetId = curSpec.id;
+  const targetSession = curSessionKey;
+  const isDisk = !!curSpec.installed && bridge.isDesktop();
+  openConfirmDialog({
+    title: '删除自定义角色',
+    html: isDisk
+      ? `确定删除已安装角色「<b>${targetName}</b>」吗？该角色目录与素材将从磁盘永久移除。`
+      : `确定移除导入的临时角色「<b>${targetName}</b>」吗？将释放其本地缓存并切回内置大壮。`,
+    async onConfirm() {
+      try {
+        if (isDisk) {
+          await bridge.deleteCharacter(targetId);
+          await registry.refresh();
+        }
+        if (curSpec && curSpec.blobMap instanceof Map) {
+          for (const u of new Set(curSpec.blobMap.values())) {
+            if (typeof u === 'string' && u.startsWith('blob:')) URL.revokeObjectURL(u);
+          }
+        }
+        sessionChars.delete(targetSession);
+        try { localStorage.removeItem('deskboy.calibrator.draft.' + targetSession); } catch (_) {}
+        try { localStorage.removeItem('deskboy.calibrator.draft.' + targetId); } catch (_) {}
+        mediaCache.clear();
+        loadCharacterSpec(registry.get('dazhuang'), null, 'dazhuang');
+        setToast(`已${isDisk ? '删除' : '移除'}角色「${targetName}」`);
+      } catch (err) {
+        setToast('删除失败：' + (err.message || err), true);
+      }
+    }
+  });
+}
+
+async function importZipFile(file) {
+  const entries = await parseZipBlob(file);
+  const name = file.name.replace(/\.(zip|deskboy)$/i, '');
+  const spec = await buildSpecFromVirtualFiles(entries, name);
+  loadCharacterSpec(spec, `${spec.name}（ZIP）`, spec.id);
+  const tip = spec._notice
+    ? `已载入 ZIP「${spec.name}」（${spec.actions.length} 动作）· ${spec._notice}`
+    : `已载入 ZIP「${spec.name}」（${spec.actions.length} 个动作）`;
+  setToast(tip);
+}
+
+function fileStemLower(relPath) {
+  return String(relPath || '').replace(/\\/g, '/').split('/').pop().replace(/\.[^.]+$/, '').toLowerCase();
+}
+
+async function applyImportedJson(parsed) {
+  if (!parsed || typeof parsed !== 'object') throw new Error('JSON 内容不是有效对象');
+  delete parsed.builtin;
+
+  if (parsed.POSE_LAYOUT) {
+    if (parsed.POSE_CANVAS && typeof parsed.POSE_CANVAS === 'object') {
+      const pc = parsed.POSE_CANVAS;
+      if (Number.isFinite(Number(pc.W || pc.width))) curSpec.canvas.width = Math.max(64, Math.round(Number(pc.W || pc.width)));
+      if (Number.isFinite(Number(pc.H || pc.height))) curSpec.canvas.height = Math.max(64, Math.round(Number(pc.H || pc.height)));
+      if (Number.isFinite(Number(pc.anchorX))) curSpec.canvas.anchorX = Math.round(Number(pc.anchorX));
+      if (Number.isFinite(Number(pc.anchorY))) curSpec.canvas.anchorY = Math.round(Number(pc.anchorY));
+    }
+    let matched = 0;
+    for (const act of curSpec.actions) {
+      const hit = parsed.POSE_LAYOUT[act.id];
+      if (hit && Number.isFinite(hit.ax) && Number.isFinite(hit.ay)) {
+        act.frames[0].ax = Math.round(hit.ax);
+        act.frames[0].ay = Math.round(hit.ay);
+        if (Number.isFinite(hit.s) && hit.s > 0) act.frames[0].s = Number(hit.s);
+        matched++;
+      }
+    }
+    if (curSpec.actionMap.has('sock')) {
+      const sockAct = curSpec.actionMap.get('sock');
+      for (let i = 0; i < sockAct.frames.length; i++) {
+        const hit = parsed.POSE_LAYOUT[`sock${i + 1}`];
+        if (hit && Number.isFinite(hit.ax) && Number.isFinite(hit.ay)) {
+          sockAct.frames[i].ax = Math.round(hit.ax);
+          sockAct.frames[i].ay = Math.round(hit.ay);
+          if (Number.isFinite(hit.s) && hit.s > 0) sockAct.frames[i].s = Number(hit.s);
+        }
+      }
+    }
+    if (curSpec.actionMap.has('music')) {
+      const mAct = curSpec.actionMap.get('music');
+      ['music', 'music2', 'music3', 'music2'].forEach((k, i) => {
+        const hit = parsed.POSE_LAYOUT[k];
+        if (hit && mAct.frames[i] && Number.isFinite(hit.ax) && Number.isFinite(hit.ay)) {
+          mAct.frames[i].ax = Math.round(hit.ax);
+          mAct.frames[i].ay = Math.round(hit.ay);
+          if (Number.isFinite(hit.s) && hit.s > 0) mAct.frames[i].s = Number(hit.s);
+        }
+      });
+    }
+    if (parsed.STRUGGLE_GRAB && curSpec.actionMap.has('struggle')) {
+      curSpec.actionMap.get('struggle').grabPoint = {
+        x: Math.round(parsed.STRUGGLE_GRAB.x),
+        y: Math.round(parsed.STRUGGLE_GRAB.y)
+      };
+    }
+    syncCanvasInputs();
+    renderActionList();
+    await selectAction(curActId, false);
+    markDirtyAndScheduleAutoSave();
+    setToast(`已导入旧版 POSE_LAYOUT（匹配 ${matched} 个动作）`);
+    return;
+  }
+
+  const incoming = normalizeManifest(parsed, {
+    id: curSpec.id,
+    rev: curSpec.rev,
+    installed: curSpec.installed,
+    isBuiltin: curSpec.builtin,
+    baseUrl: curSpec.baseUrl,
+    blobMap: curSpec.blobMap,
+    rawFileMap: curSpec.rawFileMap
+  });
+  if (!incoming.actions.length) throw new Error('JSON 中缺少有效的 actions 数组');
+
+  // 将导入的画布、绑定与动作参数精确套用到当前角色（保留本地可用素材路径与 blobMap）
+  curSpec.canvas = { ...incoming.canvas };
+  if (Number.isFinite(incoming.defaultScale) && incoming.defaultScale > 0) {
+    curSpec.defaultScale = incoming.defaultScale;
+  }
+  if (incoming.defaultAction && curSpec.actionMap.has(incoming.defaultAction)) {
+    curSpec.defaultAction = incoming.defaultAction;
+  }
+  for (const [slot, target] of Object.entries(incoming.bindings || {})) {
+    if (target && curSpec.actionMap.has(target)) curSpec.bindings[slot] = target;
+  }
+
+  const inById = incoming.actionMap;
+  const inByStem = new Map();
+  for (const ia of incoming.actions) {
+    const f0 = ia.frames[0];
+    if (f0) inByStem.set(fileStemLower(f0.file), ia);
+  }
+
+  let matched = 0;
+  let refSizeChanged = false;
+  for (const curAct of curSpec.actions) {
+    const inAct = inById.get(curAct.id)
+      || (curAct.frames[0] ? inByStem.get(fileStemLower(curAct.frames[0].file)) : null);
+    if (!inAct) continue;
+    matched++;
+    if (inAct.label) curAct.label = inAct.label;
+    if (inAct.category) curAct.category = inAct.category;
+    if (inAct.playback) curAct.playback = inAct.playback;
+    if (Number.isFinite(inAct.frameDur)) curAct.frameDur = inAct.frameDur;
+    if (Array.isArray(inAct.dwell) && inAct.dwell.length >= 2) curAct.dwell = inAct.dwell.slice();
+    curAct.grabPoint = inAct.grabPoint ? { ...inAct.grabPoint } : null;
+    if (inAct.effects && typeof inAct.effects === 'object') curAct.effects = { ...inAct.effects };
+    if (inAct.blink && typeof inAct.blink === 'object') {
+      curAct.blink = {
+        ...inAct.blink,
+        ...(curAct.blink && curAct.blink.closedFile && !inAct.blink.closedFile ? { closedFile: curAct.blink.closedFile } : {})
+      };
+    }
+
+    for (let i = 0; i < curAct.frames.length; i++) {
+      const cf = curAct.frames[i];
+      const cfStem = fileStemLower(cf.file);
+      const inf = inAct.frames.find(x => fileStemLower(x.file) === cfStem)
+        || inAct.frames[Math.min(i, inAct.frames.length - 1)];
+      if (!inf) continue;
+      const oldRef = JSON.stringify(cf.refSize || null);
+      const nextRef = inf.refSize ? inf.refSize.slice() : null;
+      if (oldRef !== JSON.stringify(nextRef)) {
+        refSizeChanged = true;
+        rawSourceBackup.delete(assetKey(curVariant, cf.file));
+      }
+      cf.ax = inf.ax;
+      cf.ay = inf.ay;
+      cf.s = inf.s;
+      if (Number.isFinite(inf.dur)) cf.dur = inf.dur;
+      cf.refSize = nextRef;
+    }
+  }
+  if (refSizeChanged) mediaCache.clear();
+
+  syncCanvasInputs();
+  renderActionList();
+  await selectAction(curActId, false);
+  markDirtyAndScheduleAutoSave();
+  setToast(`已导入 JSON：成功匹配并更新 ${matched}/${curSpec.actions.length} 个动作参数`);
+}
+
+if ($('btnRenameChar')) $('btnRenameChar').onclick = openRenameDialog;
+if ($('btnDeleteChar')) $('btnDeleteChar').onclick = deleteCurrentCharacter;
+if ($('btnGuide')) $('btnGuide').onclick = () => { $('guideModal').hidden = false; };
+if ($('btnGuideClose')) $('btnGuideClose').onclick = () => { $('guideModal').hidden = true; };
+if ($('btnGuideCloseX')) $('btnGuideCloseX').onclick = () => { $('guideModal').hidden = true; };
+if ($('guideModal')) $('guideModal').onclick = e => { if (e.target === $('guideModal')) $('guideModal').hidden = true; };
+
+$('btnPickDir').onclick = () => $('inDir').click();
+$('inDir').onchange = async e => {
+  const files = Array.from(e.target.files || []);
+  e.target.value = '';
+  if (!files.length) return;
+  try {
+    const firstRel = files[0].webkitRelativePath || files[0].name;
+    const folderName = firstRel.includes('/') ? firstRel.split('/')[0] : 'custom';
+    const spec = await buildSpecFromVirtualFiles(
+      files.map(f => ({ path: f.webkitRelativePath || f.name, file: f })),
+      folderName
+    );
+    loadCharacterSpec(spec, `${spec.name}（本地目录）`, spec.id);
+    const tip = spec._notice
+      ? `已载入本地目录「${spec.name}」（${spec.actions.length} 动作）· ${spec._notice}`
+      : `已载入本地目录「${spec.name}」（${spec.actions.length} 个动作）`;
+    setToast(tip);
+  } catch (err) {
+    setToast('导入目录失败：' + err.message, true);
+  }
+};
+
+$('btnPickZip').onclick = () => $('inZip').click();
+$('inZip').onchange = async e => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    await importZipFile(file);
+  } catch (err) {
+    setToast('解析 ZIP 失败：' + err.message, true);
+  }
+};
+
+if ($('btnImportJson')) $('btnImportJson').onclick = () => $('inJson').click();
+if ($('inJson')) $('inJson').onchange = async e => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const parsed = JSON.parse(await file.text());
+    await applyImportedJson(parsed);
+  } catch (err) {
+    setToast('导入 JSON 失败：' + err.message, true);
+  }
+};
+
+$('btnPickImgs').onclick = () => $('inImgs').click();
+$('inImgs').onchange = async e => {
+  const files = e.target.files;
+  await appendPickedImageFiles(files);
+  e.target.value = '';
+};
+
+const wrap = $('canvasWrap');
+wrap.addEventListener('dragover', e => { e.preventDefault(); wrap.classList.add('dragover'); });
+wrap.addEventListener('dragleave', () => wrap.classList.remove('dragover'));
+wrap.addEventListener('drop', async e => {
+  e.preventDefault();
+  wrap.classList.remove('dragover');
+  const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+  if (!files.length) return;
+  const zipFile = files.find(f => /\.(zip|deskboy)$/i.test(f.name));
+  if (zipFile) {
+    try { await importZipFile(zipFile); } catch (err) { setToast('解析 ZIP 失败：' + err.message, true); }
+    return;
+  }
+  const jsonFile = files.find(f => /\.json$/i.test(f.name));
+  if (jsonFile) {
+    try { await applyImportedJson(JSON.parse(await jsonFile.text())); } catch (err) { setToast('导入 JSON 失败：' + err.message, true); }
+    return;
+  }
+  await appendPickedImageFiles(files);
+});
+
+async function loadFromRemoteUrl(url) {
+  const clean = String(url || '').trim();
+  if (!clean) return setToast('请输入远程 character.json 地址', true);
+  try {
+    setToast('正在在线加载…');
+    const resp = await fetch(clean);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const json = await resp.json();
+    const baseUrl = new URL('.', clean).href;
+    const spec = normalizeManifest(json, { id: json.id || 'online_char', baseUrl });
+    if (!spec.actions.length) throw new Error('清单中缺少动作');
+    loadCharacterSpec(spec, `${spec.name}（在线）`, spec.id);
+    setToast(`已在线加载「${spec.name}」（${spec.actions.length} 个动作）`);
+  } catch (err) {
+    setToast('在线加载失败：' + err.message, true);
+  }
+}
+
+$('btnLoadUrl').onclick = () => loadFromRemoteUrl($('remoteUrl').value);
+$('btnLoadGithub').onclick = () => {
+  const onlineDz = normalizeManifest(BUILTIN_DAZHUANG.raw, {
+    id: 'dazhuang',
+    baseUrl: GITHUB_ASSETS_BASE,
+    isBuiltin: true
+  });
+  loadCharacterSpec(onlineDz, '大壮（GitHub 在线）', 'dazhuang_online');
+  setToast('已切换到 GitHub main 分支在线素材源');
+};
+
+$('btnSaveTop').onclick = () => saveAllChanges({ manual: true });
+$('btnSaveTauri').onclick = () => saveAllChanges({ manual: true });
+$('chkAutoSave').onchange = () => {
+  autoSaveEnabled = !!$('chkAutoSave').checked;
+  if (autoSaveEnabled && canAutoSaveNow() && isDirty()) {
+    saveAllChanges({ manual: false, silent: true });
+  }
+};
+
+let desktopExportDir = '';
+let browserExportDirHandle = null;
+
+function openPrefsDb() {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise(resolve => {
+    try {
+      const req = indexedDB.open('deskboy-helper-prefs', 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains('kv')) req.result.createObjectStore('kv');
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch (_) { resolve(null); }
+  });
+}
+
+async function idbGetPref(key) {
+  const db = await openPrefsDb();
+  if (!db) return null;
+  return new Promise(resolve => {
+    try {
+      const tx = db.transaction('kv', 'readonly');
+      const req = tx.objectStore('kv').get(key);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    } catch (_) { resolve(null); }
+  });
+}
+
+async function idbSetPref(key, val) {
+  const db = await openPrefsDb();
+  if (!db) return;
+  await new Promise(resolve => {
+    try {
+      const tx = db.transaction('kv', 'readwrite');
+      if (val === null || val === undefined) tx.objectStore('kv').delete(key);
+      else tx.objectStore('kv').put(val, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch (_) { resolve(); }
+  });
+}
+
+function updateExportDirUI() {
+  const lbl = $('exportDirLabel');
+  const clearBtn = $('btnClearExportDir');
+  if (!lbl) return;
+  if (bridge.isDesktop()) {
+    if (desktopExportDir) {
+      lbl.textContent = `默认导出路径：${desktopExportDir}`;
+      lbl.title = desktopExportDir;
+      if (clearBtn) clearBtn.style.display = 'inline-block';
+    } else {
+      lbl.textContent = '默认导出路径：未设置（保存时手动选择）';
+      lbl.title = '点击右侧按钮可设置默认导出目录';
+      if (clearBtn) clearBtn.style.display = 'none';
+    }
+  } else if (browserExportDirHandle && browserExportDirHandle.name) {
+    lbl.textContent = `默认导出目录：${browserExportDirHandle.name}`;
+    lbl.title = `浏览器默认起始文件夹：${browserExportDirHandle.name}`;
+    if (clearBtn) clearBtn.style.display = 'inline-block';
+  } else {
+    lbl.textContent = '默认导出路径：未设置（保存时手动选择）';
+    lbl.title = typeof window.showSaveFilePicker === 'function'
+      ? '导出时弹出保存位置窗口，也可设置默认起始目录'
+      : '当前浏览器不支持目录选择，将直接下载到系统下载目录';
+    if (clearBtn) clearBtn.style.display = 'none';
+  }
+}
+
+async function initExportDirPrefs() {
+  try {
+    if (bridge.isDesktop()) {
+      desktopExportDir = (await bridge.getExportDir()) || '';
+    } else {
+      const handle = await idbGetPref('export_dir_handle');
+      if (handle && handle.kind === 'directory') browserExportDirHandle = handle;
+    }
+  } catch (_) {}
+  updateExportDirUI();
+}
+
+async function pickDefaultExportDir() {
+  try {
+    if (bridge.isDesktop()) {
+      const dir = await bridge.pickExportDir();
+      if (dir) {
+        desktopExportDir = dir;
+        updateExportDirUI();
+        setToast(`已设置默认导出路径：${dir}`);
+      }
+      return;
+    }
+    if (typeof window.showDirectoryPicker !== 'function') {
+      return setToast('当前浏览器不支持默认目录选择（保存时可手动选路径或直接下载）', true);
+    }
+    const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    if (handle) {
+      browserExportDirHandle = handle;
+      await idbSetPref('export_dir_handle', handle);
+      updateExportDirUI();
+      setToast(`已设置默认导出目录：${handle.name}`);
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    setToast('设置默认路径失败：' + (err.message || err), true);
+  }
+}
+
+async function clearDefaultExportDir() {
+  try {
+    if (bridge.isDesktop()) {
+      await bridge.setExportDir('');
+      desktopExportDir = '';
+    } else {
+      browserExportDirHandle = null;
+      await idbSetPref('export_dir_handle', null);
+    }
+    updateExportDirUI();
+    setToast('已清除默认导出路径');
+  } catch (err) {
+    setToast('清除失败：' + (err.message || err), true);
+  }
+}
+
+async function saveFileWithDialog({ defaultName, filterName, filterExts, mimeType, bytesOrBlob }) {
+  if (bridge.isDesktop()) {
+    const bytes = bytesOrBlob instanceof Blob
+      ? new Uint8Array(await bytesOrBlob.arrayBuffer())
+      : (bytesOrBlob instanceof Uint8Array ? bytesOrBlob : new TextEncoder().encode(String(bytesOrBlob)));
+    const savedPath = await bridge.saveExportFile({
+      defaultName,
+      filterName,
+      filterExts,
+      bytes
+    });
+    if (!savedPath) return { saved: false, cancelled: true };
+    return { saved: true, path: savedPath };
+  }
+
+  if (typeof window.showSaveFilePicker === 'function') {
+    const acceptExts = (filterExts || []).map(e => (e.startsWith('.') ? e : '.' + e));
+    const pickerOpts = {
+      suggestedName: defaultName,
+      types: acceptExts.length ? [{
+        description: filterName || '文件',
+        accept: { [mimeType || 'application/octet-stream']: acceptExts }
+      }] : undefined
+    };
+    let handle = null;
+    try {
+      handle = await window.showSaveFilePicker({
+        ...pickerOpts,
+        startIn: browserExportDirHandle || 'downloads'
+      });
+    } catch (err) {
+      if (err && err.name === 'AbortError') return { saved: false, cancelled: true };
+      if (browserExportDirHandle) {
+        try {
+          handle = await window.showSaveFilePicker(pickerOpts);
+        } catch (err2) {
+          if (err2 && err2.name === 'AbortError') return { saved: false, cancelled: true };
+          throw err2;
+        }
+      } else {
+        throw err;
+      }
+    }
+    const writable = await handle.createWritable();
+    await writable.write(bytesOrBlob);
+    await writable.close();
+    return { saved: true, path: handle.name || defaultName };
+  }
+
+  const blob = bytesOrBlob instanceof Blob
+    ? bytesOrBlob
+    : new Blob([bytesOrBlob], { type: mimeType || 'application/octet-stream' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = defaultName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  return { saved: true, fallback: true, path: defaultName };
+}
+
+if ($('btnSetExportDir')) $('btnSetExportDir').onclick = pickDefaultExportDir;
+if ($('btnClearExportDir')) $('btnClearExportDir').onclick = clearDefaultExportDir;
+
+$('btnExportZip').onclick = async () => {
+  try {
+    const manifest = buildExportManifest();
+    const entries = [{ path: 'character.json', data: JSON.stringify(manifest, null, 2) }];
+    const added = new Set(['character.json']);
+
+    if (curSpec.rawFileMap instanceof Map) {
+      for (const [relPath, rawItem] of curSpec.rawFileMap.entries()) {
+        const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!cleanRel || added.has(cleanRel)) continue;
+        const edited = editedAssets.get(assetKey(curVariant, cleanRel));
+        const zipPath = edited ? (edited.diskRelPath || cleanRel) : cleanRel;
+        if (added.has(zipPath)) continue;
+        added.add(zipPath);
+        if (edited) {
+          entries.push({ path: zipPath, data: edited.pngBytes || await canvasToPngBytes(edited.canvas) });
+        } else {
+          const bytes = rawItem instanceof Uint8Array ? rawItem : new Uint8Array(await rawItem.arrayBuffer());
+          entries.push({ path: zipPath, data: bytes });
+        }
+      }
+    }
+
+    const pushAsset = async (rel, canvasFallback = null) => {
+      if (!rel) return;
+      const diskRel = resolveDiskRelPath(curSpec, curVariant, rel);
+      const edited = editedAssets.get(assetKey(curVariant, rel));
+      const zipPath = edited ? (edited.diskRelPath || diskRel) : diskRel;
+      if (added.has(zipPath)) return;
+      added.add(zipPath);
+
+      if (edited) {
+        const bytes = edited.pngBytes || await canvasToPngBytes(edited.canvas);
+        entries.push({ path: zipPath, data: bytes });
+        return;
+      }
+      if (pendingRawBlobs.has(diskRel)) {
+        entries.push({ path: zipPath, data: pendingRawBlobs.get(diskRel) });
+        return;
+      }
+      const urls = resolveAssetUrls(curSpec, curVariant, rel, {
+        assetRoot: assetRootFor(curSpec), baseUrl: curSpec.baseUrl
+      });
+      for (const u of urls) {
+        try {
+          const resp = await fetch(u);
+          if (resp.ok) {
+            entries.push({ path: zipPath, data: new Uint8Array(await resp.arrayBuffer()) });
+            return;
+          }
+        } catch (_) {}
+      }
+      if (canvasFallback) {
+        entries.push({ path: zipPath, data: await canvasToPngBytes(canvasFallback) });
+      }
+    };
+
+    if (curSpec.avatar) await pushAsset(curSpec.avatar);
+    for (const act of curSpec.actions) {
+      const media = await getActionMedia(curSpec, curVariant, act, false);
+      for (let i = 0; i < act.frames.length; i++) {
+        const rel = act.frames[i].file;
+        const mf = media[Math.min(i, media.length - 1)];
+        await pushAsset(rel, mf ? sourceToCanvas(mf.source) : null);
+      }
+      if (act.blink && act.blink.closedFile) await pushAsset(act.blink.closedFile);
+      if (act.projectile && act.projectile.file) await pushAsset(act.projectile.file);
+    }
+
+    const blob = buildZipBlob(entries);
+    const defaultName = `${curSpec.id || 'character'}.zip`;
+    const res = await saveFileWithDialog({
+      defaultName,
+      filterName: '角色压缩包 (.zip)',
+      filterExts: ['zip', 'deskboy'],
+      mimeType: 'application/zip',
+      bytesOrBlob: blob
+    });
+    if (!res.saved) return setToast('已取消导出 ZIP');
+    setToast(`已导出完整角色包（${entries.length} 个文件）：${res.path}`);
+  } catch (err) {
+    setToast('导出 ZIP 失败：' + err.message, true);
+  }
+};
+
+$('btnDownload').onclick = async () => {
+  try {
+    updateExportBox();
+    const blob = new Blob([$('outBox').value], { type: 'application/json;charset=utf-8' });
+    const res = await saveFileWithDialog({
+      defaultName: 'character.json',
+      filterName: 'JSON 配置文件 (.json)',
+      filterExts: ['json'],
+      mimeType: 'application/json',
+      bytesOrBlob: blob
+    });
+    if (!res.saved) return setToast('已取消保存 character.json');
+    setToast(`已保存 JSON：${res.path}`);
+  } catch (err) {
+    setToast('导出 JSON 失败：' + err.message, true);
+  }
+};
+
+$('btnCopy').onclick = async () => {
+  updateExportBox();
+  const box = $('outBox');
+  let ok = false;
+  try { await navigator.clipboard.writeText(box.value); ok = true; } catch (_) {}
+  if (!ok) { box.select(); ok = document.execCommand('copy'); }
+  setToast(ok ? '已复制 character.json 到剪贴板' : '请手动全选文本框复制');
+};
+
+$('btnImportText').onclick = async () => {
+  try {
+    const parsed = JSON.parse($('outBox').value.trim());
+    await applyImportedJson(parsed);
+  } catch (err) {
+    setToast('JSON 解析失败：' + err.message, true);
+  }
+};
+
+$('btnResetOne').onclick = async () => {
+  const orig = JSON.parse(initialSpecJson);
+  const origAct = (orig.actions || []).find(a => a.id === curActId);
+  const curAct = curSpec.actionMap.get(curActId);
+  if (!origAct || !curAct) return;
+  for (let i = 0; i < curAct.frames.length; i++) {
+    const fr = curAct.frames[i];
+    const ak = assetKey(curVariant, fr.file);
+    const ed = editedAssets.get(ak);
+    if (ed && ed.thumbUrl) URL.revokeObjectURL(ed.thumbUrl);
+    editedAssets.delete(ak);
+    frameMatteMap.delete(frameKey(curVariant, curActId, i));
+  }
+  const normalizedOrig = normalizeManifest({ actions: [origAct] }).actions[0];
+  if (curSpec.avatar !== orig.avatar) curSpec.avatar = orig.avatar || curSpec.avatar;
+  curAct.frames = normalizedOrig.frames;
+  curAct.grabPoint = normalizedOrig.grabPoint || null;
+  curFrameIdx = 0;
+  compareOriginal = false;
+  mattePreviewCache = { key: '', canvas: null };
+  renderActionList();
+  await selectAction(curActId, false);
+  markDirtyAndScheduleAutoSave();
+  setToast(`已还原动作「${curAct.label}」`);
+};
+
+$('btnResetAll').onclick = () => {
+  try { localStorage.removeItem('deskboy.calibrator.draft.' + curSessionKey); } catch (_) {}
+  const orig = JSON.parse(initialSpecJson);
+  const spec = normalizeManifest(orig, {
+    id: curSpec.id,
+    rev: curSpec.rev,
+    installed: curSpec.installed,
+    isBuiltin: curSpec.builtin,
+    baseUrl: curSpec.baseUrl,
+    blobMap: curSpec.blobMap,
+    rawFileMap: curSpec.rawFileMap
+  });
+  loadCharacterSpec(spec, null, curSessionKey);
+  setToast('已恢复初始参数');
+};
+
+window.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    saveAllChanges({ manual: true });
+    return;
+  }
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+  const step = e.shiftKey ? 5 : 1;
+  let dx = 0, dy = 0;
+  if (e.key === 'ArrowLeft') dx = -step;
+  else if (e.key === 'ArrowRight') dx = step;
+  else if (e.key === 'ArrowUp') dy = -step;
+  else if (e.key === 'ArrowDown') dy = step;
+  else return;
+  e.preventDefault();
+  const act = curSpec.actionMap.get(curActId);
+  if (!act) return;
+  if (editMode === 'grab') {
+    act.grabPoint = act.grabPoint || { x: 0, y: 0 };
+    act.grabPoint.x += dx;
+    act.grabPoint.y += dy;
+  } else {
+    const f = effectiveFrameParams(act, curFrameIdx);
+    f.ax = (f.ax || 0) + dx;
+    f.ay = (f.ay || 0) + dy;
+  }
+  syncInputs(); refreshListRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
+});
+
+async function boot() {
+  await bridge.init();
+  await initExportDirPrefs();
+  await registry.refresh();
+  const params = new URLSearchParams(location.search);
+  const reqId = params.get('char') || 'dazhuang';
+  loadCharacterSpec(registry.get(reqId), null, reqId);
+
+  bridge.on('calibrator-open', async p => {
+    await registry.refresh();
+    const reqChar = p && p.charId;
+    if (!reqChar || (curSpec && curSpec.id === reqChar)) {
+      const target = reqChar ? registry.get(reqChar) : curSpec;
+      if (target && !isDirty() && target.rev !== curSpec.rev) {
+        loadCharacterSpec(target, null, target.id, {
+          variant: curVariant, actId: curActId, frameIdx: curFrameIdx
+        });
+      } else {
+        renderSourceSelectors();
+        updateSaveUI();
+      }
+      return;
+    }
+    if (isDirty() && canAutoSaveNow()) {
+      await saveAllChanges({ manual: false, silent: true });
+    }
+    const target = registry.get(reqChar);
+    loadCharacterSpec(target, null, target.id);
+  });
+  bridge.on('calibrator-hide', () => {
+    if (isDirty() && canAutoSaveNow()) {
+      saveAllChanges({ manual: false, silent: true });
+    }
+  });
+  bridge.on('characters-changed', async () => {
+    await registry.refresh();
+    renderSourceSelectors();
+  });
+  window.addEventListener('pagehide', () => {
+    if (isDirty() && canAutoSaveNow()) saveAllChanges({ manual: false, silent: true });
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && isDirty() && canAutoSaveNow()) saveAllChanges({ manual: false, silent: true });
+  });
+
+  clearInterval(animTimer);
+  animTimer = setInterval(() => {
+    if (previewTab === 'seat' && animOn && curSpec) {
+      const act = curSpec.actionMap.get(curActId);
+      if (act && (act.frames.length > 1 || (act.frames[0] && /\.(gif|webp)$/i.test(act.frames[0].file)))) {
+        drawSeatPreview();
+      }
+    }
+  }, 120);
+}
+
+boot();

@@ -11,6 +11,7 @@ pub struct ForegroundInfo {
     pub mon_bounds: (f64, f64, f64, f64),
     pub mon_work: (f64, f64, f64, f64),
     pub is_fullscreen: bool,
+    pub id: i64,
 }
 
 #[repr(C)]
@@ -81,6 +82,7 @@ extern "system" {
     fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, flags: u32) -> i32;
     fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
     fn IsWindowVisible(hwnd: isize) -> i32;
+    fn IsWindow(hwnd: isize) -> i32;
     fn IsIconic(hwnd: isize) -> i32;
     fn GetClassNameW(hwnd: isize, buf: *mut u16, max: i32) -> i32;
     fn GetCursorPos(p: *mut Point) -> i32;
@@ -115,6 +117,7 @@ extern "system" {
     ) -> i32;
     fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
     fn GetWindow(hwnd: isize, cmd: u32) -> isize;
+    fn EnumWindows(cb: unsafe extern "system" fn(isize, isize) -> i32, param: isize) -> i32;
     fn RegisterClassW(wc: *const WndClassW) -> u16;
     fn CreateWindowExW(
         ex_style: u32,
@@ -283,6 +286,12 @@ fn valid_target_rect(hwnd: isize) -> Option<Rect> {
     Some(r)
 }
 
+/// 窗口是否已关闭或最小化（吸附目标消失判定）
+pub fn window_gone(id: i64) -> bool {
+    if id == 0 { return false; }
+    unsafe { IsWindow(id as isize) == 0 || IsIconic(id as isize) != 0 }
+}
+
 /// 全局光标物理像素坐标
 pub fn cursor_desktop() -> Option<(f64, f64)> {
     let mut p = Point::default();
@@ -338,6 +347,32 @@ pub fn foreground_info() -> Option<ForegroundInfo> {
             (wa.bottom - wa.top) as f64,
         ),
         is_fullscreen,
+        id: hwnd as i64,
+    })
+}
+
+/// 顶边靠近锚点、且与桌宠水平区间重叠的最上层有效窗口（拖拽吸附用，z序枚举）。
+/// 注意不能按光标点探测：拖拽抓取点在头部附近，锚点贴近窗口顶边时光标
+/// 还在窗口上方约半个身高处，点在窗口外必然探测落空（旧实现窗口吸附从不触发）。
+pub fn window_at(x0: f64, x1: f64, y: f64, tol: f64) -> Option<ForegroundInfo> {
+    struct Ctx { x0: i32, x1: i32, y: i32, tol: i32, found: isize }
+    unsafe extern "system" fn cb(hwnd: isize, param: isize) -> i32 {
+        let ctx = &mut *(param as *mut Ctx);
+        if let Some(r) = valid_target_rect(hwnd) {
+            if ctx.x1 > r.left && ctx.x0 < r.right && (ctx.y - r.top).abs() <= ctx.tol {
+                ctx.found = hwnd;
+                return 0;
+            }
+        }
+        1
+    }
+    let mut ctx = Ctx { x0: x0 as i32, x1: x1 as i32, y: y as i32, tol: tol.max(0.0) as i32, found: 0 };
+    unsafe { EnumWindows(cb, &mut ctx as *mut Ctx as isize) };
+    if ctx.found == 0 { return None; }
+    let r = valid_target_rect(ctx.found)?;
+    Some(ForegroundInfo {
+        rect: (r.left as f64, r.top as f64, (r.right - r.left) as f64, (r.bottom - r.top) as f64),
+        mon_bounds: (0.0, 0.0, 0.0, 0.0), mon_work: (0.0, 0.0, 0.0, 0.0), is_fullscreen: false, id: ctx.found as i64,
     })
 }
 
@@ -442,13 +477,10 @@ fn raise_topmost_pair(pet_hwnd: isize, panel_hwnd: Option<isize>, throttle_ms: u
     }
     Z_LAST_RAISE_MS.store(now_ms, Ordering::Relaxed);
     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    // 设置窗口已取消置顶：只抬桌宠本体，不再连带 panel
+    let _ = panel_hwnd;
     unsafe {
         SetWindowPos(pet_hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
-        if let Some(ph) = panel_hwnd {
-            if ph != 0 && IsWindowVisible(ph) != 0 {
-                SetWindowPos(ph, HWND_TOPMOST, 0, 0, 0, 0, flags);
-            }
-        }
     }
 }
 

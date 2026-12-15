@@ -1,5 +1,6 @@
-// 飞向鼠标的袜子：独立小窗自己沿抛物线飞行，命中后炸星星
+// 飞向鼠标的投掷道具（袜子或自定义道具）：独立小窗沿抛物线飞行，命中后炸星星
 import { SKIN_DIRS, DEFAULT_SKIN } from './config.js';
+import { loadMediaFrames } from './anim_decoder.js';
 
 const TAURI = window.__TAURI__;
 const invoke = (cmd, args = {}) => TAURI.core.invoke(cmd, args);
@@ -24,7 +25,7 @@ function setupCanvas() {
 
 setupCanvas();
 
-let sprite = null;
+let spriteFrames = null;
 let spriteKey = '';
 let fly = null;
 let fx = null;
@@ -34,43 +35,51 @@ window.addEventListener('error', e => {
   invoke('debug_log', { msg: 'sock ERROR ' + e.message + ' @' + e.lineno }).catch(() => {});
 });
 
-function loadImage(urls) {
-  return new Promise(resolve => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => {
-      urls.shift();
-      if (!urls.length) return resolve(null);
-      img.src = urls[0];
-    };
-    img.src = urls[0];
-  });
-}
-
-async function getSprite(skin) {
+async function getSpriteFrames(skin, spriteUrl) {
   const dir = SKIN_DIRS[skin] || SKIN_DIRS[DEFAULT_SKIN];
-  if (sprite && spriteKey === dir) return sprite;
-  const img = await loadImage([
-    `assets/${dir}/sockfly.webp`,
-    `assets/${SKIN_DIRS[DEFAULT_SKIN]}/sockfly.webp`
-  ]);
-  if (!img) return null;
-  const c = document.createElement('canvas');
-  c.width = img.width;
-  c.height = img.height;
-  const cx = c.getContext('2d');
-  cx.drawImage(img, 0, 0);
-  sprite = c;
-  spriteKey = dir;
-  return c;
+  const key = spriteUrl ? ('url|' + spriteUrl) : ('skin|' + dir);
+  if (spriteFrames && spriteKey === key) return spriteFrames;
+
+  const urls = spriteUrl
+    ? [spriteUrl]
+    : [
+        `assets/${dir}/sockfly.webp`,
+        `assets/${SKIN_DIRS[DEFAULT_SKIN]}/sockfly.webp`
+      ];
+
+  const media = await loadMediaFrames(urls, '', { staticOnly: !spriteUrl });
+  if (!media || !media.frames.length) return null;
+  spriteFrames = media.frames.map(f => {
+    const c = document.createElement('canvas');
+    const src = f.source;
+    c.width = src.naturalWidth || src.width || 64;
+    c.height = src.naturalHeight || src.height || 64;
+    c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+    return { canvas: c, dur: f.dur || 0.12 };
+  });
+  spriteKey = key;
+  return spriteFrames;
 }
 
-function drawSock(scale) {
+function activeSprite(elapsed) {
+  if (!spriteFrames || !spriteFrames.length) return null;
+  if (spriteFrames.length === 1) return spriteFrames[0].canvas;
+  const total = spriteFrames.reduce((a, f) => a + f.dur, 0);
+  let t = elapsed % Math.max(0.05, total);
+  for (const f of spriteFrames) {
+    if (t < f.dur) return f.canvas;
+    t -= f.dur;
+  }
+  return spriteFrames[0].canvas;
+}
+
+function drawSock(scale, elapsed) {
   ctx.clearRect(0, 0, BOX, BOX);
-  if (!sprite) return;
-  const w = Math.max(2, sprite.width * scale);
-  const h = Math.max(2, sprite.height * scale);
-  ctx.drawImage(sprite, (BOX - w) / 2, (BOX - h) / 2, w, h);
+  const sp = activeSprite(elapsed);
+  if (!sp) return;
+  const w = Math.max(2, sp.width * scale);
+  const h = Math.max(2, sp.height * scale);
+  ctx.drawImage(sp, (BOX - w) / 2, (BOX - h) / 2, w, h);
 }
 
 function drawStar(t) {
@@ -109,7 +118,7 @@ function frame() {
     if (p < 1) {
       const x = fly.x0 + (fly.tx - fly.x0) * p;
       const y = fly.y0 + (fly.ty - fly.y0) * p - 4 * fly.arc * p * (1 - p);
-      drawSock(fly.scale);
+      drawSock(fly.scale, t - fly.t0);
       invoke('sock_move', { cx: x, cy: y });
       requestAnimationFrame(frame);
       return;
@@ -133,9 +142,8 @@ function frame() {
 }
 
 async function onFly(p) {
-  // 袜子窗口可能在另一块缩放比例不同的屏幕上，每次飞行前对齐一次 DPR
   if (Math.abs((window.devicePixelRatio || 1) - dpr) > 0.01) setupCanvas();
-  const sp = await getSprite(p.skin || DEFAULT_SKIN);
+  const sp = await getSpriteFrames(p.skin || DEFAULT_SKIN, p.spriteUrl || '');
   if (!sp) return;
   const y0 = p.y0, ty = p.ty;
   fly = {

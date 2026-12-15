@@ -2,7 +2,8 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<title>大壮桌宠 · 锚点与缩放可视化校准器</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeskBoy · 角色助手（独立版）</title>
 <style>
   :root {
     --bg: #16181d;
@@ -28,45 +29,63 @@
     flex-direction: column;
   }
   header {
-    height: 48px;
-    padding: 0 16px;
+    padding: 8px 14px;
     background: var(--panel);
     border-bottom: 1px solid var(--border);
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 8px 12px;
     flex-shrink: 0;
   }
-  .title { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 10px; }
-  .badge { font-size: 11px; color: var(--cyan); background: rgba(0,240,255,0.12); padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(0,240,255,0.3); }
-  .toolbar-group { display: flex; align-items: center; gap: 8px; }
-  button, select, input[type="number"] {
+  .title { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  .badge {
+    font-size: 11px; color: var(--cyan); background: rgba(0,240,255,0.12);
+    padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(0,240,255,0.3);
+  }
+  .toolbar-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  button, select, input[type="number"], input[type="url"] {
     background: var(--panel-2);
     color: var(--text);
     border: 1px solid var(--border);
     border-radius: 6px;
-    padding: 5px 10px;
+    padding: 5px 9px;
     font: inherit;
-    cursor: pointer;
     outline: none;
   }
-  button:hover { border-color: var(--accent); }
-  button.primary {
-    background: #0284c7;
-    border-color: #0ea5e9;
-    color: #fff;
-    font-weight: 600;
-  }
+  button, select { cursor: pointer; white-space: nowrap; }
+  button:hover, select:hover { border-color: var(--accent); }
+  button.primary { background: #0284c7; border-color: #0ea5e9; color: #fff; font-weight: 600; }
   button.primary:hover { background: #0369a1; }
-  button.active { background: rgba(56,189,248,0.2); border-color: var(--accent); color: #fff; }
-  input[type="number"] { width: 72px; cursor: text; padding: 4px 6px; text-align: center; }
+  button.ok { background: #15803d; border-color: #22c55e; color: #fff; font-weight: 600; }
+  button.ok:hover { background: #166534; }
+  button.active { background: rgba(56,189,248,0.22); border-color: var(--accent); color: #fff; }
+  input[type="number"] { width: 66px; cursor: text; padding: 4px 6px; text-align: center; }
+  input[type="url"] { cursor: text; user-select: text; }
+  input[type="range"] { accent-color: var(--accent); cursor: pointer; }
+  input[type="color"] {
+    width: 28px; height: 26px; padding: 1px; border: 1px solid var(--border);
+    border-radius: 6px; background: var(--panel-2); cursor: pointer;
+  }
+
+  .source-bar {
+    padding: 7px 14px;
+    background: #1a1d24;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    flex-shrink: 0;
+  }
+  .field { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
 
   main {
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 270px 1fr 430px;
+    grid-template-columns: 265px 1fr 415px;
   }
   aside {
     background: var(--panel);
@@ -75,14 +94,17 @@
     flex-direction: column;
     min-height: 0;
   }
-  .skin-bar {
-    padding: 10px;
+  .canvas-cfg {
+    padding: 8px 10px;
     border-bottom: 1px solid var(--border);
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 4px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    font-size: 11px;
+    color: var(--muted);
   }
-  .skin-bar button { padding: 5px 4px; font-size: 11px; }
+  .canvas-cfg label { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+  .canvas-cfg input { width: 58px; padding: 2px 4px; font-size: 11px; }
   .pose-list {
     flex: 1;
     overflow-y: auto;
@@ -104,13 +126,22 @@
   .pose-item.active { background: rgba(56,189,248,0.14); border-color: var(--accent); }
   .pose-item img {
     width: 34px; height: 38px; object-fit: contain;
-    background: #2f333e; border-radius: 4px; flex-shrink: 0;
+    background-image:
+      linear-gradient(45deg, #2b303a 25%, transparent 25%),
+      linear-gradient(-45deg, #2b303a 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #2b303a 75%),
+      linear-gradient(-45deg, transparent 75%, #2b303a 75%);
+    background-size: 10px 10px;
+    background-position: 0 0, 0 5px, 5px -5px, -5px 0;
+    background-color: #20242c;
+    border-radius: 4px; flex-shrink: 0;
   }
   .pose-meta { flex: 1; min-width: 0; }
-  .pose-name { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .pose-name { font-weight: 600; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
   .pose-coord { font-size: 11px; color: var(--muted); font-family: Consolas, monospace; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); display: none; }
-  .pose-item.dirty .dot { display: inline-block; }
+  .tag { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(56,189,248,0.16); color: #7dd3fc; }
+  .tag.bind { background: rgba(34,197,94,0.16); color: #86efac; }
+  .tag.matte { background: rgba(251,191,36,0.18); color: #fde047; }
 
   .editor-pane {
     display: flex;
@@ -120,15 +151,25 @@
     background: #121418;
   }
   .subbar {
-    padding: 8px 14px;
+    padding: 7px 12px;
     background: var(--panel);
     border-bottom: 1px solid var(--border);
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
+    gap: 7px 10px;
   }
-  .field { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+  .matte-bar {
+    padding: 8px 12px;
+    background: #1b202b;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+  }
+  .matte-bar[hidden] { display: none; }
+  .slider-val { min-width: 36px; text-align: right; color: var(--text); font-family: Consolas, monospace; font-size: 11.5px; }
   .canvas-wrap {
     flex: 1;
     overflow: auto;
@@ -138,6 +179,7 @@
     padding: 20px;
     position: relative;
   }
+  .canvas-wrap.dragover { outline: 2px dashed var(--accent); outline-offset: -8px; background: rgba(56,189,248,0.06); }
   .checker {
     background-image:
       linear-gradient(45deg, #2a2e38 25%, transparent 25%),
@@ -148,20 +190,28 @@
     background-position: 0 0, 0 10px, 10px -10px, -10px 0;
     background-color: #21242c;
   }
+  .bg-dark { background: #1c1f26; }
+  .bg-white { background: #ffffff; }
+  .bg-black { background: #000000; }
+  .bg-magenta { background: #ff00ff; }
   #editCanvas {
     display: block;
     cursor: crosshair;
     box-shadow: 0 12px 36px rgba(0,0,0,0.55);
     border: 1px solid var(--border);
   }
+  #editCanvas.eyedropper { cursor: copy; }
+  #editCanvas.hole { cursor: cell; }
   .statusbar {
-    height: 30px;
-    padding: 0 14px;
+    min-height: 28px;
+    padding: 4px 14px;
     background: var(--panel);
     border-top: 1px solid var(--border);
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 4px 12px;
     font-size: 12px;
     color: var(--muted);
   }
@@ -177,6 +227,7 @@
     padding: 8px 10px;
     border-bottom: 1px solid var(--border);
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 6px;
@@ -204,12 +255,12 @@
     background: var(--panel-2);
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 7px;
     flex-shrink: 0;
   }
   textarea {
     width: 100%;
-    height: 92px;
+    height: 84px;
     background: #111318;
     color: #cbd5e1;
     border: 1px solid var(--border);
@@ -219,603 +270,2516 @@
     resize: vertical;
     user-select: text;
   }
-  .export-actions { display: flex; gap: 6px; align-items: center; justify-content: space-between; }
-  .toast { font-size: 11px; color: #4ade80; }
+  .export-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; }
+  .export-dir-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-size: 11.5px; color: var(--muted);
+    background: #171a21; border: 1px solid var(--border); border-radius: 6px;
+    padding: 4px 8px;
+  }
+  .export-dir-row button { padding: 3px 7px; font-size: 11px; }
+  .export-dir-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .toast { font-size: 11.5px; color: #4ade80; min-height: 16px; }
+  button.danger { background: #7f1d1d; border-color: #dc2626; color: #fee2e2; }
+  button.danger:hover { background: #991b1b; border-color: #ef4444; }
+  .modal-mask {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.62);
+    display: flex; align-items: center; justify-content: center;
+    z-index: 9999; padding: 16px;
+  }
+  .modal-mask[hidden] { display: none; }
+  .modal-box {
+    width: min(560px, 100%); max-height: 86vh; overflow: auto;
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; box-shadow: 0 20px 50px rgba(0,0,0,0.65);
+    display: flex; flex-direction: column;
+  }
+  .modal-head {
+    padding: 12px 16px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 14px;
+  }
+  .modal-body { padding: 14px 16px; font-size: 12.5px; line-height: 1.65; color: #d6dce8; user-select: text; }
+  .modal-foot {
+    padding: 10px 16px; border-top: 1px solid var(--border);
+    display: flex; justify-content: flex-end; gap: 8px; background: var(--panel-2);
+  }
+  .guide-step { margin: 8px 0; padding: 8px 10px; background: var(--panel-2); border-radius: 6px; border: 1px solid var(--border); }
+  .guide-step b { color: var(--accent); }
+  .err-hint { color: #f87171; font-size: 12px; min-height: 18px; margin-top: 6px; }
 </style>
 </head>
 <body>
 <header>
   <div class="title">
-    <span>大壮桌宠 · 锚点校准工具</span>
-    <span class="badge">内裤边缘基准 · 600×712</span>
+    <span>DeskBoy · 角色助手（独立版）</span>
+    <span class="badge" id="canvasBadge">600×712</span>
+    <span class="badge" id="imgSizeBadge" style="color:#cbd5e1;border-color:var(--border);background:var(--panel-2)">-</span>
   </div>
   <div class="toolbar-group">
-    <span style="font-size:12px;color:var(--muted)">操作：在中间画布点击/拖动定位 → 右侧核对落坐高度 → 点击「复制配置」发给 AI</span>
+    <input type="file" id="inDir" webkitdirectory multiple hidden>
+    <input type="file" id="inZip" accept=".zip,.deskboy" hidden>
+    <input type="file" id="inJson" accept=".json,application/json" hidden>
+    <input type="file" id="inImgs" accept=".png,.gif,.webp,.jpg,.jpeg" multiple hidden>
+    <button id="btnPickDir" title="导入整个本地角色文件夹（支持含 character.json 或纯图片目录）">导入本地文件夹</button>
+    <button id="btnPickZip" title="导入 .zip / .deskboy 完整角色压缩包">导入 ZIP 包</button>
+    <button id="btnImportJson" title="从导出的 character.json 或 POSE_LAYOUT 文件读取锚点与缩放参数">导入 JSON</button>
+    <button id="btnPickImgs" title="向当前角色追加动作图片或 GIF/WebP 动图">追加图片/动图</button>
+    <button id="btnGuide" title="查看导入/导出与校准操作引导">使用引导</button>
   </div>
 </header>
 
+<div class="source-bar">
+  <div class="field">
+    <span>形象来源</span>
+    <select id="charSelect" style="min-width:165px"></select>
+    <button id="btnRenameChar" title="重命名当前自定义角色" style="display:none">重命名</button>
+    <button id="btnDeleteChar" class="danger" title="删除当前自定义角色" style="display:none">删除角色</button>
+  </div>
+  <div class="field">
+    <span>变体</span>
+    <select id="varSelect" style="min-width:105px"></select>
+  </div>
+  <div class="field" style="flex:1;min-width:240px">
+    <span>在线 URL</span>
+    <input type="url" id="remoteUrl" style="flex:1;min-width:150px" placeholder="https://.../character.json">
+    <button id="btnLoadUrl">在线加载</button>
+    <button id="btnLoadGithub">GitHub 在线示例</button>
+  </div>
+</div>
+
 <main>
   <aside>
-    <div class="skin-bar" id="skinBar">
-      <button data-skin="std_black" class="active">正装·黑袜</button>
-      <button data-skin="std_white">正装·白袜</button>
-      <button data-skin="summer_black_socks">清凉·黑袜</button>
-      <button data-skin="summer_white_socks">清凉·白袜</button>
-      <button data-skin="summer_black_shorts">清凉·黑短裤</button>
-      <button data-skin="summer_white_shorts">清凉·白短裤</button>
+    <div class="canvas-cfg">
+      <label>画布宽 <input type="number" id="cW" min="64" max="2048"></label>
+      <label>画布高 <input type="number" id="cH" min="64" max="2048"></label>
+      <label>基准 X <input type="number" id="cAx" min="0" max="2048"></label>
+      <label>基准 Y <input type="number" id="cAy" min="0" max="2048"></label>
+      <label>头顶 Y <input type="number" id="cHead" min="0" max="2048"></label>
+      <label>脚底 Y <input type="number" id="cFeet" min="0" max="2048"></label>
     </div>
     <div class="pose-list" id="poseList"></div>
   </aside>
 
   <section class="editor-pane">
     <div class="subbar">
-      <div class="field"><span>缩放画布</span>
-        <button data-zoom="1">1x</button>
-        <button data-zoom="1.5" class="active">1.5x</button>
-        <button data-zoom="2">2x</button>
-        <button data-zoom="3">3x</button>
+      <div class="field">
+        <span>视图</span>
+        <button id="btnZoomFit" title="自适应画布窗口大小">自适应</button>
+        <button id="btnZoomOut" title="缩小视图">-</button>
+        <input type="range" id="zoomRange" min="5" max="800" step="1" value="150" style="width:92px">
+        <button id="btnZoomIn" title="放大视图">+</button>
+        <input type="number" id="inZoomPct" min="5" max="1600" step="5" value="150" style="width:62px"><span>%</span>
+        <button id="btnZoom100">100%</button>
       </div>
-      <div class="field" id="targetSwitch" style="display:none">
-        <span>编辑目标</span>
+      <div class="field" id="frameCtrl" style="display:none">
+        <span>帧</span>
+        <select id="frameSelect"></select>
+        <button id="btnSyncFrames">同步全部帧</button>
+      </div>
+      <div class="field">
+        <span>点位</span>
         <button id="modeAnchor" class="active">青色: 着地锚点</button>
         <button id="modeGrab">绿色: 拎起抓点</button>
+        <button id="btnClearGrab" style="display:none">清除抓点</button>
       </div>
       <div class="field">ax <input type="number" id="inAx" step="1"></div>
       <div class="field">ay <input type="number" id="inAy" step="1"></div>
-      <div class="field">体型倍率 s <input type="number" id="inS" step="0.01" min="0.5" max="2.0"></div>
-      <button id="btnResetOne">还原当前动作</button>
+      <div class="field">
+        <span>体型 s</span>
+        <input type="range" id="inSRange" min="0.02" max="8" step="0.01" value="1" style="width:82px">
+        <input type="number" id="inS" step="0.01" min="0.01" max="20" style="width:64px">
+        <button id="btnAutoFitOne">自动适配</button>
+        <button id="btnAutoFitAll">全部适配</button>
+      </div>
+      <button id="btnToggleMatte">智能抠图</button>
+      <button id="btnResetOne">还原当前</button>
+      <button id="btnSaveTop" class="ok" title="保存当前角色的锚点、体型与抠图草稿 (Ctrl+S)">保存草稿</button>
+      <label class="field" title="调整锚点、体型或画布后自动保存草稿">
+        <input type="checkbox" id="chkAutoSave" checked> 自动保存
+      </label>
+      <span class="tag" id="saveStatusBadge">已保存</span>
     </div>
-    <div class="canvas-wrap">
+
+    <div class="matte-bar" id="matteBar" hidden>
+      <span class="tag matte" id="matteStatusBadge">预览中</span>
+      <div class="field">
+        <span>模式</span>
+        <select id="matteMode">
+          <option value="flood">边缘泛洪（保留内部同色）</option>
+          <option value="global">全局去色</option>
+        </select>
+      </div>
+      <label class="field" title="关闭后仅使用点选镂空或擦除笔，适合原本已有透明背景的素材">
+        <input type="checkbox" id="matteEdges" checked> 去除边缘底色
+      </label>
+      <div class="field">
+        <span>背景色</span>
+        <input type="color" id="matteColor" value="#ffffff">
+        <button id="modeEyedropper" title="点击画布采样背景色">吸管取色</button>
+        <button id="modeHole" title="在泛洪模式下点击内部封闭背景区镂空（不改主背景色，右键点可取消）">点选镂空</button>
+        <button id="modeErase" title="涂抹手动擦除残留背景">擦除笔</button>
+        <button id="modeRestore" title="涂抹恢复误抠的主体区域">恢复笔</button>
+        <button id="btnSampleBg" title="从四角与边缘自动采样背景色">自动采样</button>
+        <button id="btnBgWhite">纯白</button>
+        <button id="btnBgGreen">绿幕</button>
+        <button id="btnMatteUndo" style="display:none">撤销</button>
+        <button id="btnClearSeeds" style="display:none">清除选区</button>
+      </div>
+      <div class="field" id="brushSizeWrap" style="display:none">
+        <span>画笔</span>
+        <input type="range" id="matteBrush" min="4" max="80" step="2" value="18" style="width:72px">
+        <span class="slider-val" id="matteBrushVal">18px</span>
+      </div>
+      <div class="field">
+        <span>容差</span>
+        <input type="range" id="matteTol" min="0" max="140" step="1" value="32" style="width:82px">
+        <span class="slider-val" id="matteTolVal">32</span>
+      </div>
+      <div class="field">
+        <span>羽化</span>
+        <input type="range" id="matteFeather" min="0" max="20" step="0.5" value="2" style="width:82px">
+        <span class="slider-val" id="matteFeatherVal">2.0px</span>
+      </div>
+      <div class="field">
+        <span>收缩</span>
+        <input type="range" id="matteErode" min="0" max="6" step="1" value="0" style="width:62px">
+        <span class="slider-val" id="matteErodeVal">0px</span>
+      </div>
+      <div class="field">
+        <span>去杂边</span>
+        <input type="range" id="matteDefringe" min="0" max="100" step="5" value="70" style="width:66px">
+        <span class="slider-val" id="matteDefringeVal">70%</span>
+      </div>
+      <div class="field">
+        <select id="matteBgPreview" title="切换画布底色检查边缘白边或黑边">
+          <option value="checker">底色: 棋盘格</option>
+          <option value="dark">底色: 深灰</option>
+          <option value="white">底色: 纯白</option>
+          <option value="black">底色: 纯黑</option>
+          <option value="magenta">底色: 品红查边</option>
+        </select>
+        <button id="btnMatteCompare" title="切换显示未抠图原图进行前后对比">对比原图</button>
+        <label class="field" title="开启后应用抠图会自动按新透明区域重算锚点和体型倍率；默认关闭以保留手动调整好的位置">
+          <input type="checkbox" id="matteAutoFit"> 应用后重算锚点与体型
+        </label>
+      </div>
+      <div class="toolbar-group">
+        <button id="btnMatteApplyOne" class="primary">应用到当前帧</button>
+        <button id="btnMatteApplyAll">批量抠全部</button>
+        <button id="btnMatteRestore">还原原图</button>
+        <button id="btnDownloadPng">下载当前PNG</button>
+      </div>
+    </div>
+
+    <div class="canvas-wrap" id="canvasWrap">
       <canvas id="editCanvas" class="checker"></canvas>
     </div>
     <div class="statusbar">
       <span id="hoverInfo">鼠标坐标: -</span>
-      <span>微调快捷键: 方向键 ±1px · Shift + 方向键 ±5px</span>
+      <span>滚轮缩放视图 · 点击/拖动定位 · 方向键 ±1px · Shift+方向键 ±5px · 拖入图片</span>
     </div>
   </section>
 
   <section class="preview-pane">
     <div class="preview-tabs">
       <div class="toolbar-group">
-        <button id="tabSeat" class="active">单帧落坐窗沿预览</button>
-        <button id="tabGrid">25动作总览</button>
+        <button id="tabSeat" class="active">落坐窗沿预览</button>
+        <button id="tabGrid">动作总览</button>
       </div>
       <div class="toolbar-group" id="seatOpts">
-        <button id="btnGhost" class="active" title="叠加半透明张望(glance)方便对齐">叠影对比张望</button>
+        <button id="btnGhost" class="active">叠影对比</button>
+        <button id="btnAnim" class="active">播放动画</button>
         <button id="btnCycle">轮播</button>
       </div>
     </div>
     <div class="preview-body">
-      <canvas id="seatCanvas" width="380" height="462"></canvas>
+      <canvas id="seatCanvas" width="380" height="452"></canvas>
       <canvas id="gridCanvas" width="700" height="860" style="display:none"></canvas>
     </div>
     <div class="export-box">
       <div class="export-actions">
-        <button id="btnCopy" class="primary">复制配置 (发给 AI)</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button id="btnExportZip">导出角色 ZIP</button>
+          <button id="btnDownload" class="primary">下载 JSON</button>
+          <button id="btnCopy">复制 JSON</button>
+        </div>
         <div style="display:flex;gap:6px">
-          <button id="btnImport">导入下方文本</button>
-          <button id="btnResetAll">全部重置</button>
+          <button id="btnImportText">导入文本</button>
+          <button id="btnResetAll">重置</button>
         </div>
       </div>
-      <textarea id="outBox" spellcheck="false" placeholder="这里会实时生成完整配置；也可粘贴 JSON / JS 后点「导入下方文本」"></textarea>
-      <div class="toast" id="toast">已就绪：点击图片任意位置即可设置该动作的着地锚点</div>
+      <div class="export-dir-row">
+        <span class="export-dir-text" id="exportDirLabel" title="未设置默认导出路径">默认导出路径：未设置（保存时手动选择）</span>
+        <div style="display:flex;gap:4px;flex-shrink:0">
+          <button id="btnSetExportDir" title="设置导出 ZIP/JSON 时的默认起始文件夹">设置默认路径</button>
+          <button id="btnClearExportDir" title="清除默认导出路径" style="display:none">清除</button>
+        </div>
+      </div>
+      <textarea id="outBox" spellcheck="false" placeholder="实时生成完整 character.json；也可粘贴 character.json 或旧版 POSE_LAYOUT 后点「导入文本」"></textarea>
+      <div class="toast" id="toast">已就绪：支持自由缩放、智能抠图羽化、重名自动处理与 JSON/ZIP 导入导出</div>
     </div>
   </section>
 </main>
 
+<div class="modal-mask" id="guideModal" hidden>
+  <div class="modal-box">
+    <div class="modal-head">
+      <span>角色助手使用与导入导出引导（独立版）</span>
+      <button id="btnGuideCloseX">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="guide-step"><b>1. 四种导入方式的区别</b><br>
+        • <b>导入本地文件夹 / 导入 ZIP 包</b>：作为独立角色载入完整素材包；若其中 <code>character.json</code> 与内置「大壮」或已有角色重名/ID 冲突，系统会<b>自动改名并分配新 ID</b>，绝不覆盖内置角色。<br>
+        • <b>导入 JSON / 导出后再导入文本</b>：把导出的 <code>character.json</code> 或旧版 <code>POSE_LAYOUT</code> 参数套用到当前选中的角色（自动按动作 ID 或图片文件名匹配锚点、缩放 <code>s</code> 与基准尺寸 <code>refSize</code>），不会破坏现有图片资源。<br>
+        • <b>追加图片/动图 或 拖入画布</b>：直接把 <code>.zip</code>、<code>.json</code> 或图片拖到中间画布区即可识别导入。
+      </div>
+      <div class="guide-step"><b>2. 锚点与体型校准流程</b><br>
+        • 左侧选动作 → 在画布点击或拖动 <b>青色十字</b> 对准角色“坐到窗沿/地面”的接触点（抓点模式可调绿色拎起位置）。<br>
+        • 调 <b>体型 s</b> 让所有动作人物大小一致（看右侧“落坐窗沿预览”中的浅灰叠影即可对比基准姿势）。<br>
+        • 需要去白边/白底时点顶部 <b>智能抠图</b>，调整容差/羽化后点击「应用到当前帧」或「批量抠全部」。
+      </div>
+      <div class="guide-step"><b>3. 重命名、删除与导出路径</b><br>
+        • 导入后的自定义角色可点顶部 <b>重命名</b> 或 <b>删除角色</b>。<br>
+        • 点击 <b>导出角色 ZIP</b> 或 <b>下载 JSON</b> 时会弹出保存位置选择框；也可点击下方 <b>设置默认路径</b> 预设导出目录。
+      </div>
+      <div class="guide-step"><b>快捷键</b>：方向键微调 1px · Shift+方向键微调 5px · Ctrl+S 保存草稿 · 画布滚轮缩放视图</div>
+    </div>
+    <div class="modal-foot">
+      <button class="primary" id="btnGuideClose">我知道了</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="renameModal" hidden>
+  <div class="modal-box" style="width:min(400px,100%)">
+    <div class="modal-head">
+      <span>重命名角色</span>
+      <button id="btnRenameCloseX">✕</button>
+    </div>
+    <div class="modal-body">
+      <div style="margin-bottom:6px;color:var(--muted)">请输入新的角色显示名称（不能与内置「大壮」或已有角色重名）：</div>
+      <input type="text" id="renameInput" style="width:100%;padding:7px 10px" placeholder="例如：小蓝猫">
+      <div class="err-hint" id="renameErr"></div>
+    </div>
+    <div class="modal-foot">
+      <button id="btnRenameCancel">取消</button>
+      <button class="primary" id="btnRenameOk">确认重命名</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="confirmModal" hidden>
+  <div class="modal-box" style="width:min(400px,100%)">
+    <div class="modal-head">
+      <span id="confirmTitle">确认操作</span>
+      <button id="btnConfirmCloseX">✕</button>
+    </div>
+    <div class="modal-body" id="confirmMsg"></div>
+    <div class="modal-foot">
+      <button id="btnConfirmCancel">取消</button>
+      <button class="danger" id="btnConfirmOk">确认</button>
+    </div>
+  </div>
+</div>
+
 <script>
-const POSE_CANVAS = { W: 600, H: 712, anchorX: 284, anchorY: 496 };
+(() => {
+  const GITHUB_ASSETS = 'https://raw.githubusercontent.com/LOWERTOP/DeskBoy/main/src/assets';
+  const LOCAL_ASSETS = '../src/assets';
+  const IMAGE_EXT_RE = /\.(png|gif|webp|jpg|jpeg)$/i;
+  const ANIM_MIME = { gif: 'image/gif', webp: 'image/webp', apng: 'image/apng' };
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
-const POSES = [
-  ['glance',   '张望',     'e444b9ae'],
-  ['doze',     '犯困托腮', 'e1abd8e0'],
-  ['sad',      '睡着',     '090bc39e'],
-  ['phone',    '玩手机',   '37f477e0'],
-  ['bored',    '刺眼',     '1664efa8'],
-  ['blank',    '发呆',     'e5af3c2c'],
-  ['surprise', '惊讶',     '09f322d8'],
-  ['stretch',  '伸懒腰',   'c0613087'],
-  ['yawn',     '打哈欠',   '260bbadc'],
-  ['laugh',    '开心大笑', '51eae148'],
-  ['laugh2',   '大笑 B',   'd92d4e0e'],
-  ['typing',   '敲键盘',   'typing'],
-  ['shy',      '害羞挠头', 'shy'],
-  ['struggle', '拎起挣扎', 'struggle'],
-  ['fall',     '松手飞出', 'fall'],
-  ['tumble',   '落地翻滚', 'tumble'],
-  ['sign',     '举牌提醒', 'sign'],
-  ['sock1',    '脱袜 1',   'sock1'],
-  ['sock2',    '脱袜 2',   'sock2'],
-  ['sock3',    '脱袜 3',   'sock3'],
-  ['sock4',    '脱袜 4',   'sock4'],
-  ['sock5',    '脱袜 5',   'sock5'],
-  ['music',    '听歌 1',   'hp1'],
-  ['music2',   '听歌 2',   'hp2'],
-  ['music3',   '听歌 3',   'hp3']
-];
-
-const INITIAL_LAYOUT = {
-  glance:   { ax: 184, ay: 385, s: 1.00 },
-  doze:     { ax: 157, ay: 385, s: 1.00 },
-  sad:      { ax: 157, ay: 390, s: 0.99 },
-  phone:    { ax: 143, ay: 376, s: 1.00 },
-  bored:    { ax: 144, ay: 376, s: 1.00 },
-  blank:    { ax: 137, ay: 373, s: 1.00 },
-  surprise: { ax: 151, ay: 373, s: 1.00 },
-  stretch:  { ax: 127, ay: 386, s: 1.18 },
-  yawn:     { ax: 140, ay: 367, s: 1.00 },
-  laugh:    { ax: 179, ay: 380, s: 1.00 },
-  laugh2:   { ax: 173, ay: 379, s: 1.00 },
-  typing:   { ax: 147, ay: 376, s: 1.00 },
-  shy:      { ax: 203, ay: 387, s: 0.98 },
-  struggle: { ax: 144, ay: 283, s: 1.23 },
-  fall:     { ax: 160, ay: 352, s: 1.19 },
-  tumble:   { ax: 215, ay: 166, s: 1.16 },
-  sign:     { ax: 195, ay: 378, s: 1.08 },
-  sock1:    { ax: 269, ay: 348, s: 1.07 },
-  sock2:    { ax: 177, ay: 346, s: 1.10 },
-  sock3:    { ax: 243, ay: 351, s: 1.09 },
-  sock4:    { ax: 147, ay: 346, s: 1.08 },
-  sock5:    { ax: 171, ay: 334, s: 1.09 },
-  music:    { ax: 199, ay: 408, s: 0.96 },
-  music2:   { ax: 199, ay: 409, s: 0.96 },
-  music3:   { ax: 200, ay: 410, s: 0.96 }
-};
-const INITIAL_GRAB = { x: 169, y: 4 };
-
-let state = JSON.parse(JSON.stringify(INITIAL_LAYOUT));
-let grabState = { ...INITIAL_GRAB };
-let curKey = 'glance';
-let curSkin = 'std_black';
-let zoom = 1.5;
-let editMode = 'anchor'; // 'anchor' | 'grab'
-let previewTab = 'seat'; // 'seat' | 'grid'
-let ghostOn = true;
-let cycleTimer = null;
-let draggingPt = false;
-const imgCache = new Map();
-
-const SKIN_DIRS = {
-  std_black: '../src/assets/standard/black_socks/',
-  std_white: '../src/assets/standard/white_socks/',
-  summer_black_socks: '../src/assets/summer/P_black_socks/',
-  summer_white_socks: '../src/assets/summer/P_white_socks/',
-  summer_black_shorts: '../src/assets/summer/S_black_shorts/',
-  summer_white_shorts: '../src/assets/summer/S_white_shorts/'
-};
-
-function skinDir(skin) {
-  return SKIN_DIRS[skin] || SKIN_DIRS.std_black;
-}
-
-function loadSprite(skin, prefix) {
-  const url = skinDir(skin) + prefix + '.webp';
-  if (imgCache.has(url)) return Promise.resolve(imgCache.get(url));
-  return new Promise(resolve => {
-    const im = new Image();
-    im.onload = () => { imgCache.set(url, im); resolve(im); };
-    im.onerror = () => {
-      const fb = skinDir('std_black') + prefix + '.webp';
-      const im2 = new Image();
-      im2.onload = () => { imgCache.set(url, im2); resolve(im2); };
-      im2.onerror = () => resolve(null);
-      im2.src = fb;
-    };
-    im.src = url;
-  });
-}
-
-function prefixOf(key) {
-  const row = POSES.find(p => p[0] === key);
-  return row ? row[2] : 'e444b9ae';
-}
-
-function isDirty(key) {
-  const a = state[key], b = INITIAL_LAYOUT[key];
-  const g = key === 'struggle' && (grabState.x !== INITIAL_GRAB.x || grabState.y !== INITIAL_GRAB.y);
-  return g || a.ax !== b.ax || a.ay !== b.ay || Math.abs(a.s - b.s) > 1e-4;
-}
-
-function buildList() {
-  const list = document.getElementById('poseList');
-  list.innerHTML = '';
-  for (const [k, label, prefix] of POSES) {
-    const item = document.createElement('div');
-    item.className = 'pose-item' + (k === curKey ? ' active' : '') + (isDirty(k) ? ' dirty' : '');
-    item.dataset.key = k;
-    const p = state[k];
-    item.innerHTML = `
-      <img src="${skinDir(curSkin)}${prefix}.webp" alt="">
-      <div class="pose-meta">
-        <div class="pose-name">${label} <span style="color:var(--muted);font-weight:400;font-size:11px">${k}</span> <span class="dot"></span></div>
-        <div class="pose-coord">(${p.ax}, ${p.ay}) · s=${p.s.toFixed(2)}</div>
-      </div>`;
-    item.onclick = () => selectPose(k);
-    list.appendChild(item);
-  }
-}
-
-function refreshListRow(k) {
-  const item = document.querySelector(`.pose-item[data-key="${k}"]`);
-  if (!item) return;
-  item.classList.toggle('dirty', isDirty(k));
-  const p = state[k];
-  item.querySelector('.pose-coord').textContent = `(${p.ax}, ${p.ay}) · s=${p.s.toFixed(2)}`;
-}
-
-function selectPose(k) {
-  curKey = k;
-  document.querySelectorAll('.pose-item').forEach(el => el.classList.toggle('active', el.dataset.key === k));
-  const sw = document.getElementById('targetSwitch');
-  sw.style.display = k === 'struggle' ? 'flex' : 'none';
-  if (k !== 'struggle') setEditMode('anchor');
-  syncInputs();
-  drawEditor();
-  drawPreviews();
-}
-
-function setEditMode(m) {
-  editMode = m;
-  document.getElementById('modeAnchor').classList.toggle('active', m === 'anchor');
-  document.getElementById('modeGrab').classList.toggle('active', m === 'grab');
-  syncInputs();
-}
-
-function syncInputs() {
-  const p = state[curKey];
-  if (curKey === 'struggle' && editMode === 'grab') {
-    document.getElementById('inAx').value = grabState.x;
-    document.getElementById('inAy').value = grabState.y;
-  } else {
-    document.getElementById('inAx').value = p.ax;
-    document.getElementById('inAy').value = p.ay;
-  }
-  document.getElementById('inS').value = p.s.toFixed(2);
-  updateExportBox();
-}
-
-function updateExportBox() {
-  const payload = {
-    POSE_CANVAS,
-    STRUGGLE_GRAB: grabState,
-    POSE_LAYOUT: state
+  const BINDING_LABELS = {
+    default: '默认待机', drag: '拎起拖拽', throwFly: '抛出飞行', throwLand: '落地翻滚',
+    typing: '打字互动', hover: '悬停互动', music: '听歌检测', remindBoard: '提醒举牌', remindThrow: '超时投掷'
   };
-  document.getElementById('outBox').value = JSON.stringify(payload, null, 2);
-}
 
-async function drawEditor() {
-  const im = await loadSprite(curSkin, prefixOf(curKey));
-  if (!im) return;
-  const c = document.getElementById('editCanvas');
-  c.width = Math.round(im.width * zoom);
-  c.height = Math.round(im.height * zoom);
-  const ctx = c.getContext('2d');
-  ctx.clearRect(0, 0, c.width, c.height);
-  ctx.imageSmoothingEnabled = zoom < 1;
-  ctx.drawImage(im, 0, 0, c.width, c.height);
+  const POSE_REF = {
+    glance: [356, 518], doze: [330, 518], sad: [337, 518], phone: [344, 518],
+    bored: [353, 518], blank: [337, 518], surprise: [383, 518], stretch: [340, 518],
+    yawn: [364, 518], laugh: [471, 517], laugh2: [471, 517], typing: [344, 518],
+    shy: [373, 518], struggle: [391, 441], fall: [297, 520], tumble: [472, 221],
+    sign: [394, 525],
+    sock1: [426, 517], sock2: [426, 517], sock3: [426, 517],
+    sock4: [394, 525], sock5: [394, 525],
+    music: [412, 525], music2: [412, 525], music3: [412, 525]
+  };
 
-  const p = state[curKey];
-  drawCrosshair(ctx, p.ax * zoom, p.ay * zoom, '#00f0ff', `锚点 (${p.ax}, ${p.ay})`);
-  if (curKey === 'struggle') {
-    drawCrosshair(ctx, grabState.x * zoom, grabState.y * zoom, '#39ff14', `抓点 (${grabState.x}, ${grabState.y})`);
+  const DAZHUANG_LAYOUT = {
+    glance: { ax: 184, ay: 385, s: 1.00, file: 'e444b9ae.webp', label: '张望' },
+    doze: { ax: 157, ay: 385, s: 1.00, file: 'e1abd8e0.webp', label: '犯困托腮' },
+    sad: { ax: 157, ay: 390, s: 0.99, file: '090bc39e.webp', label: '睡着' },
+    phone: { ax: 143, ay: 376, s: 1.00, file: '37f477e0.webp', label: '玩手机' },
+    bored: { ax: 144, ay: 376, s: 1.00, file: '1664efa8.webp', label: '刺眼' },
+    blank: { ax: 137, ay: 373, s: 1.00, file: 'e5af3c2c.webp', label: '发呆' },
+    surprise: { ax: 151, ay: 373, s: 1.00, file: '09f322d8.webp', label: '惊讶' },
+    stretch: { ax: 127, ay: 386, s: 1.18, file: 'c0613087.webp', label: '伸懒腰' },
+    yawn: { ax: 140, ay: 367, s: 1.00, file: '260bbadc.webp', label: '打哈欠' },
+    laugh: { ax: 179, ay: 380, s: 1.00, file: '51eae148.webp', label: '开心大笑' },
+    laugh2: { ax: 173, ay: 379, s: 1.00, file: 'd92d4e0e.webp', label: '大笑 B' },
+    typing: { ax: 147, ay: 376, s: 1.00, file: 'typing.webp', label: '敲键盘' },
+    shy: { ax: 203, ay: 387, s: 0.98, file: 'shy.webp', label: '害羞挠头' },
+    struggle: { ax: 144, ay: 283, s: 1.23, file: 'struggle.webp', label: '拎起挣扎', grab: { x: 169, y: 4 } },
+    fall: { ax: 160, ay: 352, s: 1.19, file: 'fall.webp', label: '松手飞出' },
+    tumble: { ax: 215, ay: 166, s: 1.16, file: 'tumble.webp', label: '落地翻滚' },
+    sign: { ax: 195, ay: 378, s: 1.08, file: 'sign.webp', label: '举牌提醒' }
+  };
+
+  // ---------------- 内联智能抠图与自动适配（与 matting.js 保持一致） ----------------
+  function sourceToCanvas(source) {
+    const w = source.naturalWidth || source.videoWidth || source.width || 1;
+    const h = source.naturalHeight || source.videoHeight || source.height || 1;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    c.getContext('2d', { willReadFrequently: true }).drawImage(source, 0, 0, w, h);
+    return c;
   }
-}
 
-function drawCrosshair(ctx, x, y, color, label) {
-  ctx.save();
-  ctx.strokeStyle = 'rgba(0,0,0,0.75)';
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(x - 22, y); ctx.lineTo(x + 22, y);
-  ctx.moveTo(x, y - 22); ctx.lineTo(x, y + 22);
-  ctx.stroke();
+  function getImageDataFromSource(source) {
+    if (source && source.data && Number.isFinite(source.width) && Number.isFinite(source.height)) return source;
+    const c = sourceToCanvas(source);
+    try {
+      return c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
+    } catch (err) {
+      if (err && (err.name === 'SecurityError' || /tainted|cross-origin/i.test(err.message || ''))) {
+        throw new Error('TAINTED_CANVAS: 当前图片受跨域或 file:// 限制，无法读取像素，请通过导入本地文件夹/ZIP/追加图片或本地服务打开');
+      }
+      throw err;
+    }
+  }
 
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  ctx.moveTo(0, y); ctx.lineTo(ctx.canvas.width, y);
-  ctx.moveTo(x, 0); ctx.lineTo(x, ctx.canvas.height);
-  ctx.stroke();
+  function computeOpaqueBounds(source, alphaThreshold = 10) {
+    let img;
+    try { img = getImageDataFromSource(source); } catch (err) {
+      if (/TAINTED_CANVAS/.test(err && err.message)) {
+        const w = source.naturalWidth || source.videoWidth || source.width || 1;
+        const h = source.naturalHeight || source.videoHeight || source.height || 1;
+        return { minX: 0, minY: 0, maxX: w - 1, maxY: h - 1, w, h, cx: w * 0.5, bottomY: h * 0.85, empty: false, tainted: true };
+      }
+      throw err;
+    }
+    const { data, width: w, height: h } = img;
+    let minX = w, minY = h, maxX = -1, maxY = -1;
+    for (let y = 0; y < h; y++) {
+      const row = y * w * 4;
+      for (let x = 0; x < w; x++) {
+        if (data[row + x * 4 + 3] > alphaThreshold) {
+          if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < minX || maxY < minY) return { minX: 0, minY: 0, maxX: w - 1, maxY: h - 1, w, h, cx: w * 0.5, bottomY: h * 0.85, empty: true };
+    const bw = maxX - minX + 1, bh = maxY - minY + 1;
+    return { minX, minY, maxX, maxY, w: bw, h: bh, cx: minX + bw * 0.5, bottomY: maxY, empty: false };
+  }
 
-  ctx.beginPath();
-  ctx.arc(x, y, 6, 0, Math.PI * 2);
-  ctx.stroke();
+  function computeAutoFit(source, canvasCfg) {
+    const b = computeOpaqueBounds(source);
+    const cw = Math.max(64, Number(canvasCfg.width) || 600), ch = Math.max(64, Number(canvasCfg.height) || 600);
+    const anchorY = Number.isFinite(Number(canvasCfg.anchorY)) ? Number(canvasCfg.anchorY) : ch * 0.8;
+    const rawS = Math.min((cw * 0.76) / Math.max(1, b.w), Math.min(ch * 0.72, Math.max(ch * 0.45, anchorY * 0.90)) / Math.max(1, b.h));
+    return { s: clamp(Math.round(rawS * 100) / 100, 0.01, 20), ax: Math.round(b.cx), ay: Math.round(b.bottomY), bounds: b };
+  }
 
-  ctx.font = 'bold 11px Consolas, sans-serif';
-  const tw = ctx.measureText(label).width;
-  const lx = Math.min(ctx.canvas.width - tw - 10, x + 10);
-  const ly = Math.max(18, y - 10);
-  ctx.fillStyle = 'rgba(15,18,24,0.85)';
-  ctx.fillRect(lx - 4, ly - 13, tw + 8, 17);
-  ctx.fillStyle = color;
-  ctx.fillText(label, lx, ly);
-  ctx.restore();
-}
+  function analyzeBackground(source) {
+    let img;
+    try { img = getImageDataFromSource(source); } catch (err) {
+      if (/TAINTED_CANVAS/.test(err && err.message)) return { hasOpaqueBg: true, opaqueEdgeRatio: 1, color: [255, 255, 255], tainted: true };
+      throw err;
+    }
+    const { data, width: w, height: h } = img;
+    const pts = [
+      [0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1],
+      [Math.min(w - 1, 2), Math.min(h - 1, 2)], [Math.max(0, w - 3), Math.min(h - 1, 2)],
+      [Math.min(w - 1, 2), Math.max(0, h - 3)], [Math.max(0, w - 3), Math.max(0, h - 3)]
+    ];
+    for (let i = 1; i <= 7; i++) {
+      const x = Math.min(w - 1, Math.floor((w - 1) * i / 8)), y = Math.min(h - 1, Math.floor((h - 1) * i / 8));
+      pts.push([x, 0], [x, h - 1], [0, y], [w - 1, y]);
+    }
+    const buckets = new Map(); let opaqueCount = 0;
+    for (const [x, y] of pts) {
+      const i = (y * w + x) * 4;
+      if (data[i + 3] < 128) continue;
+      opaqueCount++;
+      const r = data[i], g = data[i + 1], b = data[i + 2], key = `${r >> 4},${g >> 4},${b >> 4}`;
+      const e = buckets.get(key) || { count: 0, sr: 0, sg: 0, sb: 0 };
+      e.count++; e.sr += r; e.sg += g; e.sb += b; buckets.set(key, e);
+    }
+    let best = null;
+    for (const e of buckets.values()) if (!best || e.count > best.count) best = e;
+    return {
+      hasOpaqueBg: (pts.length ? opaqueCount / pts.length : 0) >= 0.25,
+      opaqueEdgeRatio: pts.length ? opaqueCount / pts.length : 0,
+      color: best ? [Math.round(best.sr / best.count), Math.round(best.sg / best.count), Math.round(best.sb / best.count)] : [255, 255, 255]
+    };
+  }
 
-async function drawSeatPreview() {
-  const c = document.getElementById('seatCanvas');
-  const ctx = c.getContext('2d');
-  const scale = c.width / POSE_CANVAS.W;
-  c.height = Math.round(POSE_CANVAS.H * scale);
-  ctx.clearRect(0, 0, c.width, c.height);
+  function colorDist(r, g, b, tr, tg, tb) {
+    const dr = r - tr, dg = g - tg, db = b - tb;
+    return Math.sqrt(2 * dr * dr + 4 * dg * dg + 3 * db * db) / 3;
+  }
 
-  const ax = POSE_CANVAS.anchorX * scale;
-  const ay = POSE_CANVAS.anchorY * scale;
+  function computeDistanceSqToZero(alpha, w, h) {
+    const n = w * h; let hasZero = false;
+    for (let i = 0; i < n; i++) if (alpha[i] === 0) { hasZero = true; break; }
+    if (!hasZero) return null;
+    const INF = w + h + 4, g = new Int32Array(n);
+    for (let x = 0; x < w; x++) {
+      g[x] = alpha[x] === 0 ? 0 : INF;
+      for (let y = 1; y < h; y++) { const idx = y * w + x; g[idx] = alpha[idx] === 0 ? 0 : g[idx - w] + 1; }
+      for (let y = h - 2; y >= 0; y--) { const idx = y * w + x, b = g[idx + w] + 1; if (b < g[idx]) g[idx] = b; }
+    }
+    const distSq = new Float32Array(n), s = new Int32Array(w), t = new Int32Array(w);
+    for (let y = 0; y < h; y++) {
+      const row = y * w; let q = -1;
+      for (let u = 0; u < w; u++) {
+        const gu = g[row + u]; if (gu >= INF) continue;
+        if (q < 0) { q = 0; s[0] = u; t[0] = 0; continue; }
+        const fu = gu * gu;
+        while (q >= 0) {
+          const sq = s[q], x = t[q], fsq = g[row + sq] * g[row + sq];
+          if ((x - sq) * (x - sq) + fsq > (x - u) * (x - u) + fu) q--; else break;
+        }
+        if (q < 0) { q = 0; s[0] = u; t[0] = 0; }
+        else {
+          const sq = s[q], fsq = g[row + sq] * g[row + sq];
+          const nw = Math.floor((u * u - sq * sq + fu - fsq) / (2 * (u - sq))) + 1;
+          if (nw < w) { q++; s[q] = u; t[q] = nw; }
+        }
+      }
+      for (let u = w - 1; u >= 0; u--) {
+        const sq = s[q], dx = u - sq, dy = g[row + sq];
+        distSq[row + u] = dx * dx + dy * dy;
+        if (u === t[q] && q > 0) q--;
+      }
+    }
+    return distSq;
+  }
 
-  // Simulated desktop window top edge right along anchorY
-  ctx.fillStyle = '#252932';
-  ctx.fillRect(0, ay, c.width, c.height - ay);
-  ctx.fillStyle = '#303643';
-  ctx.fillRect(14, ay, c.width - 28, 28);
-  ctx.fillStyle = '#64748b';
-  ctx.font = '11px sans-serif';
-  ctx.fillText('模拟窗口上边缘（落坐基准线）', 22, ay + 18);
+  function pointSegDistSq(px, py, ax, ay, bx, by) {
+    const vx = bx - ax, vy = by - ay, lenSq = vx * vx + vy * vy;
+    const t = lenSq > 1e-6 ? clamp(((px - ax) * vx + (py - ay) * vy) / lenSq, 0, 1) : 0;
+    const dx = px - (ax + vx * t), dy = py - (ay + vy * t);
+    return dx * dx + dy * dy;
+  }
 
-  if (ghostOn && curKey !== 'glance') {
-    const gim = await loadSprite(curSkin, prefixOf('glance'));
-    if (gim) {
-      const gp = state.glance;
-      const dx = (POSE_CANVAS.anchorX - gp.ax * gp.s) * scale;
-      const dy = (POSE_CANVAS.anchorY - gp.ay * gp.s) * scale;
+  function strokeMaskEval(st, x, y) {
+    const pts = st.points || []; if (!pts.length) return 0;
+    const r = Math.max(1, Number(st.radius) || 12); let m2 = Infinity;
+    if (pts.length === 1) { m2 = (x - pts[0][0]) ** 2 + (y - pts[0][1]) ** 2; }
+    else for (let i = 1; i < pts.length; i++) { const d = pointSegDistSq(x, y, pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]); if (d < m2) m2 = d; }
+    if (m2 >= r * r) return 0;
+    const d = Math.sqrt(m2), inner = r * (1 - clamp(Number(st.softness ?? 0.35), 0.05, 0.9));
+    if (d <= inner) return 1;
+    const t = clamp((r - d) / Math.max(0.5, r - inner), 0, 1);
+    return t * t * (3 - 2 * t);
+  }
+
+  function applyStrokeBounds(strokes, w, h, fn) {
+    for (const st of strokes) {
+      const pts = st?.points || []; if (!pts.length) continue;
+      const r = Math.max(1, Number(st.radius) || 12);
+      let x0 = w, y0 = h, x1 = -1, y1 = -1;
+      for (const p of pts) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
+      x0 = clamp(Math.floor(x0 - r - 1), 0, w - 1); y0 = clamp(Math.floor(y0 - r - 1), 0, h - 1);
+      x1 = clamp(Math.ceil(x1 + r + 1), 0, w - 1); y1 = clamp(Math.ceil(y1 + r + 1), 0, h - 1);
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const g = strokeMaskEval(st, x, y); if (g > 0) fn(y * w + x, g); }
+    }
+  }
+
+  function decontaminateForeground(src, out, alpha, preFeatherAlpha, preDistSq, w, h, defringe) {
+    const n = w * h; let hasFringe = false;
+    for (let i = 0; i < n; i++) if (alpha[i] > 0 && (preFeatherAlpha[i] < 245 || (preDistSq && preDistSq[i] <= 6.25))) { hasFringe = true; break; }
+    if (!hasFringe) return;
+    let fgR = new Float32Array(n), fgG = new Float32Array(n), fgB = new Float32Array(n), fgW = new Float32Array(n);
+    for (let i = 0; i < n; i++) if (preFeatherAlpha[i] >= 240 && (!preDistSq || preDistSq[i] >= 4.0)) {
+      const p = i * 4; fgR[i] = src[p]; fgG[i] = src[p + 1]; fgB[i] = src[p + 2]; fgW[i] = 1;
+    }
+    let nxR = new Float32Array(n), nxG = new Float32Array(n), nxB = new Float32Array(n), nxW = new Float32Array(n);
+    for (let pass = 0; pass < 4; pass++) {
+      nxR.set(fgR); nxG.set(fgG); nxB.set(fgB); nxW.set(fgW);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const idx = y * w + x; if (fgW[idx] > 0) continue;
+        let sr = 0, sg = 0, sb = 0, sw = 0;
+        for (let yy = Math.max(0, y - 1); yy <= Math.min(h - 1, y + 1); yy++) {
+          for (let xx = Math.max(0, x - 1); xx <= Math.min(w - 1, x + 1); xx++) {
+            const ni = yy * w + xx, wgt = fgW[ni];
+            if (wgt > 0) { sr += fgR[ni] * wgt; sg += fgG[ni] * wgt; sb += fgB[ni] * wgt; sw += wgt; }
+          }
+        }
+        if (sw > 0) { nxR[idx] = sr / sw; nxG[idx] = sg / sw; nxB[idx] = sb / sw; nxW[idx] = 1; }
+      }
+      [fgR, nxR] = [nxR, fgR]; [fgG, nxG] = [nxG, fgG]; [fgB, nxB] = [nxB, fgB]; [fgW, nxW] = [nxW, fgW];
+    }
+    for (let i = 0; i < n; i++) {
+      if (alpha[i] <= 0 || fgW[i] <= 0) continue;
+      const preA = preFeatherAlpha[i], dist = preDistSq ? Math.sqrt(preDistSq[i]) : 99;
+      if (preA < 245 || dist <= 2.5) {
+        const spill = preA < 245 ? (1 - preA / 255) : clamp(1 - (dist - 1) / 1.5, 0, 1);
+        const mix = clamp(spill * defringe, 0, 0.95), inv = 1 - mix, p = i * 4;
+        out[p] = clamp(Math.round(src[p] * inv + fgR[i] * mix), 0, 255);
+        out[p + 1] = clamp(Math.round(src[p + 1] * inv + fgG[i] * mix), 0, 255);
+        out[p + 2] = clamp(Math.round(src[p + 2] * inv + fgB[i] * mix), 0, 255);
+      }
+    }
+  }
+
+  function removeBackground(source, opts = {}) {
+    const img = getImageDataFromSource(source);
+    const w = img.width, h = img.height, n = w * h, src = img.data, out = new Uint8ClampedArray(src);
+    const mode = opts.mode === 'global' ? 'global' : 'flood';
+    const [tr, tg, tb] = Array.isArray(opts.color) && opts.color.length >= 3 ? opts.color : [255, 255, 255];
+    const tol = Number.isFinite(Number(opts.tolerance)) ? clamp(Number(opts.tolerance), 0, 160) : 32;
+    const feather = Number.isFinite(Number(opts.feather)) ? clamp(Number(opts.feather), 0, 20) : 0;
+    const erode = Number.isFinite(Number(opts.erode)) ? clamp(Math.round(Number(opts.erode)), 0, 6) : 0;
+    const defringe = Number.isFinite(Number(opts.defringe)) ? clamp(Number(opts.defringe), 0, 1) : 0.7;
+    const includeEdges = opts.includeEdges !== false;
+    const seeds = Array.isArray(opts.seeds) ? opts.seeds : [], strokes = Array.isArray(opts.strokes) ? opts.strokes : [];
+    const softBand = tol <= 0 ? 0 : Math.max(5, tol * 0.35), maxDist = tol + softBand;
+    const origAlpha = new Uint8Array(n); for (let i = 0; i < n; i++) origAlpha[i] = src[i * 4 + 3];
+    const alpha = new Uint8Array(origAlpha);
+
+    if (mode === 'flood') {
+      const visited = new Uint8Array(n), queue = new Int32Array(n);
+      const floodRemove = (starts, tc) => {
+        const [cr, cg, cb] = tc; visited.fill(0); let head = 0, tail = 0;
+        const push = idx => {
+          if (visited[idx]) return; const p = idx * 4;
+          if (origAlpha[idx] < 16 || colorDist(src[p], src[p + 1], src[p + 2], cr, cg, cb) <= tol) { visited[idx] = 1; queue[tail++] = idx; }
+        };
+        for (const si of starts) push(si);
+        while (head < tail) {
+          const idx = queue[head++], x = idx % w, y = (idx / w) | 0;
+          if (x > 0) push(idx - 1); if (x + 1 < w) push(idx + 1); if (y > 0) push(idx - w); if (y + 1 < h) push(idx + w);
+        }
+        for (let k = 0; k < tail; k++) {
+          const idx = queue[k]; alpha[idx] = 0;
+          if (softBand > 0) {
+            const x = idx % w, y = (idx / w) | 0, nbs = [];
+            if (x > 0) nbs.push(idx - 1); if (x + 1 < w) nbs.push(idx + 1); if (y > 0) nbs.push(idx - w); if (y + 1 < h) nbs.push(idx + w);
+            for (const nb of nbs) if (!visited[nb] && alpha[nb] > 0) {
+              const p = nb * 4, d = colorDist(src[p], src[p + 1], src[p + 2], cr, cg, cb);
+              if (d <= maxDist) alpha[nb] = Math.min(alpha[nb], Math.round(origAlpha[nb] * clamp((d - tol) / softBand, 0, 1)));
+            }
+          }
+        }
+      };
+      if (includeEdges) {
+        const bd = []; for (let x = 0; x < w; x++) { bd.push(x); if (h > 1) bd.push((h - 1) * w + x); }
+        for (let y = 1; y < h - 1; y++) { bd.push(y * w); if (w > 1) bd.push(y * w + w - 1); }
+        floodRemove(bd, [tr, tg, tb]);
+      }
+      for (const s of seeds) {
+        const sx = clamp(Math.round(Array.isArray(s) ? s[0] : s.x), 0, w - 1);
+        const sy = clamp(Math.round(Array.isArray(s) ? s[1] : s.y), 0, h - 1);
+        floodRemove([sy * w + sx], Array.isArray(s.color) ? s.color : [tr, tg, tb]);
+      }
+    } else if (includeEdges) {
+      for (let i = 0; i < n; i++) {
+        const p = i * 4, d = colorDist(src[p], src[p + 1], src[p + 2], tr, tg, tb);
+        alpha[i] = Math.round(origAlpha[i] * (softBand <= 0 ? (d <= 0.5 ? 0 : 1) : clamp((d - tol) / softBand, 0, 1)));
+      }
+    }
+
+    const eraseSt = strokes.filter(s => s?.type === 'erase');
+    if (eraseSt.length) applyStrokeBounds(eraseSt, w, h, (i, g) => { alpha[i] = Math.min(alpha[i], Math.round(alpha[i] * (1 - g))); });
+
+    const preFeatherAlpha = new Uint8Array(alpha);
+    let distSq = computeDistanceSqToZero(alpha, w, h);
+    if (erode > 0 && distSq) {
+      const eSq = erode * erode;
+      for (let i = 0; i < n; i++) if (distSq[i] <= eSq) alpha[i] = 0;
+      if (feather > 0.05) distSq = computeDistanceSqToZero(alpha, w, h);
+    }
+    const preDistSq = erode > 0 ? computeDistanceSqToZero(preFeatherAlpha, w, h) : distSq;
+    if (feather > 0.05 && distSq) {
+      const denom = feather + 0.5;
+      for (let i = 0; i < n; i++) if (alpha[i] > 0) {
+        const d = Math.sqrt(distSq[i]);
+        if (d < feather + 1.0) { const t = clamp((d - 0.5) / denom, 0, 1); alpha[i] = Math.round(alpha[i] * t * t * (3 - 2 * t)); }
+      }
+    }
+    if (defringe > 0 && preDistSq) decontaminateForeground(src, out, alpha, preFeatherAlpha, preDistSq, w, h, defringe);
+
+    const restoreSt = strokes.filter(s => s?.type === 'restore');
+    if (restoreSt.length) applyStrokeBounds(restoreSt, w, h, (i, g) => {
+      alpha[i] = Math.max(alpha[i], Math.round(alpha[i] * (1 - g) + origAlpha[i] * g));
+      const p = i * 4;
+      out[p] = clamp(Math.round(out[p] * (1 - g) + src[p] * g), 0, 255);
+      out[p + 1] = clamp(Math.round(out[p + 1] * (1 - g) + src[p + 1] * g), 0, 255);
+      out[p + 2] = clamp(Math.round(out[p + 2] * (1 - g) + src[p + 2] * g), 0, 255);
+    });
+    for (let i = 0; i < n; i++) out[i * 4 + 3] = alpha[i];
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    c.getContext('2d', { willReadFrequently: true }).putImageData(new ImageData(out, w, h), 0, 0);
+    return c;
+  }
+
+  function removeBackgroundPreview(source, opts = {}, maxDim = 960) {
+    const w = source.naturalWidth || source.videoWidth || source.width || 1;
+    const h = source.naturalHeight || source.videoHeight || source.height || 1;
+    const peak = Math.max(w, h); if (peak <= maxDim) return removeBackground(source, opts);
+    const sc = maxDim / peak, pw = Math.max(1, Math.round(w * sc)), ph = Math.max(1, Math.round(h * sc));
+    const tmp = document.createElement('canvas'); tmp.width = pw; tmp.height = ph;
+    const ctx = tmp.getContext('2d', { willReadFrequently: true }); ctx.imageSmoothingEnabled = true; ctx.drawImage(source, 0, 0, pw, ph);
+    return removeBackground(tmp, {
+      ...opts,
+      feather: (Number(opts.feather) || 0) * sc,
+      erode: Math.round((Number(opts.erode) || 0) * sc),
+      seeds: (opts.seeds || []).map(s => Array.isArray(s) ? [s[0] * sc, s[1] * sc] : { ...s, x: s.x * sc, y: s.y * sc }),
+      strokes: (opts.strokes || []).map(st => ({ ...st, radius: Math.max(1, (Number(st.radius) || 12) * sc), points: (st.points || []).map(p => [p[0] * sc, p[1] * sc]) }))
+    });
+  }
+
+  async function canvasToPngBytes(canvas) {
+    const blob = await new Promise((res, rej) => canvas.toBlob(b => (b ? res(b) : rej(new Error('PNG 编码失败'))), 'image/png'));
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1); t[i] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function crc32(bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  function buildZipBlob(entries) {
+    const enc = new TextEncoder(), parts = [], centrals = [];
+    let offset = 0;
+    for (const item of entries) {
+      const nb = enc.encode(String(item.path).replace(/^\/+/, ''));
+      const data = item.data instanceof Uint8Array ? item.data : enc.encode(item.data);
+      const crc = crc32(data);
+      const lfh = new Uint8Array(30 + nb.length), lv = new DataView(lfh.buffer);
+      lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(6, 0x0800, true);
+      lv.setUint32(14, crc, true); lv.setUint32(18, data.length, true); lv.setUint32(22, data.length, true);
+      lv.setUint16(26, nb.length, true); lfh.set(nb, 30); parts.push(lfh, data);
+
+      const cd = new Uint8Array(46 + nb.length), cv = new DataView(cd.buffer);
+      cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true); cv.setUint16(8, 0x0800, true);
+      cv.setUint32(16, crc, true); cv.setUint32(20, data.length, true); cv.setUint32(24, data.length, true);
+      cv.setUint16(28, nb.length, true); cv.setUint32(42, offset, true); cd.set(nb, 46); centrals.push(cd);
+      offset += lfh.length + data.length;
+    }
+    const cdSize = centrals.reduce((a, c) => a + c.length, 0);
+    const eocd = new Uint8Array(22), ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, entries.length, true); ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, cdSize, true); ev.setUint32(16, offset, true);
+    return new Blob([...parts, ...centrals, eocd], { type: 'application/zip' });
+  }
+
+  function makeBuiltinDazhuang(baseUrl = '') {
+    const actions = Object.entries(DAZHUANG_LAYOUT).map(([id, v]) => ({
+      id, label: v.label,
+      category: ['typing', 'shy', 'struggle', 'fall', 'tumble', 'sign'].includes(id) ? 'trigger'
+        : (['laugh', 'surprise', 'yawn', 'stretch'].includes(id) ? 'oneshot' : 'idle'),
+      playback: 'loop', frameDur: 0.24, dwell: [8, 18],
+      frames: [{ file: v.file, ax: v.ax, ay: v.ay, s: v.s, ...(POSE_REF[id] ? { refSize: POSE_REF[id].slice() } : {}) }],
+      grabPoint: v.grab ? { ...v.grab } : null
+    }));
+    actions.push({
+      id: 'sock', label: '扔袜子', category: 'trigger', playback: 'once', frameDur: 0.45, dwell: [8, 18],
+      frames: [
+        { file: 'sock1.webp', ax: 269, ay: 348, s: 1.07, dur: 0.46, refSize: POSE_REF.sock1.slice() },
+        { file: 'sock2.webp', ax: 177, ay: 346, s: 1.10, dur: 0.46, refSize: POSE_REF.sock2.slice() },
+        { file: 'sock3.webp', ax: 243, ay: 351, s: 1.09, dur: 0.42, refSize: POSE_REF.sock3.slice() },
+        { file: 'sock4.webp', ax: 147, ay: 346, s: 1.08, dur: 0.52, refSize: POSE_REF.sock4.slice() },
+        { file: 'sock5.webp', ax: 171, ay: 334, s: 1.09, dur: 0.62, refSize: POSE_REF.sock5.slice() }
+      ],
+      projectile: { file: 'sockfly.webp', launchFrame: 4, origin: [0.26, 0.28] }
+    });
+    actions.push({
+      id: 'music', label: '戴耳机听歌', category: 'trigger', playback: 'loop', frameDur: 0.24, dwell: [8, 18],
+      frames: [
+        { file: 'hp1.webp', ax: 199, ay: 408, s: 0.96, dur: 0.24, refSize: POSE_REF.music.slice() },
+        { file: 'hp2.webp', ax: 199, ay: 409, s: 0.96, dur: 0.24, refSize: POSE_REF.music2.slice() },
+        { file: 'hp3.webp', ax: 200, ay: 410, s: 0.96, dur: 0.24, refSize: POSE_REF.music3.slice() },
+        { file: 'hp2.webp', ax: 199, ay: 409, s: 0.96, dur: 0.24, refSize: POSE_REF.music2.slice() }
+      ]
+    });
+    return normalizeManifest({
+      schemaVersion: 1, id: 'dazhuang', name: '大壮', version: '2.2.6.04', builtin: true,
+      defaultScale: 0.3, defaultAction: 'glance',
+      canvas: { width: 600, height: 712, anchorX: 284, anchorY: 496, headTopY: 125, feetY: 605 },
+      variants: [
+        { id: 'std_black', name: '正装 · 黑袜', dir: 'standard/black_socks' },
+        { id: 'std_white', name: '正装 · 白袜', dir: 'standard/white_socks' },
+        { id: 'summer_black_socks', name: '清凉 · 黑袜', dir: 'summer/P_black_socks' },
+        { id: 'summer_white_socks', name: '清凉 · 白袜', dir: 'summer/P_white_socks' },
+        { id: 'summer_black_shorts', name: '清凉 · 黑短裤', dir: 'summer/S_black_shorts' },
+        { id: 'summer_white_shorts', name: '清凉 · 白短裤', dir: 'summer/S_white_shorts' }
+      ],
+      bindings: {
+        default: 'glance', drag: 'struggle', throwFly: 'fall', throwLand: 'tumble',
+        typing: 'typing', hover: 'shy', music: 'music', remindBoard: 'sign', remindThrow: 'sock'
+      },
+      actions
+    }, { id: 'dazhuang', baseUrl, isBuiltin: true });
+  }
+
+  const POSE_REF_BY_STEM = (() => {
+    const m = new Map();
+    for (const [k, ref] of Object.entries(POSE_REF)) m.set(k.toLowerCase(), ref);
+    for (const [k, v] of Object.entries(DAZHUANG_LAYOUT)) {
+      const ref = POSE_REF[k];
+      if (ref && v.file) m.set(v.file.replace(/\.[^.]+$/, '').toLowerCase(), ref);
+    }
+    ['hp1', 'hp2', 'hp3'].forEach((s, i) => m.set(s, POSE_REF[i === 0 ? 'music' : `music${i + 1}`]));
+    return m;
+  })();
+
+  function inferLegacyRefSize(filePath, rawW, rawH, frame = null) {
+    if (frame && Array.isArray(frame.refSize) && frame.refSize.length >= 2) {
+      const rw = Number(frame.refSize[0]) || 0, rh = Number(frame.refSize[1]) || 0;
+      if (rw > 0 && rh > 0) return [Math.round(rw), Math.round(rh)];
+    }
+    if (!filePath || !Number.isFinite(rawW) || !Number.isFinite(rawH)) return null;
+    const stem = String(filePath).replace(/\\/g, '/').split('/').pop().replace(/\.[^.]+$/, '').toLowerCase();
+    const ref = POSE_REF_BY_STEM.get(stem);
+    if (!ref) return null;
+    const [refW, refH] = ref;
+    if (rawW <= refW * 1.3 || rawH <= refH * 1.3) return null;
+    if (frame) {
+      if (Number.isFinite(frame.ax) && frame.ax > refW * 1.15) return null;
+      if (Number.isFinite(frame.ay) && frame.ay > refH * 1.15) return null;
+      if (Number.isFinite(frame.s) && frame.s < 0.65) return null;
+    }
+    return [refW, refH];
+  }
+
+  const numOrNull = v => (v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v))) ? Number(v) : null;
+
+  function normalizeManifest(raw, meta = {}) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const id = String(meta.id || src.id || 'custom').trim() || 'custom';
+    const c = src.canvas || {};
+    const width = Math.max(64, Number(c.width) || 600);
+    const height = Math.max(64, Number(c.height) || 600);
+    const axN = numOrNull(c.anchorX), ayN = numOrNull(c.anchorY), headN = numOrNull(c.headTopY), feetN = numOrNull(c.feetY);
+    const canvas = {
+      width, height,
+      anchorX: axN !== null ? axN : Math.round(width * 0.5),
+      anchorY: ayN !== null ? ayN : Math.round(height * 0.8),
+      headTopY: headN !== null ? headN : Math.round(height * 0.14),
+      feetY: feetN !== null ? feetN : Math.round(height * 0.9)
+    };
+    const variants = (Array.isArray(src.variants) && src.variants.length
+      ? src.variants : [{ id: 'default', name: '默认', dir: '' }])
+      .map((v, i) => ({ id: String(v.id || `v${i}`), name: String(v.name || v.id || '默认'), dir: String(v.dir || ''), fixedSocks: !!v.fixedSocks }));
+    const actions = [];
+    for (const a of (src.actions || [])) {
+      if (!a || !a.id) continue;
+      const frames = (Array.isArray(a.frames) && a.frames.length ? a.frames : (a.file ? [{ file: a.file }] : []))
+        .filter(f => f && f.file)
+        .map(f => {
+          const sN = numOrNull(f.s), durN = numOrNull(f.dur);
+          const refW = Array.isArray(f.refSize) && f.refSize.length >= 2 ? numOrNull(f.refSize[0]) : null;
+          const refH = Array.isArray(f.refSize) && f.refSize.length >= 2 ? numOrNull(f.refSize[1]) : null;
+          return {
+            file: String(f.file).replace(/\\/g, '/'),
+            ax: numOrNull(f.ax), ay: numOrNull(f.ay),
+            s: sN !== null && sN > 0 ? sN : null, dur: durN !== null && durN > 0 ? durN : null,
+            refSize: (refW !== null && refW > 0 && refH !== null && refH > 0) ? [Math.round(refW), Math.round(refH)] : null
+          };
+        });
+      if (!frames.length) continue;
+      const gx = a.grabPoint ? numOrNull(a.grabPoint.x) : null, gy = a.grabPoint ? numOrNull(a.grabPoint.y) : null;
+      actions.push({
+        id: String(a.id), label: String(a.label || a.id),
+        category: a.category || 'idle', playback: a.playback || 'loop',
+        frameDur: Number(a.frameDur) || 0.24, dwell: a.dwell || [8, 18],
+        frames, grabPoint: (gx !== null && gy !== null) ? { x: gx, y: gy } : null,
+        blink: a.blink || { mode: 'none' }, projectile: a.projectile || null, effects: a.effects || {}
+      });
+    }
+    const actionMap = new Map(actions.map(a => [a.id, a]));
+    const defScaleN = numOrNull(src.defaultScale);
+    return {
+      schemaVersion: Number(src.schemaVersion) || 1,
+      id, name: String(src.name || id), version: String(src.version || '1.0.0'),
+      builtin: !!meta.isBuiltin,
+      avatar: String(src.avatar || (actions[0] ? actions[0].frames[0].file : '')),
+      defaultScale: defScaleN !== null && defScaleN > 0 ? defScaleN : 0.35,
+      defaultAction: src.defaultAction || (actions[0] ? actions[0].id : ''),
+      canvas, variants, bindings: { ...(src.bindings || {}) },
+      actions, actionMap,
+      baseUrl: meta.baseUrl ?? src.baseUrl ?? '',
+      blobMap: meta.blobMap || src.blobMap || null,
+      rawFileMap: meta.rawFileMap || src.rawFileMap || null
+    };
+  }
+
+  const $ = id => document.getElementById(id);
+  const sessionChars = new Map();
+  const mediaCache = new Map();
+  const editedAssets = new Map();
+  const rawSourceBackup = new Map();
+  const frameMatteMap = new Map();
+
+  let curSpec = null;
+  let curSessionKey = 'dazhuang';
+  let initialSpecJson = '';
+  let curVariant = 'std_black';
+  let curActId = 'glance';
+  let curFrameIdx = 0;
+  let zoom = 1.5;
+  let editMode = 'anchor';
+  let previewTab = 'seat';
+  let ghostOn = true;
+  let animOn = true;
+  let cycleTimer = null;
+  let draggingPt = false;
+  let editorRenderSeq = 0;
+
+  let matteOpen = false;
+  let compareOriginal = false;
+  let matteBgStyle = 'checker';
+  let brushSize = 18;
+  let curStroke = null;
+  let lastHoverPt = null;
+  let matteVersion = 1;
+  let hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+  let matteState = {
+    mode: 'flood', color: [255, 255, 255], includeEdges: true,
+    seeds: [], strokes: [], undoStack: [],
+    tolerance: 32, feather: 2.0, erode: 0, defringe: 0.7,
+    previewActive: false, dirty: false
+  };
+  let mattePreviewCache = { key: '', canvas: null };
+  let matteScheduleTimer = 0;
+  let lastSavedManifestJson = '';
+  let autoSaveTimer = 0;
+  let autoSaveEnabled = true;
+  let userTouchedSinceLoad = false;
+  const assetKey = (v, r) => `${v}::${String(r || '').replace(/\\/g, '/')}`;
+  const frameKey = (v, a, i) => `${v}::${a}::${i}`;
+  const ensurePngExt = p => String(p).replace(/\.(jpe?g|gif|webp)$/i, '.png');
+
+  function isDirty() {
+    if (!curSpec) return false;
+    if (JSON.stringify(buildExportManifest()) !== lastSavedManifestJson) return true;
+    for (const item of editedAssets.values()) if (item && !item.savedDraft) return true;
+    return false;
+  }
+  function updateSaveUI(mode = null) {
+    const b = $('saveStatusBadge'); if (!b) return;
+    if (mode === 'saving') { b.textContent = '保存中…'; b.style.color = '#38bdf8'; }
+    else if (isDirty()) { b.textContent = '未保存 *'; b.style.color = '#fbbf24'; }
+    else { b.textContent = '已保存'; b.style.color = '#4ade80'; }
+  }
+  async function saveDraftChanges({ manual = false, silent = false } = {}) {
+    if (!curSpec) return false;
+    clearTimeout(autoSaveTimer);
+    if (manual && matteOpen && matteState.previewActive && matteState.dirty) {
+      const act = curSpec.actionMap.get(curActId);
+      if (act) {
+        const res = await applyMatteToFrame(act, curFrameIdx, { matteOpts: matteState, skipAutoFit: !$('matteAutoFit').checked });
+        if (!res.ok) return setToast('抠图结果全透明，已取消保存', true);
+        renderActionList(); syncMatteControlsUI();
+      }
+    }
+    const json = JSON.stringify(buildExportManifest());
+    try { localStorage.setItem('deskboy.calibrator.draft.' + curSessionKey, json); } catch (_) {}
+    for (const item of editedAssets.values()) if (item) item.savedDraft = true;
+    lastSavedManifestJson = json;
+    updateExportBox(); updateSaveUI();
+    if (manual && !silent) setToast('已保存配置草稿（请点「导出角色 ZIP」或「下载 JSON」打包带走）');
+    return true;
+  }
+  function markDirtyAndScheduleAutoSave() {
+    userTouchedSinceLoad = true;
+    updateExportBox(); updateSaveUI();
+    clearTimeout(autoSaveTimer);
+    if (!autoSaveEnabled) return;
+    autoSaveTimer = setTimeout(() => { if (autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true }); }, 500);
+  }
+
+  function setToast(msg, isErr = false) {
+    const el = $('toast'); el.textContent = msg; el.style.color = isErr ? '#f87171' : '#4ade80';
+  }
+  function rgbToHex([r, g, b]) {
+    return '#' + [r, g, b].map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join('');
+  }
+  function hexToRgb(hex) {
+    const m = String(hex || '').match(/^#?([0-9a-f]{6})$/i);
+    if (!m) return [255, 255, 255];
+    const n = parseInt(m[1], 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  const RESERVED_IDS = new Set(['dazhuang', 'dazhuang_online', 'builtin', 'default', 'assets']);
+  const RESERVED_NAMES = new Set(['大壮', 'dazhuang', '默认大壮']);
+  const isReservedId = id => RESERVED_IDS.has(String(id || '').trim().toLowerCase());
+  const isReservedName = name => RESERVED_NAMES.has(String(name || '').trim().toLowerCase());
+
+  function sanitizeId(raw, fb = 'char') {
+    const s = String(raw || '').toLowerCase().replace(/[\s.]+/g, '_').replace(/[^a-z0-9_-]/g, '').replace(/^[_-]+|[_-]+$/g, '');
+    if (!s) return `${fb}_custom`;
+    return isReservedId(s) ? `${s}_custom` : s.slice(0, 48);
+  }
+
+  function collectUsedCharNames(excludeKey = null) {
+    const names = new Set(['大壮', 'dazhuang', '默认大壮']);
+    for (const [k, item] of sessionChars) {
+      if (k === excludeKey) continue;
+      if (item && item.spec && item.spec.name) names.add(item.spec.name.trim().toLowerCase());
+    }
+    return names;
+  }
+
+  function allocateUniqueCharMeta(rawId, rawName, fallbackSlug = 'custom', excludeKey = null) {
+    const usedIds = new Set(RESERVED_IDS);
+    for (const [k, item] of sessionChars) {
+      if (k === excludeKey) continue;
+      usedIds.add(k.toLowerCase());
+      if (item && item.spec && item.spec.id) usedIds.add(item.spec.id.toLowerCase());
+    }
+    const usedNames = collectUsedCharNames(excludeKey);
+    const reqIdClean = String(rawId || '').trim();
+    const baseId = sanitizeId(reqIdClean || rawName || fallbackSlug, fallbackSlug);
+    let id = baseId, idx = 2;
+    while (usedIds.has(id.toLowerCase())) id = `${baseId.slice(0, 42)}-${idx++}`;
+    const idChanged = id.toLowerCase() !== reqIdClean.toLowerCase();
+
+    const reqName = String(rawName || '').trim() || id;
+    let name = reqName;
+    if (usedNames.has(name.toLowerCase())) {
+      if (isReservedName(reqName)) {
+        let cand = `${reqName} (自定义)`, n = 2;
+        while (usedNames.has(cand.toLowerCase())) cand = `${reqName} (自定义 ${n++})`;
+        name = cand;
+      } else {
+        let n = 2, cand = `${reqName} (${n++})`;
+        while (usedNames.has(cand.toLowerCase())) cand = `${reqName} (${n++})`;
+        name = cand;
+      }
+    }
+    const notice = (idChanged || name !== reqName)
+      ? `检测到与内置或已有资源重名，已自动重命名为「${name}」（ID: ${id}）`
+      : '';
+    return { id, name, notice };
+  }
+
+  function sanitizeImportedManifest(manifest, blobMap) {
+    let repaired = false;
+    delete manifest.builtin;
+    const allPaths = [], lowerPathMap = new Map(), baseNameMap = new Map(), seenCanon = new Set();
+    for (const k of blobMap.keys()) {
+      const low = k.toLowerCase();
+      if (seenCanon.has(low)) continue;
+      seenCanon.add(low);
+      allPaths.push(k);
+      lowerPathMap.set(low, k);
+      const fname = k.split('/').pop().toLowerCase();
+      if (!baseNameMap.has(fname)) baseNameMap.set(fname, k);
+    }
+    let keptDirs = [];
+    if (Array.isArray(manifest.variants)) {
+      const kept = [];
+      for (const v of manifest.variants) {
+        if (!v || typeof v !== 'object') continue;
+        const vDir = String(v.dir || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+        const ok = vDir ? allPaths.some(p => p.toLowerCase().startsWith(vDir.toLowerCase() + '/')) : allPaths.length > 0;
+        if (ok) { kept.push(v); keptDirs.push(vDir); } else repaired = true;
+      }
+      if (!kept.length) { kept.push({ id: 'default', name: '默认', dir: '' }); keptDirs = ['']; repaired = true; }
+      manifest.variants = kept;
+    }
+    if (!keptDirs.length) keptDirs = [''];
+    const resolveRel = rawRel => {
+      const clean = String(rawRel || '').replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!clean) return null;
+      for (const vd of keptDirs) {
+        const cand = vd ? `${vd}/${clean}` : clean;
+        if (lowerPathMap.get(cand.toLowerCase())) return clean;
+      }
+      return lowerPathMap.get(clean.toLowerCase()) || baseNameMap.get(clean.split('/').pop().toLowerCase()) || null;
+    };
+    let firstFrameRel = '';
+    if (Array.isArray(manifest.actions)) {
+      for (const act of manifest.actions) {
+        for (const f of (act.frames || [])) {
+          if (!f || !f.file) continue;
+          const fx = resolveRel(f.file);
+          if (fx) {
+            if (fx !== f.file) { f.file = fx; repaired = true; }
+            if (!firstFrameRel) firstFrameRel = fx;
+          }
+        }
+        if (act.blink?.closedFile) {
+          const fc = resolveRel(act.blink.closedFile);
+          if (fc && fc !== act.blink.closedFile) { act.blink.closedFile = fc; repaired = true; }
+        }
+        if (act.projectile?.file) {
+          const fp = resolveRel(act.projectile.file);
+          if (fp && fp !== act.projectile.file) { act.projectile.file = fp; repaired = true; }
+        }
+      }
+    }
+    const av = manifest.avatar ? resolveRel(manifest.avatar) : null;
+    if (!av) {
+      const nextAv = firstFrameRel || allPaths[0] || '';
+      if (nextAv && manifest.avatar !== nextAv) { manifest.avatar = nextAv; repaired = true; }
+    } else if (av !== manifest.avatar) { manifest.avatar = av; repaired = true; }
+    return repaired;
+  }
+
+  const encodeRelPath = rel => String(rel || '').replace(/\\/g, '/').replace(/^\/+/, '').split('/').filter(s => s && s !== '.').map(s => {
+    try { return encodeURIComponent(decodeURIComponent(s)); } catch (_) { return encodeURIComponent(s); }
+  }).join('/');
+
+  function resolveUrls(spec, variantId, relFile) {
+    if (!relFile) return [];
+    const clean = String(relFile).replace(/\\/g, '/').replace(/^\/+/, '');
+    if (/^(https?:|blob:|data:)/i.test(clean)) return [clean];
+    if (spec.builtin && spec.id === 'dazhuang') {
+      const v = spec.variants.find(x => x.id === variantId) || spec.variants[0];
+      const dir = (v && v.dir) || 'standard/black_socks';
+      const roots = spec.baseUrl ? [spec.baseUrl] : [LOCAL_ASSETS, GITHUB_ASSETS];
+      const urls = [];
+      for (const root of roots) {
+        urls.push(`${root}/${encodeRelPath(`${dir}/${clean}`)}`);
+        if (dir !== 'standard/black_socks') urls.push(`${root}/${encodeRelPath(`standard/black_socks/${clean}`)}`);
+      }
+      return urls;
+    }
+    const v = spec.variants.find(x => x.id === variantId);
+    const vDir = v && v.dir ? v.dir.replace(/^\/+|\/+$/g, '') : '';
+    const fname = clean.split('/').pop();
+    const cands = vDir ? [`${vDir}/${clean}`, `${vDir}/${fname}`, clean] : [clean];
+    if (fname !== clean) cands.push(fname);
+    if (spec.blobMap instanceof Map) {
+      const out = [];
+      for (const c of cands) { const h = spec.blobMap.get(c) || spec.blobMap.get(c.toLowerCase()); if (h && !out.includes(h)) out.push(h); }
+      if (!out.length && fname) {
+        const lowName = fname.toLowerCase();
+        for (const [k, url] of spec.blobMap.entries()) {
+          if (k.split('/').pop().toLowerCase() === lowName && !out.includes(url)) out.push(url);
+        }
+      }
+      if (out.length) return out;
+    }
+    const base = (spec.baseUrl || LOCAL_ASSETS).replace(/\/+$/, '');
+    const dedup = [];
+    for (const c of cands) { const u = `${base}/${encodeRelPath(c)}`; if (!dedup.includes(u)) dedup.push(u); }
+    return dedup;
+  }
+
+  function normalizeRefCanvas(src, refSize) {
+    if (!Array.isArray(refSize) || refSize.length < 2) return src;
+    const rw = Math.round(Number(refSize[0]) || 0), rh = Math.round(Number(refSize[1]) || 0);
+    if (rw <= 0 || rh <= 0) return src;
+    const iw = src.naturalWidth || src.videoWidth || src.width || 1;
+    const ih = src.naturalHeight || src.videoHeight || src.height || 1;
+    if (iw === rw && ih === rh) return src;
+    const k = Math.min(rw / iw, rh / ih);
+    const dw = Math.max(1, Math.round(iw * k)), dh = Math.max(1, Math.round(ih * k));
+    const c = document.createElement('canvas'); c.width = rw; c.height = rh;
+    const cx = c.getContext('2d', { willReadFrequently: true });
+    cx.imageSmoothingEnabled = true; cx.imageSmoothingQuality = 'high';
+    cx.drawImage(src, 0, 0, iw, ih, Math.round((rw - dw) / 2), Math.round((rh - dh) / 2), dw, dh);
+    return c;
+  }
+
+  async function decodeMedia(urls, hintName = '', opts = {}) {
+    const staticOnly = !!(opts && opts.staticOnly);
+    for (const url of urls) {
+      const ext = (url.split(/[?#]/)[0].match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase()
+        || (String(hintName).match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase() || '';
+      const mime = ANIM_MIME[ext];
+      if (!staticOnly && mime && typeof ImageDecoder !== 'undefined' && !url.startsWith('file:')) {
+        try {
+          const resp = await fetch(url);
+          if (resp.ok) {
+            const blob = await resp.blob();
+            if (await ImageDecoder.isTypeSupported(mime)) {
+              const dec = new ImageDecoder({ data: await blob.arrayBuffer(), type: mime });
+              await dec.tracks.ready;
+              const cnt = dec.tracks.selectedTrack?.frameCount || 0;
+              if (cnt > 1) {
+                const frames = [];
+                for (let i = 0; i < cnt; i++) {
+                  const res = await dec.decode({ frameIndex: i });
+                  const vf = res.image, c = document.createElement('canvas');
+                  c.width = vf.displayWidth || vf.codedWidth; c.height = vf.displayHeight || vf.codedHeight;
+                  c.getContext('2d').drawImage(vf, 0, 0, c.width, c.height);
+                  frames.push({ source: c, w: c.width, h: c.height, dur: Math.max(0.02, (vf.duration || 100000) / 1e6) });
+                  vf.close();
+                }
+                dec.close(); return frames;
+              }
+              dec.close();
+            }
+          }
+        } catch (_) {}
+      }
+      const img = await new Promise(res => {
+        const im = new Image();
+        try { const r = new URL(url, location.href); if (r.protocol !== 'file:' && r.origin !== location.origin) im.crossOrigin = 'anonymous'; } catch (_) {}
+        im.onload = () => res(im); im.onerror = () => res(null); im.src = url;
+      });
+      if (img) return [{ source: img, w: img.naturalWidth || img.width, h: img.naturalHeight || img.height, dur: null }];
+    }
+    return [];
+  }
+
+  async function getRawActionMedia(spec, variantId, act) {
+    const staticOnly = !!(spec && spec.builtin);
+    const out = [];
+    for (const f of act.frames) {
+      const ak = assetKey(variantId, f.file), bk = rawSourceBackup.get(ak);
+      if (bk && bk.frames?.length) {
+        for (const bf of bk.frames) out.push({ ...bf, dur: bf.dur ?? f.dur ?? act.frameDur ?? 0.24, frameCfg: f, relFile: f.file, origRel: bk.origRel || f.file, loadedUrl: '' });
+        continue;
+      }
+      const urls = resolveUrls(spec, variantId, f.file);
+      const key = `${spec.id}|${variantId}|${urls[0] || f.file}`;
+      let list = mediaCache.get(key);
+      if (!list) { list = await decodeMedia(urls, f.file, { staticOnly }); if (list.length) mediaCache.set(key, list); }
+      for (const m of list) {
+        const rawW = m.source.naturalWidth || m.source.width || m.w || 1;
+        const rawH = m.source.naturalHeight || m.source.height || m.h || 1;
+        const effRef = inferLegacyRefSize(f.file, rawW, rawH, f);
+        if (effRef && !f.refSize) {
+          f.refSize = effRef;
+          if (!userTouchedSinceLoad) {
+            lastSavedManifestJson = JSON.stringify(buildExportManifest());
+            updateSaveUI();
+          }
+        }
+        const src = normalizeRefCanvas(m.source, effRef);
+        out.push({
+          ...m,
+          source: src,
+          w: src.naturalWidth || src.width || m.w,
+          h: src.naturalHeight || src.height || m.h,
+          dur: m.dur ?? f.dur ?? act.frameDur ?? 0.24,
+          frameCfg: f, relFile: f.file, origRel: f.file, loadedUrl: urls[0] || ''
+        });
+      }
+    }
+    return out;
+  }
+
+  function getMatteConfigForFrame(variantId, actId, fIdx, fallbackRawSource = null) {
+    const fk = frameKey(variantId, actId, fIdx);
+    if (frameMatteMap.has(fk)) return frameMatteMap.get(fk);
+    const bg = fallbackRawSource ? analyzeBackground(fallbackRawSource) : { hasOpaqueBg: true, color: [255, 255, 255] };
+    return {
+      mode: matteState.mode, color: bg.color.slice(), includeEdges: bg.hasOpaqueBg,
+      seeds: [], strokes: [], undoStack: [],
+      tolerance: matteState.tolerance, feather: matteState.feather, erode: matteState.erode, defringe: matteState.defringe,
+      previewActive: false, dirty: false
+    };
+  }
+
+  function saveCurrentMatteStateToMap() {
+    if (!curSpec || !curActId) return;
+    frameMatteMap.set(frameKey(curVariant, curActId, curFrameIdx), {
+      mode: matteState.mode, color: matteState.color.slice(), includeEdges: matteState.includeEdges,
+      seeds: matteState.seeds.map(s => Array.isArray(s) ? s.slice() : { ...s, color: s.color ? s.color.slice() : null }),
+      strokes: matteState.strokes.map(st => ({ ...st, points: st.points.map(p => p.slice()) })),
+      undoStack: matteState.undoStack.slice(),
+      tolerance: matteState.tolerance, feather: matteState.feather, erode: matteState.erode, defringe: matteState.defringe,
+      previewActive: matteState.previewActive, dirty: matteState.dirty
+    });
+  }
+
+  function loadMatteStateForCurrentFrame(rawSource, forcePreviewWhenUnedited = false) {
+    const existing = frameMatteMap.get(frameKey(curVariant, curActId, curFrameIdx));
+    const act = curSpec?.actionMap.get(curActId), f = act ? effectiveFrame(act, curFrameIdx) : null;
+    const isEdited = !!(f && editedAssets.has(assetKey(curVariant, f.file)));
+    if (existing) {
+      matteState = {
+        mode: existing.mode, color: existing.color.slice(), includeEdges: existing.includeEdges,
+        seeds: existing.seeds.map(s => Array.isArray(s) ? s.slice() : { ...s, color: s.color ? s.color.slice() : null }),
+        strokes: existing.strokes.map(st => ({ ...st, points: st.points.map(p => p.slice()) })),
+        undoStack: existing.undoStack.slice(),
+        tolerance: existing.tolerance, feather: existing.feather, erode: existing.erode, defringe: existing.defringe,
+        previewActive: existing.previewActive || (forcePreviewWhenUnedited && !isEdited),
+        dirty: existing.dirty || (forcePreviewWhenUnedited && !isEdited)
+      };
+    } else {
+      const bg = rawSource ? analyzeBackground(rawSource) : { hasOpaqueBg: true, color: [255, 255, 255], tainted: false };
+      const shouldPreview = forcePreviewWhenUnedited && !isEdited;
+      matteState = {
+        mode: matteState.mode, color: bg.color.slice(), includeEdges: bg.hasOpaqueBg,
+        seeds: [], strokes: [], undoStack: [],
+        tolerance: matteState.tolerance, feather: matteState.feather, erode: matteState.erode, defringe: matteState.defringe,
+        previewActive: shouldPreview, dirty: shouldPreview
+      };
+      if (bg.tainted) setToast('当前图源受跨域或 file:// 限制无法读取像素，请改用本地文件夹/ZIP 导入', true);
+      else if (shouldPreview && !bg.hasOpaqueBg) setToast('检测到当前素材原本为透明底：已关闭边缘去底，可用「羽化/点选镂空/擦除笔」修边');
+    }
+    syncMatteControlsUI();
+  }
+
+  async function getActionMedia(spec, variantId, act, allowLiveMatte = true) {
+    const rawList = await getRawActionMedia(spec, variantId, act);
+    return rawList.map((m, idx) => {
+      const edited = editedAssets.get(assetKey(variantId, m.relFile));
+      let src = (compareOriginal && act.id === curActId && idx === curFrameIdx) ? m.source : (edited ? edited.canvas : m.source);
+      if (allowLiveMatte && matteOpen && !compareOriginal && matteState.previewActive && act.id === curActId && idx === curFrameIdx) {
+        const mk = `${matteVersion}|${variantId}|${m.relFile}|${idx}`;
+        if (mattePreviewCache.key !== mk || !mattePreviewCache.canvas) {
+          try { mattePreviewCache = { key: mk, canvas: removeBackgroundPreview(m.source, matteState, 960) }; }
+          catch (err) { setToast(err.message || '抠图预览失败', true); mattePreviewCache = { key: mk, canvas: null }; }
+        }
+        if (mattePreviewCache.canvas) src = mattePreviewCache.canvas;
+      }
+      return { ...m, source: src, w: m.w, h: m.h };
+    });
+  }
+
+  async function parseZipBlob(blob) {
+    const buf = await blob.arrayBuffer(), view = new DataView(buf), bytes = new Uint8Array(buf);
+    let eocd = -1;
+    for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+      if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd < 0) throw new Error('无效 ZIP 文件');
+    const total = view.getUint16(eocd + 10, true); let ptr = view.getUint32(eocd + 16, true);
+    const dec = new TextDecoder('utf-8'), out = [];
+    for (let i = 0; i < total; i++) {
+      if (view.getUint32(ptr, true) !== 0x02014b50) break;
+      const method = view.getUint16(ptr + 10, true), compSize = view.getUint32(ptr + 20, true);
+      const nLen = view.getUint16(ptr + 28, true), eLen = view.getUint16(ptr + 30, true), cLen = view.getUint16(ptr + 32, true);
+      const lfh = view.getUint32(ptr + 42, true);
+      const name = dec.decode(bytes.subarray(ptr + 46, ptr + 46 + nLen)).replace(/\\/g, '/');
+      ptr += 46 + nLen + eLen + cLen;
+      if (name.endsWith('/') || name.startsWith('__MACOSX/') || name.includes('..')) continue;
+      if (view.getUint32(lfh, true) !== 0x04034b50) continue;
+      const ln = view.getUint16(lfh + 26, true), le = view.getUint16(lfh + 28, true);
+      const comp = bytes.subarray(lfh + 30 + ln + le, lfh + 30 + ln + le + compSize);
+      let data;
+      if (method === 0) data = comp;
+      else if (method === 8) {
+        const ds = new DecompressionStream('deflate-raw'), w = ds.writable.getWriter(); w.write(comp); w.close();
+        data = new Uint8Array(await new Response(ds.readable).arrayBuffer());
+      } else continue;
+      out.push({ path: name, data });
+    }
+    return out;
+  }
+
+  async function buildSpecFromVirtualFiles(rawFiles, sourceName) {
+    let files = rawFiles.map(f => ({ ...f, path: f.path.replace(/\\/g, '/').replace(/^\/+/, '') }))
+      .filter(f => f.path && !f.path.startsWith('__MACOSX/') && !f.path.split('/').pop().startsWith('.'));
+    if (!files.some(f => f.path === 'character.json')) {
+      const tops = new Set(files.map(f => f.path.split('/')[0]).filter(Boolean));
+      if (tops.size === 1) {
+        const pre = Array.from(tops)[0] + '/';
+        if (files.every(f => f.path.startsWith(pre))) files = files.map(f => ({ ...f, path: f.path.slice(pre.length) }));
+      }
+    }
+    const blobMap = new Map();
+    const rawFileMap = new Map();
+    let manifestJson = null;
+    for (const f of files) {
+      if (f.path === 'character.json') { manifestJson = JSON.parse(f.file ? await f.file.text() : new TextDecoder('utf-8').decode(f.data)); continue; }
+      if (!IMAGE_EXT_RE.test(f.path)) continue;
+      rawFileMap.set(f.path, f.file || f.data);
+      const url = URL.createObjectURL(f.file || new Blob([f.data], {
+        type: /\.gif$/i.test(f.path) ? 'image/gif' : /\.webp$/i.test(f.path) ? 'image/webp' : /\.png$/i.test(f.path) ? 'image/png' : 'image/jpeg'
+      }));
+      blobMap.set(f.path, url); blobMap.set(f.path.toLowerCase(), url);
+    }
+    if (!manifestJson) {
+      const imgs = files.filter(f => IMAGE_EXT_RE.test(f.path) && !f.path.startsWith('variants/'));
+      if (!imgs.length) throw new Error('未找到 character.json 或图片素材');
+      const seqCnt = new Map();
+      const items = imgs.map(f => {
+        const stem = f.path.split('/').pop().replace(/\.[^.]+$/, ''), m = stem.match(/^(.*?)[_\-\s]*(\d+)$/);
+        if (m && m[1]) seqCnt.set(m[1].toLowerCase(), (seqCnt.get(m[1].toLowerCase()) || 0) + 1);
+        return { path: f.path, stem, m };
+      });
+      const grouped = new Map();
+      for (const it of items) {
+        if (it.stem.toLowerCase() === 'avatar' || it.stem.toLowerCase().endsWith('_closed')) continue;
+        let aid = sanitizeId(it.stem, 'act'), idx = 0;
+        if (it.m && it.m[1] && (seqCnt.get(it.m[1].toLowerCase()) || 0) >= 2) { aid = sanitizeId(it.m[1], 'act'); idx = Number(it.m[2]); }
+        if (!grouped.has(aid)) grouped.set(aid, []);
+        grouped.get(aid).push({ idx, path: it.path });
+      }
+      const actions = [];
+      for (const [aid, list] of grouped) {
+        list.sort((a, b) => a.idx - b.idx);
+        actions.push({ id: aid, label: aid, category: 'idle', playback: 'loop', frameDur: 0.24, frames: list.map(x => ({ file: x.path })) });
+      }
+      const id = sanitizeId(sourceName, 'custom');
+      manifestJson = {
+        schemaVersion: 1, id, name: sourceName || id, defaultScale: 0.35, defaultAction: actions[0].id,
+        canvas: { width: 600, height: 600, anchorX: 300, anchorY: 480, headTopY: 80, feetY: 540 },
+        variants: [{ id: 'default', name: '默认', dir: '' }], bindings: { default: actions[0].id }, actions
+      };
+    }
+    const meta = allocateUniqueCharMeta(manifestJson.id, manifestJson.name || sourceName, sourceName || 'custom');
+    manifestJson.id = meta.id;
+    manifestJson.name = meta.name;
+    const repaired = sanitizeImportedManifest(manifestJson, blobMap);
+    const spec = normalizeManifest(manifestJson, { id: meta.id, blobMap, rawFileMap });
+    const notices = [];
+    if (meta.notice) notices.push(meta.notice);
+    if (repaired) notices.push('已自动清理无效变体/封面路径');
+    spec._notice = notices.join('；');
+    return spec;
+  }
+
+  function effectiveFrame(act, idx) { return act.frames[Math.min(idx, act.frames.length - 1)] || act.frames[0]; }
+
+  function setZoom(nextZoom) {
+    zoom = clamp(Number(nextZoom) || 1, 0.05, 16);
+    const pct = Math.round(zoom * 100);
+    $('inZoomPct').value = pct;
+    $('zoomRange').value = clamp(pct, 5, 800);
+    drawEditor();
+  }
+
+  async function fitZoomToView() {
+    const act = curSpec && curSpec.actionMap.get(curActId); if (!act) return;
+    const media = await getActionMedia(curSpec, curVariant, act);
+    const mf = media[Math.min(curFrameIdx, media.length - 1)]; if (!mf) return;
+    const wrap = $('canvasWrap');
+    const fit = Math.min(Math.max(120, wrap.clientWidth - 48) / mf.w, Math.max(120, wrap.clientHeight - 48) / mf.h);
+    setZoom(clamp(Math.round(fit * 100) / 100, 0.05, 8));
+  }
+
+  function buildExportManifest() {
+    return {
+      schemaVersion: curSpec.schemaVersion, id: curSpec.id, name: curSpec.name, version: curSpec.version,
+      avatar: curSpec.avatar, defaultScale: curSpec.defaultScale, defaultAction: curSpec.defaultAction,
+      canvas: { ...curSpec.canvas },
+      variants: curSpec.variants.map(v => ({ id: v.id, name: v.name, dir: v.dir })),
+      bindings: { ...curSpec.bindings },
+      actions: curSpec.actions.map(a => {
+        const o = {
+          id: a.id, label: a.label, category: a.category, playback: a.playback, frameDur: a.frameDur, dwell: a.dwell,
+          frames: a.frames.map(f => {
+            const fo = { file: f.file };
+            if (Number.isFinite(f.ax)) fo.ax = Math.round(f.ax);
+            if (Number.isFinite(f.ay)) fo.ay = Math.round(f.ay);
+            if (Number.isFinite(f.s)) fo.s = Math.round(f.s * 100) / 100;
+            if (Number.isFinite(f.dur)) fo.dur = f.dur;
+            if (Array.isArray(f.refSize) && f.refSize.length >= 2) {
+              fo.refSize = [Math.round(f.refSize[0]), Math.round(f.refSize[1])];
+            }
+            return fo;
+          })
+        };
+        if (a.grabPoint) o.grabPoint = { x: Math.round(a.grabPoint.x), y: Math.round(a.grabPoint.y) };
+        if (a.projectile) o.projectile = a.projectile;
+        return o;
+      })
+    };
+  }
+  function updateExportBox() { $('outBox').value = JSON.stringify(buildExportManifest(), null, 2); }
+
+  const canModifyCurCharMeta = () => !!curSpec && !curSpec.builtin && curSessionKey !== 'dazhuang_online';
+
+  function renderSelectors() {
+    const sel = $('charSelect'); sel.innerHTML = '';
+    for (const [k, item] of sessionChars) {
+      const opt = document.createElement('option'); opt.value = k; opt.textContent = item.label; sel.appendChild(opt);
+    }
+    if (sessionChars.has(curSessionKey)) sel.value = curSessionKey;
+    const vs = $('varSelect');
+    vs.innerHTML = curSpec.variants.map(v => `<option value="${v.id}">${v.name}</option>`).join('');
+    if (!curSpec.variants.some(v => v.id === curVariant)) curVariant = curSpec.variants[0].id;
+    vs.value = curVariant;
+    const canMod = canModifyCurCharMeta();
+    if ($('btnRenameChar')) $('btnRenameChar').style.display = canMod ? 'inline-block' : 'none';
+    if ($('btnDeleteChar')) $('btnDeleteChar').style.display = canMod ? 'inline-block' : 'none';
+  }
+
+  function syncCanvasInputs() {
+    const c = curSpec.canvas;
+    $('cW').value = c.width; $('cH').value = c.height; $('cAx').value = c.anchorX; $('cAy').value = c.anchorY;
+    $('cHead').value = c.headTopY; $('cFeet').value = c.feetY;
+    $('canvasBadge').textContent = `${c.width}×${c.height}`;
+  }
+
+  function bindThumbFallback(img, urls, spec, relFile) {
+    const list = Array.isArray(urls) ? urls.filter(Boolean) : [];
+    if (spec?.blobMap instanceof Map && relFile) {
+      const fname = String(relFile).split('/').pop().toLowerCase();
+      for (const [k, u] of spec.blobMap.entries()) {
+        if (k.split('/').pop().toLowerCase() === fname && u && !list.includes(u)) list.push(u);
+      }
+    }
+    let idx = 0;
+    img.addEventListener('error', () => {
+      idx += 1;
+      if (idx < list.length) img.src = list[idx];
+      else img.style.visibility = 'hidden';
+    });
+    if (list[0]) img.src = list[0];
+    else img.style.visibility = 'hidden';
+  }
+
+  function renderActionList() {
+    const list = $('poseList'); list.innerHTML = '';
+    for (const act of curSpec.actions) {
+      const f0 = act.frames[0];
+      const ed0 = editedAssets.get(assetKey(curVariant, f0.file));
+      const thumbUrls = ed0 ? [ed0.thumbUrl] : resolveUrls(curSpec, curVariant, f0.file);
+      const binds = Object.entries(curSpec.bindings).filter(([, v]) => v === act.id).map(([k]) => BINDING_LABELS[k] || k);
+      const hasEdited = act.frames.some(fr => editedAssets.has(assetKey(curVariant, fr.file)));
+      const item = document.createElement('div');
+      item.className = 'pose-item' + (act.id === curActId ? ' active' : ''); item.dataset.key = act.id;
+      item.innerHTML = `
+        <img alt="">
+        <div class="pose-meta">
+          <div class="pose-name">
+            <span>${act.label}</span>
+            <span style="color:var(--muted);font-weight:400;font-size:11px">${act.id}</span>
+            ${act.frames.length > 1 ? `<span class="tag">${act.frames.length}帧</span>` : ''}
+            ${hasEdited ? '<span class="tag matte">已抠图</span>' : ''}
+            ${binds.map(b => `<span class="tag bind">${b}</span>`).join('')}
+          </div>
+          <div class="pose-coord">(${f0.ax ?? 'auto'}, ${f0.ay ?? 'auto'}) · s=${Number.isFinite(f0.s) ? f0.s.toFixed(2) : 'auto'}</div>
+        </div>`;
+      bindThumbFallback(item.querySelector('img'), thumbUrls, curSpec, f0.file);
+      item.onclick = () => selectAction(act.id);
+      list.appendChild(item);
+    }
+  }
+
+  function refreshRow(actId) {
+    const item = document.querySelector(`.pose-item[data-key="${actId}"]`), act = curSpec.actionMap.get(actId);
+    if (!item || !act) return;
+    const f = effectiveFrame(act, curFrameIdx);
+    item.querySelector('.pose-coord').textContent = `(${f.ax ?? 'auto'}, ${f.ay ?? 'auto'}) · s=${Number.isFinite(f.s) ? f.s.toFixed(2) : 'auto'}`;
+  }
+
+  async function selectAction(actId, fitView = false) {
+    if (!curSpec.actionMap.has(actId)) actId = curSpec.actions[0]?.id || '';
+    curActId = actId; curFrameIdx = 0; compareOriginal = false; curStroke = null;
+    hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+    mattePreviewCache = { key: '', canvas: null };
+    document.querySelectorAll('.pose-item').forEach(el => el.classList.toggle('active', el.dataset.key === actId));
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
+    const rawList = await getRawActionMedia(curSpec, curVariant, act);
+    const fc = $('frameCtrl');
+    if (act.frames.length > 1 || rawList.length > 1) {
+      const cnt = Math.max(act.frames.length, rawList.length);
+      fc.style.display = 'flex';
+      $('frameSelect').innerHTML = Array.from({ length: cnt }, (_, i) => `<option value="${i}">帧 ${i + 1}/${cnt}</option>`).join('');
+      $('frameSelect').value = '0';
+    } else fc.style.display = 'none';
+    if (matteOpen) loadMatteStateForCurrentFrame(rawList[0]?.source || null, true);
+    else syncMatteStatusBadge();
+    await syncInputs();
+    if (fitView) await fitZoomToView(); else await drawEditor();
+    drawPreviews();
+  }
+
+  function setEditMode(m) {
+    editMode = m;
+    $('modeAnchor').classList.toggle('active', m === 'anchor');
+    $('modeGrab').classList.toggle('active', m === 'grab');
+    $('modeEyedropper').classList.toggle('active', m === 'eyedropper');
+    $('modeHole').classList.toggle('active', m === 'hole');
+    $('modeErase').classList.toggle('active', m === 'erase');
+    $('modeRestore').classList.toggle('active', m === 'restore');
+    $('brushSizeWrap').style.display = (m === 'erase' || m === 'restore') ? 'flex' : 'none';
+    const c = $('editCanvas');
+    c.classList.toggle('eyedropper', m === 'eyedropper');
+    c.classList.toggle('hole', m === 'hole');
+    if (!['eyedropper', 'hole', 'erase', 'restore'].includes(m)) syncInputs();
+  }
+
+  async function syncInputs() {
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
+    const f = effectiveFrame(act, curFrameIdx);
+    const media = await getActionMedia(curSpec, curVariant, act);
+    const mf = media[Math.min(curFrameIdx, media.length - 1)];
+    if (mf) $('imgSizeBadge').textContent = `原图 ${mf.w}×${mf.h}`;
+    if ((!Number.isFinite(f.ax) || !Number.isFinite(f.ay) || !Number.isFinite(f.s)) && mf) {
+      const fit = computeAutoFit(mf.source, curSpec.canvas);
+      if (!Number.isFinite(f.ax)) f.ax = fit.ax;
+      if (!Number.isFinite(f.ay)) f.ay = fit.ay;
+      if (!Number.isFinite(f.s)) {
+        const cw = curSpec.canvas.width, ch = curSpec.canvas.height;
+        f.s = (mf.w > cw * 0.92 || mf.h > ch * 0.92 || (fit.bounds.w < cw * 0.22 && fit.bounds.h < ch * 0.22)) ? fit.s : 1.0;
+      }
+    }
+    if (!Number.isFinite(f.ax)) f.ax = 150; if (!Number.isFinite(f.ay)) f.ay = 300; if (!Number.isFinite(f.s)) f.s = 1.0;
+    if (editMode === 'grab') {
+      if (!act.grabPoint) act.grabPoint = { x: Math.round(f.ax), y: 12 };
+      $('inAx').value = Math.round(act.grabPoint.x); $('inAy').value = Math.round(act.grabPoint.y);
+    } else {
+      $('inAx').value = Math.round(f.ax); $('inAy').value = Math.round(f.ay);
+    }
+    $('inS').value = f.s.toFixed(2);
+    $('inSRange').value = clamp(f.s, 0.02, 8);
+    $('btnClearGrab').style.display = act.grabPoint ? 'inline-block' : 'none';
+    updateExportBox();
+  }
+
+  function drawCrosshair(ctx, x, y, color, label) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(x - 22, y); ctx.lineTo(x + 22, y); ctx.moveTo(x, y - 22); ctx.lineTo(x, y + 22); ctx.stroke();
+    ctx.strokeStyle = color; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(ctx.canvas.width, y); ctx.moveTo(x, 0); ctx.lineTo(x, ctx.canvas.height); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2); ctx.stroke();
+    ctx.font = 'bold 11px Consolas, sans-serif';
+    const tw = ctx.measureText(label).width, lx = Math.min(ctx.canvas.width - tw - 10, x + 10), ly = Math.max(18, y - 10);
+    ctx.fillStyle = 'rgba(15,18,24,0.85)'; ctx.fillRect(lx - 4, ly - 13, tw + 8, 17);
+    ctx.fillStyle = color; ctx.fillText(label, lx, ly); ctx.restore();
+  }
+
+  function applyCanvasBgClass() {
+    const c = $('editCanvas');
+    c.classList.remove('checker', 'bg-dark', 'bg-white', 'bg-black', 'bg-magenta');
+    c.classList.add(matteBgStyle === 'checker' ? 'checker' : `bg-${matteBgStyle}`);
+  }
+
+  async function drawEditor() {
+    const seq = ++editorRenderSeq;
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
+    const media = await getActionMedia(curSpec, curVariant, act);
+    if (seq !== editorRenderSeq) return;
+    const mf = media[Math.min(curFrameIdx, media.length - 1)]; if (!mf) return;
+    $('imgSizeBadge').textContent = `原图 ${mf.w}×${mf.h}`;
+    applyCanvasBgClass();
+    const c = $('editCanvas');
+    c.width = Math.max(1, Math.round(mf.w * zoom)); c.height = Math.max(1, Math.round(mf.h * zoom));
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.imageSmoothingEnabled = zoom < 1;
+    ctx.drawImage(mf.source, 0, 0, c.width, c.height);
+    const f = effectiveFrame(act, curFrameIdx);
+    drawCrosshair(ctx, f.ax * zoom, f.ay * zoom, '#00f0ff', `锚点 (${f.ax}, ${f.ay})`);
+    if (act.grabPoint) drawCrosshair(ctx, act.grabPoint.x * zoom, act.grabPoint.y * zoom, '#39ff14', `抓点 (${act.grabPoint.x}, ${act.grabPoint.y})`);
+    if (matteOpen && matteState.seeds.length) {
       ctx.save();
-      ctx.globalAlpha = 0.28;
-      ctx.drawImage(gim, dx, dy, gim.width * gp.s * scale, gim.height * gp.s * scale);
+      for (const s of matteState.seeds) {
+        const sx = Array.isArray(s) ? s[0] : s.x, sy = Array.isArray(s) ? s[1] : s.y;
+        ctx.fillStyle = '#fbbf24'; ctx.strokeStyle = '#111827'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(sx * zoom, sy * zoom, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+      ctx.restore();
+    }
+    if (matteOpen && (editMode === 'erase' || editMode === 'restore') && lastHoverPt) {
+      ctx.save();
+      ctx.strokeStyle = editMode === 'erase' ? '#f87171' : '#4ade80'; ctx.lineWidth = 1.6; ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.arc(lastHoverPt[0] * zoom, lastHoverPt[1] * zoom, Math.max(2, brushSize * zoom), 0, Math.PI * 2); ctx.stroke();
       ctx.restore();
     }
   }
 
-  const im = await loadSprite(curSkin, prefixOf(curKey));
-  if (im) {
-    const p = state[curKey];
-    const dx = (POSE_CANVAS.anchorX - p.ax * p.s) * scale;
-    const dy = (POSE_CANVAS.anchorY - p.ay * p.s) * scale;
-    ctx.drawImage(im, dx, dy, im.width * p.s * scale, im.height * p.s * scale);
-  }
-
-  ctx.strokeStyle = '#00f0ff';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(0, ay); ctx.lineTo(c.width, ay);
-  ctx.moveTo(ax, ay - 14); ctx.lineTo(ax, ay + 14);
-  ctx.stroke();
-
-  const headY = 130 * scale;
-  ctx.strokeStyle = 'rgba(232,121,249,0.55)';
-  ctx.setLineDash([4, 4]);
-  ctx.beginPath();
-  ctx.moveTo(0, headY); ctx.lineTo(c.width, headY);
-  ctx.stroke();
-  ctx.setLineDash([]);
-}
-
-async function drawGridPreview() {
-  const c = document.getElementById('gridCanvas');
-  const ctx = c.getContext('2d');
-  const cols = 5, cw = 140, ch = 172;
-  c.width = cols * cw;
-  c.height = 5 * ch;
-  ctx.fillStyle = '#1d2028';
-  ctx.fillRect(0, 0, c.width, c.height);
-  const sc = Math.min((cw - 6) / POSE_CANVAS.W, (ch - 18) / POSE_CANVAS.H);
-
-  for (let i = 0; i < POSES.length; i++) {
-    const [k, , prefix] = POSES[i];
-    const im = await loadSprite(curSkin, prefix);
-    const col = i % cols, row = Math.floor(i / cols);
-    const x0 = col * cw + 3, y0 = row * ch + 16;
-    const ay = y0 + POSE_CANVAS.anchorY * sc;
-    const ax = x0 + POSE_CANVAS.anchorX * sc;
-    if (im) {
-      const p = state[k];
-      const dx = x0 + (POSE_CANVAS.anchorX - p.ax * p.s) * sc;
-      const dy = y0 + (POSE_CANVAS.anchorY - p.ay * p.s) * sc;
-      ctx.drawImage(im, dx, dy, im.width * p.s * sc, im.height * p.s * sc);
-    }
-    ctx.strokeStyle = k === curKey ? '#fbbf24' : 'rgba(255,255,255,0.12)';
-    ctx.strokeRect(x0, y0, POSE_CANVAS.W * sc, POSE_CANVAS.H * sc);
-    ctx.strokeStyle = '#00f0ff';
-    ctx.beginPath();
-    ctx.moveTo(x0, ay); ctx.lineTo(x0 + POSE_CANVAS.W * sc, ay);
-    ctx.moveTo(ax, ay - 6); ctx.lineTo(ax, ay + 6);
-    ctx.stroke();
-    ctx.fillStyle = '#e2e8f0';
-    ctx.font = '10px Consolas, sans-serif';
-    ctx.fillText(k, x0 + 2, row * ch + 12);
-  }
-}
-
-function drawPreviews() {
-  if (previewTab === 'seat') drawSeatPreview();
-  else drawGridPreview();
-}
-
-function setPointFromEvent(ev) {
-  const c = document.getElementById('editCanvas');
-  const rect = c.getBoundingClientRect();
-  const x = Math.round((ev.clientX - rect.left) / zoom);
-  const y = Math.round((ev.clientY - rect.top) / zoom);
-  const cx = Math.max(0, Math.min(Math.round(c.width / zoom), x));
-  const cy = Math.max(0, Math.min(Math.round(c.height / zoom), y));
-  if (curKey === 'struggle' && editMode === 'grab') {
-    grabState.x = cx;
-    grabState.y = cy;
-  } else {
-    state[curKey].ax = cx;
-    state[curKey].ay = cy;
-  }
-  syncInputs();
-  refreshListRow(curKey);
-  drawEditor();
-  drawPreviews();
-}
-
-const editCanvas = document.getElementById('editCanvas');
-editCanvas.addEventListener('pointerdown', e => {
-  if (e.button !== 0) return;
-  draggingPt = true;
-  editCanvas.setPointerCapture(e.pointerId);
-  setPointFromEvent(e);
-});
-editCanvas.addEventListener('pointermove', e => {
-  const rect = editCanvas.getBoundingClientRect();
-  const hx = Math.round((e.clientX - rect.left) / zoom);
-  const hy = Math.round((e.clientY - rect.top) / zoom);
-  document.getElementById('hoverInfo').textContent = `鼠标原图坐标: (${hx}, ${hy})`;
-  if (draggingPt) setPointFromEvent(e);
-});
-editCanvas.addEventListener('pointerup', () => { draggingPt = false; });
-
-document.getElementById('inAx').addEventListener('input', e => {
-  const v = parseInt(e.target.value, 10);
-  if (!Number.isFinite(v)) return;
-  if (curKey === 'struggle' && editMode === 'grab') grabState.x = v;
-  else state[curKey].ax = v;
-  refreshListRow(curKey); updateExportBox(); drawEditor(); drawPreviews();
-});
-document.getElementById('inAy').addEventListener('input', e => {
-  const v = parseInt(e.target.value, 10);
-  if (!Number.isFinite(v)) return;
-  if (curKey === 'struggle' && editMode === 'grab') grabState.y = v;
-  else state[curKey].ay = v;
-  refreshListRow(curKey); updateExportBox(); drawEditor(); drawPreviews();
-});
-document.getElementById('inS').addEventListener('input', e => {
-  const v = parseFloat(e.target.value);
-  if (!Number.isFinite(v) || v < 0.3 || v > 3) return;
-  state[curKey].s = Math.round(v * 100) / 100;
-  refreshListRow(curKey); updateExportBox(); drawEditor(); drawPreviews();
-});
-
-document.querySelectorAll('[data-zoom]').forEach(btn => {
-  btn.onclick = () => {
-    zoom = parseFloat(btn.dataset.zoom);
-    document.querySelectorAll('[data-zoom]').forEach(b => b.classList.toggle('active', b === btn));
-    drawEditor();
-  };
-});
-
-document.querySelectorAll('#skinBar button').forEach(btn => {
-  btn.onclick = () => {
-    curSkin = btn.dataset.skin;
-    document.querySelectorAll('#skinBar button').forEach(b => b.classList.toggle('active', b === btn));
-    buildList();
-    drawEditor();
-    drawPreviews();
-  };
-});
-
-document.getElementById('modeAnchor').onclick = () => setEditMode('anchor');
-document.getElementById('modeGrab').onclick = () => setEditMode('grab');
-
-document.getElementById('tabSeat').onclick = () => {
-  previewTab = 'seat';
-  document.getElementById('tabSeat').classList.add('active');
-  document.getElementById('tabGrid').classList.remove('active');
-  document.getElementById('seatCanvas').style.display = 'block';
-  document.getElementById('gridCanvas').style.display = 'none';
-  document.getElementById('seatOpts').style.display = 'flex';
-  drawPreviews();
-};
-document.getElementById('tabGrid').onclick = () => {
-  previewTab = 'grid';
-  document.getElementById('tabGrid').classList.add('active');
-  document.getElementById('tabSeat').classList.remove('active');
-  document.getElementById('seatCanvas').style.display = 'none';
-  document.getElementById('gridCanvas').style.display = 'block';
-  document.getElementById('seatOpts').style.display = 'none';
-  drawPreviews();
-};
-
-document.getElementById('btnGhost').onclick = () => {
-  ghostOn = !ghostOn;
-  document.getElementById('btnGhost').classList.toggle('active', ghostOn);
-  drawSeatPreview();
-};
-document.getElementById('btnCycle').onclick = () => {
-  if (cycleTimer) {
-    clearInterval(cycleTimer); cycleTimer = null;
-    document.getElementById('btnCycle').classList.remove('active');
-    return;
-  }
-  document.getElementById('btnCycle').classList.add('active');
-  cycleTimer = setInterval(() => {
-    const idx = (POSES.findIndex(p => p[0] === curKey) + 1) % POSES.length;
-    selectPose(POSES[idx][0]);
-  }, 900);
-};
-
-document.getElementById('btnResetOne').onclick = () => {
-  state[curKey] = { ...INITIAL_LAYOUT[curKey] };
-  if (curKey === 'struggle') grabState = { ...INITIAL_GRAB };
-  syncInputs(); refreshListRow(curKey); drawEditor(); drawPreviews();
-  setToast(`已还原 ${curKey}`);
-};
-document.getElementById('btnResetAll').onclick = () => {
-  state = JSON.parse(JSON.stringify(INITIAL_LAYOUT));
-  grabState = { ...INITIAL_GRAB };
-  buildList(); syncInputs(); drawEditor(); drawPreviews();
-  setToast('已全部恢复默认值');
-};
-
-document.getElementById('btnCopy').onclick = async () => {
-  updateExportBox();
-  const box = document.getElementById('outBox');
-  const txt = box.value;
-  let ok = false;
-  try { await navigator.clipboard.writeText(txt); ok = true; } catch (_) {}
-  if (!ok) { box.select(); ok = document.execCommand('copy'); }
-  setToast(ok ? '已复制完整 JSON 配置到剪贴板！请直接粘贴发给 AI' : '请全选下方文本框内容复制发给 AI');
-};
-
-document.getElementById('btnImport').onclick = () => {
-  try {
-    const raw = document.getElementById('outBox').value.trim();
-    const parsed = JSON.parse(raw);
-    const lay = parsed.POSE_LAYOUT || parsed;
-    for (const [k] of POSES) {
-      if (lay[k] && Number.isFinite(lay[k].ax) && Number.isFinite(lay[k].ay)) {
-        state[k] = {
-          ax: Math.round(lay[k].ax),
-          ay: Math.round(lay[k].ay),
-          s: Number.isFinite(lay[k].s) ? lay[k].s : state[k].s
-        };
+  async function drawSeatPreview() {
+    const c = $('seatCanvas'), ctx = c.getContext('2d'), cv = curSpec.canvas, scale = c.width / cv.width;
+    c.height = Math.round(cv.height * scale); ctx.clearRect(0, 0, c.width, c.height);
+    const ax = cv.anchorX * scale, ay = cv.anchorY * scale;
+    ctx.fillStyle = '#252932'; ctx.fillRect(0, ay, c.width, c.height - ay);
+    ctx.fillStyle = '#303643'; ctx.fillRect(14, ay, c.width - 28, 28);
+    ctx.fillStyle = '#64748b'; ctx.font = '11px sans-serif'; ctx.fillText('模拟窗口上边缘（落坐基准线）', 22, ay + 18);
+    const defId = curSpec.bindings.default || curSpec.defaultAction;
+    if (ghostOn && defId && curActId !== defId && curSpec.actionMap.has(defId)) {
+      const ga = curSpec.actionMap.get(defId), gm = await getActionMedia(curSpec, curVariant, ga);
+      if (gm[0]) {
+        const gf = ga.frames[0], gs = gf.s || 1;
+        const gax = Number.isFinite(gf.ax) ? gf.ax : gm[0].w * 0.5, gay = Number.isFinite(gf.ay) ? gf.ay : gm[0].h * 0.85;
+        ctx.save(); ctx.globalAlpha = 0.26;
+        ctx.drawImage(gm[0].source, (cv.anchorX - gax * gs) * scale, (cv.anchorY - gay * gs) * scale, gm[0].w * gs * scale, gm[0].h * gs * scale);
+        ctx.restore();
       }
     }
-    if (parsed.STRUGGLE_GRAB) {
-      grabState.x = Math.round(parsed.STRUGGLE_GRAB.x ?? grabState.x);
-      grabState.y = Math.round(parsed.STRUGGLE_GRAB.y ?? grabState.y);
+    const act = curSpec.actionMap.get(curActId);
+    if (act) {
+      const media = await getActionMedia(curSpec, curVariant, act);
+      let pickedIdx = Math.min(curFrameIdx, media.length - 1), mf = media[pickedIdx];
+      if (animOn && media.length > 1) {
+        const durs = media.map(m => Math.max(0.03, m.dur || act.frameDur || 0.24));
+        let t = (performance.now() / 1000) % durs.reduce((a, b) => a + b, 0);
+        for (let i = 0; i < media.length; i++) { if (t < durs[i] || i === media.length - 1) { mf = media[i]; pickedIdx = i; break; } t -= durs[i]; }
+      }
+      if (mf) {
+        const f = mf.frameCfg || effectiveFrame(act, pickedIdx), fs = f.s || 1;
+        ctx.drawImage(mf.source, (cv.anchorX - f.ax * fs) * scale, (cv.anchorY - f.ay * fs) * scale, mf.w * fs * scale, mf.h * fs * scale);
+      }
     }
-    buildList(); syncInputs(); drawEditor(); drawPreviews();
-    setToast('导入配置成功');
-  } catch (err) {
-    setToast('解析失败：请确认格式为有效的 JSON 对象');
+    ctx.strokeStyle = '#00f0ff'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(0, ay); ctx.lineTo(c.width, ay); ctx.moveTo(ax, ay - 14); ctx.lineTo(ax, ay + 14); ctx.stroke();
   }
-};
 
-window.addEventListener('keydown', e => {
-  if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
-  const step = e.shiftKey ? 5 : 1;
-  let dx = 0, dy = 0;
-  if (e.key === 'ArrowLeft') dx = -step;
-  else if (e.key === 'ArrowRight') dx = step;
-  else if (e.key === 'ArrowUp') dy = -step;
-  else if (e.key === 'ArrowDown') dy = step;
-  else return;
-  e.preventDefault();
-  if (curKey === 'struggle' && editMode === 'grab') {
-    grabState.x += dx; grabState.y += dy;
-  } else {
-    state[curKey].ax += dx; state[curKey].ay += dy;
+  async function drawGridPreview() {
+    const c = $('gridCanvas'), ctx = c.getContext('2d'), list = curSpec.actions;
+    const cols = 4, rows = Math.max(1, Math.ceil(list.length / cols)), cw = 165, ch = 190;
+    c.width = cols * cw; c.height = rows * ch; ctx.clearRect(0, 0, c.width, c.height);
+    const cv = curSpec.canvas, s = Math.min((cw - 14) / cv.width, (ch - 30) / cv.height);
+    for (let i = 0; i < list.length; i++) {
+      const act = list[i], ox = (i % cols) * cw, oy = Math.floor(i / cols) * ch, baseY = oy + 12 + cv.anchorY * s;
+      ctx.fillStyle = act.id === curActId ? 'rgba(56,189,248,0.12)' : '#222630'; ctx.fillRect(ox + 3, oy + 3, cw - 6, ch - 6);
+      ctx.strokeStyle = act.id === curActId ? '#38bdf8' : '#2f3442'; ctx.strokeRect(ox + 3, oy + 3, cw - 6, ch - 6);
+      ctx.strokeStyle = 'rgba(0,240,255,0.45)'; ctx.beginPath(); ctx.moveTo(ox + 6, baseY); ctx.lineTo(ox + cw - 6, baseY); ctx.stroke();
+      const media = await getActionMedia(curSpec, curVariant, act);
+      if (media[0]) {
+        const f = act.frames[0], fs = f.s || 1;
+        const fax = Number.isFinite(f.ax) ? f.ax : media[0].w * 0.5, fay = Number.isFinite(f.ay) ? f.ay : media[0].h * 0.85;
+        ctx.drawImage(media[0].source, ox + cw / 2 - fax * fs * s, baseY - fay * fs * s, media[0].w * fs * s, media[0].h * fs * s);
+      }
+      ctx.fillStyle = '#cbd5e1'; ctx.font = '11px sans-serif'; ctx.fillText(act.label, ox + 8, oy + ch - 10);
+    }
   }
-  syncInputs(); refreshListRow(curKey); drawEditor(); drawPreviews();
-});
 
-function setToast(msg) {
-  document.getElementById('toast').textContent = msg;
-}
+  function drawPreviews() { previewTab === 'seat' ? drawSeatPreview() : drawGridPreview(); }
 
-buildList();
-selectPose('glance');
+  function clearEditingCaches() {
+    for (const item of editedAssets.values()) if (item?.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
+    editedAssets.clear(); rawSourceBackup.clear(); frameMatteMap.clear();
+    hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+    mattePreviewCache = { key: '', canvas: null }; compareOriginal = false; curStroke = null;
+  }
+
+  function loadSpec(spec, label, key) {
+    clearTimeout(autoSaveTimer); clearEditingCaches(); userTouchedSinceLoad = false;
+    curSpec = normalizeManifest(JSON.parse(JSON.stringify(spec)), {
+      id: spec.id, isBuiltin: !!spec.builtin, baseUrl: spec.baseUrl,
+      blobMap: spec.blobMap, rawFileMap: spec.rawFileMap || null
+    });
+    initialSpecJson = JSON.stringify(buildExportManifest()); lastSavedManifestJson = initialSpecJson;
+    curSessionKey = key || curSpec.id;
+    if (label) sessionChars.set(curSessionKey, { spec: curSpec, label });
+    curVariant = curSpec.variants[0]?.id || 'default';
+    curActId = curSpec.defaultAction || curSpec.actions[0]?.id || '';
+    renderSelectors(); syncCanvasInputs(); renderActionList();
+    selectAction(curActId, true).then(() => {
+      if (!userTouchedSinceLoad) { lastSavedManifestJson = JSON.stringify(buildExportManifest()); updateSaveUI(); }
+    });
+  }
+
+  async function ensureExpandedGifFrames(act, variantId, rawList) {
+    if (act.frames.length !== 1 || rawList.length <= 1) return rawList;
+    const baseFrame = act.frames[0], stem = ensurePngExt(baseFrame.file).replace(/\.png$/i, '');
+    if (!(curSpec.blobMap instanceof Map)) curSpec.blobMap = new Map();
+    const newFrames = [];
+    for (let i = 0; i < rawList.length; i++) {
+      const mf = rawList[i], rel = `${stem}_f${i + 1}.png`;
+      const dur = mf.dur ?? baseFrame.dur ?? act.frameDur ?? 0.24;
+      rawSourceBackup.set(assetKey(variantId, rel), { origRel: baseFrame.file, frames: [{ source: mf.source, w: mf.w, h: mf.h, dur }] });
+      const pngBytes = await canvasToPngBytes(sourceToCanvas(mf.source));
+      const url = URL.createObjectURL(new Blob([pngBytes], { type: 'image/png' }));
+      curSpec.blobMap.set(rel, url); curSpec.blobMap.set(rel.toLowerCase(), url);
+      newFrames.push({ file: rel, ax: baseFrame.ax, ay: baseFrame.ay, s: baseFrame.s, dur });
+    }
+    act.frames = newFrames;
+    if (curSpec.avatar === baseFrame.file && newFrames[0]) curSpec.avatar = newFrames[0].file;
+    $('frameSelect').innerHTML = newFrames.map((_, i) => `<option value="${i}">帧 ${i + 1}/${newFrames.length}</option>`).join('');
+    $('frameSelect').value = String(clamp(curFrameIdx, 0, newFrames.length - 1));
+    return await getRawActionMedia(curSpec, variantId, act);
+  }
+
+  async function applyMatteToFrame(act, fIdx, opts = {}) {
+    let rawList = await getRawActionMedia(curSpec, curVariant, act);
+    if (!rawList.length) return { ok: false, reason: 'missing' };
+    if (act.frames.length === 1 && rawList.length > 1) rawList = await ensureExpandedGifFrames(act, curVariant, rawList);
+    const safeIdx = Math.min(fIdx, act.frames.length - 1), f = act.frames[safeIdx], rawItem = rawList[Math.min(safeIdx, rawList.length - 1)];
+    if (!rawItem) return { ok: false, reason: 'missing' };
+    const oldRel = f.file, origRel = rawItem.origRel || oldRel, newRel = ensurePngExt(oldRel);
+    const bk = { origRel, frames: [{ source: rawItem.source, w: rawItem.w, h: rawItem.h, dur: rawItem.dur }] };
+    rawSourceBackup.set(assetKey(curVariant, origRel), bk);
+    rawSourceBackup.set(assetKey(curVariant, oldRel), bk);
+    rawSourceBackup.set(assetKey(curVariant, newRel), bk);
+
+    const frameOpts = opts.matteOpts || getMatteConfigForFrame(curVariant, act.id, safeIdx, rawItem.source);
+    const matted = removeBackground(rawItem.source, frameOpts);
+    const bounds = computeOpaqueBounds(matted);
+    if (bounds.empty) return { ok: false, reason: 'empty' };
+    const pngBytes = await canvasToPngBytes(matted), url = URL.createObjectURL(new Blob([pngBytes], { type: 'image/png' }));
+    const prevEd = editedAssets.get(assetKey(curVariant, oldRel)); if (prevEd?.thumbUrl) URL.revokeObjectURL(prevEd.thumbUrl);
+    if (oldRel !== newRel) editedAssets.delete(assetKey(curVariant, oldRel));
+    editedAssets.set(assetKey(curVariant, newRel), { relFile: newRel, origRel, canvas: matted, thumbUrl: url, pngBytes });
+    if (oldRel !== newRel) {
+      f.file = newRel; if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
+      if (curSpec.blobMap instanceof Map) { curSpec.blobMap.set(newRel, url); curSpec.blobMap.set(newRel.toLowerCase(), url); }
+    }
+    if (!opts.skipAutoFit) {
+      const fit = computeAutoFit(matted, curSpec.canvas), cw = curSpec.canvas.width, ch = curSpec.canvas.height;
+      f.ax = fit.ax; f.ay = fit.ay;
+      if (!Number.isFinite(f.s) || matted.width > cw * 0.92 || matted.height > ch * 0.92 || (fit.bounds.w < cw * 0.22 && fit.bounds.h < ch * 0.22)) f.s = fit.s;
+    }
+    if (act.id === curActId && safeIdx === curFrameIdx) { matteState.dirty = false; matteState.previewActive = false; compareOriginal = false; saveCurrentMatteStateToMap(); }
+    return { ok: true, canvas: matted };
+  }
+
+  function bumpMattePreview() {
+    matteVersion++; matteState.previewActive = true; matteState.dirty = true; compareOriginal = false;
+    saveCurrentMatteStateToMap(); syncMatteControlsUI(); scheduleMattePreview();
+  }
+  function scheduleMattePreview() {
+    clearTimeout(matteScheduleTimer);
+    matteScheduleTimer = setTimeout(async () => { mattePreviewCache = { key: '', canvas: null }; await drawEditor(); drawPreviews(); }, 35);
+  }
+  function syncMatteStatusBadge() {
+    const b = $('matteStatusBadge'), act = curSpec?.actionMap.get(curActId), f = act ? effectiveFrame(act, curFrameIdx) : null;
+    const isEd = !!(f && editedAssets.has(assetKey(curVariant, f.file)));
+    $('btnMatteCompare').classList.toggle('active', compareOriginal);
+    if (compareOriginal) { b.textContent = '对比原图'; b.style.color = '#38bdf8'; }
+    else if (matteOpen && matteState.previewActive && matteState.dirty) {
+      b.textContent = !matteState.includeEdges && !matteState.seeds.length && !matteState.strokes.length ? '透明底修边' : '预览中（未应用）';
+      b.style.color = '#fde047';
+    } else if (isEd) { b.textContent = '已应用'; b.style.color = '#4ade80'; }
+    else { b.textContent = '原图'; b.style.color = '#cbd5e1'; }
+  }
+  function syncMatteControlsUI() {
+    $('matteMode').value = matteState.mode; $('matteColor').value = rgbToHex(matteState.color);
+    $('matteEdges').checked = !!matteState.includeEdges;
+    $('matteTol').value = String(matteState.tolerance); $('matteFeather').value = String(matteState.feather);
+    $('matteErode').value = String(matteState.erode); $('matteDefringe').value = String(Math.round(matteState.defringe * 100));
+    $('matteTolVal').textContent = String(matteState.tolerance);
+    $('matteFeatherVal').textContent = `${Number(matteState.feather).toFixed(1)}px`;
+    $('matteErodeVal').textContent = `${matteState.erode}px`;
+    $('matteDefringeVal').textContent = `${Math.round(matteState.defringe * 100)}%`;
+    $('matteBrushVal').textContent = `${brushSize}px`;
+    const cnt = matteState.seeds.length + matteState.strokes.length;
+    $('btnClearSeeds').style.display = cnt ? 'inline-block' : 'none';
+    $('btnClearSeeds').textContent = `清除选区(${cnt})`;
+    $('btnMatteUndo').style.display = matteState.undoStack.length ? 'inline-block' : 'none';
+    syncMatteStatusBadge();
+  }
+
+  async function getRawSampleForCurrentFrame() {
+    const act = curSpec?.actionMap.get(curActId); if (!act) return null;
+    const rawList = await getRawActionMedia(curSpec, curVariant, act), rawItem = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+    if (!rawItem) return null;
+    const key = `${curVariant}|${act.id}|${curFrameIdx}|${rawItem.relFile}`;
+    if (hoverSample.key !== key) {
+      try {
+        const c = sourceToCanvas(rawItem.source), img = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
+        hoverSample = { key, canvas: c, data: img.data, w: c.width, h: c.height };
+      } catch (_) { return null; }
+    }
+    return hoverSample;
+  }
+
+  async function applyPt(px, py, isDown) {
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
+    if (editMode === 'eyedropper') {
+      if (!isDown) return;
+      const sample = await getRawSampleForCurrentFrame(); if (!sample) return setToast('无法读取像素（受跨域限制）', true);
+      const ix = clamp(Math.round(px), 0, sample.w - 1), iy = clamp(Math.round(py), 0, sample.h - 1), p = (iy * sample.w + ix) * 4;
+      if (sample.data[p + 3] < 16) return setToast('点击位置原本就是透明像素，请点击有颜色的背景区域', true);
+      matteState.color = [sample.data[p], sample.data[p + 1], sample.data[p + 2]]; matteState.includeEdges = true;
+      matteOpen = true; $('matteBar').hidden = false; $('btnToggleMatte').classList.add('active');
+      bumpMattePreview(); return setToast(`已采样背景色 rgb(${matteState.color.join(', ')})`);
+    }
+    if (editMode === 'hole') {
+      if (!isDown) return;
+      const sample = await getRawSampleForCurrentFrame(); if (!sample) return setToast('无法读取像素', true);
+      const ix = clamp(Math.round(px), 0, sample.w - 1), iy = clamp(Math.round(py), 0, sample.h - 1), p = (iy * sample.w + ix) * 4;
+      if (sample.data[p + 3] < 16) return setToast('该位置原本已经是透明区域', true);
+      matteState.mode = 'flood';
+      matteState.seeds.push({ x: ix, y: iy, color: [sample.data[p], sample.data[p + 1], sample.data[p + 2]] });
+      matteState.undoStack.push('seed'); matteOpen = true; $('matteBar').hidden = false; $('btnToggleMatte').classList.add('active');
+      bumpMattePreview(); return setToast(`已添加封闭镂空点 (${ix}, ${iy})（右键黄点可取消）`);
+    }
+    if (editMode === 'erase' || editMode === 'restore') {
+      const sample = await getRawSampleForCurrentFrame(), w = sample ? sample.w : 2000, h = sample ? sample.h : 2000;
+      const ix = clamp(Math.round(px), 0, w - 1), iy = clamp(Math.round(py), 0, h - 1);
+      if (isDown) {
+        curStroke = { type: editMode, radius: brushSize, softness: 0.35, points: [[ix, iy]] };
+        matteState.strokes.push(curStroke); matteState.undoStack.push('stroke'); bumpMattePreview();
+      } else if (curStroke) {
+        const last = curStroke.points[curStroke.points.length - 1];
+        if ((ix - last[0]) ** 2 + (iy - last[1]) ** 2 >= Math.max(4, brushSize * brushSize * 0.04)) {
+          curStroke.points.push([ix, iy]); bumpMattePreview();
+        }
+      }
+      return;
+    }
+    if (editMode === 'grab') act.grabPoint = { x: Math.round(px), y: Math.round(py) };
+    else { const f = effectiveFrame(act, curFrameIdx); f.ax = Math.round(px); f.ay = Math.round(py); }
+    await syncInputs(); refreshRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
+  }
+
+  $('editCanvas').addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    draggingPt = true; if (!['eyedropper', 'hole'].includes(editMode)) $('editCanvas').setPointerCapture(e.pointerId);
+    const r = $('editCanvas').getBoundingClientRect();
+    const x = (e.clientX - r.left) / zoom, y = (e.clientY - r.top) / zoom;
+    lastHoverPt = [x, y]; applyPt(x, y, true);
+  });
+  $('editCanvas').addEventListener('pointermove', async e => {
+    const r = $('editCanvas').getBoundingClientRect(), x = (e.clientX - r.left) / zoom, y = (e.clientY - r.top) / zoom;
+    lastHoverPt = [x, y]; const ix = Math.round(x), iy = Math.round(y);
+    let info = `鼠标坐标: (${ix}, ${iy})`;
+    if (matteOpen) {
+      const s = await getRawSampleForCurrentFrame();
+      if (s && ix >= 0 && iy >= 0 && ix < s.w && iy < s.h) {
+        const p = (iy * s.w + ix) * 4;
+        info += ` · 原图 ${rgbToHex([s.data[p], s.data[p + 1], s.data[p + 2]])} α=${s.data[p + 3]}`;
+      }
+    }
+    $('hoverInfo').textContent = info;
+    if (draggingPt && !['eyedropper', 'hole'].includes(editMode)) applyPt(x, y, false);
+    else if (matteOpen && (editMode === 'erase' || editMode === 'restore')) drawEditor();
+  });
+  $('editCanvas').addEventListener('pointerleave', () => { lastHoverPt = null; if (matteOpen && (editMode === 'erase' || editMode === 'restore')) drawEditor(); });
+  $('editCanvas').addEventListener('contextmenu', e => {
+    if (!matteOpen || !matteState.seeds.length) return; e.preventDefault();
+    const r = $('editCanvas').getBoundingClientRect(), x = (e.clientX - r.left) / zoom, y = (e.clientY - r.top) / zoom;
+    const thr = 14 / zoom; let best = -1, bestD2 = thr * thr;
+    matteState.seeds.forEach((s, i) => {
+      const sx = Array.isArray(s) ? s[0] : s.x, sy = Array.isArray(s) ? s[1] : s.y, d2 = (sx - x) ** 2 + (sy - y) ** 2;
+      if (d2 <= bestD2) { bestD2 = d2; best = i; }
+    });
+    if (best >= 0) { matteState.seeds.splice(best, 1); bumpMattePreview(); setToast('已移除该镂空点'); }
+  });
+  window.addEventListener('pointerup', () => {
+    const wasDrag = draggingPt; draggingPt = false; curStroke = null;
+    if (wasDrag && ['anchor', 'grab'].includes(editMode) && autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true });
+  });
+  $('canvasWrap').addEventListener('wheel', e => {
+    if (!curSpec) return; e.preventDefault(); setZoom(zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12));
+  }, { passive: false });
+  $('btnZoomFit').onclick = () => fitZoomToView();
+  $('btnZoom100').onclick = () => setZoom(1);
+  $('btnZoomOut').onclick = () => setZoom(zoom / 1.25);
+  $('btnZoomIn').onclick = () => setZoom(zoom * 1.25);
+  $('zoomRange').oninput = () => setZoom(parseFloat($('zoomRange').value) / 100);
+  $('inZoomPct').onchange = () => setZoom((parseFloat($('inZoomPct').value) || 100) / 100);
+
+  for (const [id, k] of [['cW', 'width'], ['cH', 'height'], ['cAx', 'anchorX'], ['cAy', 'anchorY'], ['cHead', 'headTopY'], ['cFeet', 'feetY']]) {
+    $(id).addEventListener('input', () => {
+      const v = parseInt($(id).value, 10); if (!Number.isFinite(v)) return;
+      curSpec.canvas[k] = v; $('canvasBadge').textContent = `${curSpec.canvas.width}×${curSpec.canvas.height}`;
+      drawPreviews(); markDirtyAndScheduleAutoSave();
+    });
+    $(id).addEventListener('change', () => { if (autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true }); });
+  }
+  $('inAx').addEventListener('input', () => {
+    const v = parseInt($('inAx').value, 10), act = curSpec.actionMap.get(curActId);
+    if (!Number.isFinite(v) || !act) return;
+    if (editMode === 'grab') (act.grabPoint = act.grabPoint || { x: 0, y: 0 }).x = v;
+    else effectiveFrame(act, curFrameIdx).ax = v;
+    refreshRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
+  });
+  $('inAx').addEventListener('change', () => { if (autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true }); });
+  $('inAy').addEventListener('input', () => {
+    const v = parseInt($('inAy').value, 10), act = curSpec.actionMap.get(curActId);
+    if (!Number.isFinite(v) || !act) return;
+    if (editMode === 'grab') (act.grabPoint = act.grabPoint || { x: 0, y: 0 }).y = v;
+    else effectiveFrame(act, curFrameIdx).ay = v;
+    refreshRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
+  });
+  $('inAy').addEventListener('change', () => { if (autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true }); });
+  function setBodyScale(val, { syncNumberInput = true } = {}) {
+    const v = clamp(Math.round(val * 100) / 100, 0.01, 20), act = curSpec.actionMap.get(curActId);
+    if (!act) return;
+    effectiveFrame(act, curFrameIdx).s = v;
+    if (syncNumberInput) $('inS').value = v.toFixed(2);
+    $('inSRange').value = clamp(v, 0.02, 8);
+    refreshRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
+  }
+  $('inS').addEventListener('input', () => { const v = parseFloat($('inS').value); if (Number.isFinite(v) && v >= 0.01 && v <= 20) setBodyScale(v, { syncNumberInput: false }); });
+  const commitBodyScaleInput = () => {
+    const act = curSpec?.actionMap.get(curActId), v = parseFloat($('inS').value);
+    if (Number.isFinite(v)) setBodyScale(v, { syncNumberInput: true });
+    else if (act) { const f = effectiveFrame(act, curFrameIdx); $('inS').value = (Number.isFinite(f.s) ? f.s : 1).toFixed(2); }
+    if (autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true });
+  };
+  $('inS').addEventListener('change', commitBodyScaleInput);
+  $('inS').addEventListener('blur', commitBodyScaleInput);
+  $('inSRange').addEventListener('input', () => { const v = parseFloat($('inSRange').value); if (Number.isFinite(v)) setBodyScale(v, { syncNumberInput: true }); });
+  $('inSRange').addEventListener('change', () => { if (autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true }); });
+
+  $('btnAutoFitOne').onclick = async () => {
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
+    const media = await getActionMedia(curSpec, curVariant, act);
+    const mf = media[Math.min(curFrameIdx, media.length - 1)]; if (!mf) return;
+    const fit = computeAutoFit(mf.source, curSpec.canvas), f = effectiveFrame(act, curFrameIdx);
+    f.ax = fit.ax; f.ay = fit.ay; f.s = fit.s;
+    await syncInputs(); refreshRow(curActId); await drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
+    setToast(`已自动适配「${act.label}」：s=${fit.s.toFixed(2)}, 锚点=(${fit.ax}, ${fit.ay})`);
+  };
+  $('btnAutoFitAll').onclick = async () => {
+    for (const act of curSpec.actions) {
+      const media = await getActionMedia(curSpec, curVariant, act, false);
+      for (let i = 0; i < act.frames.length; i++) {
+        const mf = media[Math.min(i, media.length - 1)]; if (!mf) continue;
+        const fit = computeAutoFit(mf.source, curSpec.canvas);
+        act.frames[i].ax = fit.ax; act.frames[i].ay = fit.ay; act.frames[i].s = fit.s;
+      }
+    }
+    renderActionList(); await syncInputs(); await drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
+    setToast(`已为全部 ${curSpec.actions.length} 个动作自动匹配最佳大小`);
+  };
+
+  $('btnToggleMatte').onclick = async () => {
+    matteOpen = !matteOpen; $('matteBar').hidden = !matteOpen; $('btnToggleMatte').classList.toggle('active', matteOpen);
+    if (matteOpen) {
+      const act = curSpec.actionMap.get(curActId), rawList = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
+      const mf = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+      loadMatteStateForCurrentFrame(mf ? mf.source : null, true);
+      if (matteState.previewActive) { matteVersion++; mattePreviewCache = { key: '', canvas: null }; }
+      await drawEditor(); drawPreviews();
+    } else {
+      compareOriginal = false;
+      if (['eyedropper', 'hole', 'erase', 'restore'].includes(editMode)) setEditMode('anchor');
+      syncMatteStatusBadge(); await drawEditor(); drawPreviews();
+    }
+  };
+  $('matteMode').onchange = () => { matteState.mode = $('matteMode').value; bumpMattePreview(); };
+  $('matteEdges').onchange = () => { matteState.includeEdges = $('matteEdges').checked; bumpMattePreview(); };
+  $('matteColor').oninput = () => { matteState.color = hexToRgb($('matteColor').value); matteState.includeEdges = true; bumpMattePreview(); };
+  $('modeEyedropper').onclick = () => setEditMode(editMode === 'eyedropper' ? 'anchor' : 'eyedropper');
+  $('modeHole').onclick = () => setEditMode(editMode === 'hole' ? 'anchor' : 'hole');
+  $('modeErase').onclick = () => setEditMode(editMode === 'erase' ? 'anchor' : 'erase');
+  $('modeRestore').onclick = () => setEditMode(editMode === 'restore' ? 'anchor' : 'restore');
+  $('matteBrush').oninput = () => { brushSize = Number($('matteBrush').value) || 18; $('matteBrushVal').textContent = `${brushSize}px`; if (editMode === 'erase' || editMode === 'restore') drawEditor(); };
+  $('btnSampleBg').onclick = async () => {
+    const act = curSpec.actionMap.get(curActId), rawList = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
+    const mf = rawList[Math.min(curFrameIdx, rawList.length - 1)]; if (!mf) return;
+    const bg = analyzeBackground(mf.source); matteState.color = bg.color; matteState.includeEdges = bg.hasOpaqueBg;
+    bumpMattePreview();
+    setToast(bg.hasOpaqueBg ? `已采样背景色 rgb(${bg.color.join(', ')})` : '四周已是透明底：已关闭边缘去底，仅保留镂空与画笔修边');
+  };
+  $('btnBgWhite').onclick = () => { matteState.color = [255, 255, 255]; matteState.includeEdges = true; bumpMattePreview(); };
+  $('btnBgGreen').onclick = () => { matteState.color = [0, 255, 0]; matteState.includeEdges = true; bumpMattePreview(); };
+  $('btnMatteUndo').onclick = () => { const t = matteState.undoStack.pop(); if (!t) return; if (t === 'seed') matteState.seeds.pop(); else matteState.strokes.pop(); bumpMattePreview(); };
+  $('btnClearSeeds').onclick = () => { matteState.seeds = []; matteState.strokes = []; matteState.undoStack = []; bumpMattePreview(); };
+  $('matteTol').oninput = () => { matteState.tolerance = Number($('matteTol').value); bumpMattePreview(); };
+  $('matteFeather').oninput = () => { matteState.feather = Number($('matteFeather').value); bumpMattePreview(); };
+  $('matteErode').oninput = () => { matteState.erode = Number($('matteErode').value); bumpMattePreview(); };
+  $('matteDefringe').oninput = () => { matteState.defringe = Number($('matteDefringe').value) / 100; bumpMattePreview(); };
+  $('matteBgPreview').onchange = () => { matteBgStyle = $('matteBgPreview').value || 'checker'; applyCanvasBgClass(); };
+  $('btnMatteCompare').onclick = async () => { compareOriginal = !compareOriginal; syncMatteStatusBadge(); await drawEditor(); drawPreviews(); };
+
+  $('btnMatteApplyOne').onclick = async () => {
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
+    try {
+      const res = await applyMatteToFrame(act, curFrameIdx, { matteOpts: matteState, skipAutoFit: !$('matteAutoFit').checked });
+      if (!res.ok) return setToast('抠图结果全透明，已取消应用（请减小容差或关闭边缘去底）', true);
+      mattePreviewCache = { key: '', canvas: null };
+      if (['eyedropper', 'hole', 'erase', 'restore'].includes(editMode)) setEditMode('anchor');
+      renderActionList(); syncMatteControlsUI(); await syncInputs(); await drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
+      setToast(`已将抠图结果应用到「${act.label}」（后续仍可继续调羽化/容差覆盖）`);
+    } catch (err) { setToast('应用抠图失败：' + (err.message || err), true); }
+  };
+  $('btnMatteApplyAll').onclick = async () => {
+    let cnt = 0, skipped = 0; const skipFit = !$('matteAutoFit').checked;
+    const preset = { mode: matteState.mode, tolerance: matteState.tolerance, feather: matteState.feather, erode: matteState.erode, defringe: matteState.defringe };
+    try {
+      for (const act of curSpec.actions) {
+        let rawList = await getRawActionMedia(curSpec, curVariant, act);
+        if (act.frames.length === 1 && rawList.length > 1) rawList = await ensureExpandedGifFrames(act, curVariant, rawList);
+        for (let i = 0; i < act.frames.length; i++) {
+          const mf = rawList[Math.min(i, rawList.length - 1)]; if (!mf) continue;
+          const fk = frameKey(curVariant, act.id, i);
+          let fOpts;
+          if (act.id === curActId && i === curFrameIdx) fOpts = { ...matteState };
+          else if (frameMatteMap.has(fk)) fOpts = { ...frameMatteMap.get(fk), ...preset };
+          else { const bg = analyzeBackground(mf.source); fOpts = { ...preset, color: bg.color, includeEdges: bg.hasOpaqueBg, seeds: [], strokes: [] }; }
+          const res = await applyMatteToFrame(act, i, { matteOpts: fOpts, skipAutoFit: skipFit });
+          if (res.ok) cnt++; else skipped++;
+        }
+      }
+      mattePreviewCache = { key: '', canvas: null };
+      if (['eyedropper', 'hole', 'erase', 'restore'].includes(editMode)) setEditMode('anchor');
+      renderActionList(); syncMatteControlsUI(); await syncInputs(); await drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
+      setToast(skipped ? `已完成 ${cnt} 帧抠图，${skipped} 帧因全透明已跳过` : `已批量完成 ${cnt} 帧智能抠图`, cnt === 0);
+    } catch (err) { setToast('批量抠图失败：' + (err.message || err), true); }
+  };
+  $('btnMatteRestore').onclick = async () => {
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
+    const f = effectiveFrame(act, curFrameIdx), ak = assetKey(curVariant, f.file);
+    const prev = editedAssets.get(ak); if (prev) { if (prev.thumbUrl) URL.revokeObjectURL(prev.thumbUrl); editedAssets.delete(ak); }
+    const bk = rawSourceBackup.get(ak);
+    if (bk?.origRel && bk.origRel !== f.file && ensurePngExt(bk.origRel) === f.file) {
+      const oldRel = f.file; f.file = bk.origRel; if (curSpec.avatar === oldRel) curSpec.avatar = bk.origRel;
+    }
+    frameMatteMap.delete(frameKey(curVariant, curActId, curFrameIdx)); compareOriginal = false; curStroke = null; mattePreviewCache = { key: '', canvas: null };
+    const rawList = await getRawActionMedia(curSpec, curVariant, act);
+    loadMatteStateForCurrentFrame(rawList[Math.min(curFrameIdx, rawList.length - 1)]?.source || null, false);
+    renderActionList(); await syncInputs(); await drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave(); setToast('已还原当前帧未抠图原图');
+  };
+  $('btnDownloadPng').onclick = async () => {
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
+    const wasCmp = compareOriginal; compareOriginal = false;
+    const media = await getActionMedia(curSpec, curVariant, act, true); compareOriginal = wasCmp;
+    const mf = media[Math.min(curFrameIdx, media.length - 1)]; if (!mf) return;
+    try {
+      const bytes = await canvasToPngBytes(sourceToCanvas(mf.source));
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+      a.download = `${act.id}_${curFrameIdx + 1}_matted.png`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      setToast('已下载透明底 PNG');
+    } catch (err) { setToast('导出 PNG 失败：' + (err.message || err), true); }
+  };
+
+  $('frameSelect').onchange = async () => {
+    curFrameIdx = parseInt($('frameSelect').value, 10) || 0;
+    compareOriginal = false; curStroke = null; hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+    mattePreviewCache = { key: '', canvas: null };
+    if (matteOpen) {
+      const act = curSpec.actionMap.get(curActId), rawList = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
+      loadMatteStateForCurrentFrame(rawList[Math.min(curFrameIdx, rawList.length - 1)]?.source || null, true);
+    }
+    await syncInputs(); await drawEditor(); drawPreviews();
+  };
+  $('btnSyncFrames').onclick = () => {
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
+    const f = effectiveFrame(act, curFrameIdx);
+    act.frames.forEach(x => { x.ax = f.ax; x.ay = f.ay; x.s = f.s; });
+    markDirtyAndScheduleAutoSave(); setToast('已把当前帧定位同步到本动作全部帧');
+  };
+  $('modeAnchor').onclick = () => setEditMode('anchor');
+  $('modeGrab').onclick = () => setEditMode('grab');
+  $('btnClearGrab').onclick = () => { const act = curSpec.actionMap.get(curActId); if (act) { act.grabPoint = null; setEditMode('anchor'); drawEditor(); markDirtyAndScheduleAutoSave(); } };
+  $('btnSaveTop').onclick = () => saveDraftChanges({ manual: true });
+  $('chkAutoSave').onchange = () => {
+    autoSaveEnabled = !!$('chkAutoSave').checked;
+    if (autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true });
+  };
+  $('tabSeat').onclick = () => { previewTab = 'seat'; $('tabSeat').classList.add('active'); $('tabGrid').classList.remove('active'); $('seatCanvas').style.display = 'block'; $('gridCanvas').style.display = 'none'; $('seatOpts').style.display = 'flex'; drawPreviews(); };
+  $('tabGrid').onclick = () => { previewTab = 'grid'; $('tabGrid').classList.add('active'); $('tabSeat').classList.remove('active'); $('seatCanvas').style.display = 'none'; $('gridCanvas').style.display = 'block'; $('seatOpts').style.display = 'none'; drawPreviews(); };
+  $('btnGhost').onclick = () => { ghostOn = !ghostOn; $('btnGhost').classList.toggle('active', ghostOn); drawSeatPreview(); };
+  $('btnAnim').onclick = () => { animOn = !animOn; $('btnAnim').classList.toggle('active', animOn); drawSeatPreview(); };
+  $('btnCycle').onclick = () => {
+    if (cycleTimer) { clearInterval(cycleTimer); cycleTimer = null; $('btnCycle').classList.remove('active'); return; }
+    $('btnCycle').classList.add('active');
+    cycleTimer = setInterval(() => { const i = (curSpec.actions.findIndex(a => a.id === curActId) + 1) % curSpec.actions.length; selectAction(curSpec.actions[i].id); }, 950);
+  };
+  $('charSelect').onchange = async () => {
+    if (autoSaveEnabled && isDirty()) await saveDraftChanges({ manual: false, silent: true });
+    const k = $('charSelect').value; if (sessionChars.has(k)) loadSpec(sessionChars.get(k).spec, null, k);
+  };
+  $('varSelect').onchange = async () => {
+    curVariant = $('varSelect').value; compareOriginal = false; mattePreviewCache = { key: '', canvas: null };
+    hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 }; renderActionList(); await selectAction(curActId, false);
+  };
+  function openConfirmDialog({ title, html, onConfirm }) {
+    $('confirmTitle').textContent = title || '确认操作';
+    $('confirmMsg').innerHTML = html || '';
+    $('confirmModal').hidden = false;
+    const close = () => { $('confirmModal').hidden = true; };
+    $('btnConfirmCancel').onclick = close; $('btnConfirmCloseX').onclick = close;
+    $('confirmModal').onclick = e => { if (e.target === $('confirmModal')) close(); };
+    $('btnConfirmOk').onclick = async () => { close(); if (onConfirm) await onConfirm(); };
+  }
+
+  function openRenameDialog() {
+    if (!canModifyCurCharMeta()) return setToast('内置「大壮」不可重命名', true);
+    const inp = $('renameInput'), errEl = $('renameErr');
+    errEl.textContent = ''; inp.value = curSpec.name || '';
+    $('renameModal').hidden = false; inp.focus(); inp.select();
+    const close = () => { $('renameModal').hidden = true; };
+    const submit = () => {
+      const nextName = inp.value.trim();
+      if (!nextName) { errEl.textContent = '角色名称不能为空'; return; }
+      if (isReservedName(nextName)) { errEl.textContent = '不能与内置角色“大壮”重名，请换一个名称'; return; }
+      if (collectUsedCharNames(curSessionKey).has(nextName.toLowerCase())) { errEl.textContent = `已存在名为“${nextName}”的角色，请换一个名称`; return; }
+      if (nextName === curSpec.name) return close();
+      curSpec.name = nextName;
+      if (sessionChars.has(curSessionKey)) {
+        const item = sessionChars.get(curSessionKey);
+        const tag = item.label.match(/（[^）]+）$/)?.[0] || '（临时）';
+        item.label = `${nextName}${tag}`;
+      }
+      renderSelectors(); markDirtyAndScheduleAutoSave(); close();
+      setToast(`已重命名为「${nextName}」`);
+    };
+    $('btnRenameCancel').onclick = close; $('btnRenameCloseX').onclick = close;
+    $('renameModal').onclick = e => { if (e.target === $('renameModal')) close(); };
+    $('btnRenameOk').onclick = submit;
+    inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } else if (e.key === 'Escape') { e.preventDefault(); close(); } };
+  }
+
+  function deleteCurrentCharacter() {
+    if (!canModifyCurCharMeta()) return setToast('内置「大壮」不可删除', true);
+    const targetName = curSpec.name || curSpec.id, targetSession = curSessionKey;
+    openConfirmDialog({
+      title: '删除自定义角色',
+      html: `确定移除导入的自定义角色「<b>${targetName}</b>」吗？将释放其本地缓存并切回内置大壮。`,
+      onConfirm() {
+        if (curSpec?.blobMap instanceof Map) {
+          for (const u of new Set(curSpec.blobMap.values())) if (typeof u === 'string' && u.startsWith('blob:')) URL.revokeObjectURL(u);
+        }
+        sessionChars.delete(targetSession);
+        try { localStorage.removeItem('deskboy.calibrator.draft.' + targetSession); } catch (_) {}
+        mediaCache.clear();
+        loadSpec(sessionChars.get('dazhuang').spec, null, 'dazhuang');
+        setToast(`已移除角色「${targetName}」`);
+      }
+    });
+  }
+
+  async function importZipFile(file) {
+    const entries = await parseZipBlob(file);
+    const spec = await buildSpecFromVirtualFiles(entries, file.name.replace(/\.(zip|deskboy)$/i, ''));
+    loadSpec(spec, `${spec.name}（ZIP）`, spec.id);
+    setToast(spec._notice ? `已载入 ZIP「${spec.name}」· ${spec._notice}` : `已载入 ZIP「${spec.name}」`);
+  }
+
+  const fileStemLower = relPath => String(relPath || '').replace(/\\/g, '/').split('/').pop().replace(/\.[^.]+$/, '').toLowerCase();
+
+  async function applyImportedJson(parsed) {
+    if (!parsed || typeof parsed !== 'object') throw new Error('JSON 内容不是有效对象');
+    delete parsed.builtin;
+    if (parsed.POSE_LAYOUT) {
+      if (parsed.POSE_CANVAS && typeof parsed.POSE_CANVAS === 'object') {
+        const pc = parsed.POSE_CANVAS;
+        if (Number.isFinite(Number(pc.W || pc.width))) curSpec.canvas.width = Math.max(64, Math.round(Number(pc.W || pc.width)));
+        if (Number.isFinite(Number(pc.H || pc.height))) curSpec.canvas.height = Math.max(64, Math.round(Number(pc.H || pc.height)));
+        if (Number.isFinite(Number(pc.anchorX))) curSpec.canvas.anchorX = Math.round(Number(pc.anchorX));
+        if (Number.isFinite(Number(pc.anchorY))) curSpec.canvas.anchorY = Math.round(Number(pc.anchorY));
+      }
+      let matched = 0;
+      for (const act of curSpec.actions) {
+        const h = parsed.POSE_LAYOUT[act.id];
+        if (h && Number.isFinite(h.ax) && Number.isFinite(h.ay)) {
+          act.frames[0].ax = Math.round(h.ax); act.frames[0].ay = Math.round(h.ay);
+          if (Number.isFinite(h.s) && h.s > 0) act.frames[0].s = Number(h.s);
+          matched++;
+        }
+      }
+      if (parsed.STRUGGLE_GRAB && curSpec.actionMap.has('struggle')) {
+        curSpec.actionMap.get('struggle').grabPoint = { x: Math.round(parsed.STRUGGLE_GRAB.x), y: Math.round(parsed.STRUGGLE_GRAB.y) };
+      }
+      syncCanvasInputs(); renderActionList(); await selectAction(curActId, false); markDirtyAndScheduleAutoSave();
+      return setToast(`已导入旧版 POSE_LAYOUT（匹配 ${matched} 个动作）`);
+    }
+
+    const incoming = normalizeManifest(parsed, {
+      id: curSpec.id, isBuiltin: curSpec.builtin, baseUrl: curSpec.baseUrl,
+      blobMap: curSpec.blobMap, rawFileMap: curSpec.rawFileMap
+    });
+    if (!incoming.actions.length) throw new Error('JSON 中缺少有效的 actions 数组');
+    curSpec.canvas = { ...incoming.canvas };
+    if (Number.isFinite(incoming.defaultScale) && incoming.defaultScale > 0) curSpec.defaultScale = incoming.defaultScale;
+    if (incoming.defaultAction && curSpec.actionMap.has(incoming.defaultAction)) curSpec.defaultAction = incoming.defaultAction;
+    for (const [slot, target] of Object.entries(incoming.bindings || {})) {
+      if (target && curSpec.actionMap.has(target)) curSpec.bindings[slot] = target;
+    }
+
+    const inById = incoming.actionMap, inByStem = new Map();
+    for (const ia of incoming.actions) if (ia.frames[0]) inByStem.set(fileStemLower(ia.frames[0].file), ia);
+    let matched = 0, refChanged = false;
+    for (const curAct of curSpec.actions) {
+      const inAct = inById.get(curAct.id) || (curAct.frames[0] ? inByStem.get(fileStemLower(curAct.frames[0].file)) : null);
+      if (!inAct) continue;
+      matched++;
+      if (inAct.label) curAct.label = inAct.label;
+      if (inAct.category) curAct.category = inAct.category;
+      if (inAct.playback) curAct.playback = inAct.playback;
+      if (Number.isFinite(inAct.frameDur)) curAct.frameDur = inAct.frameDur;
+      if (Array.isArray(inAct.dwell) && inAct.dwell.length >= 2) curAct.dwell = inAct.dwell.slice();
+      curAct.grabPoint = inAct.grabPoint ? { ...inAct.grabPoint } : null;
+      if (inAct.effects) curAct.effects = { ...inAct.effects };
+      for (let i = 0; i < curAct.frames.length; i++) {
+        const cf = curAct.frames[i], cfStem = fileStemLower(cf.file);
+        const inf = inAct.frames.find(x => fileStemLower(x.file) === cfStem) || inAct.frames[Math.min(i, inAct.frames.length - 1)];
+        if (!inf) continue;
+        const nextRef = inf.refSize ? inf.refSize.slice() : null;
+        if (JSON.stringify(cf.refSize || null) !== JSON.stringify(nextRef)) {
+          refChanged = true; rawSourceBackup.delete(assetKey(curVariant, cf.file));
+        }
+        cf.ax = inf.ax; cf.ay = inf.ay; cf.s = inf.s;
+        if (Number.isFinite(inf.dur)) cf.dur = inf.dur;
+        cf.refSize = nextRef;
+      }
+    }
+    if (refChanged) mediaCache.clear();
+    syncCanvasInputs(); renderActionList(); await selectAction(curActId, false); markDirtyAndScheduleAutoSave();
+    setToast(`已导入 JSON：成功匹配并更新 ${matched}/${curSpec.actions.length} 个动作参数`);
+  }
+
+  if ($('btnRenameChar')) $('btnRenameChar').onclick = openRenameDialog;
+  if ($('btnDeleteChar')) $('btnDeleteChar').onclick = deleteCurrentCharacter;
+  if ($('btnGuide')) $('btnGuide').onclick = () => { $('guideModal').hidden = false; };
+  if ($('btnGuideClose')) $('btnGuideClose').onclick = () => { $('guideModal').hidden = true; };
+  if ($('btnGuideCloseX')) $('btnGuideCloseX').onclick = () => { $('guideModal').hidden = true; };
+  if ($('guideModal')) $('guideModal').onclick = e => { if (e.target === $('guideModal')) $('guideModal').hidden = true; };
+
+  $('btnPickDir').onclick = () => $('inDir').click();
+  $('inDir').onchange = async e => {
+    const files = Array.from(e.target.files || []); e.target.value = ''; if (!files.length) return;
+    try {
+      const first = files[0].webkitRelativePath || files[0].name;
+      const spec = await buildSpecFromVirtualFiles(files.map(f => ({ path: f.webkitRelativePath || f.name, file: f })), first.split('/')[0]);
+      loadSpec(spec, `${spec.name}（本地目录）`, spec.id);
+      setToast(spec._notice ? `已载入本地目录「${spec.name}」· ${spec._notice}` : `已载入本地目录「${spec.name}」`);
+    } catch (err) { setToast('导入失败：' + err.message, true); }
+  };
+  $('btnPickZip').onclick = () => $('inZip').click();
+  $('inZip').onchange = async e => {
+    const file = e.target.files?.[0]; e.target.value = ''; if (!file) return;
+    try { await importZipFile(file); } catch (err) { setToast('解析 ZIP 失败：' + err.message, true); }
+  };
+  if ($('btnImportJson')) $('btnImportJson').onclick = () => $('inJson').click();
+  if ($('inJson')) $('inJson').onchange = async e => {
+    const file = e.target.files?.[0]; e.target.value = ''; if (!file) return;
+    try { await applyImportedJson(JSON.parse(await file.text())); } catch (err) { setToast('导入 JSON 失败：' + err.message, true); }
+  };
+  async function appendImages(fileList) {
+    const files = Array.from(fileList || []).filter(f => IMAGE_EXT_RE.test(f.name));
+    if (!files.length) return setToast('未识别到图片文件', true);
+    if (curSpec.builtin) {
+      const spec = await buildSpecFromVirtualFiles(files.map(f => ({ path: f.name, file: f })), 'custom_pet');
+      loadSpec(spec, `${spec.name}（本地图片）`, spec.id);
+      return setToast(spec._notice ? `已创建新角色「${spec.name}」· ${spec._notice}` : `已创建新角色「${spec.name}」`);
+    }
+    if (!(curSpec.blobMap instanceof Map)) curSpec.blobMap = new Map();
+    const base = files[0].name.replace(/\.[^.]+$/, '').replace(/[_\-\s]*\d+$/, '') || 'new_action';
+    let aid = sanitizeId(base, 'act'), n = 2;
+    while (curSpec.actionMap.has(aid)) aid = `${sanitizeId(base, 'act')}_${n++}`;
+    const frames = [];
+    for (const f of files) {
+      const m = f.name.match(/(\.[^.]+)$/), ext = m ? m[1].toLowerCase() : '.png';
+      const stem = f.name.slice(0, f.name.length - ext.length) || 'pose';
+      let rel = `actions/${stem}${ext}`, kIdx = 2;
+      while (curSpec.blobMap.has(rel) || curSpec.blobMap.has(rel.toLowerCase())) rel = `actions/${stem}_${kIdx++}${ext}`;
+      const url = URL.createObjectURL(f);
+      curSpec.blobMap.set(rel, url); curSpec.blobMap.set(rel.toLowerCase(), url);
+      if (curSpec.rawFileMap instanceof Map) curSpec.rawFileMap.set(rel, f);
+      frames.push({ file: rel, ax: null, ay: null, s: null, dur: null });
+    }
+    const act = { id: aid, label: base, category: 'idle', playback: 'loop', frameDur: 0.24, dwell: [8, 18], frames, grabPoint: null };
+    curSpec.actions.push(act); curSpec.actionMap.set(aid, act);
+    renderActionList(); await selectAction(aid, true); markDirtyAndScheduleAutoSave(); setToast(`已追加动作「${aid}」`);
+  }
+  $('btnPickImgs').onclick = () => $('inImgs').click();
+  $('inImgs').onchange = async e => { await appendImages(e.target.files); e.target.value = ''; };
+  const wrap = $('canvasWrap');
+  wrap.addEventListener('dragover', e => { e.preventDefault(); wrap.classList.add('dragover'); });
+  wrap.addEventListener('dragleave', () => wrap.classList.remove('dragover'));
+  wrap.addEventListener('drop', async e => {
+    e.preventDefault(); wrap.classList.remove('dragover');
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (!files.length) return;
+    const zipF = files.find(f => /\.(zip|deskboy)$/i.test(f.name));
+    if (zipF) { try { await importZipFile(zipF); } catch (err) { setToast('解析 ZIP 失败：' + err.message, true); } return; }
+    const jsonF = files.find(f => /\.json$/i.test(f.name));
+    if (jsonF) { try { await applyImportedJson(JSON.parse(await jsonF.text())); } catch (err) { setToast('导入 JSON 失败：' + err.message, true); } return; }
+    await appendImages(files);
+  });
+  $('btnLoadUrl').onclick = async () => {
+    const url = $('remoteUrl').value.trim(); if (!url) return setToast('请输入远程 character.json 地址', true);
+    try {
+      setToast('正在在线加载…'); const r = await fetch(url); if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json(), spec = normalizeManifest(j, { id: j.id || 'online_char', baseUrl: new URL('.', url).href });
+      loadSpec(spec, `${spec.name}（在线）`, spec.id); setToast(`已在线加载「${spec.name}」`);
+    } catch (err) { setToast('在线加载失败：' + err.message, true); }
+  };
+  $('btnLoadGithub').onclick = () => { loadSpec(makeBuiltinDazhuang(GITHUB_ASSETS), '大壮（GitHub 在线）', 'dazhuang_online'); setToast('已切换到 GitHub 在线素材源'); };
+
+  let browserExportDirHandle = null;
+  function openPrefsDb() {
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    return new Promise(resolve => {
+      try {
+        const req = indexedDB.open('deskboy-helper-prefs', 1);
+        req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains('kv')) req.result.createObjectStore('kv'); };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (_) { resolve(null); }
+    });
+  }
+  async function idbGetPref(key) {
+    const db = await openPrefsDb(); if (!db) return null;
+    return new Promise(resolve => {
+      try { const r = db.transaction('kv', 'readonly').objectStore('kv').get(key); r.onsuccess = () => resolve(r.result || null); r.onerror = () => resolve(null); } catch (_) { resolve(null); }
+    });
+  }
+  async function idbSetPref(key, val) {
+    const db = await openPrefsDb(); if (!db) return;
+    await new Promise(resolve => {
+      try {
+        const tx = db.transaction('kv', 'readwrite'), st = tx.objectStore('kv');
+        if (val == null) st.delete(key); else st.put(val, key);
+        tx.oncomplete = () => resolve(); tx.onerror = () => resolve();
+      } catch (_) { resolve(); }
+    });
+  }
+  function updateExportDirUI() {
+    const lbl = $('exportDirLabel'), clr = $('btnClearExportDir');
+    if (!lbl) return;
+    if (browserExportDirHandle && browserExportDirHandle.name) {
+      lbl.textContent = `默认导出目录：${browserExportDirHandle.name}`;
+      lbl.title = `浏览器默认起始文件夹：${browserExportDirHandle.name}`;
+      if (clr) clr.style.display = 'inline-block';
+    } else {
+      lbl.textContent = '默认导出路径：未设置（保存时手动选择）';
+      lbl.title = typeof window.showSaveFilePicker === 'function' ? '导出时弹出保存位置窗口，也可设置默认起始目录' : '当前浏览器不支持目录选择，将直接下载';
+      if (clr) clr.style.display = 'none';
+    }
+  }
+  async function initExportDirPrefs() {
+    try {
+      const h = await idbGetPref('export_dir_handle');
+      if (h && h.kind === 'directory') browserExportDirHandle = h;
+    } catch (_) {}
+    updateExportDirUI();
+  }
+  async function pickDefaultExportDir() {
+    try {
+      if (typeof window.showDirectoryPicker !== 'function') {
+        return setToast('当前浏览器不支持默认目录选择（保存时仍可手动选择位置或直接下载）', true);
+      }
+      const h = await window.showDirectoryPicker({ mode: 'readwrite' });
+      if (h) { browserExportDirHandle = h; await idbSetPref('export_dir_handle', h); updateExportDirUI(); setToast(`已设置默认导出目录：${h.name}`); }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      setToast('设置默认路径失败：' + (err.message || err), true);
+    }
+  }
+  async function clearDefaultExportDir() {
+    browserExportDirHandle = null; await idbSetPref('export_dir_handle', null);
+    updateExportDirUI(); setToast('已清除默认导出目录');
+  }
+  async function saveFileWithDialog({ defaultName, filterName, filterExts, mimeType, bytesOrBlob }) {
+    if (typeof window.showSaveFilePicker === 'function') {
+      const acceptExts = (filterExts || []).map(e => (e.startsWith('.') ? e : '.' + e));
+      const pickerOpts = {
+        suggestedName: defaultName,
+        types: acceptExts.length ? [{ description: filterName || '文件', accept: { [mimeType || 'application/octet-stream']: acceptExts } }] : undefined
+      };
+      let handle = null;
+      try {
+        handle = await window.showSaveFilePicker({ ...pickerOpts, startIn: browserExportDirHandle || 'downloads' });
+      } catch (err) {
+        if (err && err.name === 'AbortError') return { saved: false, cancelled: true };
+        if (browserExportDirHandle) {
+          try { handle = await window.showSaveFilePicker(pickerOpts); }
+          catch (err2) { if (err2 && err2.name === 'AbortError') return { saved: false, cancelled: true }; throw err2; }
+        } else { throw err; }
+      }
+      const w = await handle.createWritable(); await w.write(bytesOrBlob); await w.close();
+      return { saved: true, path: handle.name || defaultName };
+    }
+    const blob = bytesOrBlob instanceof Blob ? bytesOrBlob : new Blob([bytesOrBlob], { type: mimeType || 'application/octet-stream' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = defaultName; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    return { saved: true, fallback: true, path: defaultName };
+  }
+  if ($('btnSetExportDir')) $('btnSetExportDir').onclick = pickDefaultExportDir;
+  if ($('btnClearExportDir')) $('btnClearExportDir').onclick = clearDefaultExportDir;
+
+  $('btnExportZip').onclick = async () => {
+    try {
+      const manifest = buildExportManifest(), entries = [{ path: 'character.json', data: JSON.stringify(manifest, null, 2) }], added = new Set(['character.json']);
+      if (curSpec.rawFileMap instanceof Map) {
+        for (const [relPath, rawItem] of curSpec.rawFileMap.entries()) {
+          const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+          if (!cleanRel) continue;
+          const ed = editedAssets.get(assetKey(curVariant, cleanRel)), zipPath = ed ? ed.relFile : cleanRel;
+          if (added.has(zipPath)) continue; added.add(zipPath);
+          if (ed) entries.push({ path: zipPath, data: ed.pngBytes || await canvasToPngBytes(ed.canvas) });
+          else entries.push({ path: zipPath, data: rawItem instanceof Uint8Array ? rawItem : new Uint8Array(await rawItem.arrayBuffer()) });
+        }
+      }
+      const pushAsset = async (rel, fb = null) => {
+        if (!rel) return;
+        const ed = editedAssets.get(assetKey(curVariant, rel)), path = ed ? ed.relFile : rel;
+        if (added.has(path)) return; added.add(path);
+        if (ed) { entries.push({ path, data: ed.pngBytes || await canvasToPngBytes(ed.canvas) }); return; }
+        const urls = resolveUrls(curSpec, curVariant, rel);
+        for (const u of urls) {
+          try { const r = await fetch(u); if (r.ok) { entries.push({ path, data: new Uint8Array(await r.arrayBuffer()) }); return; } } catch (_) {}
+        }
+        if (fb) entries.push({ path, data: await canvasToPngBytes(fb) });
+      };
+      if (curSpec.avatar) await pushAsset(curSpec.avatar);
+      for (const act of curSpec.actions) {
+        const media = await getActionMedia(curSpec, curVariant, act, false);
+        for (let i = 0; i < act.frames.length; i++) await pushAsset(act.frames[i].file, media[i] ? sourceToCanvas(media[i].source) : null);
+        if (act.blink?.closedFile) await pushAsset(act.blink.closedFile);
+        if (act.projectile?.file) await pushAsset(act.projectile.file);
+      }
+      const res = await saveFileWithDialog({
+        defaultName: `${curSpec.id || 'character'}.zip`,
+        filterName: '角色压缩包 (.zip)',
+        filterExts: ['zip', 'deskboy'],
+        mimeType: 'application/zip',
+        bytesOrBlob: buildZipBlob(entries)
+      });
+      if (!res.saved) return setToast('已取消导出 ZIP');
+      setToast(`已导出完整角色包（${entries.length} 个文件）：${res.path}`);
+    } catch (err) { setToast('导出 ZIP 失败：' + err.message, true); }
+  };
+  $('btnDownload').onclick = async () => {
+    try {
+      updateExportBox();
+      const res = await saveFileWithDialog({
+        defaultName: 'character.json',
+        filterName: 'JSON 配置文件 (.json)',
+        filterExts: ['json'],
+        mimeType: 'application/json',
+        bytesOrBlob: new Blob([$('outBox').value], { type: 'application/json;charset=utf-8' })
+      });
+      if (!res.saved) return setToast('已取消保存 character.json');
+      setToast(`已保存 JSON：${res.path}`);
+    } catch (err) { setToast('导出 JSON 失败：' + err.message, true); }
+  };
+  $('btnCopy').onclick = async () => {
+    updateExportBox(); let ok = false; try { await navigator.clipboard.writeText($('outBox').value); ok = true; } catch (_) {}
+    if (!ok) { $('outBox').select(); ok = document.execCommand('copy'); }
+    setToast(ok ? '已复制 character.json 到剪贴板' : '请全选下方文本复制');
+  };
+  $('btnImportText').onclick = async () => {
+    try {
+      await applyImportedJson(JSON.parse($('outBox').value.trim()));
+    } catch (err) { setToast('JSON 解析失败：' + err.message, true); }
+  };
+  $('btnResetOne').onclick = async () => {
+    const origObj = JSON.parse(initialSpecJson), orig = origObj.actions.find(a => a.id === curActId), cur = curSpec.actionMap.get(curActId);
+    if (!orig || !cur) return;
+    for (let i = 0; i < cur.frames.length; i++) {
+      const ak = assetKey(curVariant, cur.frames[i].file), ed = editedAssets.get(ak);
+      if (ed?.thumbUrl) URL.revokeObjectURL(ed.thumbUrl);
+      editedAssets.delete(ak); frameMatteMap.delete(frameKey(curVariant, curActId, i));
+    }
+    const normOrig = normalizeManifest({ actions: [orig] }).actions[0];
+    if (origObj.avatar) curSpec.avatar = origObj.avatar;
+    cur.frames = normOrig.frames; cur.grabPoint = normOrig.grabPoint || null;
+    curFrameIdx = 0; compareOriginal = false; mattePreviewCache = { key: '', canvas: null };
+    renderActionList(); await selectAction(curActId, false); markDirtyAndScheduleAutoSave(); setToast(`已还原 ${curActId}`);
+  };
+  $('btnResetAll').onclick = () => {
+    try { localStorage.removeItem('deskboy.calibrator.draft.' + curSessionKey); } catch (_) {}
+    loadSpec(normalizeManifest(JSON.parse(initialSpecJson), {
+      id: curSpec.id, isBuiltin: curSpec.builtin, baseUrl: curSpec.baseUrl,
+      blobMap: curSpec.blobMap, rawFileMap: curSpec.rawFileMap
+    }), null, curSessionKey);
+    setToast('已恢复初始参数');
+  };
+  window.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveDraftChanges({ manual: true }); return; }
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+    const step = e.shiftKey ? 5 : 1; let dx = 0, dy = 0;
+    if (e.key === 'ArrowLeft') dx = -step; else if (e.key === 'ArrowRight') dx = step;
+    else if (e.key === 'ArrowUp') dy = -step; else if (e.key === 'ArrowDown') dy = step; else return;
+    e.preventDefault();
+    const act = curSpec.actionMap.get(curActId); if (!act) return;
+    if (editMode === 'grab') { act.grabPoint = act.grabPoint || { x: 0, y: 0 }; act.grabPoint.x += dx; act.grabPoint.y += dy; }
+    else { const f = effectiveFrame(act, curFrameIdx); f.ax = (f.ax || 0) + dx; f.ay = (f.ay || 0) + dy; }
+    syncInputs(); refreshRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave();
+  });
+  window.addEventListener('pagehide', () => { if (autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true }); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && autoSaveEnabled && isDirty()) saveDraftChanges({ manual: false, silent: true }); });
+
+  const builtinLocal = makeBuiltinDazhuang('');
+  sessionChars.set('dazhuang', { spec: builtinLocal, label: '大壮（内置 / 本地）' });
+  sessionChars.set('dazhuang_online', { spec: makeBuiltinDazhuang(GITHUB_ASSETS), label: '大壮（GitHub 在线）' });
+  loadSpec(builtinLocal, null, 'dazhuang');
+  initExportDirPrefs();
+  setInterval(() => {
+    if (previewTab === 'seat' && animOn && curSpec) {
+      const a = curSpec.actionMap.get(curActId);
+      if (a && (a.frames.length > 1 || /\.(gif|webp)$/i.test(a.frames[0]?.file || ''))) drawSeatPreview();
+    }
+  }, 120);
+})();
 </script>
 </body>
 </html>

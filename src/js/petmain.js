@@ -2,11 +2,15 @@
 import { bridge } from './bridge.js';
 import { Engine } from './engine.js';
 import {
-  loadConfig, serializeConfig, NO_LOOP, ACTIONS, todayStr
+  loadConfig, serializeConfig, getActiveCharState, setActiveCharState, todayStr, DEFAULT_SKIN
 } from './config.js';
+import {
+  BUILTIN_DAZHUANG, CharacterRegistry, isTriggerAction, resolveAssetUrls
+} from './character.js';
 
 const canvas = document.getElementById('pet');
 const engine = new Engine(canvas);
+const registry = new CharacterRegistry();
 
 const THROW_MIN = 620, THROW_MAX = 3200, GRAVITY = 2600;
 const BOUNCE_K = 0.42, THROW_FRICTION = 0.72, TUMBLE_HOLD = 0.75;
@@ -14,14 +18,12 @@ const KEY_COOLDOWN = 0.035, TYPING_HOLD = 1.2;
 const HOVER_DELAY = 2.0, HOVER_KEEP = 2.6, SHY_HOLD = 3.0;
 const REMIND_SHOW = 6.0;
 const CLIP_EXPIRE = 2.5;
-const SOCK_STEPS = [['sock1', 0.46], ['sock2', 0.46], ['sock3', 0.42],
-  ['sock4', 0.52], ['sock5', 0.62]];
 const MUSIC_START = 0.8, MUSIC_STOP = 1.5, NOTE_GAP = [0.34, 0.62];
 const AUDIO_LOST = 2.5;
 const SLIDE_DUR = 0.34;
 
 const S = {
-  cfg: null, ready: false,
+  cfg: null, charSpec: BUILTIN_DAZHUANG, ready: false,
   x: 0, y: 0, coordScale: 1,
   work: { x: 0, y: 0, w: 1920, h: 1080 },
   monitors: [],
@@ -33,7 +35,7 @@ const S = {
   musicOn: false, musicLoudT0: 0, musicLoudLast: 0, noteAt: 0, audioAt: 0,
   remind: null, lastKey: 0, hidden: false, autoHidden: false,
   clipText: '', clipAt: 0, followPausedUntil: 0,
-  seat: null, seatDirty: false, statSaveAt: 0, maskAt: 0, lastMask: null,
+  seat: null, seatDirty: false, attached: null, dropHoldId: 0, statSaveAt: 0, maskAt: 0, lastMask: null,
   lastMaskAct: '', lastMaskScale: 0,
   lastRenderAt: 0, saveAt: 0, dirty: false,
   panelOpen: false, volAt: 0, lastVolume: null,
@@ -49,6 +51,12 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 let rectPending = null;
 let rectInFlight = false;
 let rectPromise = Promise.resolve();
+// 面板命令/角色变更串行队列（见 bindEvents 处说明）
+let panelCmdChain = Promise.resolve();
+const enqueuePanelCmd = fn => {
+  panelCmdChain = panelCmdChain.then(fn, fn);
+  return panelCmdChain;
+};
 
 function pushWindowRect(x, y, w, h) {
   rectPending = { x: Math.round(x), y: Math.round(y), w, h };
@@ -198,15 +206,27 @@ async function boot() {
   log('boot: start');
   const info = await bridge.init();
   log('boot: env ' + JSON.stringify(info && { version: info.version, platform: info.platform }));
+  await registry.refresh();
   const text = info && info.config !== undefined ? info.config : await bridge.loadConfig();
   S.cfg = loadConfig(text, availableKeys());
+  S.charSpec = registry.get(S.cfg.pet.character || 'dazhuang');
+  S.cfg.pet.character = S.charSpec.id;
+  const initCs = getActiveCharState(S.cfg, S.charSpec);
+  S.cfg.pet.scale = initCs.scale;
+  S.cfg.pet.hip = initCs.hip;
+  S.cfg.pet.skin = initCs.variant;
+  S.cfg.pet.sock_black = initCs.sock_black;
+  S.cfg.pet.loop = initCs.loop.slice();
+  S.cfg.pet.action_order = initCs.action_order.slice();
+  S.cfg.pet.action = initCs.action;
   rollDailyStatsIfNeeded();
   if (bridge.isAndroid()) {
     engine.headroomFlat = true;
     const sw = (window.screen && window.screen.width) || 360;
     const sh = (window.screen && window.screen.height) || 640;
-    engine.maxScale = Math.max(0.15,
-      Math.min((sw * 0.92) / engine.CW, (sh * 0.86) / engine.CH));
+    const cw = S.charSpec.canvas.width || engine.CW;
+    const ch = S.charSpec.canvas.height || engine.CH;
+    engine.maxScale = Math.max(0.15, Math.min((sw * 0.92) / cw, (sh * 0.86) / ch));
     if (S.cfg.pet.scale > engine.maxScale) S.cfg.pet.scale = engine.maxScale;
   }
   await applyConfig(S.cfg, true);
@@ -276,42 +296,84 @@ async function boot() {
 }
 
 function availableKeys() {
-  return ACTIONS.map(a => a[0]);
+  const spec = S.charSpec || BUILTIN_DAZHUANG;
+  return spec.actions.map(a => a.id);
 }
 
 function isLoopAction(key) {
-  return (S.cfg && S.cfg.pet && S.cfg.pet.loop.includes(key)) || !NO_LOOP.includes(key);
+  const spec = S.charSpec || BUILTIN_DAZHUANG;
+  const cs = S.cfg ? getActiveCharState(S.cfg, spec) : null;
+  return (cs && cs.loop.includes(key)) || !isTriggerAction(spec, key);
 }
 
 async function applyConfig(cfg, initial) {
   const pet = cfg.pet;
+  const charSpec = registry.get(pet.character || 'dazhuang');
+  S.charSpec = charSpec;
+  pet.character = charSpec.id;
+  const cs = getActiveCharState(cfg, charSpec);
+  pet.scale = cs.scale;
+  pet.hip = cs.hip;
+  pet.skin = cs.variant;
+  pet.sock_black = cs.sock_black;
+  pet.loop = cs.loop.slice();
+  pet.action_order = cs.action_order.slice();
+  pet.action = cs.action;
+
   const firstLoad = !S.cfg || initial;
   const oldLay = layoutNow();
   const oldScale = firstLoad ? (S.coordScale || 1) : currentScale();
   S.cfg = cfg;
-  engine.setLoop(pet.loop, pet.action_order, pet.seq);
-  engine.setHip(pet.hip);
-  if (firstLoad || Math.abs(engine.scale - pet.scale) > 1e-4) {
-    engine.setScale(pet.scale);
+  engine.setLoop(cs.loop, cs.action_order, pet.seq);
+  engine.setHip(cs.hip);
+  if (firstLoad || Math.abs(engine.scale - cs.scale) > 1e-4) {
+    engine.setScale(cs.scale);
   }
-  engine.setLoop(pet.loop, pet.action_order, pet.seq);
 
-  if (!engine.sprites.size || engine.skin !== pet.skin) {
+  const needReload = !engine.actionFrames.size
+    || engine.charId !== charSpec.id
+    || engine.variantId !== cs.variant
+    || engine.charRev !== (charSpec.rev || 0);
+
+  if (needReload) {
     const prev = engine.act;
     try {
-      const applied = await engine.reload(pet.skin);
+      const applied = await engine.reloadCharacter(charSpec, cs.variant);
       if (applied !== false) {
+        clearFatal();
         if (engine.hasAction(prev)) {
           engine.act = prev;
           engine.prevAct = prev;
         } else {
-          engine.act = 'glance';
-          engine.prevAct = 'glance';
+          const def = engine.resolveBinding('default');
+          engine.act = def;
+          engine.prevAct = def;
           engine.dwellUntil = now() + 2.5;
         }
+        const specHip = clamp((charSpec.canvas.anchorY || 480) / Math.max(64, charSpec.canvas.height || 600), 0.3, 0.9);
+        cs.hip = specHip;
+        S.cfg.pet.hip = specHip;
+        setActiveCharState(S.cfg, charSpec, { hip: specHip });
+        engine.setHip(specHip);
+        engine.setScale(cs.scale);
       }
     } catch (err) {
-      showFatal(err);
+      log('reloadCharacter failed: ' + (err && (err.stack || err.message || err)));
+      if (!firstLoad && engine.actionFrames.size > 0) {
+        engine.setOSD('info', '热更新加载失败，已保留当前形象', 0, 2.5);
+      } else if (charSpec.id !== 'dazhuang') {
+        try {
+          await engine.reloadCharacter(BUILTIN_DAZHUANG, DEFAULT_SKIN);
+          clearFatal();
+          S.charSpec = BUILTIN_DAZHUANG;
+          pet.character = 'dazhuang';
+          engine.setOSD('info', '自定义角色加载失败，已回退大壮', 0, 2.6);
+        } catch (fbErr) {
+          showFatal(fbErr);
+        }
+      } else {
+        showFatal(err);
+      }
     }
   }
 
@@ -330,10 +392,15 @@ async function applyConfig(cfg, initial) {
   }
 }
 
+function clearFatal() {
+  document.querySelectorAll('.fatal').forEach(el => el.remove());
+}
+
 function showFatal(err) {
   console.error(err);
   log('FATAL ' + (err && (err.stack || err.message || err)));
   bridge.showPet(true).catch(() => {});
+  clearFatal();
   const div = document.createElement('div');
   div.className = 'fatal';
   div.textContent = '启动失败：' + (err && err.message ? err.message : err);
@@ -396,7 +463,7 @@ function bindEvents() {
   });
   bridge.on('panel-open', () => {
     S.panelOpen = true;
-    S.followPausedUntil = 1e18;
+    S.followPausedUntil = now() + 600; // 防panel-close丢失后落座永久失效
     if (bridge.isAndroid()) dockPetForPanel(true);
   });
   bridge.on('panel-close', () => {
@@ -408,7 +475,23 @@ function bindEvents() {
       pushWindowRect(S.x, S.y, lay.W, lay.H);
     }
   });
-  bridge.on('panel-cmd', onPanelCmd);
+  // apply/reload/characters-changed 串行：连续勾选时多个 apply 并发会因
+  // registry.refresh 时长不同乱序落盘，旧 patch 后完成会覆盖新勾选
+  // （表现为动作无法启用/重开消失）；refresh 还会先重置 registry.map，
+  // 并发时 get(自定义角色) 会回退到大壮、loop 被过滤
+  bridge.on('panel-cmd', p => {
+    if (p && (p.cmd === 'apply' || p.cmd === 'reload')) {
+      enqueuePanelCmd(() => onPanelCmd(p));
+    } else {
+      onPanelCmd(p);
+    }
+  });
+  bridge.on('characters-changed', () => enqueuePanelCmd(async () => {
+    await registry.refresh();
+    if (S.cfg) {
+      await applyConfig(S.cfg, false);
+    }
+  }));
   bridge.on('hotkey', () => {
     S.autoHidden = false;
     setHidden(!S.hidden);
@@ -463,6 +546,12 @@ function glideTo(tx, ty) {
 
 function onSeat(rect) {
   if (!rect) return;
+  // 吸附目标关闭/最小化掉落任务栏后，不自动跳到新前台窗口；
+  // 等前台再变化（用户主动切窗口）或拖拽吸附后才恢复跟随
+  if (S.dropHoldId && !rect.is_taskbar && rect.id === S.dropHoldId) return;
+  if (rect.gone) S.dropHoldId = rect.next_id || -1;
+  else if (!rect.is_taskbar) S.dropHoldId = 0;
+  S.attached = rect.is_taskbar ? { kind: 'taskbar' } : { kind: 'window', id: rect.id || 0 };
   S.seat = rect;
   S.seatDirty = true;
   applySeat();
@@ -473,8 +562,8 @@ function onSeat(rect) {
 function applySeat() {
   const rect = S.seat;
   if (!S.seatDirty || !rect || !S.ready || !S.cfg) return;
-  if (S.dragging || S.phys || S.remind || S.panelOpen) return;
-  if (!S.cfg.pet.follow || S.cfg.pet.pin) return;
+  if (S.dragging || S.phys || S.remind || S.panelOpen || S.slide) return; // slide中保留dirty，滑完主循环补
+  if (!S.cfg.pet.follow) return;
   if (now() < S.followPausedUntil) return;
   S.seatDirty = false;
 
@@ -509,7 +598,8 @@ function applySeat() {
 
   // 窗口最大化时窗口顶边在屏幕外，桌宠只能落回地面：这里走自由落体 + 落地翻滚，
   // 不再用匀速平移，视觉上和"松手抛出"一致
-  if (!cross && ty - S.y > 60 * s && Math.abs(ty - bottom) < 2 && engine.sprites.has('fall')) {
+  const flyAct = engine.resolveBinding('throwFly');
+  if (!cross && ty - S.y > 12 * s && Math.abs(ty - bottom) < 2 && flyAct && engine.hasAction(flyAct)) {
     S.slide = null;
     S.x = Math.round(tx);
     S.phys = {
@@ -517,7 +607,7 @@ function applySeat() {
       last: now(), t0: now(), touch: now()
     };
     engine.phys = true;
-    engine.setAction('fall', now(), { dwell: 1e9 });
+    engine.setAction(flyAct, now(), { dwell: 1e9 });
     return;
   }
 
@@ -542,6 +632,41 @@ function onHover(p) {
   S.hoverT0 = now();
 }
 
+// ---------- 拖拽吸附 ----------
+const SNAP_PX = 24;
+function snapDrag(nx, ny, lay, s) {
+  // 返回 [x,y,snapped]：屁股锚点靠近任务栏顶/窗口顶时磁吸
+  const anchorY = ny + lay.anchorY * s;
+  const mon = monitorAt(nx + lay.W * s / 2, anchorY);
+  const workBottom = mon.work_y + mon.work_h;
+  if (Math.abs(anchorY - workBottom) <= SNAP_PX * s) {
+    S.snap = { kind: 'taskbar' };
+    return [clamp(nx, mon.work_x, Math.max(mon.work_x, mon.work_x + mon.work_w - lay.W * s)),
+      Math.round(workBottom - lay.anchorY * s), true];
+  }
+  const r = S.snapRect;
+  if (r && !r.is_taskbar && Math.abs(anchorY - r.y) <= SNAP_PX * s &&
+      nx + lay.W * s > r.x && nx < r.x + r.w) {
+    S.snap = { kind: 'window', rect: r };
+    const pad = 8 * s;
+    return [clamp(nx, r.x + pad, Math.max(r.x + pad, r.x + r.w - lay.W * s - pad)),
+      Math.round(r.y - lay.anchorY * s), true];
+  }
+  S.snap = null;
+  return [nx, ny, false];
+}
+function pollSnapRect(nx, ny, lay, s) {
+  const t = now();
+  if (t - (S.snapAt || 0) < 0.12 || S.snapPolling) return;
+  S.snapAt = t; S.snapPolling = true;
+  // 按屁股锚点探测顶边邻近窗口，不能用光标点：抓取点在头部，
+  // 锚点贴近窗口顶边时光标还在窗口外，旧实现窗口吸附从不触发
+  const anchorY = ny + lay.anchorY * s;
+  bridge.snapTarget(nx, nx + lay.W * s, anchorY, SNAP_PX * s)
+    .then(r => { S.snapPolling = false; S.snapRect = r; })
+    .catch(() => { S.snapPolling = false; });
+}
+
 // ---------- 拖拽 / 抛飞 ----------
 function onPointerDown(e) {
   if (e.button !== 0) return;
@@ -552,6 +677,7 @@ function onPointerDown(e) {
     }
     S.clipText = '';
   }
+  S.lastTouchX = e.clientX; // 安卓无光标：以最后触摸点判左右
   startHold(e.clientX, e.clientY);
   S.cfg.stat.touch = (S.cfg.stat.touch || 0) + 1;
   S.dirty = true;
@@ -563,13 +689,14 @@ function onPointerDown(e) {
   S.dragPolling = false;
   S.dragSamples = [];
   S.lastPtrAt = now();
-  S.dragPrev = isLoopAction(engine.act) ? engine.act : 'glance';
+  S.dragPrev = isLoopAction(engine.act) ? engine.act : (engine.resolveBinding('default') || 'glance');
   engine.dragging = true;
   engine.dragShake = 0;
   bridge.setDragging(true);
   // 提醒展示中（举牌 / 扔袜子）按住不切成挣扎姿势：动作和点击区域保持稳定，
   // 否则两次点击之间人物轮廓变了，第二次点击可能落到透明区，双击就收不到
-  if (!S.remind && engine.sprites.has('struggle')) engine.setAction('struggle', now(), { dwell: 1e9 });
+  const dragAct = engine.resolveBinding('drag');
+  if (!S.remind && dragAct) engine.setAction(dragAct, now(), { dwell: 1e9 });
   try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
 
   if (bridge.isDesktop()) {
@@ -648,7 +775,9 @@ function pollDragCursor() {
     }
     const ox = S.dragGrab.fx * lay.W * s;
     const oy = S.dragGrab.fy * lay.H * s;
-    const [nx, ny] = clampToVisibleMonitors(cur[0] - ox, cur[1] - oy, lay);
+    let [nx, ny] = clampToVisibleMonitors(cur[0] - ox, cur[1] - oy, lay);
+    pollSnapRect(nx, ny, lay, s);
+    [nx, ny] = snapDrag(nx, ny, lay, s);
     moveWindow(nx, ny);
     S.dragSamples.push({ t, x: cur[0], y: cur[1] });
     S.dragSamples = S.dragSamples.filter(sp => t - sp.t < 0.25);
@@ -665,10 +794,15 @@ function onPointerUp() {
   S.dragPolling = false;
   engine.dragging = false;
   bridge.setDragging(false);
-  const [vx, vy] = dragVelocity();
+  const snapped = !!(S.snap && grab && grab.moved);
+  if (snapped) { S.attached = S.snap.kind === 'taskbar' ? { kind: 'taskbar' } : { kind: 'window', id: (S.snap.rect && S.snap.rect.id) || 0 }; S.dropHoldId = 0; }
+  else if (grab && grab.moved) S.attached = null;
+  S.snap = null; S.snapRect = null;
+  const [vx, vy] = snapped ? [0, 0] : dragVelocity();
   const speed = Math.hypot(vx, vy);
   const s = currentScale();
-  if (engine.sprites.has('fall') && speed > THROW_MIN * s) {
+  const flyAct = engine.resolveBinding('throwFly');
+  if (flyAct && speed > THROW_MIN * s) {
     startThrow(vx, vy);
   } else {
     if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
@@ -680,7 +814,7 @@ function onPointerUp() {
     S.cfg.pet.x = S.x;
     S.cfg.pet.y = S.y;
     S.dirty = true;
-    if (S.cfg.pet.follow && !S.cfg.pet.pin) bridge.requestSeat();
+    if (!snapped && S.cfg.pet.follow) bridge.requestSeat(); // 已吸附落座不被前台窗口覆盖
   }
 }
 
@@ -718,7 +852,7 @@ function abortDrag() {
   S.cfg.pet.x = S.x;
   S.cfg.pet.y = S.y;
   S.dirty = true;
-  if (S.cfg.pet.follow && !S.cfg.pet.pin) bridge.requestSeat();
+  if (S.cfg.pet.follow) bridge.requestSeat();
   log('drag aborted');
 }
 
@@ -815,7 +949,8 @@ function startThrow(vx, vy) {
     last: t, t0: t, touch: t
   };
   engine.phys = true;
-  engine.setAction('fall', t, { dwell: 1e9 });
+  const flyAct = engine.resolveBinding('throwFly');
+  if (flyAct) engine.setAction(flyAct, t, { dwell: 1e9 });
 }
 
 function updatePhysics(t) {
@@ -877,8 +1012,9 @@ function updatePhysics(t) {
         p.touch = t;
         const [fx, fy] = engine.feetPoint();
         engine.addFx('dust', fx, fy);
-        if (engine.sprites.has('tumble')) {
-          engine.setAction('tumble', t, { dwell: 1e9 });
+        const landAct = engine.resolveBinding('throwLand');
+        if (landAct) {
+          engine.setAction(landAct, t, { dwell: 1e9 });
         }
       } else {
         p.vy = -p.vy * BOUNCE_K;
@@ -942,12 +1078,13 @@ function onKey(p) {
   engine.addBubble(p.ch, t);
   engine.tryBlink(t);
   S.typingUntil = t + TYPING_HOLD;
-  if (!S.phys && !S.remind && !S.dragging) {
-    if (engine.act === 'typing') {
+  const typingAct = engine.resolveBinding('typing');
+  if (!S.phys && !S.remind && !S.dragging && typingAct) {
+    if (engine.act === typingAct) {
       S.typingActive = true;
-    } else if (!engine.blend && engine.sprites.has('typing')) {
+    } else if (!engine.blend) {
       S.typingActive = true;
-      engine.setAction('typing', t, { dwell: 1e9 });
+      engine.setAction(typingAct, t, { dwell: 1e9 });
     }
   }
 }
@@ -972,12 +1109,13 @@ function onAudio(p) {
   S.audioAt = t;
   if (!S.cfg || !S.cfg.pet.music || S.hidden || S.dragging || S.remind) return;
   const peak = p && p.peak ? p.peak : 0;
+  const musicAct = engine.resolveBinding('music');
   if (peak > (S.cfg.pet.music_peak || 0.003)) {
     if (!S.musicLoudT0) S.musicLoudT0 = t;
     S.musicLoudLast = t;
-    if (!S.musicOn && t - S.musicLoudT0 >= MUSIC_START && engine.sprites.has('music')) {
+    if (!S.musicOn && t - S.musicLoudT0 >= MUSIC_START && musicAct) {
       S.musicOn = true;
-      engine.setAction('music', t, { dwell: 1e9 });
+      engine.setAction(musicAct, t, { dwell: 1e9 });
       S.noteAt = 0;
     }
   } else if (S.musicOn && t - S.musicLoudLast >= MUSIC_STOP) {
@@ -989,7 +1127,8 @@ function onAudio(p) {
 function stopMusic(t) {
   S.musicOn = false;
   S.musicLoudT0 = 0;
-  if (engine.act === 'music') {
+  const musicAct = engine.resolveBinding('music');
+  if (musicAct && engine.act === musicAct) {
     engine.setAction(engine.pickNext(), t, { dwell: 3 });
   }
 }
@@ -1013,11 +1152,11 @@ function openReminderWithClip() {
 // ---------- 提醒 ----------
 function startRemind(r) {
   if (S.remind) return;
-  S.remind = { id: r.id, text: r.text, daily: r.daily, phase: 'board', t0: now(), step: -1, stepT: 0 };
+  S.remind = { id: r.id, text: r.text, daily: r.daily, phase: 'board', t0: now(), cycleT0: 0, launched: false };
   engine.remind = true;
   engine.setBoard(r.text, REMIND_SHOW);
-  engine.setAction(engine.sprites.has('sign') ? 'sign' : engine.act, now(),
-    { dwell: 1e9 });
+  const boardAct = engine.resolveBinding('remindBoard');
+  engine.setAction(boardAct || engine.act, now(), { dwell: 1e9 });
   markReminderShown(r);
 }
 
@@ -1046,18 +1185,72 @@ function endRemind(cancelled) {
   if (cancelled) bridge.sockHide();
 }
 
-function launchSock() {
+
+// 扔袜子方向：每轮循环开始判定鼠标在角色左/右侧，末帧（抛掷帧）据此镜像
+// 原图手朝左：鼠标在右侧 -> 镜像朝右抛；左侧保持原样。飞袜本就朝鼠标飞。
+let throwMirrorCycle = '';
+let throwLaunchedCycle = '';
+function updateThrowMirror(t) {
+  const meta = engine.getActionMeta(engine.act);
+  if (!meta || !meta.projectile) { engine.throwMirror = false; throwMirrorCycle = ''; return; }
+  const frames = engine.actionFrames.get(engine.act) || [];
+  const total = Math.max(0.5, frames.reduce((a, f) => a + Math.max(0.05, f.dur || meta.frameDur || 0.45), 0));
+  const elapsed = Math.max(0, t - engine.actT0);
+  const cycleIdx = Math.floor(elapsed / total);
+  const cycle = engine.act + ':' + cycleIdx;
+  // 真扔出袜子：所有激活路径（动作循环/手动预览）到抛掷帧每轮发射一次飞袜朝鼠标。
+  // 提醒触发路径由 updateRemind 自行发射（带取消校验），此处跳过防双发。
+  const launchIdx = Math.min(frames.length - 1, meta.projectile.launchFrame || 0);
+  let launchAt = 0;
+  for (let i = 0; i < launchIdx; i++) launchAt += Math.max(0.05, frames[i].dur || meta.frameDur || 0.45);
+  const inCycle = elapsed - cycleIdx * total;
+  if (!(S.remind && S.remind.phase === 'sock') && throwLaunchedCycle !== cycle && inCycle >= launchAt) {
+    throwLaunchedCycle = cycle;
+    launchProjectile(meta, { preview: true, action: engine.act });
+  }
+  if (cycle === throwMirrorCycle) return;
+  throwMirrorCycle = cycle;
+  bridge.cursorPos().then(cur => {
+    if (!cur) {
+      // 安卓：无光标位置，用最后触摸点相对窗口中心判定
+      if (Number.isFinite(S.lastTouchX)) {
+        const lay2 = layoutNow();
+        engine.throwMirror = S.lastTouchX > lay2.W * currentScale() * 0.5;
+        const o = meta.projectile.origin ? meta.projectile.origin[0] : 0.26;
+        S.throwOriginX = engine.throwMirror ? 1 - o : o;
+      }
+      return;
+    }
+    const lay = layoutNow();
+    const centerX = S.x + lay.W * currentScale() * 0.5;
+    engine.throwMirror = cur[0] > centerX;
+    // 飞袜起点随镜像换边（origin.x 关于中心翻转），与手的位置一致
+    S.throwOriginX = engine.throwMirror ? 1 - (meta.projectile.origin ? meta.projectile.origin[0] : 0.26)
+      : (meta.projectile.origin ? meta.projectile.origin[0] : 0.26);
+  }).catch(() => {});
+}
+
+function launchProjectile(throwMeta, opts = {}) {
   if (!bridge.isDesktop()) return;
   const rid = S.remind && S.remind.id;
+  const proj = throwMeta && throwMeta.projectile;
+  const origin = (proj && Array.isArray(proj.origin)) ? proj.origin : [0.26, 0.28];
   const lay = layoutNow();
   const s = currentScale();
-  const x0 = S.x + lay.W * s * 0.26;
-  const y0 = S.y + lay.H * s * 0.28;
+  const ox = Number.isFinite(S.throwOriginX) ? S.throwOriginX : origin[0];
+  const x0 = S.x + lay.W * s * ox;
+  const y0 = S.y + lay.H * s * origin[1];
+  const spriteUrl = (proj && proj.file)
+    ? (resolveAssetUrls(S.charSpec, engine.variantId, proj.file)[0] || '')
+    : '';
   bridge.cursorPos().then(cur => {
     if (!cur) return;
     // 取光标是异步的：期间提醒可能已被双击取消，取消后不再飞出一只
-    if (!S.remind || S.remind.id !== rid) return;
-    bridge.sockStart(x0, y0, cur[0], cur[1], engine.scale, S.cfg.pet.skin);
+    // 手动预览触发（opts.preview）不依赖提醒状态，动作仍在播放即飞
+    if (!opts.preview && (!S.remind || S.remind.id !== rid)) return;
+    if (opts.preview && engine.act !== opts.action) return;
+    bridge.sockStart(x0, y0, cur[0], cur[1], engine.scale,
+      engine.variantId || S.cfg.pet.skin, spriteUrl);
   }).catch(() => { /* 取不到光标就不飞 */ });
 }
 
@@ -1069,33 +1262,38 @@ function updateRemind(t) {
     }
     return;
   }
+  const throwId = engine.resolveBinding('remindThrow');
   if (r.phase === 'board') {
     if (t - r.t0 >= REMIND_SHOW) {
+      if (!throwId) return;
       r.phase = 'sock';
-      r.step = -1;
-      r.stepT = t;
+      r.cycleT0 = t;
+      r.launched = false;
+      engine.setAction(throwId, t, { dwell: 1e9 });
     }
     return;
   }
-  if (r.step < 0) {
-    r.step = 0;
-    r.stepT = t;
-    if (engine.sprites.has(SOCK_STEPS[0][0])) {
-      engine.setAction(SOCK_STEPS[0][0], t, { dwell: 1e9 });
+  if (!throwId) return;
+  const meta = engine.getActionMeta(throwId);
+  const frames = engine.actionFrames.get(throwId) || [];
+  const durs = frames.map(f => Math.max(0.05, f.dur || (meta && meta.frameDur) || 0.45));
+  const total = Math.max(0.5, durs.reduce((a, b) => a + b, 0));
+  const launchIdx = meta && meta.projectile ? Math.min(durs.length - 1, meta.projectile.launchFrame || 0) : Math.max(0, durs.length - 1);
+  let launchAt = 0;
+  for (let i = 0; i < launchIdx; i++) launchAt += durs[i];
+
+  const elapsed = t - r.cycleT0;
+  if (!r.launched && elapsed >= launchAt) {
+    r.launched = true;
+    if ((meta && meta.projectile) || S.charSpec.id === 'dazhuang') {
+      launchProjectile(meta);
     }
-    return;
   }
-  if (t - r.stepT < SOCK_STEPS[r.step][1]) return;
-  if (r.step + 1 >= SOCK_STEPS.length) {
-    r.step = -1;
-    r.stepT = t;
-    return;
+  if (elapsed >= total) {
+    r.cycleT0 = t;
+    r.launched = false;
+    engine.actT0 = t;
   }
-  r.step++;
-  r.stepT = t;
-  const key = SOCK_STEPS[r.step][0];
-  if (engine.sprites.has(key)) engine.setAction(key, t, { dwell: 1e9 });
-  if (key === 'sock5') launchSock();
 }
 
 // ---------- 面板命令 ----------
@@ -1103,6 +1301,7 @@ async function onPanelCmd(p) {
   if (!p) return;
   switch (p.cmd) {
     case 'reload': {
+      await registry.refresh();
       const text = await bridge.loadConfig();
       await applyConfig(loadConfig(text, availableKeys()), false);
       break;
@@ -1112,21 +1311,44 @@ async function onPanelCmd(p) {
         S.typingActive = false;
         S.shyActive = false;
         engine.setAction(p.action, now(), { dwell: 4 });
+        // 手动预览投掷：飞袜发射由 tick 的 updateThrowMirror 在抛掷帧统一处理
       }
       break;
     case 'scale': {
       const oldLay = layoutNow();
       const oldScale = currentScale();
-      engine.setScale(S.cfg.pet.scale);
+      const sc = S.cfg.pet.scale;
+      setActiveCharState(S.cfg, S.charSpec, { scale: sc });
+      engine.setScale(sc);
       applyResizeKeepAnchor(oldLay, oldScale);
       break;
     }
     case 'apply': {
+      await registry.refresh();
       const patch = p.patch || {};
+      const prevCharId = S.cfg.pet.character || 'dazhuang';
+      const nextCharId = (patch.pet && patch.pet.character) || prevCharId;
+      const charChanged = nextCharId !== prevCharId;
+
       if (patch.pet) {
         for (const k of Object.keys(patch.pet)) {
+          if (charChanged && ['scale', 'hip', 'loop', 'action_order', 'skin', 'sock_black', 'action'].includes(k)) {
+            continue;
+          }
           if (k in S.cfg.pet) S.cfg.pet[k] = patch.pet[k];
         }
+      }
+      const nextSpec = registry.get(nextCharId);
+      S.cfg.pet.character = nextSpec.id;
+      if (!charChanged && patch.pet) {
+        const charPatch = {};
+        if ('scale' in patch.pet) charPatch.scale = patch.pet.scale;
+        if ('hip' in patch.pet) charPatch.hip = patch.pet.hip;
+        if ('loop' in patch.pet) charPatch.loop = patch.pet.loop;
+        if ('action_order' in patch.pet) charPatch.action_order = patch.pet.action_order;
+        if ('skin' in patch.pet) charPatch.variant = patch.pet.skin;
+        if ('sock_black' in patch.pet) charPatch.sock_black = patch.pet.sock_black;
+        setActiveCharState(S.cfg, nextSpec, charPatch);
       }
       if (Array.isArray(patch.reminders)) S.cfg.reminders = patch.reminders;
       if (patch.nextRemindId) S.cfg.nextRemindId = patch.nextRemindId;
@@ -1156,8 +1378,10 @@ function changeScale(dir) {
   const s = clamp(S.cfg.pet.scale * (dir > 0 ? 1 + 0.08 : 1 - 0.08), 0.15, 4);
   const oldLay = layoutNow();
   const oldScale = currentScale();
-  S.cfg.pet.scale = Math.round(s * 1000) / 1000;
-  engine.setScale(S.cfg.pet.scale);
+  const nextScale = Math.round(s * 1000) / 1000;
+  S.cfg.pet.scale = nextScale;
+  setActiveCharState(S.cfg, S.charSpec, { scale: nextScale });
+  engine.setScale(nextScale);
   applyResizeKeepAnchor(oldLay, oldScale);
   S.dirty = true;
 }
@@ -1225,9 +1449,12 @@ function tickInner() {
 
   // 动作自动切换
   const busy = engine.blend || S.dragging || S.phys || S.remind;
+  const typingAct = engine.resolveBinding('typing');
+  const hoverAct = engine.resolveBinding('hover');
+  const musicAct = engine.resolveBinding('music');
   if (!busy && t >= engine.dwellUntil && !S.musicOn) {
-    if (S.typingActive && engine.act === 'typing' && t < S.typingUntil) engine.dwellUntil = S.typingUntil + 0.1;
-    else if (S.shyActive && engine.act === 'shy' && t < S.shyUntil) engine.dwellUntil = S.shyUntil + 0.1;
+    if (S.typingActive && typingAct && engine.act === typingAct && t < S.typingUntil) engine.dwellUntil = S.typingUntil + 0.1;
+    else if (S.shyActive && hoverAct && engine.act === hoverAct && t < S.shyUntil) engine.dwellUntil = S.shyUntil + 0.1;
     else engine.setAction(engine.pickNext(), t, {});
   }
 
@@ -1235,11 +1462,11 @@ function tickInner() {
   if (S.hoverInside && S.hoverT0 && t - S.hoverT0 >= HOVER_DELAY
     && t >= S.typingUntil && !S.remind && !S.dragging) {
     S.shyUntil = t + HOVER_KEEP;
-    if (engine.act === 'shy') {
+    if (hoverAct && engine.act === hoverAct) {
       S.shyActive = true;
-    } else if (!busy && engine.sprites.has('shy')) {
+    } else if (!busy && hoverAct) {
       S.shyActive = true;
-      engine.setAction('shy', t, { dwell: 1e9 });
+      engine.setAction(hoverAct, t, { dwell: 1e9 });
     }
     S.hoverT0 = t;
   }
@@ -1247,13 +1474,13 @@ function tickInner() {
   // 打字姿态维持
   if (S.typingActive && t >= S.typingUntil && !busy) {
     S.typingActive = false;
-    if (engine.act === 'typing') engine.setAction(engine.pickNext(), t, { dwell: 2.5 });
+    if (typingAct && engine.act === typingAct) engine.setAction(engine.pickNext(), t, { dwell: 2.5 });
   }
   if (S.shyActive && t >= S.shyUntil && !busy && !S.hoverInside) {
     S.shyActive = false;
-    if (engine.act === 'shy') {
-      if (S.musicOn && engine.sprites.has('music')) {
-        engine.setAction('music', t, { dwell: 1e9 });
+    if (hoverAct && engine.act === hoverAct) {
+      if (S.musicOn && musicAct) {
+        engine.setAction(musicAct, t, { dwell: 1e9 });
         S.noteAt = 0;
       } else {
         engine.setAction(engine.pickNext(), t, { dwell: 2.5 });
@@ -1262,7 +1489,7 @@ function tickInner() {
   }
 
   // 听歌音符（真实播放或动作轮播/预览进入 music 时都飘音符）
-  if (engine.act === 'music' && !busy) {
+  if (musicAct && engine.act === musicAct && !busy) {
     if (t >= S.noteAt) {
       engine.addNote(t);
       S.noteAt = t + NOTE_GAP[0] + Math.random() * (NOTE_GAP[1] - NOTE_GAP[0]);
@@ -1270,6 +1497,7 @@ function tickInner() {
   }
 
   updateRemind(t);
+  updateThrowMirror(t);
   if (S.holdStartAt) {
     const p = Math.min(1, (t - S.holdStartAt) / HOLD_DUR);
     if (S.holdRing) {
@@ -1329,8 +1557,10 @@ function tickInner() {
 async function persist() {
   S.cfg.pet.x = S.x;
   S.cfg.pet.y = S.y;
-  S.cfg.pet.action = (S.dragging || S.phys || S.remind || !isLoopAction(engine.act))
-    ? (S.dragPrev || 'glance') : engine.act;
+  const savedAct = (S.dragging || S.phys || S.remind || !isLoopAction(engine.act))
+    ? (S.dragPrev || engine.resolveBinding('default') || 'glance') : engine.act;
+  S.cfg.pet.action = savedAct;
+  setActiveCharState(S.cfg, S.charSpec, { action: savedAct });
   S.cfg.stat.date = S.cfg.stat.date || todayStr();
   try {
     await bridge.saveConfig(serializeConfig(S.cfg));
