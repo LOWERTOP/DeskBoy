@@ -649,11 +649,15 @@ function snapDrag(nx, ny, lay, s) {
   S.snap = null;
   return [nx, ny, false];
 }
-function pollSnapRect(cur) {
+function pollSnapRect(nx, ny, lay, s) {
   const t = now();
   if (t - (S.snapAt || 0) < 0.12 || S.snapPolling) return;
   S.snapAt = t; S.snapPolling = true;
-  bridge.snapTarget(cur[0], cur[1]).then(r => { S.snapPolling = false; S.snapRect = r; })
+  // 按屁股锚点探测顶边邻近窗口，不能用光标点：抓取点在头部，
+  // 锚点贴近窗口顶边时光标还在窗口外，旧实现窗口吸附从不触发
+  const anchorY = ny + lay.anchorY * s;
+  bridge.snapTarget(nx, nx + lay.W * s, anchorY, SNAP_PX * s)
+    .then(r => { S.snapPolling = false; S.snapRect = r; })
     .catch(() => { S.snapPolling = false; });
 }
 
@@ -764,8 +768,8 @@ function pollDragCursor() {
     }
     const ox = S.dragGrab.fx * lay.W * s;
     const oy = S.dragGrab.fy * lay.H * s;
-    pollSnapRect(cur);
     let [nx, ny] = clampToVisibleMonitors(cur[0] - ox, cur[1] - oy, lay);
+    pollSnapRect(nx, ny, lay, s);
     [nx, ny] = snapDrag(nx, ny, lay, s);
     moveWindow(nx, ny);
     S.dragSamples.push({ t, x: cur[0], y: cur[1] });

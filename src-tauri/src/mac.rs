@@ -73,7 +73,7 @@ pub fn foreground_info() -> Option<ForegroundInfo> {
     })
 }
 
-pub fn window_at(_x: f64, _y: f64) -> Option<ForegroundInfo> { foreground_info() }
+pub fn window_at(_x0: f64, _x1: f64, _y: f64, _tol: f64) -> Option<ForegroundInfo> { foreground_info() }
 
 pub fn volume_pct() -> Option<f64> {
     let text = osascript("output volume of (get volume settings)")?;

@@ -342,20 +342,22 @@ pub fn foreground_info() -> Option<ForegroundInfo> {
     })
 }
 
-/// 光标下最上层有效窗口（拖拽吸附用，z序枚举）
-pub fn window_at(x: f64, y: f64) -> Option<ForegroundInfo> {
-    struct Ctx { x: i32, y: i32, found: isize }
+/// 顶边靠近锚点、且与桌宠水平区间重叠的最上层有效窗口（拖拽吸附用，z序枚举）。
+/// 注意不能按光标点探测：拖拽抓取点在头部附近，锚点贴近窗口顶边时光标
+/// 还在窗口上方约半个身高处，点在窗口外必然探测落空（旧实现窗口吸附从不触发）。
+pub fn window_at(x0: f64, x1: f64, y: f64, tol: f64) -> Option<ForegroundInfo> {
+    struct Ctx { x0: i32, x1: i32, y: i32, tol: i32, found: isize }
     unsafe extern "system" fn cb(hwnd: isize, param: isize) -> i32 {
         let ctx = &mut *(param as *mut Ctx);
         if let Some(r) = valid_target_rect(hwnd) {
-            if ctx.x >= r.left && ctx.x < r.right && ctx.y >= r.top && ctx.y < r.bottom {
+            if ctx.x1 > r.left && ctx.x0 < r.right && (ctx.y - r.top).abs() <= ctx.tol {
                 ctx.found = hwnd;
                 return 0;
             }
         }
         1
     }
-    let mut ctx = Ctx { x: x as i32, y: y as i32, found: 0 };
+    let mut ctx = Ctx { x0: x0 as i32, x1: x1 as i32, y: y as i32, tol: tol.max(0.0) as i32, found: 0 };
     unsafe { EnumWindows(cb, &mut ctx as *mut Ctx as isize) };
     if ctx.found == 0 { return None; }
     let r = valid_target_rect(ctx.found)?;
