@@ -27,6 +27,7 @@ let updateProgressPct = 0;
 let remindPrefill = '';
 let saveTimer = 0;
 let savePending = false;
+let saveChain = Promise.resolve(); // 保存串行队列：防连续勾选的 apply 乱序落盘互相覆盖
 let toastTimer = 0;
 let captureHotkey = false;
 let hotkeyHandler = null;
@@ -148,8 +149,7 @@ export async function initPanel(container, opts = {}) {
     if (embedded) rootEl.hidden = true;
   });
   bridge.on('characters-changed', async () => {
-    if (savePending) await save();
-    await reload();
+    await reload(); // reload 内等 saveChain 落盘
     await render();
   });
   bridge.on('panel-cmd', p => {
@@ -190,13 +190,21 @@ export async function initPanel(container, opts = {}) {
   });
 }
 
-async function reload() {
-  try {
-    await registry.refresh();
-    const text = await bridge.loadConfig();
-    cfg = loadConfig(text, []);
-    syncActiveChar();
-  } catch (e) { /* 忽略读取失败 */ }
+let reloadChain = Promise.resolve();
+function reload() {
+  // 串行：panel-open 与 characters-changed 并发 reload 时，registry.refresh
+  // 会先重置 map，另一路 syncActiveChar 的 get(自定义角色) 会回退大壮刷掉勾选
+  const run = async () => {
+    try {
+      await saveChain; // 等在途保存落盘再回读，防读到旧 ini 把刚勾选的动作刷掉
+      await registry.refresh();
+      const text = await bridge.loadConfig();
+      cfg = loadConfig(text, []);
+      syncActiveChar();
+    } catch (e) { /* 忽略读取失败 */ }
+  };
+  reloadChain = reloadChain.then(run, run);
+  return reloadChain;
 }
 
 function bindImgFallbacks(scope) {
@@ -253,25 +261,35 @@ function waitApplied(timeout = 2500) {
   });
 }
 
-async function save() {
-  savePending = false;
+function save() {
   clearTimeout(saveTimer);
-  try {
-    const keep = ['character', 'scale', 'loop', 'action_order', 'seq', 'follow', 'pin', 'clip',
-      'music', 'remember', 'skin', 'hide_key',
-      'autostart', 'backlight', 'music_peak', 'right_click',
-      'key_log', 'pin_topmost', 'beta_update'];
-    const pet = {};
-    for (const k of keep) pet[k] = cfg.pet[k];
-    const wait = waitApplied();
-    await bridge.emit('panel-cmd', {
-      cmd: 'apply',
-      patch: { pet, reminders: cfg.reminders, nextRemindId: cfg.nextRemindId }
-    });
-    await wait;
-  } catch (e) {
-    toast('保存失败：' + e);
-  }
+  // 调用瞬间快照（数组深拷贝），排队期间后续勾选不污染本次 patch
+  const keep = ['character', 'scale', 'loop', 'action_order', 'seq', 'follow', 'pin', 'clip',
+    'music', 'remember', 'skin', 'hide_key',
+    'autostart', 'backlight', 'music_peak', 'right_click',
+    'key_log', 'pin_topmost', 'beta_update'];
+  const pet = {};
+  for (const k of keep) pet[k] = Array.isArray(cfg.pet[k]) ? cfg.pet[k].slice() : cfg.pet[k];
+  const patch = {
+    pet,
+    reminders: (cfg.reminders || []).map(r => ({ ...r })),
+    nextRemindId: cfg.nextRemindId
+  };
+  savePending = true;
+  const run = async () => {
+    try {
+      const wait = waitApplied();
+      await bridge.emit('panel-cmd', { cmd: 'apply', patch });
+      await wait;
+    } catch (e) {
+      toast('保存失败：' + e);
+    }
+  };
+  // 串行执行：连续勾选时后一次 apply 必须等前一次落盘，防旧 patch 后到覆盖新勾选
+  saveChain = saveChain.then(run, run);
+  const mine = saveChain;
+  mine.then(() => { if (saveChain === mine) savePending = false; });
+  return mine;
 }
 
 function switchPage(p) {
@@ -359,7 +377,7 @@ function bindScaleRow(scope, id) {
     label.textContent = range.value + '%';
     const sc = Number(range.value) / 100;
     cfg.pet.scale = sc;
-    setActiveCharState(cfg, activeChar, { scale: sc });
+    charState = setActiveCharState(cfg, activeChar, { scale: sc });
     scheduleSave();
   });
   range.addEventListener('change', () => saveNow());
@@ -750,16 +768,22 @@ function renderActions() {
       scope.querySelectorAll('input[data-loop]').forEach(el => {
         el.addEventListener('change', () => {
           const key = el.dataset.loop;
+          // charState 必须用最新值：setActiveCharState 每次生成新对象，
+          // 若不回写 charState，下一次勾选会基于旧 loop 把上一次勾选回滚
           const set = new Set(charState.loop);
           if (el.checked) set.add(key); else set.delete(key);
-          const nextLoop = charState.action_order.filter(k => set.has(k));
+          // 新动作可能不在 action_order 里，补进去再过滤，否则勾选被过滤掉无法启用
+          const order = charState.action_order.includes(key)
+            ? charState.action_order.slice()
+            : [...charState.action_order, key];
+          const nextLoop = order.filter(k => set.has(k));
           if (!nextLoop.length) {
-            set.add(key);
-            el.checked = true;
+            el.checked = true; // 至少保留一个循环动作
             return;
           }
-          setActiveCharState(cfg, activeChar, { loop: nextLoop });
-          cfg.pet.loop = nextLoop.slice();
+          charState = setActiveCharState(cfg, activeChar, { loop: nextLoop, action_order: order });
+          cfg.pet.loop = charState.loop.slice();
+          cfg.pet.action_order = charState.action_order.slice();
           saveNow();
         });
       });
@@ -798,9 +822,9 @@ function renderActions() {
         const order = items().map(el => el.dataset.key);
         const set = new Set(charState.loop);
         const loop = order.filter(k => set.has(k));
-        setActiveCharState(cfg, activeChar, { action_order: order, loop });
-        cfg.pet.action_order = order;
-        cfg.pet.loop = loop;
+        charState = setActiveCharState(cfg, activeChar, { action_order: order, loop });
+        cfg.pet.action_order = charState.action_order.slice();
+        cfg.pet.loop = charState.loop.slice();
         save();
       };
       list.querySelectorAll('.list-item').forEach(item => {
@@ -1037,7 +1061,7 @@ function renderLook() {
         el.addEventListener('click', () => {
           const v = el.dataset.skin;
           if (charState.variant === v) return;
-          setActiveCharState(cfg, activeChar, { variant: v });
+          charState = setActiveCharState(cfg, activeChar, { variant: v });
           cfg.pet.skin = v;
           saveNow();
           render();

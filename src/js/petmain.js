@@ -51,6 +51,12 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 let rectPending = null;
 let rectInFlight = false;
 let rectPromise = Promise.resolve();
+// 面板命令/角色变更串行队列（见 bindEvents 处说明）
+let panelCmdChain = Promise.resolve();
+const enqueuePanelCmd = fn => {
+  panelCmdChain = panelCmdChain.then(fn, fn);
+  return panelCmdChain;
+};
 
 function pushWindowRect(x, y, w, h) {
   rectPending = { x: Math.round(x), y: Math.round(y), w, h };
@@ -469,13 +475,23 @@ function bindEvents() {
       pushWindowRect(S.x, S.y, lay.W, lay.H);
     }
   });
-  bridge.on('panel-cmd', onPanelCmd);
-  bridge.on('characters-changed', async () => {
+  // apply/reload/characters-changed 串行：连续勾选时多个 apply 并发会因
+  // registry.refresh 时长不同乱序落盘，旧 patch 后完成会覆盖新勾选
+  // （表现为动作无法启用/重开消失）；refresh 还会先重置 registry.map，
+  // 并发时 get(自定义角色) 会回退到大壮、loop 被过滤
+  bridge.on('panel-cmd', p => {
+    if (p && (p.cmd === 'apply' || p.cmd === 'reload')) {
+      enqueuePanelCmd(() => onPanelCmd(p));
+    } else {
+      onPanelCmd(p);
+    }
+  });
+  bridge.on('characters-changed', () => enqueuePanelCmd(async () => {
     await registry.refresh();
     if (S.cfg) {
       await applyConfig(S.cfg, false);
     }
-  });
+  }));
   bridge.on('hotkey', () => {
     S.autoHidden = false;
     setHidden(!S.hidden);
