@@ -65,13 +65,13 @@ jobs:
           mkdir -p dist-assets
           APK=$(find android/app/build/outputs/apk -name "*.apk" | head -1)
           echo "APK: $APK"
-          cp "$APK" "dist-assets/DeskBoy-Android.apk"
+          cp "$APK" "dist-assets/DaZhuang.apk"  # 资产命名遵循原作者
           ls -lh dist-assets
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DeskBoy-Android
+          name: DaZhuang-Android
           path: dist-assets
           retention-days: 14
 
@@ -87,4 +87,4 @@ jobs:
           else
             gh release create "$TAG" --title "DeskBoy $TAG" --notes "DeskBoy $TAG Windows + Android release"
           fi
-          gh release upload "$TAG" dist-assets/DeskBoy-Android.apk --clobber
+          gh release upload "$TAG" dist-assets/DaZhuang.apk --clobber

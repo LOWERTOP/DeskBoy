@@ -53,19 +53,25 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-assets | Out-Null
+          # 资产命名遵循原作者：DaZhuang.exe / DaZhuang-Setup.exe /
+          # DaZhuang-Portable.zip / DaZhuang_<版本>.msi（与上游 release/ 一致）
           Copy-Item "src-tauri/target/release/dazhuang.exe" "dist-assets/DaZhuang.exe" -Force
-          Compress-Archive -Path "dist-assets/DaZhuang.exe" -DestinationPath "dist-assets/DeskBoy-Portable.zip" -Force
-          Move-Item "dist-assets/DaZhuang.exe" "dist-assets/DeskBoy.exe" -Force
+          Compress-Archive -Path "dist-assets/DaZhuang.exe" -DestinationPath "dist-assets/DaZhuang-Portable.zip" -Force
           $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if ($nsis) {
-            Copy-Item $nsis.FullName "dist-assets/DeskBoy-Setup.exe" -Force
+            Copy-Item $nsis.FullName "dist-assets/DaZhuang-Setup.exe" -Force
+          }
+          $msi = Get-ChildItem "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if ($msi) {
+            $ver = ("${{ github.ref_name }}" -replace '^v','' -replace '-dev$','' -replace '\.(\d+)$','-$1')
+            Copy-Item $msi.FullName "dist-assets/DaZhuang_$ver.msi" -Force
           }
           Get-ChildItem dist-assets
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DeskBoy-Windows
+          name: DaZhuang-Windows
           path: dist-assets
           retention-days: 14
 
