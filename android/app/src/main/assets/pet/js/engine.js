@@ -34,6 +34,12 @@ const NOTE_SPOTS = [[0.250, 0.200], [0.195, 0.100], [0.325, 0.045],
   [0.675, 0.045], [0.805, 0.100], [0.750, 0.200]];
 
 const FONT_STACK = '"Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Hiragino Sans GB","Noto Sans SC",sans-serif';
+// 举牌作为日常动作显示时（非提醒触发）双手之间牌面轮换的温馨文案
+const SIGN_PHRASES = [
+  '大壮最爱主人了', '主人今天辛苦啦', '记得喝水哦', '大壮陪着你',
+  '主人最棒了', '休息一下眼睛吧', '今天也要开心呀', '大壮给你加油'
+];
+const SIGN_PHRASE_DUR = 5;
 
 export function blinkCurve(p) {
   if (p < 0.30) return p / 0.30;
@@ -1365,9 +1371,17 @@ export class Engine {
   }
 
   _drawBoard(ctx, now) {
-    const b = this.board;
-    if (!b) return;
-    if (now - b.t0 > b.dur) { this.board = null; return; }
+    let b = this.board;
+    if (b && now - b.t0 > b.dur) { this.board = null; b = null; }
+    if (!b) {
+      // 举牌设为日常动作显示时：双手之间（头顶牌面区，与提醒触发同一渲染）
+      // 轮换显示一句温馨话；提醒触发时 board 已有提醒文字，不走这里
+      const boardAct = this.resolveBinding ? this.resolveBinding('remindBoard') : null;
+      if (this.remind || (this.act !== 'sign' && this.act !== boardAct)) return;
+      const idx = Math.floor(Math.max(0, now - (this.actT0 || now)) / SIGN_PHRASE_DUR)
+        % SIGN_PHRASES.length;
+      b = { text: SIGN_PHRASES[idx], t0: now, dur: SIGN_PHRASE_DUR };
+    }
     const px = Math.round(clamp(34 * this.ps, 13, 26));
     ctx.save();
     ctx.font = `600 ${px}px ${FONT_STACK}`;
