@@ -75,7 +75,7 @@ function buildBuiltinDazhuangRaw() {
         frameDur: 0.24,
         dwell: DWELL.slice(),
         frames: mFrames,
-        blink: { mode: 'none' },
+        blink: { mode: 'auto', eyeCoarseList: [EYE_COARSE.music, EYE_COARSE.music2, EYE_COARSE.music3, EYE_COARSE.music2] },
         effects: {
           legSwing: true,
           notes: {
@@ -111,7 +111,7 @@ function buildBuiltinDazhuangRaw() {
         frameDur: 0.45,
         dwell: DWELL.slice(),
         frames: sFrames,
-        blink: { mode: 'none' },
+        blink: { mode: 'auto', eyeCoarseList: [EYE_COARSE.sock1, EYE_COARSE.sock2, EYE_COARSE.sock3, null, EYE_COARSE.sock5], eyeFixedList: [null, null, null, EYE_FIXED.sock4, null] },
         projectile: {
           file: 'sockfly.webp',
           launchFrame: 4,
