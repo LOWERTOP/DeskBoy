@@ -21,7 +21,7 @@ mod platform {
     }
     pub fn cursor_desktop() -> Option<(f64, f64)> { None }
     pub fn foreground_info() -> Option<ForegroundInfo> { None }
-    pub fn window_at(_x: f64, _y: f64) -> Option<ForegroundInfo> { None }
+    pub fn window_at(_x0: f64, _x1: f64, _y: f64, _tol: f64) -> Option<ForegroundInfo> { None }
     pub fn volume_pct() -> Option<f64> { None }
     pub fn audio_peak() -> Option<f64> { None }
     pub fn audio_reset() {}
@@ -359,8 +359,8 @@ fn request_seat(app: AppHandle, window: WebviewWindow) -> Option<serde_json::Val
 }
 
 #[tauri::command]
-fn snap_target(x: f64, y: f64) -> Option<serde_json::Value> {
-    let info = platform::window_at(x, y)?;
+fn snap_target(x0: f64, x1: f64, y: f64, tol: f64) -> Option<serde_json::Value> {
+    let info = platform::window_at(x0, x1, y, tol)?;
     Some(serde_json::json!({
         "x": info.rect.0.round() as i64, "y": info.rect.1.round() as i64,
         "w": info.rect.2.round() as i64, "h": info.rect.3.round() as i64,

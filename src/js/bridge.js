@@ -192,9 +192,9 @@ export const bridge = {
     if (hasAndroid && window.PetBridge.showPet) window.PetBridge.showPet(!!show);
   },
 
-  async snapTarget(x, y) {
+  async snapTarget(x0, x1, y, tol) {
     if (!hasTauri) return null;
-    try { return await TAURI.core.invoke('snap_target', { x, y }); } catch (e) { return null; }
+    try { return await TAURI.core.invoke('snap_target', { x0, x1, y, tol }); } catch (e) { return null; }
   },
 
   async cursorPos() {
