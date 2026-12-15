@@ -1185,6 +1185,8 @@ function renderSetup() {
           <i id="up-bar" style="width:${updateProgressPct}%"></i>
         </div>
         <div id="up-actions" style="display:flex;gap:8px;margin-top:8px"></div>
+        <div class="row"><div class="grow"><div class="label">检查测试版更新</div>
+          <div class="desc">打开后检查 LOWERTOP/DeskBoy 仓库最新发行版/预发行版；关闭则走正式更新通道</div></div>${switchHtml(!!p.beta_update, 'beta_update')}</div>
       </div>
       ${bridge.isAndroid() ? '' : `
       <div class="section">
@@ -1201,6 +1203,7 @@ function renderSetup() {
       </div>`;
     },
     bind(scope) {
+      bindSwitches(scope, (tag, val) => { cfg.pet[tag] = val ? 1 : 0; scheduleSave(); });
       const status = scope.querySelector('#up-status');
       const actions = scope.querySelector('#up-actions');
       const bar = scope.querySelector('#up-progress');

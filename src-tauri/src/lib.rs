@@ -260,7 +260,7 @@ fn apply_rect_on_window(
     }
 }
 
-const APP_VERSION: &str = "2.2.6.02";
+const APP_VERSION: &str = "2.2.6.03";
 
 #[tauri::command]
 fn get_env(state: State<AppState>) -> EnvInfo {
@@ -615,6 +615,16 @@ const UPDATE_URL: &str = "https://kejiruanku.cc.cd/dazhuang/latest.json";
 #[tauri::command]
 fn check_update(state: State<AppState>) -> Result<Option<updater::UpdateInfo>, String> {
     let text = config::read(&state.config_path);
+    // 测试版更新开关（默认关闭）：打开后只检查 LOWERTOP/DeskBoy 仓库的
+    // 最新发行版/预发行版，详见 updater.rs 中 BETA_REPO_API 的注释，
+    // 该地址不得改到其他仓库。
+    if config::ini_get(&text, "pet", "beta_update").as_deref() == Some("1") {
+        let info = updater::check_beta(APP_VERSION)?;
+        if let Ok(mut slot) = state.update.lock() {
+            *slot = info.clone();
+        }
+        return Ok(info);
+    }
     let custom = config::ini_get(&text, "pet", "update_url").unwrap_or_default();
     let url = if custom.trim().is_empty() { UPDATE_URL } else { custom.trim() };
     let info = updater::check(url, APP_VERSION)?;

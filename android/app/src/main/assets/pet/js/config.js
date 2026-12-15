@@ -123,14 +123,14 @@ export const DEFAULTS = {
     hide_key: 'Ctrl+Alt+H', clip: 1, music: 1, remember: 1, right_click: 1,
     music_peak: 0.003, skin: DEFAULT_SKIN, sock_black: 1,
     action: 'glance', backlight: 30,
-    autostart: 1
+    autostart: 1, beta_update: 0
   },
   stat: { date: '', touch: 0, keys: 0, secs: 0, total: 0 },
   chars: {}
 };
 
 const BOOL_KEYS = new Set(['follow', 'pin', 'seq', 'clip', 'music', 'remember',
-  'sock_black', 'autostart', 'right_click', 'key_log', 'pin_topmost']);
+  'sock_black', 'autostart', 'right_click', 'key_log', 'pin_topmost', 'beta_update']);
 const NUM_KEYS = new Set(['ver', 'x', 'y', 'scale', 'hip', 'music_peak',
   'backlight']);
 const LIST_KEYS = new Set(['loop', 'action_order']);
@@ -356,6 +356,7 @@ export function serializeConfig(cfg) {
   push('backlight', p.backlight || 0);
   push('action', p.action || 'glance');
   push('autostart', p.autostart ? '1' : '0');
+  push('beta_update', p.beta_update ? '1' : '0');
   lines.push('', '[stat]');
   lines.push(`date = ${cfg.stat.date || ''}`);
   lines.push(`touch = ${cfg.stat.touch | 0}`);
