@@ -73,7 +73,14 @@ pub fn newer(remote: &str, local: &str) -> bool {
             return x > y;
         }
     }
-    false
+    // 数字段相同：正式版 > Dev/预发布后缀版（如 2.2.6.21 > 2.2.6.21-Dev），
+    // Dev 版不覆盖同号正式版。LOWERTOP 仓库以 -Dev 标识开发版，
+    // 上游接受 PR 后自行定正式版本号。
+    let pre = |v: &str| {
+        let l = v.to_ascii_lowercase();
+        l.contains("-dev") || l.contains("-beta") || l.contains("-alpha") || l.contains("-rc")
+    };
+    !pre(remote) && pre(local)
 }
 
 pub fn fetch(url: &str) -> Result<Manifest, String> {
