@@ -260,7 +260,7 @@ fn apply_rect_on_window(
     }
 }
 
-const APP_VERSION: &str = "2.2.6.03";
+const APP_VERSION: &str = "2.2.6.04";
 
 #[tauri::command]
 fn get_env(state: State<AppState>) -> EnvInfo {
