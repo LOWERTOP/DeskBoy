@@ -45,8 +45,8 @@
 </tr>
 <tr>
 <td align="center" width="33%"><img src="src/assets/summer/P_white_socks/e444b9ae.webp" width="140" alt="清凉 · 白袜"><br><strong>清凉 · 白袜</strong><br><sub>黑色短裤 + 白袜</sub></td>
-<td align="center" width="33%"><img src="src/assets/summer/S_black_shorts/e444b9ae.webp" width="140" alt="清凉 · 黑短裤"><br><strong>清凉 · 黑短裤</strong><br><sub>黑色短裤 + 白袜（高清版）</sub></td>
-<td align="center" width="33%"><img src="src/assets/summer/S_white_shorts/e444b9ae.webp" width="140" alt="清凉 · 白短裤"><br><strong>清凉 · 白短裤</strong><br><sub>白色短裤 + 白袜</sub></td>
+<td align="center" width="33%"><img src="src/assets/summer/S_black_inner/e444b9ae.webp" width="140" alt="清凉 · 黑内"><br><strong>清凉 · 黑内</strong><br><sub>黑色内裤 + 光脚</sub></td>
+<td align="center" width="33%"><img src="src/assets/summer/S_white_inner/e444b9ae.webp" width="140" alt="清凉 · 白内"><br><strong>清凉 · 白内</strong><br><sub>白色内裤 + 光脚</sub></td>
 </tr>
 </table>
 
