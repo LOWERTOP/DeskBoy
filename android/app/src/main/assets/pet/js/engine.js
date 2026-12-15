@@ -7,8 +7,8 @@ import { loadMediaFrames } from './anim_decoder.js';
 import { buildClosedMap } from './eyes.js';
 import { computeAutoFit } from './matting.js';
 
-// 动作切换与原版一致：直接硬切，不做交叉淡化（淡化会叠出两层身体残影）
-const SWITCH_FADE = 0;
+// 动作切换短交叉淡化 150ms：配合各动作体型校正，减少忽大忽小的跳变感；时长短不叠出明显残影
+const SWITCH_FADE = 0.15;
 const LEG_PERIOD = 3.4;
 const LEG_SWING = 0.06;
 const FX_DUR = 0.55;
