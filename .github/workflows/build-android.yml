@@ -1,0 +1,72 @@
+name: Build Android Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      # 有签名密钥（仓库 Secrets）时构建正式签名 release 包；
+      # 无密钥时构建 debug 包（可直接安装，签名为 CI debug 证书）
+      - name: Build APK
+        working-directory: android
+        env:
+          DAZHUANG_STORE_FILE: ${{ secrets.DAZHUANG_STORE_FILE }}
+          DAZHUANG_STORE_PASSWORD: ${{ secrets.DAZHUANG_STORE_PASSWORD }}
+          DAZHUANG_KEY_ALIAS: ${{ secrets.DAZHUANG_KEY_ALIAS }}
+          DAZHUANG_KEY_PASSWORD: ${{ secrets.DAZHUANG_KEY_PASSWORD }}
+        run: |
+          if [ -n "$DAZHUANG_STORE_FILE" ]; then
+            echo "BUILD_TYPE=release" >> "$GITHUB_ENV"
+            gradle assembleRelease --no-daemon
+          else
+            echo "BUILD_TYPE=debug" >> "$GITHUB_ENV"
+            gradle assembleDebug --no-daemon
+          fi
+
+      - name: Package release assets
+        run: |
+          mkdir -p dist-assets
+          APK=$(find android/app/build/outputs/apk -name "*.apk" | head -1)
+          echo "APK: $APK"
+          cp "$APK" "dist-assets/DeskBoy-Android.apk"
+          ls -lh dist-assets
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeskBoy-Android
+          path: dist-assets
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PRE_FLAG=""
+          if [[ "$TAG" == *-* ]]; then
+            PRE_FLAG="--prerelease"
+          fi
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "DeskBoy $TAG$([ -n "$PRE_FLAG" ] && echo ' Pre-Release')" --notes "DeskBoy $TAG Windows + Android release" $PRE_FLAG
+          gh release upload "$TAG" dist-assets/DeskBoy-Android.apk --clobber
