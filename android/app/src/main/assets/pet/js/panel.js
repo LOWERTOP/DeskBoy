@@ -175,7 +175,11 @@ export async function initPanel(container, opts = {}) {
     if (!path) return;
     updateState = '下载完成，正在启动安装…';
     document.getElementById('up-status').textContent = updateState;
-    try { await bridge.installUpdate(path); } catch (e) { /* 安装 Intent 无法等待 */ }
+    try { await bridge.installUpdate(path); } catch (e) {
+      // 启动安装器失败必须让用户看见（此前吞掉错误，表现为点了升级没反应）
+      updateState = '启动安装失败：' + (e && e.message ? e.message : e) + '，请重试或手动运行安装包';
+      document.getElementById('up-status').textContent = updateState;
+    }
   });
   bridge.on('download-failed', p => {
     const msg = (p && p.msg) || '下载失败';

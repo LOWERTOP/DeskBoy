@@ -997,8 +997,15 @@ pub fn ensure_webview2() {
 }
 
 fn open_url(url: &str) {
+    // CREATE_NO_WINDOW 单独使用才有效（叠加 DETACHED_PROCESS 会被忽略而弹黑窗）
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let _ = std::process::Command::new("cmd")
         .args(["/C", "start", "", url])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .spawn();
 }
 
