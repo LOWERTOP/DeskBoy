@@ -20,7 +20,7 @@ const DEFAULT_SHY_CHEEK = [[0.545, 0.325, 0.058], [0.695, 0.320, 0.050]];
 const SCRATCH_GAP = [1.8, 3.2];
 const SCRATCH_DUR = 1.0;
 // 真人每分钟眨眼 15~20 次，对应 3.0~7.5s 的随机间隔
-const BLINK_GAP = [3.0, 7.5];
+const BLINK_GAP = [2.0, 6.0]; // 真人约10~20次/分，随机间隔
 // 打字时也不该每敲一下眨一次：两次眨眼之间至少隔这么久
 const BLINK_TYPING_GAP = 2.6;
 const KEY_ROWS = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
@@ -1078,10 +1078,10 @@ export class Engine {
     if (this.blinkT0) {
       if (now - this.blinkT0 >= this.blinkDur) this.blinkT0 = 0;
     } else if (!this.dragging && !this.phys && !this.remind && !this.blend &&
-      now >= this.nextBlink && hasClosed) {
+      now >= this.nextBlink && hasClosed && frame.idx === 0) {
       this.blinkT0 = now;
       this.lastBlinkFire = now;
-      this.blinkDur = rand(0.16, 0.24);
+      this.blinkDur = rand(0.12, 0.30);
       this.nextBlink = now + (Math.random() < 0.12 ? 0.34 : rand(BLINK_GAP[0], BLINK_GAP[1]));
     }
 

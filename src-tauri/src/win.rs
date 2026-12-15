@@ -115,6 +115,7 @@ extern "system" {
     ) -> i32;
     fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
     fn GetWindow(hwnd: isize, cmd: u32) -> isize;
+    fn EnumWindows(cb: unsafe extern "system" fn(isize, isize) -> i32, param: isize) -> i32;
     fn RegisterClassW(wc: *const WndClassW) -> u16;
     fn CreateWindowExW(
         ex_style: u32,
@@ -338,6 +339,29 @@ pub fn foreground_info() -> Option<ForegroundInfo> {
             (wa.bottom - wa.top) as f64,
         ),
         is_fullscreen,
+    })
+}
+
+/// 光标下最上层有效窗口（拖拽吸附用，z序枚举）
+pub fn window_at(x: f64, y: f64) -> Option<ForegroundInfo> {
+    struct Ctx { x: i32, y: i32, found: isize }
+    unsafe extern "system" fn cb(hwnd: isize, param: isize) -> i32 {
+        let ctx = &mut *(param as *mut Ctx);
+        if let Some(r) = valid_target_rect(hwnd) {
+            if ctx.x >= r.left && ctx.x < r.right && ctx.y >= r.top && ctx.y < r.bottom {
+                ctx.found = hwnd;
+                return 0;
+            }
+        }
+        1
+    }
+    let mut ctx = Ctx { x: x as i32, y: y as i32, found: 0 };
+    unsafe { EnumWindows(cb, &mut ctx as *mut Ctx as isize) };
+    if ctx.found == 0 { return None; }
+    let r = valid_target_rect(ctx.found)?;
+    Some(ForegroundInfo {
+        rect: (r.left as f64, r.top as f64, (r.right - r.left) as f64, (r.bottom - r.top) as f64),
+        mon_bounds: (0.0, 0.0, 0.0, 0.0), mon_work: (0.0, 0.0, 0.0, 0.0), is_fullscreen: false,
     })
 }
 

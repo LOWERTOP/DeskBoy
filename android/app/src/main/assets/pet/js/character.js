@@ -267,9 +267,10 @@ export function normalizeManifest(raw, meta = {}) {
     const dwell = Array.isArray(a.dwell) && a.dwell.length >= 2
       ? [Math.max(1, Number(a.dwell[0]) || 8), Math.max(2, Number(a.dwell[1]) || 18)]
       : [8, 18];
-    const blink = a.blink && typeof a.blink === 'object'
-      ? { ...a.blink, mode: a.blink.mode || (a.blink.closedFile ? 'frame' : 'none') }
-      : { mode: 'none' };
+    const blink = a.blink && typeof a.blink === 'object' && a.blink.mode && a.blink.mode !== 'none'
+      ? { ...a.blink }
+      : (a.blink && a.blink.closedFile ? { ...a.blink, mode: 'frame' }
+        : { mode: category === 'idle' ? 'auto' : 'none' }); // 手动角色默认自动眨眼（眼睛自动检测，检测不到不生效）
     const gx = a.grabPoint ? numOrNull(a.grabPoint.x) : null;
     const gy = a.grabPoint ? numOrNull(a.grabPoint.y) : null;
     const grabPoint = (gx !== null && gy !== null) ? { x: gx, y: gy } : null;
