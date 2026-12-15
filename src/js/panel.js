@@ -1186,7 +1186,7 @@ function renderSetup() {
         </div>
         <div id="up-actions" style="display:flex;gap:8px;margin-top:8px"></div>
         <div class="row"><div class="grow"><div class="label">检查测试版更新</div>
-          <div class="desc">打开后检查 LOWERTOP/DeskBoy 仓库最新发行版/预发行版；关闭则走正式更新通道</div></div>${switchHtml(!!p.beta_update, 'beta_update')}</div>
+          <div class="desc">打开后检查辅助开发仓库最新测试版；关闭则仅更新正式版本</div></div>${switchHtml(!!p.beta_update, 'beta_update')}</div>
       </div>
       ${bridge.isAndroid() ? '' : `
       <div class="section">

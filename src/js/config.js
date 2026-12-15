@@ -70,7 +70,8 @@ export const SKINS = [
   ['std_black', '正装 · 黑袜'], ['std_white', '正装 · 白袜'],
   ['vest_black', '背心 · 黑袜'], ['vest_white', '背心 · 白袜'],
   ['summer_black_socks', '清凉 · 黑袜'], ['summer_white_socks', '清凉 · 白袜'],
-  ['summer_black_shorts', '清凉 · 黑短裤'], ['summer_white_shorts', '清凉 · 白短裤']
+  ['summer_black_inner', '清凉版·黑内'], ['summer_white_inner', '清凉版·白内'],
+  ['summer_barefoot', '清凉版·光脚']
 ];
 export const SKIN_DIRS = {
   std_black: 'standard/black_socks',
@@ -79,8 +80,9 @@ export const SKIN_DIRS = {
   vest_white: 'vest/white_socks',
   summer_black_socks: 'summer/P_black_socks',
   summer_white_socks: 'summer/P_white_socks',
-  summer_black_shorts: 'summer/S_black_shorts',
-  summer_white_shorts: 'summer/S_white_shorts'
+  summer_black_inner: 'summer/S_black_inner',
+  summer_white_inner: 'summer/S_white_inner',
+  summer_barefoot: 'summer/S_barefoot'
 };
 export const DEFAULT_SKIN = 'std_black';
 
@@ -180,7 +182,9 @@ export function loadConfig(text, availableKeys) {
   const legacySkin = {
     base: cfg.pet.sock_black ? 'std_black' : 'std_white',
     summer: cfg.pet.sock_black ? 'summer_black_socks' : 'summer_white_socks',
-    white: 'std_white'
+    white: 'std_white',
+    summer_black_shorts: 'summer_black_inner',
+    summer_white_shorts: 'summer_white_inner'
   };
   cfg.pet.skin = legacySkin[oldSkin] || (SKIN_DIRS[oldSkin] ? oldSkin : DEFAULT_SKIN);
   // 旧版本配置缩放不沿用
@@ -247,7 +251,9 @@ export function loadConfig(text, availableKeys) {
     const dzLegacy = {
       base: dz.sock_black ? 'std_black' : 'std_white',
       summer: dz.sock_black ? 'summer_black_socks' : 'summer_white_socks',
-      white: 'std_white'
+      white: 'std_white',
+      summer_black_shorts: 'summer_black_inner',
+      summer_white_shorts: 'summer_white_inner'
     };
     dz.variant = dzLegacy[dz.variant] || (SKIN_DIRS[dz.variant] ? dz.variant : cfg.pet.skin || DEFAULT_SKIN);
   } else {
