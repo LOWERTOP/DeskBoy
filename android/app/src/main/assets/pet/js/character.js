@@ -134,6 +134,7 @@ function buildBuiltinDazhuangRaw() {
 
     const effects = { legSwing: id !== 'tumble' && id !== 'huglegs' };
     if (id === 'huglegs') effects.hugSway = { enabled: true };
+    if (id === 'doze' || id === 'sad') effects.zzz = { enabled: true, origin: [0.62, 0.15] };
     if (id === 'typing') {
       effects.handTap = {
         enabled: true,
@@ -169,7 +170,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '2.2.6-17',
+    version: '2.3.0-1',
     builtin: true,
     avatar: 'avatar_shy.png',
     defaultScale: DEFAULT_SCALE,

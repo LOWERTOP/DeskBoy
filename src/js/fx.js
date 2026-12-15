@@ -1,0 +1,252 @@
+// 全屏穿透特效层：圆环快捷菜单、纸飞机、废纸团
+// 所有坐标与尺寸都是桌面物理像素（画布后备尺寸 = 虚拟屏幕物理尺寸）
+const canvas = document.getElementById('fx');
+const ctx = canvas.getContext('2d');
+const TAURI = window.__TAURI__;
+
+let origin = { x: 0, y: 0 };
+let scene = null;
+let sceneT0 = performance.now();
+
+const KIND_ICON = { dir: '📁', file: '📄', url: '🌐', add: '＋' };
+const FONT = '"Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif';
+
+function resize(w, h) {
+  const dpr = window.devicePixelRatio || 1;
+  const vw = window.innerWidth || 1;
+  const vh = window.innerHeight || 1;
+  const pw = Math.max(1, Math.round(w || vw * dpr));
+  const ph = Math.max(1, Math.round(h || vh * dpr));
+  if (canvas.width !== pw) canvas.width = pw;
+  if (canvas.height !== ph) canvas.height = ph;
+  canvas.style.width = (pw / dpr) + 'px';
+  canvas.style.height = (ph / dpr) + 'px';
+}
+
+function toLocal(px, py) {
+  return [px - origin.x, py - origin.y];
+}
+
+// 圆环扇区内的文字排版：名字过长时先缩字号，缩到最小还放不下就截断加省略号。
+// 返回最终字号，保证文字宽度永远不超过 maxW（不会被撑到相邻扇区或圆环外）。
+function fitLabel(c, text, maxW, maxFont = 12, minFont = 9) {
+  let font = maxFont;
+  const setFont = f => { c.font = `500 ${f}px ${FONT}`; };
+  setFont(font);
+  let str = String(text == null ? '' : text);
+  while (font > minFont && c.measureText(str).width > maxW) {
+    font = Math.max(minFont, Math.round((font - 0.5) * 10) / 10);
+    setFont(font);
+  }
+  if (c.measureText(str).width > maxW) {
+    let cut = str;
+    while (cut.length > 1 && c.measureText(cut + '…').width > maxW) cut = cut.slice(0, -1);
+    if (cut.length < str.length) str = cut.replace(/\s+$/, '') + '…';
+  }
+  return { str, font };
+}
+
+function drawRing(s, t) {
+  const [cx, cy] = toLocal(s.cx, s.cy);
+  const R = s.r || 112;
+  const r0 = R * 0.44;
+  const items = Array.isArray(s.items) ? s.items : [];
+  const n = items.length;
+  const appear = Math.min(1, (t - sceneT0) / 140);
+  const k = 0.6 + 0.4 * appear;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(k, k);
+  ctx.globalAlpha = 0.35 + 0.65 * appear;
+
+  ctx.beginPath();
+  ctx.arc(0, 0, R, 0, Math.PI * 2);
+  ctx.arc(0, 0, r0, 0, Math.PI * 2, true);
+  ctx.fillStyle = 'rgba(28,36,54,0.80)';
+  ctx.fill('evenodd');
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+  ctx.stroke();
+
+  if (n > 0) {
+    const step = (Math.PI * 2) / n;
+    for (let i = 0; i < n; i++) {
+      const a0 = -Math.PI / 2 + i * step;
+      const a1 = a0 + step;
+      if (s.active === i) {
+        ctx.beginPath();
+        ctx.arc(0, 0, R, a0 + 0.02, a1 - 0.02);
+        ctx.arc(0, 0, r0, a1 - 0.02, a0 + 0.02, true);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(86,160,255,0.88)';
+        ctx.fill();
+      }
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a0) * r0, Math.sin(a0) * r0);
+      ctx.lineTo(Math.cos(a0) * R, Math.sin(a0) * R);
+      ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+      ctx.stroke();
+      const am = a0 + step / 2;
+      const rm = (R + r0) / 2;
+      const it = items[i];
+      // 每个扇区单独裁剪：名字再长也只会在自己这一格内换字/省略，不会糊到隔壁
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a0) * r0, Math.sin(a0) * r0);
+      ctx.arc(0, 0, R, a0, a1);
+      ctx.lineTo(Math.cos(a1) * r0, Math.sin(a1) * r0);
+      ctx.arc(0, 0, r0, a1, a0, true);
+      ctx.closePath();
+      ctx.clip();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#fff';
+      ctx.font = `600 20px ${FONT}`;
+      ctx.fillText(KIND_ICON[it.kind] || '📄', Math.cos(am) * rm, Math.sin(am) * rm - 9);
+      // 扇区可用宽度：该半径处的弦长（留一点内边距）
+      const chord = Math.max(26, 2 * rm * Math.sin(step / 2) - 10);
+      const fitted = fitLabel(ctx, it.label, Math.min(chord, 84), 12, 9);
+      ctx.fillStyle = it.kind === 'add' ? 'rgba(206,228,255,0.96)' : '#fff';
+      ctx.fillText(fitted.str, Math.cos(am) * rm, Math.sin(am) * rm + 13);
+      ctx.restore();
+    }
+  }
+
+  ctx.beginPath();
+  ctx.arc(0, 0, r0 - 2, 0, Math.PI * 2);
+  ctx.fillStyle = s.active === -2 ? 'rgba(86,160,255,0.9)' : 'rgba(255,255,255,0.14)';
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `600 14px ${FONT}`;
+  ctx.fillText('设置', 0, 0);
+  ctx.restore();
+}
+
+function bezier(p0, c, p1, e) {
+  const u = 1 - e;
+  return [
+    u * u * p0[0] + 2 * u * e * c[0] + e * e * p1[0],
+    u * u * p0[1] + 2 * u * e * c[1] + e * e * p1[1]
+  ];
+}
+
+function drawPlaneAt(x, y, ang, size) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(ang);
+  ctx.beginPath();
+  ctx.moveTo(size, 0);
+  ctx.lineTo(-size * 0.8, -size * 0.55);
+  ctx.lineTo(-size * 0.35, 0);
+  ctx.lineTo(-size * 0.8, size * 0.55);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(255,255,255,0.96)';
+  ctx.fill();
+  ctx.lineWidth = 1.4;
+  ctx.strokeStyle = 'rgba(60,78,110,0.9)';
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-size * 0.35, 0);
+  ctx.lineTo(size, 0);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawBallAt(x, y, r, rot) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.beginPath();
+  for (let i = 0; i < 9; i++) {
+    const a = (i / 9) * Math.PI * 2;
+    const rr = r * (0.82 + (0.18 * ((i * 7) % 3)) / 2);
+    const px = Math.cos(a) * rr;
+    const py = Math.sin(a) * rr;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(248,249,252,0.97)';
+  ctx.fill();
+  ctx.lineWidth = 1.3;
+  ctx.strokeStyle = 'rgba(70,84,110,0.95)';
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-r * 0.5, -r * 0.2);
+  ctx.lineTo(r * 0.1, r * 0.1);
+  ctx.lineTo(r * 0.5, -r * 0.35);
+  ctx.moveTo(-r * 0.2, r * 0.5);
+  ctx.lineTo(r * 0.35, r * 0.35);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawPlane(s, t) {
+  const p = Math.min(1, (t - sceneT0) / (s.dur || 900));
+  const e = p * p * (3 - 2 * p);
+  const a = toLocal(s.x0, s.y0);
+  const b = toLocal(s.x1, s.y1);
+  const c = [(a[0] + b[0]) / 2, Math.min(a[1], b[1]) - 90];
+  const [x, y] = bezier(a, c, b, e);
+  const [x2, y2] = bezier(a, c, b, Math.min(1, e + 0.02));
+  drawPlaneAt(x, y, Math.atan2(y2 - y, x2 - x), s.size || 26);
+  return p >= 1;
+}
+
+function drawBall(s, t) {
+  const p = Math.min(1, (t - sceneT0) / (s.dur || 420));
+  const [x, y] = toLocal(s.x, s.y);
+  drawBallAt(x, y, (s.size || 22) * (0.55 + 0.45 * p), p * 3.2);
+  return p >= 1;
+}
+
+function drawBallFly(s, t) {
+  const p = Math.min(1, (t - sceneT0) / (s.dur || 600));
+  const e = p * p;
+  const a = toLocal(s.x0, s.y0);
+  const b = toLocal(s.x1, s.y1);
+  const c = [(a[0] + b[0]) / 2, Math.min(a[1], b[1]) - 120];
+  const [x, y] = bezier(a, c, b, e);
+  drawBallAt(x, y, s.size || 20, p * 9);
+  return p >= 1;
+}
+
+function frame() {
+  const t = performance.now();
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (scene) {
+    let done = false;
+    if (scene.type === 'ring') drawRing(scene, t);
+    else if (scene.type === 'plane') done = drawPlane(scene, t);
+    else if (scene.type === 'ball') done = drawBall(scene, t);
+    else if (scene.type === 'ball-fly') done = drawBallFly(scene, t);
+    else if (scene.type === 'plane-ball') {
+      const planeDone = drawPlane(scene, t);
+      if (planeDone) done = drawBall({ ...scene, x: scene.x1, y: scene.y1 }, t);
+    }
+    if (done && !scene.keep) scene = null;
+  }
+  requestAnimationFrame(frame);
+}
+
+function apply(payload) {
+  if (!payload) return;
+  if (payload.ox !== undefined) origin = { x: payload.ox || 0, y: payload.oy || 0 };
+  if (payload.w && payload.h) resize(payload.w, payload.h);
+  if (payload.type === 'clear') { scene = null; return; }
+  const same = scene && scene.type === payload.type && scene.id === payload.id;
+  if (!same) sceneT0 = performance.now();
+  scene = payload;
+}
+
+async function boot() {
+  resize();
+  window.addEventListener('resize', () => resize());
+  if (TAURI && TAURI.event) {
+    await TAURI.event.listen('fx-cmd', e => apply(e.payload));
+  }
+  requestAnimationFrame(frame);
+}
+
+boot();

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>大壮 · 截图</title>
+<link rel="stylesheet" href="css/shot.css">
+</head>
+<body>
+<div id="stage">
+  <canvas id="view"></canvas>
+</div>
+<div id="bar">
+  <div class="tools" id="tools">
+    <button data-tool="select" class="active" title="框选保存区域（不框选则保存全屏）">框选</button>
+    <button data-tool="rect" title="矩形标注">矩形</button>
+    <button data-tool="arrow" title="箭头标注">箭头</button>
+    <button data-tool="pen" title="画笔">画笔</button>
+    <button data-tool="text" title="文字（点击画面后输入）">文字</button>
+    <button data-tool="mosaic" title="马赛克">马赛克</button>
+  </div>
+  <input type="color" id="color" value="#ff3b30" title="标注颜色">
+  <input type="range" id="size" min="2" max="24" value="4" title="线条粗细">
+  <div class="spacer"></div>
+  <button id="undo" title="撤销 (Ctrl+Z)">撤销</button>
+  <button id="copy" title="复制到剪贴板 (Ctrl+C)">复制</button>
+  <button id="save" class="primary" title="保存到 图片/大壮截图 (Ctrl+S)">保存</button>
+  <button id="cancel" title="取消 (Esc)">取消</button>
+</div>
+<div id="tip">拖动框选要保存的区域；标注直接画在画面上。Esc 取消 · Ctrl+S 保存 · Ctrl+Z 撤销</div>
+<div id="toast"></div>
+<script type="module" src="js/shot.js"></script>
+</body>
+</html>

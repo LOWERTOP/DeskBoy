@@ -131,3 +131,10 @@ pub fn volume_pct() -> Option<f64> {
 pub fn audio_peak() -> Option<f64> {
     None
 }
+
+/// 设置面板 Z 序控制：macOS 上目前不需要（面板打开时桌宠不会压在上面）
+pub fn set_panel_open(_open: bool) {}
+
+pub fn panel_open() -> bool {
+    false
+}

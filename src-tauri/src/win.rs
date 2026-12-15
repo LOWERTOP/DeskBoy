@@ -135,6 +135,9 @@ extern "system" {
     ) -> isize;
     fn DefWindowProcW(hwnd: isize, msg: u32, wp: usize, lp: isize) -> isize;
     fn AddClipboardFormatListener(hwnd: isize) -> i32;
+    fn GetDC(hwnd: isize) -> isize;
+    fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
+    fn GetSystemMetrics(index: i32) -> i32;
     fn SetWinEventHook(
         event_min: u32,
         event_max: u32,
@@ -161,6 +164,98 @@ extern "system" {
     fn GetModuleHandleW(name: *const u16) -> isize;
     fn GetCurrentProcessId() -> u32;
 }
+
+#[link(name = "gdi32")]
+extern "system" {
+    fn CreateCompatibleDC(hdc: isize) -> isize;
+    fn CreateCompatibleBitmap(hdc: isize, w: i32, h: i32) -> isize;
+    fn SelectObject(hdc: isize, obj: isize) -> isize;
+    fn BitBlt(dst: isize, x: i32, y: i32, w: i32, h: i32, src: isize, sx: i32, sy: i32, rop: u32) -> i32;
+    fn DeleteObject(obj: isize) -> i32;
+    fn DeleteDC(hdc: isize) -> i32;
+    fn GetDIBits(hdc: isize, bmp: isize, start: u32, lines: u32, bits: *mut u8, bmi: *mut BitmapInfo, usage: u32) -> i32;
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn SHFileOperationW(op: *mut ShFileOpStructW) -> i32;
+    fn ShellExecuteW(
+        hwnd: isize,
+        op: *const u16,
+        file: *const u16,
+        params: *const u16,
+        dir: *const u16,
+        show: i32,
+    ) -> isize;
+}
+
+/// 用系统默认程序打开文件 / 文件夹 / 网址。
+/// 不经过 `cmd /C start`，路径里出现 & ^ % " 时不会被命令解释器拆坏。
+pub fn shell_open(target: &str) -> Result<(), String> {
+    let wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let ret = unsafe {
+        ShellExecuteW(
+            0,
+            op.as_ptr(),
+            wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if ret as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!("ShellExecuteW 返回 {}", ret as isize))
+    }
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct BitmapInfoHeader {
+    bi_size: u32,
+    bi_width: i32,
+    bi_height: i32,
+    bi_planes: u16,
+    bi_bit_count: u16,
+    bi_compression: u32,
+    bi_size_image: u32,
+    bi_x_pels_per_meter: i32,
+    bi_y_pels_per_meter: i32,
+    bi_clr_used: u32,
+    bi_clr_important: u32,
+}
+
+#[repr(C)]
+struct BitmapInfo {
+    header: BitmapInfoHeader,
+    colors: [u32; 3],
+}
+
+#[repr(C)]
+struct ShFileOpStructW {
+    hwnd: isize,
+    w_func: u32,
+    p_from: *const u16,
+    p_to: *const u16,
+    f_flags: u16,
+    f_any_operations_aborted: i32,
+    h_name_mappings: isize,
+    lpsz_progress_title: *const u16,
+}
+
+const SRCCOPY: u32 = 0x00CC_0020;
+const DIB_RGB_COLORS: u32 = 0;
+const SM_XVIRTUALSCREEN: i32 = 76;
+const SM_YVIRTUALSCREEN: i32 = 77;
+const SM_CXVIRTUALSCREEN: i32 = 78;
+const SM_CYVIRTUALSCREEN: i32 = 79;
+const FO_DELETE: u32 = 0x0003;
+const FOF_ALLOWUNDO: u16 = 0x0040;
+const FOF_NOCONFIRMATION: u16 = 0x0010;
+const FOF_SILENT: u16 = 0x0004;
+const FOF_NOERRORUI: u16 = 0x0400;
 
 const WH_KEYBOARD_LL: i32 = 13;
 const WM_KEYDOWN: u32 = 0x0100;
@@ -195,8 +290,21 @@ const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
 static KEY_TX: OnceLock<mpsc::Sender<(u32, u32, isize)>> = OnceLock::new();
 static PET_HWND: AtomicIsize = AtomicIsize::new(0);
 static PANEL_HWND: AtomicIsize = AtomicIsize::new(0);
+static TASKBAR_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// 设置面板打开期间为 true：这段时间桌宠不能抢到面板之上，否则置顶的桌宠会
+/// 盖住面板、把按钮点击吃掉（"多只大壮"按钮点不动就是这个原因）
+static PANEL_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static Z_EPOCH: OnceLock<Instant> = OnceLock::new();
 static Z_LAST_RAISE_MS: AtomicU64 = AtomicU64::new(0);
+
+/// 任务栏遮挡保护开关（pet.ini: taskbar_guard）
+pub fn set_taskbar_guard(on: bool) {
+    TASKBAR_GUARD.store(on, Ordering::Relaxed);
+}
+
+pub fn taskbar_guard() -> bool {
+    TASKBAR_GUARD.load(Ordering::Relaxed)
+}
 
 fn wide(s: &str) -> Vec<u16> {
     let mut v: Vec<u16> = s.encode_utf16().collect();
@@ -406,15 +514,49 @@ fn is_taskbar_or_preview_class(cls: &str) -> bool {
     )
 }
 
+fn rects_intersect(a: &Rect, b: &Rect) -> bool {
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+}
+
+/// 所有可见任务栏窗口的可视矩形（主任务栏 + 副屏任务栏）
+fn taskbar_rects() -> Vec<Rect> {
+    unsafe extern "system" fn cb(hwnd: isize, param: isize) -> i32 {
+        let out = &mut *(param as *mut Vec<Rect>);
+        if unsafe { IsWindowVisible(hwnd) } != 0 && is_taskbar_or_preview_class(&class_of(hwnd)) {
+            if let Some(r) = visual_rect(hwnd) {
+                out.push(r);
+            }
+        }
+        1
+    }
+    let mut out: Vec<Rect> = Vec::new();
+    unsafe { EnumWindows(cb, &mut out as *mut Vec<Rect> as isize) };
+    out
+}
+
 /// 鼠标左键当前是否按下（用于判断用户是否在跨桌宠拖拽桌面文件/框选）
 pub fn lbutton_down() -> bool {
     unsafe { (GetAsyncKeyState(0x01) as i16) < 0 }
 }
 
-/// 防止鼠标悬停任务栏图标时任务栏把自身 Z-order 提到桌宠之上导致遮挡或闪烁，
-/// 同时遇到右键菜单/其它应用置顶弹出层时不与其抢夺 Z-order 导致闪屏
-pub fn ensure_above_taskbar(pet_hwnd: isize, panel_hwnd: Option<isize>) {
+/// 设置面板打开/关闭：打开期间桌宠不再抢 Z 序（面板盖住桌宠，点击先给面板）
+pub fn set_panel_open(open: bool) {
+    PANEL_OPEN.store(open, Ordering::Relaxed);
+}
+
+pub fn panel_open() -> bool {
+    PANEL_OPEN.load(Ordering::Relaxed)
+}
+
+/// 防止鼠标悬停任务栏图标时任务栏把自身 Z-order 提到桌宠之上导致遮挡或闪烁。
+/// guard=true（任务栏遮挡保护）时，只要桌宠矩形与任务栏矩形相交就强制抬到任务栏之上，
+/// 不再因为「有其它置顶窗口在最前」而放弃抬升 —— 那个判断会让任务栏压住桌宠的腿。
+pub fn ensure_above_taskbar(pet_hwnd: isize, panel_hwnd: Option<isize>, guard: bool) {
     if pet_hwnd == 0 || unsafe { IsWindowVisible(pet_hwnd) } == 0 {
+        return;
+    }
+    // 设置面板开着：不去抢 Z 序，面板必须在桌宠之上
+    if PANEL_OPEN.load(Ordering::Relaxed) {
         return;
     }
     let ex_style = unsafe { GetWindowLongW(pet_hwnd, GWL_EXSTYLE) };
@@ -442,6 +584,15 @@ pub fn ensure_above_taskbar(pet_hwnd: isize, panel_hwnd: Option<isize>) {
             steps += 1;
         }
     }
+    if guard {
+        // 与任务栏真正重叠时无条件抬升（腿被任务栏压住是最直观的缺陷）
+        if let Some(pr) = visual_rect(pet_hwnd) {
+            if taskbar_rects().iter().any(|t| rects_intersect(&pr, t)) {
+                behind_taskbar = true;
+                other_topmost_above = false;
+            }
+        }
+    }
     if !other_topmost_above && (lost_topmost || behind_taskbar) {
         raise_topmost_pair(pet_hwnd, panel_hwnd, 10);
     }
@@ -450,6 +601,9 @@ pub fn ensure_above_taskbar(pet_hwnd: isize, panel_hwnd: Option<isize>) {
 /// 开启「全屏置顶」时：在避免抢夺系统右键菜单的前提下，定期将桌宠保持在最顶层
 pub fn ensure_pin_topmost(pet_hwnd: isize, panel_hwnd: Option<isize>) {
     if pet_hwnd == 0 || unsafe { IsWindowVisible(pet_hwnd) } == 0 {
+        return;
+    }
+    if PANEL_OPEN.load(Ordering::Relaxed) {
         return;
     }
     let mut cur = unsafe { GetWindow(pet_hwnd, GW_HWNDPREV) };
@@ -509,7 +663,7 @@ unsafe extern "system" fn z_event_proc(
     }
     let ph = PANEL_HWND.load(Ordering::Relaxed);
     let panel_opt = if ph != 0 { Some(ph) } else { None };
-    ensure_above_taskbar(pet, panel_opt);
+    ensure_above_taskbar(pet, panel_opt, TASKBAR_GUARD.load(Ordering::Relaxed));
 }
 
 /// 通过 WinEventHook 实时监听任务栏 Z-order 重排与缩略图弹出，毫秒级将桌宠拉回任务栏之上
@@ -865,20 +1019,25 @@ pub fn volume_pct() -> Option<f64> {
     vol_com::pct()
 }
 
-// 扬声器峰值监听：COM 对象按线程缓存，接口失效（换耳机/音频服务重启）时重建
+// 扬声器峰值监听：COM 对象按线程缓存，接口失效（换耳机/音频服务重启）时重建。
+// 枚举所有活动的 eRender 端点取峰值最大者 —— 只盯默认设备时，浏览器/播放器
+// 走蓝牙耳机、HDMI 声卡等非默认设备播放，电脑明明在出声桌宠却毫无反应。
 mod audio {
     use std::cell::RefCell;
     use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
     use windows::Win32::Media::Audio::{
-        eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
+        eRender, DEVICE_STATE, IMMDeviceCollection, IMMDeviceEnumerator, MMDeviceEnumerator,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
     };
 
+    const DEVICE_STATE_ACTIVE: u32 = 0x0000_0001;
+
     struct Meter {
         en: IMMDeviceEnumerator,
-        meter: Option<IAudioMeterInformation>,
+        coll: Option<IMMDeviceCollection>,
+        meters: Vec<IAudioMeterInformation>,
     }
 
     thread_local! {
@@ -905,6 +1064,32 @@ mod audio {
         });
     }
 
+    fn rebuild(m: &mut Meter) -> bool {
+        let coll = match unsafe { m.en.EnumAudioEndpoints(eRender, DEVICE_STATE(DEVICE_STATE_ACTIVE)) } {
+            Ok(c) => c,
+            Err(_) => return false,
+        };
+        let count = match unsafe { coll.GetCount() } {
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        let mut meters = Vec::new();
+        for i in 0..count {
+            let Ok(dev) = (unsafe { coll.Item(i) }) else {
+                continue;
+            };
+            if let Ok(mm) = unsafe { dev.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None) } {
+                meters.push(mm);
+            }
+        }
+        if meters.is_empty() {
+            return false;
+        }
+        m.coll = Some(coll);
+        m.meters = meters;
+        true
+    }
+
     pub fn peak() -> Option<f64> {
         com_init();
         METER.with(|slot| {
@@ -912,33 +1097,34 @@ mod audio {
             if slot.is_none() {
                 let en: IMMDeviceEnumerator =
                     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok()?;
-                *slot = Some(Meter { en, meter: None });
+                *slot = Some(Meter { en, coll: None, meters: Vec::new() });
             }
             let m = slot.as_mut()?;
-            if m.meter.is_none() {
-                let dev = match unsafe { m.en.GetDefaultAudioEndpoint(eRender, eMultimedia) } {
-                    Ok(d) => d,
-                    Err(_) => {
-                        *slot = None;
-                        return None;
+            if m.meters.is_empty() && !rebuild(m) {
+                // 设备列表为空（全部拔出 / 音频服务重启中）：清缓存下次重试
+                *slot = None;
+                return None;
+            }
+            let mut best = 0.0f64;
+            let mut alive = 0usize;
+            for meter in m.meters.iter() {
+                match unsafe { meter.GetPeakValue() } {
+                    Ok(p) => {
+                        alive += 1;
+                        if (p as f64) > best {
+                            best = p as f64;
+                        }
                     }
-                };
-                match unsafe { dev.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None) } {
-                    Ok(mm) => m.meter = Some(mm),
-                    Err(_) => {
-                        *slot = None;
-                        return None;
-                    }
+                    Err(_) => {}
                 }
             }
-            let meter = m.meter.as_ref()?;
-            match unsafe { meter.GetPeakValue() } {
-                Ok(p) => Some(p as f64),
-                Err(_) => {
-                    m.meter = None;
-                    None
-                }
+            if alive == 0 {
+                // 接口全部失效：整批重建
+                m.coll = None;
+                m.meters.clear();
+                return None;
             }
+            Some(best)
         })
     }
 }
@@ -949,6 +1135,173 @@ pub fn audio_peak() -> Option<f64> {
 
 pub fn audio_reset() {
     audio::reset();
+}
+
+// ---------- 截图（虚拟屏幕整屏抓取，返回 BMP 字节） ----------
+pub struct ScreenShot {
+    pub bmp: Vec<u8>,
+    pub w: i32,
+    pub h: i32,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// 虚拟屏幕（所有显示器合并）的物理矩形：特效 / 截图覆盖层用
+pub fn virtual_screen() -> Option<(i32, i32, i32, i32)> {
+    unsafe {
+        let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        Some((x, y, w, h))
+    }
+}
+
+pub fn capture_screen() -> Option<ScreenShot> {    unsafe {
+        let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let hdc = GetDC(0);
+        if hdc == 0 {
+            return None;
+        }
+        let mem = CreateCompatibleDC(hdc);
+        let bmp = CreateCompatibleBitmap(hdc, w, h);
+        if mem == 0 || bmp == 0 {
+            if bmp != 0 {
+                DeleteObject(bmp);
+            }
+            if mem != 0 {
+                DeleteDC(mem);
+            }
+            ReleaseDC(0, hdc);
+            return None;
+        }
+        let old = SelectObject(mem, bmp);
+        let ok = BitBlt(mem, 0, 0, w, h, hdc, x, y, SRCCOPY);
+        let mut bi = BitmapInfo {
+            header: BitmapInfoHeader {
+                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                bi_width: w,
+                bi_height: -h,
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: 0,
+                bi_size_image: (w * h * 4) as u32,
+                bi_x_pels_per_meter: 0,
+                bi_y_pels_per_meter: 0,
+                bi_clr_used: 0,
+                bi_clr_important: 0,
+            },
+            colors: [0; 3],
+        };
+        let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
+        let lines = if ok != 0 {
+            GetDIBits(mem, bmp, 0, h as u32, pixels.as_mut_ptr(), &mut bi, DIB_RGB_COLORS)
+        } else {
+            0
+        };
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        ReleaseDC(0, hdc);
+        if lines == 0 {
+            return None;
+        }
+        let hd = &bi.header;
+        let mut out: Vec<u8> = Vec::with_capacity(54 + pixels.len());
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(&((54 + pixels.len()) as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&54u32.to_le_bytes());
+        out.extend_from_slice(&hd.bi_size.to_le_bytes());
+        out.extend_from_slice(&hd.bi_width.to_le_bytes());
+        out.extend_from_slice(&hd.bi_height.to_le_bytes());
+        out.extend_from_slice(&hd.bi_planes.to_le_bytes());
+        out.extend_from_slice(&hd.bi_bit_count.to_le_bytes());
+        out.extend_from_slice(&hd.bi_compression.to_le_bytes());
+        out.extend_from_slice(&hd.bi_size_image.to_le_bytes());
+        out.extend_from_slice(&hd.bi_x_pels_per_meter.to_le_bytes());
+        out.extend_from_slice(&hd.bi_y_pels_per_meter.to_le_bytes());
+        out.extend_from_slice(&hd.bi_clr_used.to_le_bytes());
+        out.extend_from_slice(&hd.bi_clr_important.to_le_bytes());
+        out.extend_from_slice(&pixels);
+        Some(ScreenShot { bmp: out, w, h, x, y })
+    }
+}
+
+// ---------- 丢进回收站 ----------
+pub fn trash_file(path: &str) -> Result<(), String> {
+    let p = std::path::Path::new(path);
+    if !p.exists() {
+        return Err("文件不存在或已被移动".to_string());
+    }
+    let mut from: Vec<u16> = path.encode_utf16().collect();
+    from.push(0);
+    from.push(0);
+    let mut op = ShFileOpStructW {
+        hwnd: 0,
+        w_func: FO_DELETE,
+        p_from: from.as_ptr(),
+        p_to: std::ptr::null(),
+        f_flags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
+        f_any_operations_aborted: 0,
+        h_name_mappings: 0,
+        lpsz_progress_title: std::ptr::null(),
+    };
+    let rc = unsafe { SHFileOperationW(&mut op) };
+    if rc != 0 {
+        return Err(format!("删除失败（错误码 {}）", rc));
+    }
+    Ok(())
+}
+
+// ---------- 桌面右键菜单「召唤大壮」 ----------
+fn reg_run(args: &[String]) -> bool {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("reg")
+        .args(args)
+        .creation_flags(0x0800_0000)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+pub fn set_summon_menu(exe: &str, on: bool) -> Result<(), String> {
+    let roots = [
+        "Software\\Classes\\*\\shell\\DaZhuangSummon",
+        "Software\\Classes\\Directory\\shell\\DaZhuangSummon",
+        "Software\\Classes\\Directory\\Background\\shell\\DaZhuangSummon",
+    ];
+    let mut ok = true;
+    for r in roots {
+        let key = format!("HKCU\\{}", r);
+        if on {
+            ok &= reg_run(&[
+                "add".into(), key.clone(), "/ve".into(), "/t".into(), "REG_SZ".into(),
+                "/d".into(), "召唤大壮".into(), "/f".into(),
+            ]);
+            let cmd_key = format!("{}\\command", key);
+            let val = format!("\"{}\" --summon \"%1\"", exe);
+            ok &= reg_run(&[
+                "add".into(), cmd_key, "/ve".into(), "/t".into(), "REG_SZ".into(),
+                "/d".into(), val, "/f".into(),
+            ]);
+        } else {
+            reg_run(&["delete".into(), key, "/f".into()]);
+        }
+    }
+    if on && !ok {
+        return Err("写入注册表失败".to_string());
+    }
+    Ok(())
 }
 
 // ---------- WebView2 运行库自检 / 自动安装 ----------

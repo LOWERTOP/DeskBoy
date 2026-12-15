@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "DaZhuang",
-  "version": "2.2.6-17",
+  "version": "2.3.0-3",
   "identifier": "com.dazhuang.pet",
   "build": {
     "frontendDist": "../src"
@@ -67,6 +67,36 @@
         "resizable": true,
         "skipTaskbar": false,
         "alwaysOnTop": false,
+        "focus": true,
+        "visible": false
+      },
+      {
+        "label": "fx",
+        "url": "fx.html",
+        "title": "大壮 · 特效",
+        "width": 200,
+        "height": 200,
+        "transparent": true,
+        "decorations": false,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "focus": false,
+        "visible": false
+      },
+      {
+        "label": "shot",
+        "url": "shot.html",
+        "title": "大壮 · 截图",
+        "width": 800,
+        "height": 600,
+        "transparent": false,
+        "decorations": false,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
         "focus": true,
         "visible": false
       }

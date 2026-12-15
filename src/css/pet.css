@@ -65,6 +65,15 @@ body.panel-open #pet {
   -webkit-overflow-scrolling: touch;
 }
 
+/* ---------- 特效覆盖层（圆环菜单 / 纸飞机） ---------- */
+.fx-body { background: transparent; }
+canvas#fx {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+}
+
 /* ---------- 长按倒计时圆环 ---------- */
 #hold-ring {
   position: fixed;

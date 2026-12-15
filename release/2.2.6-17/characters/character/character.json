@@ -1,0 +1,75 @@
+{
+  "actions": [
+    {
+      "blink": {
+        "mode": "auto"
+      },
+      "category": "idle",
+      "dwell": [
+        8,
+        18
+      ],
+      "effects": {},
+      "frameDur": 0.24,
+      "frames": [
+        {
+          "ax": 192,
+          "ay": 377,
+          "file": "actions/sit_shy_03.png",
+          "s": 1
+        }
+      ],
+      "id": "sit_shy_03",
+      "label": "sit_shy_03",
+      "playback": "loop"
+    },
+    {
+      "blink": {
+        "mode": "auto"
+      },
+      "category": "idle",
+      "dwell": [
+        8,
+        18
+      ],
+      "effects": {},
+      "frameDur": 0.24,
+      "frames": [
+        {
+          "ax": 669,
+          "ay": 1120,
+          "file": "actions/1.png",
+          "s": 0.28
+        }
+      ],
+      "id": "1",
+      "label": "图片 (1)",
+      "playback": "loop"
+    }
+  ],
+  "avatar": "actions/sit_shy_03.png",
+  "bindings": {
+    "default": "sit_shy_03"
+  },
+  "canvas": {
+    "anchorX": 300,
+    "anchorY": 480,
+    "feetY": 540,
+    "headTopY": 80,
+    "height": 600,
+    "width": 600
+  },
+  "defaultAction": "sit_shy_03",
+  "defaultScale": 0.35,
+  "id": "character",
+  "name": "壮壮",
+  "schemaVersion": 1,
+  "variants": [
+    {
+      "dir": "",
+      "id": "default",
+      "name": "默认"
+    }
+  ],
+  "version": "1.0.0"
+}

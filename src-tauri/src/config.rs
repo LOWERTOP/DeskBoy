@@ -40,6 +40,14 @@ pub fn write(path: &Path, text: &str) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
+    // 保险：旧文件明明有内容却丢了 [pet] 段（被别的程序截断 / 写坏），
+    // 先留一份备份再覆盖，避免用户设置被默认值无声抹掉
+    if let Ok(old) = std::fs::read_to_string(path) {
+        let old_has_pet = old.lines().any(|l| l.trim() == "[pet]");
+        if !old_has_pet && old.trim().len() > 40 {
+            let _ = std::fs::write(path.with_extension("ini.bak"), &old);
+        }
+    }
     let tmp = path.with_extension("ini.tmp");
     if std::fs::write(&tmp, text.as_bytes()).is_ok() {
         if std::fs::rename(&tmp, path).is_err() {

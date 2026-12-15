@@ -11,7 +11,7 @@ import {
 
 const PAGES = [
   ['home', '首页'], ['look', '外观'], ['actions', '动作'],
-  ['remind', '提醒'], ['setup', '设置'], ['help', '帮助']
+  ['remind', '提醒'], ['ring', '圆环'], ['setup', '设置'], ['help', '帮助']
 ];
 
 let cfg = null;
@@ -108,8 +108,46 @@ function openModalDialog({ title, bodyHtml, footHtml, onMount }) {
   return dlg;
 }
 
-function fmtDue(due) {
-  const d = new Date(due * 1000);
+// 单行文本输入弹窗：WebView 里 window.prompt 在部分平台直接返回空，
+// 会让「圆环 ＋网址」这类入口点了没反应，所以统一用面板内弹窗
+function askText({ title, label, placeholder = '', value = '', okText = '确定' }) {
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = v => { if (!settled) { settled = true; resolve(v); } };
+    const dlg = openModalDialog({
+      title,
+      bodyHtml: `<div class="form-field"><label>${esc(label)}</label>
+        <input class="input left" id="ask-input" value="${esc(value)}" placeholder="${esc(placeholder)}"></div>`,
+      footHtml: `<button class="btn ghost" id="ask-cancel">取消</button>
+        <button class="btn primary" id="ask-ok">${esc(okText)}</button>`,
+      onMount(d) {
+        const input = d.querySelector('#ask-input');
+        input.focus();
+        try { input.select(); } catch (e) { /* 忽略 */ }
+        d.querySelector('#ask-ok').addEventListener('click', () => {
+          const v = input.value;
+          finish(v);
+          d.close('ok');
+        });
+        d.querySelector('#ask-cancel').addEventListener('click', () => {
+          finish(null);
+          d.close('cancel');
+        });
+        input.addEventListener('keydown', e => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            const v = input.value;
+            finish(v);
+            d.close('ok');
+          }
+        });
+      }
+    });
+    dlg.addEventListener('close', () => finish(null));
+  });
+}
+
+function fmtDue(due) {  const d = new Date(due * 1000);
   const p = n => String(n).padStart(2, '0');
   const today = todayStr();
   const day = todayStr(d);
@@ -267,13 +305,16 @@ function save() {
   const keep = ['character', 'scale', 'loop', 'action_order', 'seq', 'follow', 'pin', 'clip',
     'music', 'remember', 'skin', 'hide_key',
     'autostart', 'backlight', 'music_peak', 'right_click',
-    'key_log', 'pin_topmost', 'beta_update'];
+    'key_log', 'pin_topmost', 'beta_update',
+    'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_key',
+    'summon_menu', 'instances'];
   const pet = {};
   for (const k of keep) pet[k] = Array.isArray(cfg.pet[k]) ? cfg.pet[k].slice() : cfg.pet[k];
   const patch = {
     pet,
     reminders: (cfg.reminders || []).map(r => ({ ...r })),
-    nextRemindId: cfg.nextRemindId
+    nextRemindId: cfg.nextRemindId,
+    ring: (cfg.ring || []).map(it => ({ kind: it.kind, path: it.path, name: it.name || '' }))
   };
   savePending = true;
   const run = async () => {
@@ -334,7 +375,7 @@ async function render() {
   const content = rootEl.querySelector('#content');
   const build = {
     home: renderHome, actions: renderActions, look: renderLook,
-    remind: renderRemind, setup: renderSetup, help: renderHelp
+    remind: renderRemind, ring: renderRing, setup: renderSetup, help: renderHelp
   }[page] || renderHome;
   const view = build();
   content.innerHTML = view.html();
@@ -413,6 +454,15 @@ function renderHome() {
         <div class="row"><div class="grow"><div class="label">剪贴板提醒</div><div class="desc">复制内容后点角色即可加提醒</div></div>${switchHtml(!!p.clip, 'clip')}</div>
         <div class="row"><div class="grow"><div class="label">听歌检测</div><div class="desc">扬声器出声时自动戴耳机（仅 Windows）</div></div>${switchHtml(!!p.music, 'music')}</div>
         <div class="row"><div class="grow"><div class="label">开机自启</div><div class="desc">登录系统后自动启动桌宠</div></div>${switchHtml(!!p.autostart, 'autostart')}</div>
+        <div class="row"><div class="grow"><div class="label">任务栏遮挡保护</div><div class="desc">桌宠与任务栏重叠时始终压在任务栏之上，腿不会被挡住</div></div>${switchHtml(p.taskbar_guard !== 0, 'taskbar_guard')}</div>
+        <div class="row"><div class="grow"><div class="label">犯困冒 Z</div><div class="desc">犯困、睡着时头顶飘出 Z</div></div>${switchHtml(p.zzz !== 0, 'zzz')}</div>
+        <div class="row"><div class="grow"><div class="label">贴边偷看</div><div class="desc">吸附屏幕边缘，只露半个头偷偷眨眼看你；上下左右四个方向都支持，拖出来或点一下即恢复</div></div>${switchHtml(!!p.snap_edge, 'snap_edge')}</div>
+        <div class="row"><div class="grow"><div class="label">围观新建文件夹</div><div class="desc">在桌面新建文件夹时，大壮会偷偷传送过来看你操作，建完再传回去</div></div>${switchHtml(!!p.peek_folder, 'peek_folder')}</div>
+        <div class="row"><div class="grow"><div class="label">多只大壮</div><div class="desc">额外放出来的大壮皮肤、动作、大小（±10%）随机，彼此之间有物理碰撞</div></div>
+          <div class="seg" id="inst-seg">
+            ${[0, 1, 2, 3, 4, 5].map(n => `<button data-n="${n}" class="${(p.instances | 0) === n ? 'active' : ''}">${n}</button>`).join('')}
+          </div>
+        </div>
       </div>`;
       return `
       ${mobileCfg}
@@ -433,6 +483,7 @@ function renderHome() {
         <div class="section-title">快捷操作</div>
         <div class="btn-row">
           <button class="btn" id="btn-hide">隐藏桌宠</button>
+          <button class="btn" id="btn-recall">把大壮叫回来</button>
           <button class="btn danger" id="btn-quit">退出程序</button>
         </div>
       </div>`;
@@ -448,9 +499,25 @@ function renderHome() {
         scheduleSave();
       });
       bindScaleRow(scope, 'mob-scale');
+      const seg = scope.querySelector('#inst-seg');
+      if (seg) {
+        seg.querySelectorAll('button').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const n = Number(btn.dataset.n) || 0;
+            cfg.pet.instances = n;
+            seg.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
+            save();
+          });
+        });
+      }
       scope.querySelector('#btn-hide').addEventListener('click', async () => {
         await bridge.emit('panel-cmd', { cmd: 'set-hidden', hidden: true });
         toast(embedded ? '已隐藏，可在 APP 首页重新显示' : `已隐藏，按快捷键 ${cfg.pet.hide_key || 'Ctrl+Alt+H'} 唤回`);
+        setTimeout(() => bridge.closePanel(), 250);
+      });
+      scope.querySelector('#btn-recall').addEventListener('click', async () => {
+        await bridge.emit('panel-cmd', { cmd: 'recall' });
+        toast('已经把人叫回屏幕右下角');
         setTimeout(() => bridge.closePanel(), 250);
       });
       scope.querySelector('#btn-quit').addEventListener('click', async () => {
@@ -890,6 +957,9 @@ function renderLook() {
             const thumbList = resolveAssetUrls(activeChar, v.id, thumbFile);
             const fallbackAv = resolveAvatarUrls(activeChar, v.id);
             for (const u of fallbackAv) if (!thumbList.includes(u)) thumbList.push(u);
+            // 兜底：某套皮肤目录缺图时退回当前正在用的皮肤缩略图，绝不留空白卡片
+            const liveThumb = resolveAssetUrls(activeChar, charState.variant, thumbFile)[0] || '';
+            if (liveThumb && !thumbList.includes(liveThumb)) thumbList.push(liveThumb);
             const thumb = thumbList[0] || '';
             return `
             <div class="skin-card ${charState.variant === v.id ? 'active' : ''}" data-skin="${esc(v.id)}">
@@ -1195,6 +1265,88 @@ function addReminder(text, due, daily) {
   cfg.reminders.sort((a, b) => a.due - b.due);
 }
 
+// ---------------- 圆环快捷菜单 ----------------
+function renderRing() {
+  const KIND_LABEL = { file: '文件', dir: '文件夹', url: '网址' };
+  return {
+    html() {
+      const list = cfg.ring || [];
+      const rows = list.length ? list.map((it, i) => `
+        <div class="row">
+          <div class="grow">
+            <div class="label">${esc(it.name || it.path)}</div>
+            <div class="desc">${esc(KIND_LABEL[it.kind] || '文件')} · ${esc(it.path)}</div>
+          </div>
+          <button class="icon-btn" data-del="${i}" title="删除">✕</button>
+        </div>`).join('') : '<div class="hint">还没有快捷方式。点下面的按钮添加，按住桌宠后在圆环里选中即可打开。</div>';
+      return `
+      <div class="section">
+        <div class="section-title">圆环快捷菜单</div>
+        <div class="row"><div class="grow"><div class="label">按住出现圆环菜单</div><div class="desc">按住角色约 0.35 秒出现圆环，拖到扇区松手即打开；拖到中心或「添加」打开本页；按住 3 秒照旧打开设置面板</div></div>${switchHtml(cfg.pet.ring_menu !== 0, 'ring_menu')}</div>
+        ${rows}
+        <div class="btn-row">
+          <button class="btn" id="ring-add-file">＋ 文件</button>
+          <button class="btn" id="ring-add-dir">＋ 文件夹</button>
+          <button class="btn" id="ring-add-url">＋ 网址</button>
+        </div>
+        <div class="hint">最多 7 个快捷方式，另有一个「添加」扇区。截图、召唤等开关在「设置」页。</div>
+      </div>`;
+    },
+    bind(scope) {
+      bindSwitches(scope, (tag, val) => {
+        cfg.pet[tag] = val ? 1 : 0;
+        scheduleSave();
+      });
+      const add = async (kind) => {
+        let path = '';
+        let name = '';
+        if (kind === 'url') {
+          const v = await askText({
+            title: '添加快捷网址',
+            label: '网址（支持 https:// 、直接写域名也行）',
+            placeholder: 'https://example.com',
+            value: 'https://'
+          });
+          if (!v || !v.trim()) return;
+          path = v.trim();
+          if (!/^[a-z][a-z0-9+.-]*:/i.test(path)) path = 'https://' + path;
+          // 只填了 "https://" 这种空壳地址时不要造出一条没有名字的空快捷方式
+          if (!/^https?:\/\/[^\s/]+/i.test(path)) {
+            toast('网址不完整，需要填上域名');
+            return;
+          }
+          name = path.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+          if (!name) name = '网址';
+        } else {
+          const picked = await bridge.pickPath(kind);
+          if (!picked) return;
+          path = picked;
+          name = picked.replace(/^.*[\\/]/, '');
+        }
+        if (!cfg.ring) cfg.ring = [];
+        if (cfg.ring.length >= 7) {
+          toast('最多 7 个快捷方式');
+          return;
+        }
+        cfg.ring.push({ kind, path, name });
+        await save();
+        render();
+      };
+      scope.querySelector('#ring-add-file').addEventListener('click', () => add('file'));
+      scope.querySelector('#ring-add-dir').addEventListener('click', () => add('dir'));
+      scope.querySelector('#ring-add-url').addEventListener('click', () => add('url'));
+      scope.querySelectorAll('[data-del]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const i = Number(btn.dataset.del);
+          cfg.ring.splice(i, 1);
+          await save();
+          render();
+        });
+      });
+    }
+  };
+}
+
 // ---------------- 设置 ----------------
 function renderSetup() {
   return {
@@ -1225,6 +1377,17 @@ function renderSetup() {
           <input class="input" id="hotkey" readonly value="${esc(p.hide_key)}" style="width:130px">
           <button class="btn" id="hotkey-cap">${captureHotkey ? '请按组合键' : '修改'}</button>
         </div>
+        <div class="row"><div class="grow"><div class="label">截图</div>
+          <div class="desc">按下后进入截图编辑器：框选、矩形 / 箭头 / 画笔 / 文字 / 马赛克，保存到「图片 / 大壮截图」</div></div>
+          <input class="input" id="shotkey" readonly value="${esc(p.shot_key || 'Ctrl+Alt+S')}" style="width:130px">
+          <button class="btn" id="shotkey-cap">修改</button>
+          <button class="btn primary" id="shot-now">立即截图</button>
+        </div>
+      </div>
+      <div class="section">
+        <div class="section-title">桌面右键菜单</div>
+        <div class="row"><div class="grow"><div class="label">召唤大壮删除文件</div>
+          <div class="desc">在文件 / 文件夹 / 桌面空白处右键出现「召唤大壮」：纸飞机飞到文件处 → 文件团成废纸 → 大壮脱袜子把废纸扔出 → 传送门回原位 → 文件进回收站</div></div>${switchHtml(!!p.summon_menu, 'summon_menu')}</div>
       </div>`}
       <div class="section">
         <div class="section-title">配置文件</div>
@@ -1317,6 +1480,54 @@ function renderSetup() {
           cfg.pet.hide_key = accel;
           save();
           toast('快捷键已更新：' + accel);
+        };
+        hotkeyHandler = onKey;
+        document.addEventListener('keydown', onKey, true);
+      });
+      const sk = scope.querySelector('#shotkey');
+      const scap = scope.querySelector('#shotkey-cap');
+      const nowBtn = scope.querySelector('#shot-now');
+      if (nowBtn) nowBtn.addEventListener('click', () => {
+        bridge.closePanel();
+        setTimeout(() => bridge.startShot(), 260);
+      });
+      if (sk && scap) scap.addEventListener('click', () => {
+        cancelHotkeyCapture();
+        captureHotkey = true;
+        scap.textContent = '请按组合键…';
+        const onKey = async e => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.key === 'Escape') {
+            cancelHotkeyCapture();
+            scap.textContent = '修改';
+            return;
+          }
+          const mods = [];
+          if (e.ctrlKey) mods.push('Ctrl');
+          if (e.altKey) mods.push('Alt');
+          if (e.shiftKey) mods.push('Shift');
+          if (e.metaKey) mods.push('Meta');
+          const k = e.key;
+          if (['Control', 'Alt', 'Shift', 'Meta'].includes(k)) return;
+          if (!mods.length) {
+            toast('请至少包含一个修饰键');
+            return;
+          }
+          const accel = [...mods, k.length === 1 ? k.toUpperCase() : k].join('+');
+          cancelHotkeyCapture();
+          scap.textContent = '修改';
+          const prev = cfg.pet.shot_key;
+          const ok = await bridge.registerShotHotkey(accel);
+          if (!ok) {
+            sk.value = prev;
+            toast('快捷键注册失败，可能已被系统或其它软件占用');
+            return;
+          }
+          sk.value = accel;
+          cfg.pet.shot_key = accel;
+          save();
+          toast('截图快捷键已更新：' + accel);
         };
         hotkeyHandler = onKey;
         document.addEventListener('keydown', onKey, true);
