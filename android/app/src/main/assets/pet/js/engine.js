@@ -159,6 +159,7 @@ export class Engine {
     this.dragShake = 0;
     // 鼠标摇晃驱动的物理晃动（0~1）+ 惯性摆动的位移/速度
     this.mouseShake = 0;
+    this.throwMirror = false; // 扔袜子末帧镜像：鼠标在右侧时朝右抛（原图手朝左）
     this.swayX = 0;
     this.swayVX = 0;
     // 打字流汗：最近按键时间戳 → 每秒按键数 → 汗量
@@ -1079,6 +1080,7 @@ export class Engine {
     const frame = this.currentFrame(now);
     if (!frame) return;
     const hasClosed = this.closed.has(this.act);
+    const meta0 = this.getActionMeta(this.act);
 
     // 眨眼调度（仅对支持闭眼帧的动作生效）
     if (this.blinkT0) {
@@ -1116,6 +1118,15 @@ export class Engine {
       st.translate(0, ay);
       st.scale(1, this.squashK);
       st.drawImage(img, 0, -ay);
+      st.restore();
+    } else if (this.throwMirror && meta0 && meta0.projectile &&
+      frame.idx === Math.min((this.actionFrames.get(this.act) || []).length - 1, meta0.projectile.launchFrame || 0)) {
+      // 抛掷帧镜像：绕锚点竖轴翻转，手的方向与鼠标侧一致，锚点不移位
+      const axStage = W * (this.anchorX / this.CW);
+      st.save();
+      st.translate(axStage * 2, 0);
+      st.scale(-1, 1);
+      st.drawImage(img, 0, 0);
       st.restore();
     } else {
       st.drawImage(img, 0, 0);

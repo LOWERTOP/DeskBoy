@@ -667,6 +667,7 @@ function onPointerDown(e) {
     }
     S.clipText = '';
   }
+  S.lastTouchX = e.clientX; // 安卓无光标：以最后触摸点判左右
   startHold(e.clientX, e.clientY);
   S.cfg.stat.touch = (S.cfg.stat.touch || 0) + 1;
   S.dirty = true;
@@ -1172,6 +1173,51 @@ function endRemind(cancelled) {
   if (cancelled) bridge.sockHide();
 }
 
+
+// 扔袜子方向：每轮循环开始判定鼠标在角色左/右侧，末帧（抛掷帧）据此镜像
+// 原图手朝左：鼠标在右侧 -> 镜像朝右抛；左侧保持原样。飞袜本就朝鼠标飞。
+let throwMirrorCycle = '';
+let throwLaunchedCycle = '';
+function updateThrowMirror(t) {
+  const meta = engine.getActionMeta(engine.act);
+  if (!meta || !meta.projectile) { engine.throwMirror = false; throwMirrorCycle = ''; return; }
+  const frames = engine.actionFrames.get(engine.act) || [];
+  const total = Math.max(0.5, frames.reduce((a, f) => a + Math.max(0.05, f.dur || meta.frameDur || 0.45), 0));
+  const elapsed = Math.max(0, t - engine.actT0);
+  const cycleIdx = Math.floor(elapsed / total);
+  const cycle = engine.act + ':' + cycleIdx;
+  // 真扔出袜子：所有激活路径（动作循环/手动预览）到抛掷帧每轮发射一次飞袜朝鼠标。
+  // 提醒触发路径由 updateRemind 自行发射（带取消校验），此处跳过防双发。
+  const launchIdx = Math.min(frames.length - 1, meta.projectile.launchFrame || 0);
+  let launchAt = 0;
+  for (let i = 0; i < launchIdx; i++) launchAt += Math.max(0.05, frames[i].dur || meta.frameDur || 0.45);
+  const inCycle = elapsed - cycleIdx * total;
+  if (!(S.remind && S.remind.phase === 'sock') && throwLaunchedCycle !== cycle && inCycle >= launchAt) {
+    throwLaunchedCycle = cycle;
+    launchProjectile(meta, { preview: true, action: engine.act });
+  }
+  if (cycle === throwMirrorCycle) return;
+  throwMirrorCycle = cycle;
+  bridge.cursorPos().then(cur => {
+    if (!cur) {
+      // 安卓：无光标位置，用最后触摸点相对窗口中心判定
+      if (Number.isFinite(S.lastTouchX)) {
+        const lay2 = layoutNow();
+        engine.throwMirror = S.lastTouchX > lay2.W * currentScale() * 0.5;
+        const o = meta.projectile.origin ? meta.projectile.origin[0] : 0.26;
+        S.throwOriginX = engine.throwMirror ? 1 - o : o;
+      }
+      return;
+    }
+    const lay = layoutNow();
+    const centerX = S.x + lay.W * currentScale() * 0.5;
+    engine.throwMirror = cur[0] > centerX;
+    // 飞袜起点随镜像换边（origin.x 关于中心翻转），与手的位置一致
+    S.throwOriginX = engine.throwMirror ? 1 - (meta.projectile.origin ? meta.projectile.origin[0] : 0.26)
+      : (meta.projectile.origin ? meta.projectile.origin[0] : 0.26);
+  }).catch(() => {});
+}
+
 function launchProjectile(throwMeta, opts = {}) {
   if (!bridge.isDesktop()) return;
   const rid = S.remind && S.remind.id;
@@ -1179,7 +1225,8 @@ function launchProjectile(throwMeta, opts = {}) {
   const origin = (proj && Array.isArray(proj.origin)) ? proj.origin : [0.26, 0.28];
   const lay = layoutNow();
   const s = currentScale();
-  const x0 = S.x + lay.W * s * origin[0];
+  const ox = Number.isFinite(S.throwOriginX) ? S.throwOriginX : origin[0];
+  const x0 = S.x + lay.W * s * ox;
   const y0 = S.y + lay.H * s * origin[1];
   const spriteUrl = (proj && proj.file)
     ? (resolveAssetUrls(S.charSpec, engine.variantId, proj.file)[0] || '')
@@ -1252,21 +1299,7 @@ async function onPanelCmd(p) {
         S.typingActive = false;
         S.shyActive = false;
         engine.setAction(p.action, now(), { dwell: 4 });
-        // 手动触发投掷动作（如扔袜子）时同步飞出道具到鼠标，与提醒自动触发走同一链路
-        const meta = engine.getActionMeta(p.action);
-        if ((meta && meta.projectile) || p.action === engine.resolveBinding('remindThrow')) {
-          const frames = engine.actionFrames.get(p.action) || [];
-          const durs = frames.map(f => Math.max(0.05, f.dur || (meta && meta.frameDur) || 0.45));
-          const launchIdx = meta && meta.projectile
-            ? Math.min(durs.length - 1, meta.projectile.launchFrame || 0)
-            : Math.max(0, durs.length - 1);
-          let launchAt = 0;
-          for (let i = 0; i < launchIdx; i++) launchAt += durs[i];
-          const act = p.action;
-          setTimeout(() => {
-            if (engine.act === act) launchProjectile(meta, { preview: true, action: act });
-          }, launchAt * 1000);
-        }
+        // 手动预览投掷：飞袜发射由 tick 的 updateThrowMirror 在抛掷帧统一处理
       }
       break;
     case 'scale': {
@@ -1452,6 +1485,7 @@ function tickInner() {
   }
 
   updateRemind(t);
+  updateThrowMirror(t);
   if (S.holdStartAt) {
     const p = Math.min(1, (t - S.holdStartAt) / HOLD_DUR);
     if (S.holdRing) {
