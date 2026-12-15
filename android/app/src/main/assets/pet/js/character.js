@@ -106,7 +106,8 @@ function buildBuiltinDazhuangRaw() {
         id: 'sock',
         label,
         category: 'trigger',
-        playback: 'once',
+        // 扔袜子激活后循环回第一帧，不停留在最后一帧（提醒/预览/启用均然）
+        playback: 'loop',
         frameDur: 0.45,
         dwell: DWELL.slice(),
         frames: sFrames,
@@ -314,6 +315,11 @@ export function normalizeManifest(raw, meta = {}) {
       ? bindings.default
       : (actions[0] ? actions[0].id : '');
   if (!bindings.default && defaultAction) bindings.default = defaultAction;
+  // 投掷类动作（扔袜子等）激活后一律循环回第一帧，不停留在最后一帧：
+  // 带 projectile 的动作、以及绑定为 remindThrow 的动作，即使清单里写了 once 也改 loop
+  for (const a of actions) {
+    if (a.projectile || a.id === bindings.remindThrow) a.playback = 'loop';
+  }
   const defScaleN = numOrNull(src.defaultScale);
 
   return {
