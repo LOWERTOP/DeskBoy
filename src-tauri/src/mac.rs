@@ -7,6 +7,7 @@ pub struct ForegroundInfo {
     pub mon_bounds: (f64, f64, f64, f64),
     pub mon_work: (f64, f64, f64, f64),
     pub is_fullscreen: bool,
+    pub id: i64,
 }
 
 #[repr(C)]
@@ -70,8 +71,11 @@ pub fn foreground_info() -> Option<ForegroundInfo> {
         mon_bounds: (0.0, 0.0, 0.0, 0.0),
         mon_work: (0.0, 0.0, 0.0, 0.0),
         is_fullscreen: false,
+        id: 0,
     })
 }
+
+pub fn window_gone(_id: i64) -> bool { false }
 
 pub fn window_at(_x0: f64, _x1: f64, _y: f64, _tol: f64) -> Option<ForegroundInfo> { foreground_info() }
 

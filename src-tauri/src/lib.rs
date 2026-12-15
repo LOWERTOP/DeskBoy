@@ -18,10 +18,12 @@ mod platform {
         pub mon_bounds: (f64, f64, f64, f64),
         pub mon_work: (f64, f64, f64, f64),
         pub is_fullscreen: bool,
+        pub id: i64,
     }
     pub fn cursor_desktop() -> Option<(f64, f64)> { None }
     pub fn foreground_info() -> Option<ForegroundInfo> { None }
     pub fn window_at(_x0: f64, _x1: f64, _y: f64, _tol: f64) -> Option<ForegroundInfo> { None }
+    pub fn window_gone(_id: i64) -> bool { false }
     pub fn volume_pct() -> Option<f64> { None }
     pub fn audio_peak() -> Option<f64> { None }
     pub fn audio_reset() {}
@@ -337,6 +339,7 @@ fn request_seat(app: AppHandle, window: WebviewWindow) -> Option<serde_json::Val
         .map(|m| monitor_to_rect(m, primary.as_ref()))?;
     let fg = platform::foreground_info()
         .filter(|i| !i.is_fullscreen || fg_same_monitor(&window, i, &pet_mr));
+    let fg_id = fg.as_ref().map(|i| i.id).unwrap_or(0);
     let (rect, work, is_taskbar) = if let Some(info) = fg {
         (info.rect, fg_work_rect(&window, &info, Some(&pet_mr)), false)
     } else {
@@ -354,6 +357,7 @@ fn request_seat(app: AppHandle, window: WebviewWindow) -> Option<serde_json::Val
         "w": rect.2.round() as i64,
         "h": rect.3.round() as i64,
         "is_taskbar": is_taskbar,
+        "id": fg_id,
         "work": {
             "x": work.x.round() as i64,
             "y": work.y.round() as i64,
@@ -371,7 +375,7 @@ fn snap_target(x0: f64, x1: f64, y: f64, tol: f64) -> Option<serde_json::Value> 
     Some(serde_json::json!({
         "x": info.rect.0.round() as i64, "y": info.rect.1.round() as i64,
         "w": info.rect.2.round() as i64, "h": info.rect.3.round() as i64,
-        "is_taskbar": false
+        "is_taskbar": false, "id": info.id
     }))
 }
 
@@ -1262,9 +1266,12 @@ fn spawn_follow(app: AppHandle) {
             ww: i64,
             wh: i64,
             taskbar: bool,
+            id: i64,
+            gone: bool,
         }
         let mut last: Option<SeatKey> = None;
         let mut fullscreen = false;
+        let mut prev_fg_id: i64 = 0;
         loop {
             std::thread::sleep(Duration::from_millis(150));
             let Some(win) = app.get_webview_window("pet") else {
@@ -1315,7 +1322,15 @@ fn spawn_follow(app: AppHandle) {
                 continue;
             }
 
-            let (rect, work, is_taskbar) = if let Some(info) = fg {
+            let fg_id = fg.as_ref().map(|i| i.id).unwrap_or(0);
+            // 吸附目标窗口关闭/最小化：发 gone 任务栏落座，前端重力掉落且不跳新前台窗口
+            let gone = pet_mr.is_some() && prev_fg_id != 0 && fg_id != prev_fg_id && platform::window_gone(prev_fg_id);
+            if fg_id != 0 { prev_fg_id = fg_id; }
+            let (rect, work, is_taskbar) = if gone {
+                let pm = pet_mr.as_ref().unwrap();
+                let work = WorkRect { x: pm.work_x, y: pm.work_y, w: pm.work_w, h: pm.work_h };
+                ((pm.work_x, pm.work_y + pm.work_h, pm.work_w, 2.0), work, true)
+            } else if let Some(info) = fg {
                 (info.rect, fg_work_rect(&win, &info, pet_mr.as_ref()), false)
             } else if let Some(ref pm) = pet_mr {
                 let work = WorkRect {
@@ -1331,6 +1346,8 @@ fn spawn_follow(app: AppHandle) {
             };
 
             let key = SeatKey {
+                id: if is_taskbar { 0 } else { fg_id },
+                gone,
                 x: rect.0.round() as i64,
                 y: rect.1.round() as i64,
                 w: rect.2.round() as i64,
@@ -1344,7 +1361,7 @@ fn spawn_follow(app: AppHandle) {
             if last.as_ref() != Some(&key) {
                 let payload = serde_json::json!({
                     "x": key.x, "y": key.y, "w": key.w, "h": key.h,
-                    "is_taskbar": key.taskbar,
+                    "is_taskbar": key.taskbar, "id": key.id, "gone": key.gone, "next_id": fg_id,
                     "work": { "x": key.wx, "y": key.wy, "w": key.ww, "h": key.wh }
                 });
                 last = Some(key);
