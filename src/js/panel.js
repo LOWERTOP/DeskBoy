@@ -1,4 +1,4 @@
-// 设置面板：首页 / 动作 / 外观 / 提醒 / 设置 / 帮助
+// 设置面板：首页 / 外观 / 动作 / 提醒 / 设置 / 帮助
 import { bridge } from './bridge.js';
 import {
   loadConfig, getActiveCharState, setActiveCharState,
@@ -10,7 +10,7 @@ import {
 } from './character.js';
 
 const PAGES = [
-  ['home', '首页'], ['actions', '动作'], ['look', '外观'],
+  ['home', '首页'], ['look', '外观'], ['actions', '动作'],
   ['remind', '提醒'], ['setup', '设置'], ['help', '帮助']
 ];
 
