@@ -47,7 +47,7 @@ jobs:
         run: npm install --no-audit --no-fund
 
       - name: Build Tauri (Windows MSVC)
-        run: npx tauri build --bundles nsis  # Dev 预发布版只打 NSIS；MSI 配置保留，上游正式版可去掉此参数打 MSI
+        run: npx tauri build --bundles nsis  # 本仓库只打 NSIS；MSI 配置保留，上游正式版可去掉此参数打 MSI
 
       - name: Package release assets
         shell: pwsh
@@ -76,14 +76,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "${{ github.ref_name }}"
-          $isPre = ($tag -match '-')  # 仅带后缀的 tag（如 -beta）为预发布，四段版本号为正式版
+          # 本仓库所有版本（含 -dev 后缀）一律发正式发行版，不标 Pre-release
           $files = Get-ChildItem dist-assets/* | ForEach-Object { $_.FullName }
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @files --clobber
-            if ($isPre) { gh release edit $tag --prerelease }
+            gh release edit $tag --prerelease=false --title "DeskBoy $tag"
           } else {
-            $args = @($tag) + $files + @('--title', $(if ($isPre) { "DeskBoy $tag Pre-Release" } else { "DeskBoy $tag" }), '--notes', "DeskBoy $tag Windows MSVC release")
-            if ($isPre) { $args += '--prerelease' }
-            gh release create @args
+            gh release create $tag @files --title "DeskBoy $tag" --notes "DeskBoy $tag Windows MSVC release"
           }

@@ -5,7 +5,7 @@ on:
   push:
     tags:
       - 'v*'
-      - '!v*-dev'  # Dev 预发布不触发 macOS 构建（保留配置供上游正式版使用）
+      - '!v*-dev'  # Dev 版不触发 macOS 构建（保留配置供上游正式版使用）
 
 permissions:
   contents: write

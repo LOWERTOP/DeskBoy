@@ -81,10 +81,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          PRE_FLAG=""
-          if [[ "$TAG" == *-* ]]; then
-            PRE_FLAG="--prerelease"
+          # 本仓库所有版本（含 -dev 后缀）一律发正式发行版，不标 Pre-release
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --prerelease=false --title "DeskBoy $TAG"
+          else
+            gh release create "$TAG" --title "DeskBoy $TAG" --notes "DeskBoy $TAG Windows + Android release"
           fi
-          gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --title "DeskBoy $TAG$([ -n "$PRE_FLAG" ] && echo ' Pre-Release')" --notes "DeskBoy $TAG Windows + Android release" $PRE_FLAG
           gh release upload "$TAG" dist-assets/DeskBoy-Android.apk --clobber
