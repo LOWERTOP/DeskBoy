@@ -442,13 +442,10 @@ fn raise_topmost_pair(pet_hwnd: isize, panel_hwnd: Option<isize>, throttle_ms: u
     }
     Z_LAST_RAISE_MS.store(now_ms, Ordering::Relaxed);
     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    // 设置窗口已取消置顶：只抬桌宠本体，不再连带 panel
+    let _ = panel_hwnd;
     unsafe {
         SetWindowPos(pet_hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
-        if let Some(ph) = panel_hwnd {
-            if ph != 0 && IsWindowVisible(ph) != 0 {
-                SetWindowPos(ph, HWND_TOPMOST, 0, 0, 0, 0, flags);
-            }
-        }
     }
 }
 

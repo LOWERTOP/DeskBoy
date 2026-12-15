@@ -715,6 +715,12 @@ export class Engine {
     this.loopOrder = loop.slice();
     this.actionOrder = order.slice();
     this.seqMode = !!seqMode;
+    // 顺序播放时取消勾选当前动作：立即结束停留，下一帧切到列表中的下一个
+    // （dwellUntil=1e9 量级为拖拽/打字等事件锁定，不打断）
+    if (this.seqMode && this.loopOrder.length && !this.loopOrder.includes(this.act)
+        && this.dwellUntil < nowSec() + 60) {
+      this.dwellUntil = 0;
+    }
   }
 
   legBox(actId, frameIdx, canvasSrc) {

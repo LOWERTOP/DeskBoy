@@ -30,7 +30,7 @@ mod platform {
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 #[cfg(not(windows))]
@@ -47,6 +47,9 @@ pub struct AppState {
     pub config_path: PathBuf,
     pub characters_dir: PathBuf,
     pub dialog_open: AtomicBool,
+    /// 文件对话框关闭后的失焦宽限截止（epoch 毫秒）：焦点回 panel 前的
+    /// Focused(false) 不得隐藏 panel，否则 modal 被关、已选图片丢失
+    pub dialog_grace_until_ms: AtomicU64,
     pub dragging: AtomicBool,
     pub pin_topmost: AtomicBool,
     pub hit: Mutex<HitMask>,
@@ -55,16 +58,32 @@ pub struct AppState {
     pub hotkey: Mutex<String>,
 }
 
-struct DialogGuard<'a>(&'a AtomicBool);
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+struct DialogGuard<'a> {
+    flag: &'a AtomicBool,
+    grace_until_ms: &'a AtomicU64,
+}
 impl<'a> DialogGuard<'a> {
-    fn new(flag: &'a AtomicBool) -> Self {
-        flag.store(true, Ordering::Relaxed);
-        Self(flag)
+    fn new(state: &'a AppState) -> Self {
+        state.dialog_open.store(true, Ordering::Relaxed);
+        Self {
+            flag: &state.dialog_open,
+            grace_until_ms: &state.dialog_grace_until_ms,
+        }
     }
 }
 impl Drop for DialogGuard<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Relaxed);
+        // 先开宽限再清标志，避免两者之间失焦事件把 panel 隐藏
+        self.grace_until_ms
+            .store(epoch_ms() + 1200, Ordering::Relaxed);
+        self.flag.store(false, Ordering::Relaxed);
     }
 }
 
@@ -659,7 +678,7 @@ async fn import_character_folder(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Option<characters::CharacterEntry>, String> {
-    let _guard = DialogGuard::new(&state.dialog_open);
+    let _guard = DialogGuard::new(&state);
     let picked = app
         .dialog()
         .file()
@@ -679,7 +698,7 @@ async fn import_character_zip(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Option<characters::CharacterEntry>, String> {
-    let _guard = DialogGuard::new(&state.dialog_open);
+    let _guard = DialogGuard::new(&state);
     let picked = app
         .dialog()
         .file()
@@ -701,7 +720,7 @@ async fn create_character(
     state: State<'_, AppState>,
     name: String,
 ) -> Result<Option<characters::CharacterEntry>, String> {
-    let _guard = DialogGuard::new(&state.dialog_open);
+    let _guard = DialogGuard::new(&state);
     let picked = app
         .dialog()
         .file()
@@ -726,36 +745,46 @@ async fn pick_action_files(
     state: State<'_, AppState>,
     multiple: bool,
 ) -> Result<Vec<String>, String> {
-    let _guard = DialogGuard::new(&state.dialog_open);
-    let builder = app
+    let _guard = DialogGuard::new(&state);
+    let mut builder = app
         .dialog()
         .file()
         .set_title("选择动作图片或动图")
         .add_filter("图片或动图", &["png", "gif", "webp", "jpg", "jpeg"]);
-    if multiple {
-        let Some(fps) = builder.blocking_pick_files() else {
-            return Ok(Vec::new());
-        };
-        let mut out = Vec::new();
-        for fp in fps {
-            out.push(
-                fp.into_path()
-                    .map_err(|e| e.to_string())?
-                    .to_string_lossy()
-                    .to_string(),
-            );
-        }
-        Ok(out)
-    } else {
-        let Some(fp) = builder.blocking_pick_file() else {
-            return Ok(Vec::new());
-        };
-        Ok(vec![fp
-            .into_path()
-            .map_err(|e| e.to_string())?
-            .to_string_lossy()
-            .to_string()])
+    if let Some(panel) = app.get_webview_window("panel") {
+        builder = builder.set_parent(&panel);
     }
+    let result = if multiple {
+        match builder.blocking_pick_files() {
+            Some(fps) => {
+                let mut out = Vec::new();
+                for fp in fps {
+                    out.push(
+                        fp.into_path()
+                            .map_err(|e| e.to_string())?
+                            .to_string_lossy()
+                            .to_string(),
+                    );
+                }
+                out
+            }
+            None => Vec::new(),
+        }
+    } else {
+        match builder.blocking_pick_file() {
+            Some(fp) => vec![fp
+                .into_path()
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .to_string()],
+            None => Vec::new(),
+        }
+    };
+    // 对话框关闭后焦点先回 panel，避免失焦隐藏把 modal 关掉、已选图片丢失
+    if let Some(panel) = app.get_webview_window("panel") {
+        let _ = panel.set_focus();
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -914,7 +943,7 @@ fn set_export_dir(state: State<AppState>, dir: String) -> Result<String, String>
 
 #[tauri::command]
 async fn pick_export_dir(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
-    let _guard = DialogGuard::new(&state.dialog_open);
+    let _guard = DialogGuard::new(&state);
     let mut builder = app
         .dialog()
         .file()
@@ -941,7 +970,7 @@ async fn save_export_file(
     filter_exts: Vec<String>,
     bytes: Vec<u8>,
 ) -> Result<Option<String>, String> {
-    let _guard = DialogGuard::new(&state.dialog_open);
+    let _guard = DialogGuard::new(&state);
     let mut builder = app
         .dialog()
         .file()
@@ -1401,6 +1430,7 @@ pub fn run() {
             config_path,
             characters_dir,
             dialog_open: AtomicBool::new(false),
+            dialog_grace_until_ms: AtomicU64::new(0),
             dragging: AtomicBool::new(false),
             pin_topmost: AtomicBool::new(init_pin_topmost),
             hit: Mutex::new(HitMask::default()),
@@ -1555,11 +1585,9 @@ pub fn run() {
             }
             if let tauri::WindowEvent::Focused(false) = event {
                 if window.label() == "panel" {
-                    let dialog_busy = window
-                        .app_handle()
-                        .state::<AppState>()
-                        .dialog_open
-                        .load(Ordering::Relaxed);
+                    let st = window.app_handle().state::<AppState>();
+                    let dialog_busy = st.dialog_open.load(Ordering::Relaxed)
+                        || epoch_ms() < st.dialog_grace_until_ms.load(Ordering::Relaxed);
                     #[cfg(windows)]
                     let keep_open = dialog_busy
                         || window

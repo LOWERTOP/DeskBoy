@@ -563,7 +563,9 @@ function openActionEditorModal(existingAct) {
       renderFiles();
 
       dlg.querySelector('#pick-frames').addEventListener('click', async () => {
-        const picked = await bridge.pickActionFiles(true);
+        let picked;
+        try { picked = await bridge.pickActionFiles(true); }
+        catch (e) { return toast('选择图片失败：' + e); }
         if (picked && picked.length) {
           frameSources = picked;
           const firstName = picked[0].split(/[/\\]/).pop().replace(/\.[^.]+$/, '').replace(/[_-]?\d+$/, '');
@@ -575,12 +577,16 @@ function openActionEditorModal(existingAct) {
         }
       });
       dlg.querySelector('#pick-closed').addEventListener('click', async () => {
-        const picked = await bridge.pickActionFiles(false);
+        let picked;
+        try { picked = await bridge.pickActionFiles(false); }
+        catch (e) { return toast('选择图片失败：' + e); }
         if (picked && picked[0]) { closedSource = picked[0]; renderFiles(); }
       });
       dlg.querySelector('#clear-closed').addEventListener('click', () => { closedSource = ''; renderFiles(); });
       dlg.querySelector('#pick-proj').addEventListener('click', async () => {
-        const picked = await bridge.pickActionFiles(false);
+        let picked;
+        try { picked = await bridge.pickActionFiles(false); }
+        catch (e) { return toast('选择图片失败：' + e); }
         if (picked && picked[0]) { projectileSource = picked[0]; renderFiles(); }
       });
       dlg.querySelector('#clear-proj').addEventListener('click', () => { projectileSource = ''; renderFiles(); });
@@ -754,7 +760,7 @@ function renderActions() {
           }
           setActiveCharState(cfg, activeChar, { loop: nextLoop });
           cfg.pet.loop = nextLoop.slice();
-          scheduleSave();
+          saveNow();
         });
       });
       scope.querySelectorAll('[data-preview]').forEach(el => {
