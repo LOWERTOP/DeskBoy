@@ -131,7 +131,8 @@ function buildBuiltinDazhuangRaw() {
       ? { mode: 'auto', eyeFixed: EYE_FIXED[id] }
       : (EYE_COARSE[id] ? { mode: 'auto', eyeCoarse: EYE_COARSE[id] } : { mode: 'none' });
 
-    const effects = { legSwing: id !== 'tumble' };
+    const effects = { legSwing: id !== 'tumble' && id !== 'huglegs' };
+    if (id === 'huglegs') effects.hugSway = { enabled: true };
     if (id === 'typing') {
       effects.handTap = {
         enabled: true,
@@ -167,7 +168,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '2.2.6.06',
+    version: '2.2.6.07',
     builtin: true,
     avatar: 'avatar_shy.png',
     defaultScale: DEFAULT_SCALE,

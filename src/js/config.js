@@ -36,7 +36,8 @@ export const POSE_LAYOUT = {
   sock5:    { ax: 171, ay: 334, s: 1.09 },
   music:    { ax: 199, ay: 408, s: 0.96 },
   music2:   { ax: 199, ay: 409, s: 0.96 },
-  music3:   { ax: 200, ay: 410, s: 0.96 }
+  music3:   { ax: 200, ay: 410, s: 0.96 },
+  huglegs:  { ax: 213, ay: 500, s: 1.00 }
 };
 
 // 动作：键名 → 素材前缀
@@ -49,7 +50,8 @@ export const FILES = [
   ['tumble', 'tumble'], ['sign', 'sign'],
   ['sock1', 'sock1'], ['sock2', 'sock2'], ['sock3', 'sock3'],
   ['sock4', 'sock4'], ['sock5', 'sock5'],
-  ['music', 'hp1'], ['music2', 'hp2'], ['music3', 'hp3']
+  ['music', 'hp1'], ['music2', 'hp2'], ['music3', 'hp3'],
+  ['huglegs', 'huglegs']
 ];
 
 export const ACTIONS = [
@@ -59,7 +61,7 @@ export const ACTIONS = [
   ['laugh', '开心大笑'], ['laugh2', '开心大笑 B'], ['typing', '敲键盘'],
   ['shy', '害羞挠头'], ['struggle', '被拎起挣扎'], ['fall', '松手飞出'],
   ['tumble', '落地翻滚'], ['sign', '举牌提醒'], ['sock', '扔袜子'],
-  ['music', '戴耳机听歌']
+  ['music', '戴耳机听歌'], ['huglegs', '委屈抱腿']
 ];
 
 export const NO_LOOP = ['typing', 'shy', 'struggle', 'fall', 'tumble', 'sign',
@@ -96,7 +98,8 @@ export const POSE_REF = {
   sign: [394, 525],
   sock1: [426, 517], sock2: [426, 517], sock3: [426, 517],
   sock4: [394, 525], sock5: [394, 525],
-  music: [412, 525], music2: [412, 525], music3: [412, 525]
+  music: [412, 525], music2: [412, 525], music3: [412, 525],
+  huglegs: [426, 525]
 };
 
 // 睁眼动作的粗略眼位（原图像素坐标），用于合成闭眼帧
@@ -105,7 +108,8 @@ export const EYE_COARSE = {
   phone: [[145, 140, 185, 182], [195, 138, 235, 180]],
   blank: [[214, 96, 276, 150], [260, 104, 330, 170]],
   surprise: [[168, 105, 218, 158], [222, 108, 278, 160]],
-  typing: [[138, 176, 196, 212], [240, 172, 296, 208]]
+  typing: [[138, 176, 196, 212], [240, 172, 296, 208]],
+  huglegs: [[150, 155, 195, 185], [205, 155, 250, 185]]
 };
 export const EYE_FIXED = {
   typing: [[159, 167, 189, 190], [211, 164, 250, 187]],
@@ -113,7 +117,7 @@ export const EYE_FIXED = {
 };
 
 export const DEFAULT_LOOP = ['glance', 'doze', 'sad', 'phone', 'bored', 'blank',
-  'surprise', 'stretch', 'yawn', 'laugh', 'laugh2'];
+  'surprise', 'stretch', 'yawn', 'laugh', 'laugh2', 'huglegs'];
 
 export const DEFAULTS = {
   pet: {
