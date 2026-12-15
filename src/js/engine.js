@@ -274,9 +274,12 @@ export class Engine {
           const src = frameEntries[idx] && frameEntries[idx].source;
           if (!src) continue;
           const iw = sourceWidth(src), ih = sourceHeight(src);
-          const rc = makeCanvas(rawCW, rawCH);
+          // 闭眼合成必须在原帧尺寸画布上做：眼位标定是原帧坐标。
+          // 旧版把帧居中填充到全动作最大画布（rawCW×rawCH）再合成，眼位未加填充偏移；
+          // 侧卧宽帧（640）加入后偏移涨到上百像素，眨眼几乎全部失效。
+          const rc = makeCanvas(iw, ih);
           const rx = rc.getContext('2d', { willReadFrequently: true });
-          rx.drawImage(src, Math.floor((rawCW - iw) / 2), rawCH - ih);
+          rx.drawImage(src, 0, 0);
           const key = perFrame ? `${act.id}#${idx}` : act.id;
           autoBlinkSprites.set(key, rc);
           const coarse = perFrame ? (act.blink.eyeCoarseList || [])[idx] : act.blink.eyeCoarse;
@@ -356,7 +359,7 @@ export class Engine {
           const ccx = closedCanvas.getContext('2d', { willReadFrequently: true });
           ccx.imageSmoothingEnabled = true;
           ccx.imageSmoothingQuality = 'high';
-          ccx.drawImage(rc, rawOffX, rawOffY, iw, ih, dx, dy, dw, dh);
+          ccx.drawImage(rc, 0, 0, iw, ih, dx, dy, dw, dh);
         }
 
         const tr = { dx, dy, s, rawOffX, rawOffY, rawCW, rawCH, iw, ih };
