@@ -83,8 +83,8 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           # 本仓库所有版本（含 -dev 后缀）一律发正式发行版，不标 Pre-release
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --prerelease=false --title "DeskBoy $TAG"
+            gh release edit "$TAG" --prerelease=false --title "DaZhuang $TAG"
           else
-            gh release create "$TAG" --title "DeskBoy $TAG" --notes "DeskBoy $TAG Windows + Android release"
+            gh release create "$TAG" --title "DaZhuang $TAG" --notes "DaZhuang $TAG Windows + Android release"
           fi
           gh release upload "$TAG" dist-assets/DaZhuang.apk --clobber

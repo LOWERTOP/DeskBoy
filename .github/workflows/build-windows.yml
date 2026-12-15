@@ -87,7 +87,7 @@ jobs:
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @files --clobber
-            gh release edit $tag --prerelease=false --title "DeskBoy $tag"
+            gh release edit $tag --prerelease=false --title "DaZhuang $tag"
           } else {
-            gh release create $tag @files --title "DeskBoy $tag" --notes "DeskBoy $tag Windows MSVC release"
+            gh release create $tag @files --title "DaZhuang $tag" --notes "DaZhuang $tag Windows MSVC release"
           }
