@@ -15,8 +15,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # 版本一致性校验：tag v2.2.6.16 须与 Cargo/tauri.conf/package.json
-      # 的 2.2.6-16 及 character.js/PetBridge.kt 的 2.2.6.16 一致，
+      # 版本一致性校验：tag v2.2.6.17 须与 Cargo/tauri.conf/package.json
+      # 的 2.2.6-17 及 character.js/PetBridge.kt 的 2.2.6.17 一致，
       # 防发版漏改某处导致更新后仍显示旧版本（2.2.6.10 曾因此显示 09）
       - name: Verify version consistency
         if: startsWith(github.ref, 'refs/tags/v')
