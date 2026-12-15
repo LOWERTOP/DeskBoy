@@ -280,7 +280,14 @@ fn apply_rect_on_window(
     }
 }
 
-const APP_VERSION: &str = "2.2.6.11";
+// 版本号从 Cargo.toml 自动派生（2.2.6-11 → 2.2.6.11），不再手写：
+// 2.2.6.10 发布时曾漏改此处写死值，导致更新后设置里仍显示旧版本、
+// 更新检查反复提示有新版。发版只需改 Cargo.toml/tauri.conf.json 等
+// 带连字符的版本号，本处自动跟随。
+fn app_version() -> &'static str {
+    static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    V.get_or_init(|| env!("CARGO_PKG_VERSION").replacen('-', ".", 1))
+}
 
 #[tauri::command]
 fn get_env(state: State<AppState>) -> EnvInfo {
@@ -290,7 +297,7 @@ fn get_env(state: State<AppState>) -> EnvInfo {
         "petchar://localhost".to_string()
     };
     EnvInfo {
-        version: APP_VERSION.to_string(),
+        version: app_version().to_string(),
         platform: std::env::consts::OS.to_string(),
         config: config::read(&state.config_path),
         char_protocol_base,
@@ -649,7 +656,7 @@ fn check_update(state: State<AppState>) -> Result<Option<updater::UpdateInfo>, S
     // 最新发行版/预发行版，详见 updater.rs 中 BETA_REPO_API 的注释，
     // 该地址不得改到其他仓库。
     if config::ini_get(&text, "pet", "beta_update").as_deref() == Some("1") {
-        let info = updater::check_beta(APP_VERSION)?;
+        let info = updater::check_beta(app_version())?;
         if let Ok(mut slot) = state.update.lock() {
             *slot = info.clone();
         }
@@ -657,7 +664,7 @@ fn check_update(state: State<AppState>) -> Result<Option<updater::UpdateInfo>, S
     }
     let custom = config::ini_get(&text, "pet", "update_url").unwrap_or_default();
     let url = if custom.trim().is_empty() { UPDATE_URL } else { custom.trim() };
-    let info = updater::check(url, APP_VERSION)?;
+    let info = updater::check(url, app_version())?;
     if let Ok(mut slot) = state.update.lock() {
         *slot = info.clone();
     }
