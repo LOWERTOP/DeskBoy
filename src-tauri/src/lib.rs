@@ -1445,6 +1445,11 @@ fn spawn_audio(app: AppHandle) {
 fn spawn_audio(_app: AppHandle) {}
 
 pub fn run() {
+    // 更新助手副本（自复制改名）只负责等旧进程退出后拉起安装器，
+    // 必须在任何初始化之前拦截，否则会多开一个桌宠实例。
+    if updater::maybe_run_update_helper() {
+        return;
+    }
     // 没有 WebView2 运行库的电脑先给中文提示并自动安装，避免弹出 Tauri 的英文报错
     #[cfg(windows)]
     platform::ensure_webview2();
