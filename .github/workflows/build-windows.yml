@@ -23,12 +23,15 @@ jobs:
         shell: bash
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          hyphen="$(echo "$tag" | sed 's/\.\([0-9]*\)$/-\1/')"
+          core="${tag%-dev}"; core="${core%-Dev}"
+          display="$core"; case "$tag" in *-dev|*-Dev) display="$core-Dev";; esac
+          hyphen="$(echo "$core" | sed 's/\.\([0-9]*\)$/-\1/')"
+          case "$tag" in *-dev|*-Dev) hyphen="$hyphen-dev";; esac
           fail=0
           grep -q "^version = \"$hyphen\"" src-tauri/Cargo.toml || { echo "Cargo.toml != $hyphen"; fail=1; }
           grep -q "\"version\": \"$hyphen\"" src-tauri/tauri.conf.json || { echo "tauri.conf.json != $hyphen"; fail=1; }
-          grep -q "version: '$tag'" src/js/character.js || { echo "character.js != $tag"; fail=1; }
-          grep -q "VERSION = \"$tag\"" android/app/src/main/java/com/dazhuang/pet/PetBridge.kt || { echo "PetBridge.kt != $tag"; fail=1; }
+          grep -q "version: '$display'" src/js/character.js || { echo "character.js != $display"; fail=1; }
+          grep -q "VERSION = \"$display\"" android/app/src/main/java/com/dazhuang/pet/PetBridge.kt || { echo "PetBridge.kt != $display"; fail=1; }
           exit $fail
 
       - uses: actions/setup-node@v4
