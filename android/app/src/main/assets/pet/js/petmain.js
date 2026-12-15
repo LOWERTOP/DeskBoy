@@ -1190,12 +1190,23 @@ function endRemind(cancelled) {
 // 原图手朝左：鼠标在右侧 -> 镜像朝右抛；左侧保持原样。飞袜本就朝鼠标飞。
 let throwMirrorCycle = '';
 let throwLaunchedCycle = '';
+let throwLastElapsed = -1;
 function updateThrowMirror(t) {
   const meta = engine.getActionMeta(engine.act);
-  if (!meta || !meta.projectile) { engine.throwMirror = false; throwMirrorCycle = ''; return; }
+  if (!meta || !meta.projectile) {
+    engine.throwMirror = false;
+    throwMirrorCycle = '';
+    throwLaunchedCycle = '';
+    throwLastElapsed = -1;
+    return;
+  }
   const frames = engine.actionFrames.get(engine.act) || [];
   const total = Math.max(0.5, frames.reduce((a, f) => a + Math.max(0.05, f.dur || meta.frameDur || 0.45), 0));
   const elapsed = Math.max(0, t - engine.actT0);
+  // 动作重入（再次预览同一动作）时 actT0 归零，cycle 回到 0，
+  // 不清空去重记录会导致首轮不发射飞袜。
+  if (elapsed < throwLastElapsed) { throwMirrorCycle = ''; throwLaunchedCycle = ''; }
+  throwLastElapsed = elapsed;
   const cycleIdx = Math.floor(elapsed / total);
   const cycle = engine.act + ':' + cycleIdx;
   // 真扔出袜子：所有激活路径（动作循环/手动预览）到抛掷帧每轮发射一次飞袜朝鼠标。

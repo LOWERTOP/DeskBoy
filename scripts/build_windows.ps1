@@ -32,5 +32,7 @@ if (-not $Version) {
   $conf = Get-Content 'src-tauri\tauri.conf.json' -Raw | ConvertFrom-Json
   $Version = $conf.version
 }
-python server\publish.py --version $Version --notes $Notes --dir $out
+$pubArgs = @('--version', $Version, '--dir', $out)
+if ($Notes) { $pubArgs += @('--notes', $Notes) }
+python server\publish.py @pubArgs
 Write-Host 'Done. Upload server\dist and latest.json to your server.'

@@ -1,0 +1,17 @@
+{
+  "version": "2.2.6-17",
+  "notes": "修复更新安装器启动、扔袜子重入、macOS 吸附筛选、锚点工具皮肤路径、打包脚本清单生成",
+  "pub_date": "2026-12-15T09:48:17Z",
+  "platforms": {
+    "windows-x86_64": {
+      "url": "DaZhuang-Setup.exe",
+      "sha256": "39918350ef1ad7de2d4bd44fb91ce07d64acb5789e7fc9d4b915916349a04d91",
+      "size": 18547883
+    },
+    "android": {
+      "url": "DaZhuang.apk",
+      "sha256": "68b54e62fb5e7b8a9968ade7994701f18e74322ecf0932cc3424a7dad6a813ab",
+      "size": 16032258
+    }
+  }
+}

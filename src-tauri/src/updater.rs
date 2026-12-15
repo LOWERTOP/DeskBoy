@@ -188,8 +188,11 @@ pub fn install(app: &AppHandle, path: &str) -> Result<(), String> {
             "ping -n 3 127.0.0.1 >nul & start \"\" \"{}\"",
             path.replace('"', "")
         );
+        // raw_arg 绕过 Rust 对参数的 MSVC 转义：普通 .args 会把脚本里的引号转成 \"，
+        // cmd.exe 无法识别，安装器将永不启动。
         std::process::Command::new("cmd")
-            .args(["/C", &script])
+            .raw_arg("/C")
+            .raw_arg(&script)
             .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| e.to_string())?;
