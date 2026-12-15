@@ -288,7 +288,7 @@ fn apply_rect_on_window(
 // 带连字符的版本号，本处自动跟随。
 fn app_version() -> &'static str {
     static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    V.get_or_init(|| env!("CARGO_PKG_VERSION").replacen('-', ".", 1))
+    V.get_or_init(|| format!("{}-Dev", env!("CARGO_PKG_VERSION").replacen('-', ".", 1))) // Dev 开发版标识；上游定正式版时去掉 -Dev 后缀
 }
 
 #[tauri::command]
