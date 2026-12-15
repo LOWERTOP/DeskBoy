@@ -11,6 +11,7 @@ pub struct ForegroundInfo {
     pub mon_bounds: (f64, f64, f64, f64),
     pub mon_work: (f64, f64, f64, f64),
     pub is_fullscreen: bool,
+    pub id: i64,
 }
 
 #[repr(C)]
@@ -81,6 +82,7 @@ extern "system" {
     fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, flags: u32) -> i32;
     fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
     fn IsWindowVisible(hwnd: isize) -> i32;
+    fn IsWindow(hwnd: isize) -> i32;
     fn IsIconic(hwnd: isize) -> i32;
     fn GetClassNameW(hwnd: isize, buf: *mut u16, max: i32) -> i32;
     fn GetCursorPos(p: *mut Point) -> i32;
@@ -284,6 +286,12 @@ fn valid_target_rect(hwnd: isize) -> Option<Rect> {
     Some(r)
 }
 
+/// 窗口是否已关闭或最小化（吸附目标消失判定）
+pub fn window_gone(id: i64) -> bool {
+    if id == 0 { return false; }
+    unsafe { IsWindow(id as isize) == 0 || IsIconic(id as isize) != 0 }
+}
+
 /// 全局光标物理像素坐标
 pub fn cursor_desktop() -> Option<(f64, f64)> {
     let mut p = Point::default();
@@ -339,6 +347,7 @@ pub fn foreground_info() -> Option<ForegroundInfo> {
             (wa.bottom - wa.top) as f64,
         ),
         is_fullscreen,
+        id: hwnd as i64,
     })
 }
 
@@ -363,7 +372,7 @@ pub fn window_at(x0: f64, x1: f64, y: f64, tol: f64) -> Option<ForegroundInfo> {
     let r = valid_target_rect(ctx.found)?;
     Some(ForegroundInfo {
         rect: (r.left as f64, r.top as f64, (r.right - r.left) as f64, (r.bottom - r.top) as f64),
-        mon_bounds: (0.0, 0.0, 0.0, 0.0), mon_work: (0.0, 0.0, 0.0, 0.0), is_fullscreen: false,
+        mon_bounds: (0.0, 0.0, 0.0, 0.0), mon_work: (0.0, 0.0, 0.0, 0.0), is_fullscreen: false, id: ctx.found as i64,
     })
 }
 
