@@ -86,8 +86,8 @@ export const SKINS = [
   ['std_black', '正装 · 黑袜'], ['std_white', '正装 · 白袜'],
   ['vest_black', '背心 · 黑袜'], ['vest_white', '背心 · 白袜'],
   ['summer_black_socks', '清凉 · 黑袜'], ['summer_white_socks', '清凉 · 白袜'],
-  ['summer_black_inner', '清凉版·黑内'], ['summer_white_inner', '清凉版·白内'],
-  ['summer_barefoot', '清凉版·光脚']
+  ['summer_black_inner', '清凉 · 黑内'], ['summer_white_inner', '清凉 · 白内'],
+  ['summer_barefoot', '清凉 · 光脚']
 ];
 export const SKIN_DIRS = {
   std_black: 'standard/black_socks',
