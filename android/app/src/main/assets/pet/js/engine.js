@@ -1140,7 +1140,8 @@ export class Engine {
     // 鼠标摇晃 → 身体左右摆动 + 轻微倾角；摇晃越剧烈幅度越大
     this.mouseShake *= Math.exp(-dt * 2.6);
     if (this.mouseShake < 0.004) this.mouseShake = 0;
-    const sway = this.dragging ? 0 : this._swayStep(now, dt);
+    let sway = this.dragging ? 0 : this._swayStep(now, dt);
+    if (eff.hugSway && eff.hugSway.enabled && !this.dragging && !this.phys) sway += Math.sin(now * 2.4) * 1.6 + Math.sin(now * 5.1) * 0.5; // 委屈抱腿：轻晃+抽泣微颤
     if (Math.abs(sway) > 0.2) {
       const ay = this.hip * petH;
       ctx.save();
