@@ -37,7 +37,7 @@ export const POSE_LAYOUT = {
   music:    { ax: 199, ay: 408, s: 0.96 },
   music2:   { ax: 199, ay: 409, s: 0.96 },
   music3:   { ax: 200, ay: 410, s: 0.96 },
-  huglegs:  { ax: 213, ay: 500, s: 1.00 }
+  huglegs:  { ax: 287, ay: 454, s: 1.00 } // 锚点=臀部正中间最下方边缘（9套帧实测臀底 x284-294/y453-454）
 };
 
 // 动作：键名 → 素材前缀
