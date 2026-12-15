@@ -267,14 +267,23 @@ export class Engine {
     for (const item of validActions) {
       const { act, frameEntries } = item;
       if (act.blink && act.blink.mode === 'auto' && frameEntries[0]) {
-        const src = frameEntries[0].source;
-        const iw = sourceWidth(src), ih = sourceHeight(src);
-        const rc = makeCanvas(rawCW, rawCH);
-        const rx = rc.getContext('2d', { willReadFrequently: true });
-        rx.drawImage(src, Math.floor((rawCW - iw) / 2), rawCH - ih);
-        autoBlinkSprites.set(act.id, rc);
-        if (act.blink.eyeCoarse) eyeCoarseMap[act.id] = act.blink.eyeCoarse;
-        if (act.blink.eyeFixed) eyeFixedMap[act.id] = act.blink.eyeFixed;
+        // 多帧动作（戴耳机/扔袜子）逐帧合成闭眼帧，键为 act#idx；单帧沿用 act.id
+        const perFrame = Array.isArray(act.blink.eyeCoarseList) || Array.isArray(act.blink.eyeFixedList);
+        const idxs = perFrame ? frameEntries.map((_, i) => i) : [0];
+        for (const idx of idxs) {
+          const src = frameEntries[idx] && frameEntries[idx].source;
+          if (!src) continue;
+          const iw = sourceWidth(src), ih = sourceHeight(src);
+          const rc = makeCanvas(rawCW, rawCH);
+          const rx = rc.getContext('2d', { willReadFrequently: true });
+          rx.drawImage(src, Math.floor((rawCW - iw) / 2), rawCH - ih);
+          const key = perFrame ? `${act.id}#${idx}` : act.id;
+          autoBlinkSprites.set(key, rc);
+          const coarse = perFrame ? (act.blink.eyeCoarseList || [])[idx] : act.blink.eyeCoarse;
+          const fixed = perFrame ? (act.blink.eyeFixedList || [])[idx] : act.blink.eyeFixed;
+          if (coarse) eyeCoarseMap[key] = coarse;
+          if (fixed) eyeFixedMap[key] = fixed;
+        }
       }
     }
     const autoClosedRaw = autoBlinkSprites.size
@@ -341,8 +350,8 @@ export class Engine {
           ccx.imageSmoothingEnabled = true;
           ccx.imageSmoothingQuality = 'high';
           ccx.drawImage(closedImg, 0, 0, cw, ch, dx, dy, dw, dh);
-        } else if (idx === 0 && autoClosedRaw.has(act.id)) {
-          const rc = autoClosedRaw.get(act.id);
+        } else if (autoClosedRaw.has(`${act.id}#${idx}`) || (idx === 0 && autoClosedRaw.has(act.id))) {
+          const rc = autoClosedRaw.get(`${act.id}#${idx}`) || autoClosedRaw.get(act.id);
           closedCanvas = makeCanvas(CW, CH);
           const ccx = closedCanvas.getContext('2d', { willReadFrequently: true });
           ccx.imageSmoothingEnabled = true;
@@ -1085,14 +1094,14 @@ export class Engine {
 
     const frame = this.currentFrame(now);
     if (!frame) return;
-    const hasClosed = this.closed.has(this.act);
+    const hasClosed = !!(frame && frame.closedCanvas) || this.closed.has(this.act);
     const meta0 = this.getActionMeta(this.act);
 
     // 眨眼调度（仅对支持闭眼帧的动作生效）
     if (this.blinkT0) {
       if (now - this.blinkT0 >= this.blinkDur) this.blinkT0 = 0;
     } else if (!this.dragging && !this.phys && !this.remind && !this.blend &&
-      now >= this.nextBlink && hasClosed && frame.idx === 0) {
+      now >= this.nextBlink && hasClosed) {
       this.blinkT0 = now;
       this.lastBlinkFire = now;
       this.blinkDur = rand(0.12, 0.30);
@@ -1100,9 +1109,10 @@ export class Engine {
     }
 
     let img = this._sc(`${this.act}#${frame.idx}`, frame.canvas);
-    if (this.blinkT0 && !this.blend && hasClosed && frame.idx === 0) {
+    if (this.blinkT0 && !this.blend && hasClosed) {
       const c = blinkCurve(clamp((now - this.blinkT0) / this.blinkDur, 0, 1));
-      if (c >= 0.5) img = this._sc(`closed:${this.act}#0`, this.closed.get(this.act)) || img;
+      if (c >= 0.5) img = this._sc(`closed:${this.act}#${frame.idx}`,
+        frame.closedCanvas || this.closed.get(this.act)) || img;
     }
     const st = this.stageCtx;
     st.clearRect(0, 0, W, petH);
