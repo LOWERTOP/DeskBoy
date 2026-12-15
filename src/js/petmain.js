@@ -457,7 +457,7 @@ function bindEvents() {
   });
   bridge.on('panel-open', () => {
     S.panelOpen = true;
-    S.followPausedUntil = 1e18;
+    S.followPausedUntil = now() + 600; // 防panel-close丢失后落座永久失效
     if (bridge.isAndroid()) dockPetForPanel(true);
   });
   bridge.on('panel-close', () => {
@@ -540,7 +540,7 @@ function onSeat(rect) {
 function applySeat() {
   const rect = S.seat;
   if (!S.seatDirty || !rect || !S.ready || !S.cfg) return;
-  if (S.dragging || S.phys || S.remind || S.panelOpen) return;
+  if (S.dragging || S.phys || S.remind || S.panelOpen || S.slide) return; // slide中保留dirty，滑完主循环补
   if (!S.cfg.pet.follow || S.cfg.pet.pin) return;
   if (now() < S.followPausedUntil) return;
   S.seatDirty = false;
@@ -608,6 +608,37 @@ function onHover(p) {
     return;
   }
   S.hoverT0 = now();
+}
+
+// ---------- 拖拽吸附 ----------
+const SNAP_PX = 24;
+function snapDrag(nx, ny, lay, s) {
+  // 返回 [x,y,snapped]：屁股锚点靠近任务栏顶/窗口顶时磁吸
+  const anchorY = ny + lay.anchorY * s;
+  const mon = monitorAt(nx + lay.W * s / 2, anchorY);
+  const workBottom = mon.work_y + mon.work_h;
+  if (Math.abs(anchorY - workBottom) <= SNAP_PX * s) {
+    S.snap = { kind: 'taskbar' };
+    return [clamp(nx, mon.work_x, Math.max(mon.work_x, mon.work_x + mon.work_w - lay.W * s)),
+      Math.round(workBottom - lay.anchorY * s), true];
+  }
+  const r = S.snapRect;
+  if (r && !r.is_taskbar && Math.abs(anchorY - r.y) <= SNAP_PX * s &&
+      nx + lay.W * s > r.x && nx < r.x + r.w) {
+    S.snap = { kind: 'window', rect: r };
+    const pad = 8 * s;
+    return [clamp(nx, r.x + pad, Math.max(r.x + pad, r.x + r.w - lay.W * s - pad)),
+      Math.round(r.y - lay.anchorY * s), true];
+  }
+  S.snap = null;
+  return [nx, ny, false];
+}
+function pollSnapRect(cur) {
+  const t = now();
+  if (t - (S.snapAt || 0) < 0.12 || S.snapPolling) return;
+  S.snapAt = t; S.snapPolling = true;
+  bridge.snapTarget(cur[0], cur[1]).then(r => { S.snapPolling = false; S.snapRect = r; })
+    .catch(() => { S.snapPolling = false; });
 }
 
 // ---------- 拖拽 / 抛飞 ----------
@@ -717,7 +748,9 @@ function pollDragCursor() {
     }
     const ox = S.dragGrab.fx * lay.W * s;
     const oy = S.dragGrab.fy * lay.H * s;
-    const [nx, ny] = clampToVisibleMonitors(cur[0] - ox, cur[1] - oy, lay);
+    pollSnapRect(cur);
+    let [nx, ny] = clampToVisibleMonitors(cur[0] - ox, cur[1] - oy, lay);
+    [nx, ny] = snapDrag(nx, ny, lay, s);
     moveWindow(nx, ny);
     S.dragSamples.push({ t, x: cur[0], y: cur[1] });
     S.dragSamples = S.dragSamples.filter(sp => t - sp.t < 0.25);
@@ -734,7 +767,9 @@ function onPointerUp() {
   S.dragPolling = false;
   engine.dragging = false;
   bridge.setDragging(false);
-  const [vx, vy] = dragVelocity();
+  const snapped = !!(S.snap && grab && grab.moved);
+  S.snap = null; S.snapRect = null;
+  const [vx, vy] = snapped ? [0, 0] : dragVelocity();
   const speed = Math.hypot(vx, vy);
   const s = currentScale();
   const flyAct = engine.resolveBinding('throwFly');
@@ -750,7 +785,7 @@ function onPointerUp() {
     S.cfg.pet.x = S.x;
     S.cfg.pet.y = S.y;
     S.dirty = true;
-    if (S.cfg.pet.follow && !S.cfg.pet.pin) bridge.requestSeat();
+    if (!snapped && S.cfg.pet.follow && !S.cfg.pet.pin) bridge.requestSeat(); // 已吸附落座不被前台窗口覆盖
   }
 }
 

@@ -218,6 +218,28 @@ function cloneCanvas(src) {
   return c;
 }
 
+// 无标定坐标时自动找眼：上半部找成对深色连通域（瞳孔/眼线），大小相近、水平对齐
+export function detectEyeCoarse(canvas) {
+  const W=canvas.width,H=canvas.height,ctx=canvas.getContext('2d',{willReadFrequently:true});
+  const a=ctx.getImageData(0,0,W,H).data, yMax=Math.floor(H*0.55);
+  const dark=new Uint8Array(W*yMax);
+  for(let y=0;y<yMax;y++)for(let x=0;x<W;x++){const i=(y*W+x)*4;
+    if(a[i+3]>200&&a[i]+a[i+1]+a[i+2]<300)dark[y*W+x]=1;}
+  const cs=comps(dark,W,yMax).filter(c=>{const w=c[2]-c[0]+1,h=c[3]-c[1]+1;
+    return c[4]>=40&&w>=8&&w<=W*0.22&&h>=5&&h<=H*0.16&&w/h>0.5&&w/h<4;});
+  let best=null;
+  for(const p of cs)for(const q of cs){if(p===q)continue;
+    const pcx=(p[0]+p[2])/2,qcx=(q[0]+q[2])/2; if(pcx>=qcx)continue;
+    const pcy=(p[1]+p[3])/2,qcy=(q[1]+q[3])/2;
+    if(Math.abs(pcy-qcy)>Math.max(12,H*0.04))continue;
+    const ratio=Math.min(p[4],q[4])/Math.max(p[4],q[4]); if(ratio<0.35)continue;
+    const gap=qcx-pcx; if(gap<W*0.08||gap>W*0.55)continue;
+    const score=ratio*100-Math.abs(pcy-qcy);
+    if(!best||score>best[0])best=[score,p,q];}
+  if(!best)return null;
+  return [best[1],best[2]].map(c=>{const w=c[2]-c[0]+1,h=c[3]-c[1]+1;
+    return [Math.max(0,c[0]-w*0.5),Math.max(0,c[1]-h*0.7),Math.min(W,c[2]+w*0.5),Math.min(H,c[3]+h*0.9)];});
+}
 export function buildClosedMap(sprites, eyeCoarse = EYE_COARSE, eyeFixed = EYE_FIXED) {
   // sprites: Map key -> canvas（原尺寸）；合成时在副本上操作，绝不改睁眼素材
   const map = new Map();
@@ -228,6 +250,12 @@ export function buildClosedMap(sprites, eyeCoarse = EYE_COARSE, eyeFixed = EYE_F
       const out = synthClosed(cloneCanvas(src), eyeCoarse[key], false);
       if (out) map.set(key, out);
     } catch (e) { /* 忽略单帧失败 */ }
+  }
+  for (const [key, src] of sprites) {
+    if (map.has(key) || (eyeCoarse && eyeCoarse[key]) || (eyeFixed && eyeFixed[key])) continue;
+    try { const coarse = detectEyeCoarse(src);
+      if (coarse) { const out = synthClosed(cloneCanvas(src), coarse, false); if (out) map.set(key, out); }
+    } catch (e) {}
   }
   for (const key of Object.keys(eyeFixed || {})) {
     const src = sprites.get(key);
