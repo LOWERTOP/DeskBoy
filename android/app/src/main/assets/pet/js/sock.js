@@ -1,13 +1,13 @@
-// 飞向鼠标的投掷道具（袜子或自定义道具）：独立小窗沿抛物线飞行，命中后炸星星
+// 飞向鼠标的投掷道具（袜子或自定义道具）：独立小窗沿抛物线飞行，命中后夸张星爆特效
 import { SKIN_DIRS, DEFAULT_SKIN } from './config.js';
 import { loadMediaFrames } from './anim_decoder.js';
 
 const TAURI = window.__TAURI__;
 const invoke = (cmd, args = {}) => TAURI.core.invoke(cmd, args);
 
-const BOX = 120;
+const BOX = 360; // 命中特效大窗:星爆/冲击波/弹字需足够画布(与 Rust SOCK_BOX、tauri.conf 同步)
 const SOCK_FLY_DUR = 0.5;
-const FX_DUR = 0.55;
+const FX_DUR = 1.15;
 
 const canvas = document.getElementById('sock');
 const ctx = canvas.getContext('2d');
@@ -82,32 +82,111 @@ function drawSock(scale, elapsed) {
   ctx.drawImage(sp, (BOX - w) / 2, (BOX - h) / 2, w, h);
 }
 
-function drawStar(t) {
+// 夸张命中特效:闪光 + 漫画爆裂 + 双冲击波 + 星爆粒子 + 「啪!」弹字 + 袜子拍扁
+const FX_COLORS = ['#ffd93b', '#ff8a3b', '#ff4d6d', '#4dc9ff', '#8aff5a', '#ffffff'];
+function easeOut(t) { return 1 - Math.pow(1 - t, 3); }
+function drawImpact(t, elapsed) {
   ctx.clearRect(0, 0, BOX, BOX);
-  const k = Math.max(0.7, fx.scale);
-  const fade = Math.pow(1 - t, 1.5);
-  ctx.fillStyle = `rgba(255,226,120,${fade.toFixed(3)})`;
-  const cx0 = BOX / 2, cy0 = BOX / 2;
-  for (let i = 0; i < 6; i++) {
-    const ang = -Math.PI / 2 + i * Math.PI / 3;
-    const rad = (5 + 28 * t) * k;
-    const cx = cx0 + Math.cos(ang) * rad;
-    const cy = cy0 + Math.sin(ang) * rad;
-    const s = (5 - 3 * t) * k;
+  const cx = BOX / 2, cy = BOX / 2;
+  const k = Math.min(1.6, Math.max(0.85, fx.scale * 2.4)); // 特效独立下限,不随桌宠小缩放缩水
+  // 1) 中心闪光(前 18%)
+  if (t < 0.18) {
+    const ft = t / 0.18;
+    const r = (30 + 120 * easeOut(ft)) * k;
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    g.addColorStop(0, `rgba(255,255,240,${(0.95 * (1 - ft)).toFixed(3)})`);
+    g.addColorStop(0.5, `rgba(255,210,80,${(0.55 * (1 - ft)).toFixed(3)})`);
+    g.addColorStop(1, 'rgba(255,160,40,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+  }
+  // 2) 漫画爆裂尖角(弹入后淡出)
+  const burstT = Math.min(1, t / 0.22);
+  const burstR = (40 + 95 * easeOut(burstT)) * k;
+  const burstA = t < 0.45 ? 0.95 : Math.max(0, 0.95 * (1 - (t - 0.45) / 0.35));
+  if (burstA > 0.01) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(-0.12 + 0.25 * easeOut(burstT));
     ctx.beginPath();
-    ctx.moveTo(cx, cy - s);
-    ctx.lineTo(cx + s * 0.34, cy);
-    ctx.lineTo(cx, cy + s);
-    ctx.lineTo(cx - s * 0.34, cy);
+    const spikes = 14;
+    for (let i = 0; i < spikes * 2; i++) {
+      const ang = (i / (spikes * 2)) * Math.PI * 2;
+      const rr = i % 2 === 0 ? burstR : burstR * 0.38;
+      const x = Math.cos(ang) * rr, y = Math.sin(ang) * rr;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
     ctx.closePath();
+    ctx.fillStyle = `rgba(255,201,40,${burstA.toFixed(3)})`;
     ctx.fill();
+    ctx.lineWidth = 5 * k;
+    ctx.strokeStyle = `rgba(230,90,20,${burstA.toFixed(3)})`;
+    ctx.stroke();
+    ctx.restore();
+  }
+  // 3) 双冲击波圆环
+  for (let ring = 0; ring < 2; ring++) {
+    const rt = (t - ring * 0.14) / 0.75;
+    if (rt <= 0 || rt >= 1) continue;
     ctx.beginPath();
-    ctx.moveTo(cx - s, cy);
-    ctx.lineTo(cx, cy + s * 0.34);
-    ctx.lineTo(cx + s, cy);
-    ctx.lineTo(cx, cy - s * 0.34);
-    ctx.closePath();
-    ctx.fill();
+    ctx.arc(cx, cy, (18 + 150 * easeOut(rt)) * k, 0, Math.PI * 2);
+    ctx.lineWidth = Math.max(1, (9 - 8 * rt) * k);
+    ctx.strokeStyle = `rgba(255,${ring ? 150 : 220},60,${(0.85 * (1 - rt)).toFixed(3)})`;
+    ctx.stroke();
+  }
+  // 4) 袜子拍扁回弹(前 45%):横向拉宽、纵向压扁后弹回消失
+  if (t < 0.45) {
+    const sp = activeSprite(elapsed);
+    if (sp) {
+      const sq = Math.sin(Math.min(1, t / 0.45) * Math.PI);
+      const w = sp.width * fx.scale * 1.6 * (1 + 0.55 * sq);
+      const h = sp.height * fx.scale * 1.6 * (1 - 0.4 * sq);
+      ctx.save();
+      ctx.globalAlpha = 1 - Math.max(0, (t - 0.3) / 0.15);
+      ctx.drawImage(sp, cx - w / 2, cy - h / 2, w, h);
+      ctx.restore();
+    }
+  }
+  // 5) 星爆粒子:24 颗四角星 + 彩纸屑,重力下坠
+  const fade = Math.pow(1 - t, 1.2);
+  for (let i = 0; i < 24; i++) {
+    const ang = (i / 24) * Math.PI * 2 + (i % 3) * 0.13;
+    const dist = (24 + (95 + (i % 5) * 18) * easeOut(t)) * k;
+    const x = cx + Math.cos(ang) * dist;
+    const y = cy + Math.sin(ang) * dist + 55 * t * t * k;
+    const s = Math.max(1.5, (11 - 7 * t) * k * (0.7 + (i % 4) * 0.18));
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(ang + t * 5);
+    ctx.globalAlpha = fade;
+    ctx.fillStyle = FX_COLORS[i % FX_COLORS.length];
+    ctx.beginPath();
+    ctx.moveTo(0, -s); ctx.lineTo(s * 0.32, 0); ctx.lineTo(0, s); ctx.lineTo(-s * 0.32, 0);
+    ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-s, 0); ctx.lineTo(0, s * 0.32); ctx.lineTo(s, 0); ctx.lineTo(0, -s * 0.32);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+  // 6) 「啪!」弹字:过冲放大后上浮淡出
+  const popT = Math.min(1, t / 0.28);
+  const pop = popT < 0.7 ? easeOut(popT / 0.7) * 1.35 : 1.35 - 0.35 * easeOut((popT - 0.7) / 0.3);
+  const textA = t < 0.65 ? 1 : Math.max(0, 1 - (t - 0.65) / 0.35);
+  if (textA > 0.01) {
+    ctx.save();
+    ctx.translate(cx + 62 * k, cy - 68 * k - 26 * t * k);
+    ctx.rotate(-0.18);
+    ctx.scale(pop, pop);
+    ctx.globalAlpha = textA;
+    ctx.font = `900 ${Math.round(54 * k)}px "Microsoft YaHei","PingFang SC",sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 10 * k;
+    ctx.strokeStyle = '#c22e00';
+    ctx.strokeText('啪!', 0, 0);
+    ctx.fillStyle = '#fff3b0';
+    ctx.fillText('啪!', 0, 0);
+    ctx.restore();
   }
 }
 
@@ -126,7 +205,7 @@ function frame() {
     const { tx, ty, scale } = fly;
     fly = null;
     invoke('sock_move', { cx: tx, cy: ty });
-    fx = { t0: t, scale };
+    fx = { t0: t, scale, tx, ty };
   }
   if (fx) {
     const age = t - fx.t0;
@@ -136,7 +215,13 @@ function frame() {
       invoke('sock_hide');
       return;
     }
-    drawStar(age / FX_DUR);
+    // 震屏:命中后 0.3 秒窗口抖动衰减
+    const shake = age < 0.3 ? (1 - age / 0.3) * 14 : 0;
+    invoke('sock_move', {
+      cx: fx.tx + (Math.random() * 2 - 1) * shake,
+      cy: fx.ty + (Math.random() * 2 - 1) * shake
+    });
+    drawImpact(age / FX_DUR, age);
     requestAnimationFrame(frame);
   }
 }
