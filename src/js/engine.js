@@ -139,6 +139,7 @@ export class Engine {
     this.sig = new Map();
     this.legBoxCache = new Map();
     this.history = [];
+    this.shuffleBag = []; // 随机模式公平轮播袋：勾选动作每轮各播一次再洗牌
     this.seqMode = false;
     this.loopOrder = [];
     this.actionOrder = [];
@@ -696,32 +697,37 @@ export class Engine {
       const i = poolAll.indexOf(this.act);
       return poolAll[(i + 1) % poolAll.length];
     }
+    // 随机模式公平轮播（洗牌袋）：勾选的动作每轮各播一次再重新洗牌，
+    // 保证覆盖。旧逻辑按 poseDiff 取最小+小噪声，姿势差异大的动作
+    // （被拎起/飞出/翻滚/举牌/扔袜子等）几乎永远落选，oneshot 也被
+    // 18% 总概率稀释，勾选了也极少自动播放。
+    this.shuffleBag = this.shuffleBag.filter(k => poolAll.includes(k) && k !== this.act);
+    if (!this.shuffleBag.length) {
+      this.shuffleBag = poolAll.filter(k => k !== this.act);
+      for (let i = this.shuffleBag.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [this.shuffleBag[i], this.shuffleBag[j]] = [this.shuffleBag[j], this.shuffleBag[i]];
+      }
+    }
+    // 袋内优先避开最近播过的（不破坏覆盖：只是本轮内先后次序）
     const recent = this.history.slice(-Math.min(3, poolAll.length - 1));
-    let pool = poolAll.filter(k => !recent.includes(k) && k !== this.act);
-    if (!pool.length) pool = poolAll.filter(k => k !== this.act);
-    if (!pool.length) pool = poolAll.slice();
-    const isOne = k => {
-      const m = this.getActionMeta(k);
-      return m && m.category === 'oneshot';
-    };
-    const ones = pool.filter(isOne);
-    if (ones.length && Math.random() < 0.18) {
-      return ones[Math.floor(Math.random() * ones.length)];
-    }
-    const calm = pool.filter(k => !isOne(k));
-    if (calm.length) pool = calm;
-    let best = pool[0], bestScore = 1e9;
-    for (const k of pool) {
-      const score = this.poseDiff(this.act, k) + Math.random() * 0.22;
-      if (score < bestScore) { best = k; bestScore = score; }
-    }
-    return best;
+    let idx = this.shuffleBag.findIndex(k => !recent.includes(k));
+    if (idx < 0) idx = 0;
+    return this.shuffleBag.splice(idx, 1)[0];
   }
 
   setLoop(loop, order, seqMode) {
+    const prev = new Set(this.loopOrder);
     this.loopOrder = loop.slice();
     this.actionOrder = order.slice();
     this.seqMode = !!seqMode;
+    // 新勾选的动作立即入袋（排在袋首附近尽快播到），取消勾选的移出袋
+    this.shuffleBag = this.shuffleBag.filter(k => this.loopOrder.includes(k));
+    for (const k of this.loopOrder) {
+      if (!prev.has(k) && k !== this.act && !this.shuffleBag.includes(k)) {
+        this.shuffleBag.unshift(k);
+      }
+    }
     // 顺序播放时取消勾选当前动作：立即结束停留，下一帧切到列表中的下一个
     // （dwellUntil=1e9 量级为拖拽/打字等事件锁定，不打断）
     if (this.seqMode && this.loopOrder.length && !this.loopOrder.includes(this.act)
