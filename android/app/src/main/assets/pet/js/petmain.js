@@ -1077,7 +1077,6 @@ function onKey(p) {
   S.cfg.stat.keys = (S.cfg.stat.keys || 0) + 1;
   S.dirty = true;
   engine.addBubble(p.ch, t);
-  engine.tryBlink(t);
   S.typingUntil = t + TYPING_HOLD;
   const typingAct = engine.resolveBinding('typing');
   if (!S.phys && !S.remind && !S.dragging && typingAct) {
@@ -1087,6 +1086,8 @@ function onKey(p) {
       S.typingActive = true;
       engine.setAction(typingAct, t, { dwell: 1e9 });
     }
+    // 先切到敲键盘动作再触发眨眼：从无眨眼动作敲键时不把眨眼耗在切换淡化期
+    if (engine.act === typingAct) engine.tryBlink(t);
   }
 }
 

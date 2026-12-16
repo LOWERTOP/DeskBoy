@@ -87,12 +87,13 @@ function refineEye(a, W, H, coarse) {
     bx1 = Math.max(wx1, dx1); by1 = Math.max(wy1, dy1);
   }
   const bw = bx1 - bx0 + 1, bh = by1 - by0 + 1;
-  const px = Math.floor(bw * 0.14) + 1;
+  // 外扩须盖住上眼线/眼白月牙：眼白在阴影里偏暖时精修框会缩水，只按眼白包围盒闭眼会残留
+  const px = Math.floor(bw * 0.18) + 2;
   return [
     Math.max(0, x0 + bx0 - px),
-    Math.max(0, y0 + by0 - Math.floor(bh * 0.10) - 1),
+    Math.max(0, y0 + by0 - Math.floor(bh * 0.25) - 2),
     x0 + bx1 + px,
-    y0 + by1 + Math.floor(bh * 0.34) + 1
+    y0 + by1 + Math.floor(bh * 0.40) + 1
   ];
 }
 
@@ -137,7 +138,8 @@ export function synthClosed(sourceCanvas, coarseList, fixed = false) {
   let rects;
   if (fixed) rects = coarseList.map(r => r.slice());
   else rects = coarseList.map(c => refineEye(a, W, H, c)).filter(Boolean);
-  if (rects.length < 2) return null;
+  // 单眼精修失败时只闭成功的那只，不整帧放弃眨眼；双眼都失败才不眨
+  if (rects.length < 1) return null;
 
   const lashes = [];
   for (const rect of rects) {

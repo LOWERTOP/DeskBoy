@@ -1,7 +1,7 @@
 // 渲染引擎：多角色/多帧/动图合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
 import {
   HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, DWELL, DEFAULT_SKIN,
-  STRUGGLE_GRAB_BY_SKIN
+  STRUGGLE_GRAB_BY_SKIN, EYE_FIXED_BY_SKIN
 } from './config.js';
 import { BUILTIN_DAZHUANG, resolveAssetUrls, inferLegacyRefSize } from './character.js';
 import { loadMediaFrames } from './anim_decoder.js';
@@ -22,6 +22,9 @@ const SCRATCH_GAP = [1.8, 3.2];
 const SCRATCH_DUR = 1.0;
 // 真人每分钟眨眼 15~20 次，对应 3.0~7.5s 的随机间隔
 const BLINK_GAP = [2.0, 6.0]; // 真人约10~20次/分，随机间隔
+// 单次眨眼总时长：配合 blinkCurve 半闭过渡，闭眼图 alpha>=0.5 的显示时长约 0.65 倍总时长，
+// 下限 0.22s 保证闭眼至少显示约 140ms，不再闪一下就没
+const BLINK_DUR = [0.22, 0.34];
 // 打字时也不该每敲一下眨一次：两次眨眼之间至少隔这么久
 const BLINK_TYPING_GAP = 2.6;
 const KEY_ROWS = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
@@ -42,10 +45,11 @@ const SIGN_PHRASES = [
 ];
 const SIGN_PHRASE_DUR = 5;
 
+// 眨眼开合曲线：返回值作闭眼图叠加 alpha，0=睁眼 1=全闭，中间值即半闭过渡
 export function blinkCurve(p) {
-  if (p < 0.30) return p / 0.30;
-  if (p < 0.46) return 1;
-  return Math.max(0, 1 - (p - 0.46) / 0.54);
+  if (p < 0.25) return p / 0.25;
+  if (p < 0.55) return 1;
+  return Math.max(0, 1 - (p - 0.55) / 0.45);
 }
 
 export function keyPos(ch) {
@@ -175,7 +179,8 @@ export class Engine {
     this.actT0 = 0;
     this.dwellUntil = 0;
     this.blinkT0 = 0;
-    this.blinkDur = 0.2;
+    this.blinkDur = 0.26;
+    this.pendingBlink = false; // 淡化期内请求的眨眼顺延到淡化结束，不被吞
     this.lastBlinkFire = 0;
     this.nextBlink = nowSec() + rand(2.2, 6.2);
   }
@@ -284,7 +289,10 @@ export class Engine {
           const key = perFrame ? `${act.id}#${idx}` : act.id;
           autoBlinkSprites.set(key, rc);
           const coarse = perFrame ? (act.blink.eyeCoarseList || [])[idx] : act.blink.eyeCoarse;
-          const fixed = perFrame ? (act.blink.eyeFixedList || [])[idx] : act.blink.eyeFixed;
+          // 个别皮肤眼位与通用表差一截时按皮肤覆盖固定框（EYE_FIXED_BY_SKIN）
+          const bySkin = !perFrame && EYE_FIXED_BY_SKIN[act.id]
+            ? EYE_FIXED_BY_SKIN[act.id][variantId] : null;
+          const fixed = bySkin || (perFrame ? (act.blink.eyeFixedList || [])[idx] : act.blink.eyeFixed);
           if (coarse) eyeCoarseMap[key] = coarse;
           if (fixed) eyeFixedMap[key] = fixed;
         }
@@ -512,6 +520,9 @@ export class Engine {
     this.blendBuf = makeCanvas(W, petH);
     this.blendBufCtx = this.blendBuf.getContext('2d');
     this.blendBufCtx.imageSmoothingQuality = 'high';
+    this.blinkBuf = makeCanvas(W, petH); // 半闭过渡：睁眼图上按 alpha 叠闭眼图
+    this.blinkBufCtx = this.blinkBuf.getContext('2d');
+    this.blinkBufCtx.imageSmoothingQuality = 'high';
     this.scratch = makeCanvas(W, petH);
     this.scratchCtx = this.scratch.getContext('2d');
     this.scratchCtx.imageSmoothingQuality = 'high';
@@ -666,13 +677,17 @@ export class Engine {
     return f ? `${this.act}#${f.idx}` : this.act;
   }
 
-  tryBlink(now = nowSec(), minGap = BLINK_TYPING_GAP, dur = 0.15) {
-    if (this.blinkT0) return false;
+  // 外部触发眨眼（打字）：当前帧无闭眼图时不消耗眨眼计时；切换淡化期内顺延到淡化结束
+  tryBlink(now = nowSec(), minGap = BLINK_TYPING_GAP, dur = 0.26) {
+    if (this.blinkT0 || this.pendingBlink) return false;
     if (now - this.lastBlinkFire < minGap) return false;
-    this.blinkT0 = now;
+    const frame = this.currentFrame(now);
+    if (!frame || !frame.closedCanvas) return false;
     this.lastBlinkFire = now;
-    this.blinkDur = dur;
+    this.blinkDur = Math.max(dur, BLINK_DUR[0]);
     this.nextBlink = now + rand(BLINK_GAP[0], BLINK_GAP[1]);
+    if (this.blend) this.pendingBlink = true;
+    else this.blinkT0 = now;
     return true;
   }
 
@@ -1110,25 +1125,46 @@ export class Engine {
 
     const frame = this.currentFrame(now);
     if (!frame) return;
-    const hasClosed = !!(frame && frame.closedCanvas) || this.closed.has(this.act);
+    // 只用当前帧自己的闭眼图：多帧动作某帧合成失败时该帧不眨，不闪现第1帧闭眼图
+    const hasClosed = !!(frame && frame.closedCanvas);
     const meta0 = this.getActionMeta(this.act);
 
-    // 眨眼调度（仅对支持闭眼帧的动作生效）
+    // 眨眼调度（仅对支持闭眼帧的动作生效）；切换淡化期顺延不吞：
+    // 进行中的眨眼暂停计时、到期/外部请求的眨眼等淡化结束再触发
+    if (this.blend && this.blinkT0) this.blinkT0 += dt;
     if (this.blinkT0) {
       if (now - this.blinkT0 >= this.blinkDur) this.blinkT0 = 0;
-    } else if (!this.dragging && !this.phys && !this.remind && !this.blend &&
-      now >= this.nextBlink && hasClosed) {
+    } else if (!this.dragging && !this.phys && !this.remind && !this.blend && hasClosed &&
+      (this.pendingBlink || now >= this.nextBlink)) {
+      const queued = this.pendingBlink;
+      this.pendingBlink = false;
       this.blinkT0 = now;
       this.lastBlinkFire = now;
-      this.blinkDur = rand(0.12, 0.30);
-      this.nextBlink = now + (Math.random() < 0.12 ? 0.34 : rand(BLINK_GAP[0], BLINK_GAP[1]));
+      if (!queued) {
+        this.blinkDur = rand(BLINK_DUR[0], BLINK_DUR[1]);
+        this.nextBlink = now + (Math.random() < 0.12
+          ? this.blinkDur + rand(0.14, 0.22) : rand(BLINK_GAP[0], BLINK_GAP[1]));
+      }
+    } else if (this.pendingBlink && !this.blend && !hasClosed) {
+      this.pendingBlink = false; // 已切到无闭眼图动作，丢弃顺延请求
     }
 
     let img = this._sc(`${this.act}#${frame.idx}`, frame.canvas);
     if (this.blinkT0 && !this.blend && hasClosed) {
+      // 半闭过渡：闭眼图按曲线 alpha 叠在睁眼图上，不再阈值硬切换
       const c = blinkCurve(clamp((now - this.blinkT0) / this.blinkDur, 0, 1));
-      if (c >= 0.5) img = this._sc(`closed:${this.act}#${frame.idx}`,
-        frame.closedCanvas || this.closed.get(this.act)) || img;
+      const closedImg = this._sc(`closed:${this.act}#${frame.idx}`, frame.closedCanvas);
+      if (closedImg && c >= 0.99) img = closedImg;
+      else if (closedImg && c > 0.01 && this.blinkBuf) {
+        const bb = this.blinkBufCtx;
+        bb.clearRect(0, 0, W, petH);
+        bb.globalAlpha = 1;
+        bb.drawImage(img, 0, 0);
+        bb.globalAlpha = c;
+        bb.drawImage(closedImg, 0, 0);
+        bb.globalAlpha = 1;
+        img = this.blinkBuf;
+      }
     }
     const st = this.stageCtx;
     st.clearRect(0, 0, W, petH);

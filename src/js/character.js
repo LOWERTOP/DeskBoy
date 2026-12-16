@@ -75,7 +75,7 @@ function buildBuiltinDazhuangRaw() {
         frameDur: 0.24,
         dwell: DWELL.slice(),
         frames: mFrames,
-        blink: { mode: 'auto', eyeCoarseList: [EYE_COARSE.music, EYE_COARSE.music2, EYE_COARSE.music3, EYE_COARSE.music2] },
+        blink: { mode: 'auto', eyeCoarseList: [null, EYE_COARSE.music2, EYE_COARSE.music3, EYE_COARSE.music2], eyeFixedList: [EYE_FIXED.music, null, null, null] },
         effects: {
           legSwing: true,
           notes: {
@@ -169,7 +169,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '2.2.6.24-Dev',
+    version: '2.2.6.25-Dev',
     builtin: true,
     avatar: 'avatar_shy.png',
     defaultScale: DEFAULT_SCALE,
