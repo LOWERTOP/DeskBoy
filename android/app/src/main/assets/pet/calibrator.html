@@ -371,6 +371,10 @@
   <section class="editor-pane">
     <div class="subbar">
       <div class="field">
+        <button id="btnUndo" title="后退：撤销上一步修改 (Ctrl+Z)" disabled>↶ 后退</button>
+        <button id="btnRedo" title="前进：重做已撤销的修改 (Ctrl+Y / Ctrl+Shift+Z)" disabled>↷ 前进</button>
+      </div>
+      <div class="field">
         <span>视图</span>
         <button id="btnZoomFit" title="自适应画布窗口大小">自适应</button>
         <button id="btnZoomOut" title="缩小视图">-</button>
@@ -434,8 +438,6 @@
         <button id="btnAutoFitAll" title="为当前角色所有动作自动适配大小与落脚点">全部适配</button>
       </div>
       <button id="btnToggleMatte">智能抠图</button>
-      <button id="btnUndo" title="撤销上一步修改 (Ctrl+Z)" disabled>↶ 撤销</button>
-      <button id="btnRedo" title="重做 (Ctrl+Y / Ctrl+Shift+Z)" disabled>↷ 重做</button>
       <button id="btnResetOne">还原当前</button>
       <button id="btnSaveTop" class="ok" title="保存当前角色的锚点、体型与抠图修改 (Ctrl+S)">保存修改</button>
       <label class="field" id="autoSaveWrap" title="调整锚点、体型或画布后自动保存">
@@ -522,7 +524,7 @@
     </div>
     <div class="statusbar">
       <span id="hoverInfo">鼠标坐标: -</span>
-      <span>滚轮以鼠标为中心缩放 · Ctrl+Z/Y 撤销重做 · 拖动选区控制点可缩放/旋转 · 方向键 ±1px (Shift ±5px) · 拖入图片</span>
+      <span>直接点选锚点/抓点/微动框/眼睛框即可拖动 · 滚轮缩放 · Ctrl+Z/Y 后退前进 · 拖动选区控制点可缩放/旋转 · 方向键 ±1px (Shift ±5px) · 拖入图片</span>
     </div>
   </section>
 
