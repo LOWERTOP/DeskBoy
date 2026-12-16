@@ -2,7 +2,7 @@
 import {
   POSE_CANVAS, STRUGGLE_GRAB, POSE_LAYOUT, FILES, ACTIONS,
   NO_LOOP, ONESHOT, SKINS, SKIN_DIRS, DEFAULT_SKIN, POSE_REF,
-  EYE_COARSE, EYE_FIXED, MICRO_MOTION, DEFAULT_SCALE, DWELL
+  EYE_COARSE, EYE_FIXED, BLINK_CONFIG, MICRO_MOTION, DEFAULT_SCALE, DWELL
 } from './config.js';
 import { bridge } from './bridge.js';
 
@@ -76,18 +76,12 @@ function buildBuiltinDazhuangRaw() {
         dwell: DWELL.slice(),
         frames: mFrames,
         blink: {
-          mode: 'auto',
+          mode: BLINK_CONFIG.music.mode,
           frameKeys: ['music', 'music2', 'music3', 'music2'],
           eyeFixedList: [EYE_FIXED.music, EYE_FIXED.music2, EYE_FIXED.music3, EYE_FIXED.music2]
         },
         effects: {
           legSwing: false,
-          microMotion: {
-            ...MICRO_MOTION.music,
-            box: MICRO_MOTION.music.box.slice(),
-            frameKeys: ['music', 'music2', 'music3', 'music2'],
-            list: [MICRO_MOTION.music, MICRO_MOTION.music2, MICRO_MOTION.music3, MICRO_MOTION.music2]
-          },
           notes: {
             enabled: true,
             spots: [[0.250, 0.200], [0.195, 0.100], [0.325, 0.045],
@@ -122,7 +116,7 @@ function buildBuiltinDazhuangRaw() {
         dwell: DWELL.slice(),
         frames: sFrames,
         blink: {
-          mode: 'auto',
+          mode: BLINK_CONFIG.sock.mode,
           frameKeys: ['sock1', 'sock2', 'sock3', 'sock4', 'sock5'],
           eyeFixedList: [EYE_FIXED.sock1, EYE_FIXED.sock2, EYE_FIXED.sock3, EYE_FIXED.sock4, EYE_FIXED.sock5]
         },
@@ -132,13 +126,7 @@ function buildBuiltinDazhuangRaw() {
           origin: [0.26, 0.28]
         },
         effects: {
-          legSwing: false,
-          microMotion: {
-            ...MICRO_MOTION.sock1,
-            box: MICRO_MOTION.sock1.box.slice(),
-            frameKeys: ['sock1', 'sock2', 'sock3', 'sock4', 'sock5'],
-            list: [MICRO_MOTION.sock1, MICRO_MOTION.sock2, MICRO_MOTION.sock3, MICRO_MOTION.sock4, MICRO_MOTION.sock5]
-          }
+          legSwing: false
         }
       });
       continue;
@@ -150,9 +138,14 @@ function buildBuiltinDazhuangRaw() {
       ? 'oneshot'
       : (NO_LOOP.includes(id) ? 'trigger' : 'idle');
 
-    const blink = EYE_FIXED[id]
-      ? { mode: 'auto', eyeFixed: EYE_FIXED[id] }
-      : (EYE_COARSE[id] ? { mode: 'auto', eyeCoarse: EYE_COARSE[id] } : { mode: 'none' });
+    const blinkCfg = BLINK_CONFIG[id] || {};
+    const blink = {
+      mode: blinkCfg.mode || (EYE_FIXED[id] || EYE_COARSE[id] ? 'auto' : 'none'),
+      ...(EYE_FIXED[id] ? { eyeFixed: EYE_FIXED[id] } : {}),
+      ...(EYE_COARSE[id] ? { eyeCoarse: EYE_COARSE[id] } : {}),
+      ...(blinkCfg.gap ? { gap: blinkCfg.gap.slice() } : {}),
+      ...(blinkCfg.dur ? { dur: blinkCfg.dur.slice() } : {})
+    };
 
     const effects = { legSwing: false };
     if (MICRO_MOTION[id]) {
@@ -195,7 +188,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '2.3.0-5-Dev.08',
+    version: '2.3.0-5-Dev.09',
     builtin: true,
     avatar: 'avatar_shy.png',
     defaultScale: DEFAULT_SCALE,
