@@ -57,6 +57,14 @@ let saveInFlight = false;
 let savePromise = null;
 let saveQueued = false;
 let autoSaveTimer = 0;
+let pendingDirtyTimer = 0; // 连续输入(体型/锚点等)时合并重活:历史快照+导出框只在停顿后做一次
+let pendingHistoryKey = '';
+let drawRafId = 0;
+let drawWantEditor = false;
+let drawWantPreviews = false;
+let seatRenderSeq = 0;
+let exportBoxTimer = 0;
+let gridRenderSeq = 0;
 let autoSaveEnabled = true;
 let userTouchedSinceLoad = false;
 
@@ -920,7 +928,16 @@ function buildExportManifest(variantIds = null) {
   return raw;
 }
 
-function updateExportBox() {
+function updateExportBox(force = false) {
+  // 导出框是全量清单 pretty 序列化+大文本域赋值,高频调用会卡主线程;
+  // 默认合并到停顿 250ms 后写一次,下载/复制等需立即读值时传 force。
+  if (!force) {
+    clearTimeout(exportBoxTimer);
+    exportBoxTimer = setTimeout(() => updateExportBox(true), 250);
+    return;
+  }
+  clearTimeout(exportBoxTimer);
+  exportBoxTimer = 0;
   $('outBox').value = JSON.stringify(buildExportManifest(), null, 2);
 }
 
@@ -966,6 +983,9 @@ function updateSaveUI(mode = null) {
   if (mode === 'saving') {
     badge.textContent = '保存中…';
     badge.style.color = '#38bdf8';
+  } else if (mode === 'dirty') {
+    badge.textContent = '未保存 *';
+    badge.style.color = '#fbbf24';
   } else if (mode === 'error') {
     badge.textContent = '保存失败';
     badge.style.color = '#f87171';
@@ -980,6 +1000,7 @@ function updateSaveUI(mode = null) {
 
 async function saveAllChanges({ manual = false, silent = false } = {}) {
   if (!curSpec) return false;
+  flushPendingDirtyWork();
   clearTimeout(autoSaveTimer);
   if (saveInFlight) {
     saveQueued = true;
@@ -1249,6 +1270,9 @@ function updateHistoryUI() {
 }
 
 function resetHistory() {
+  clearTimeout(pendingDirtyTimer);
+  pendingDirtyTimer = 0;
+  pendingHistoryKey = '';
   historyUndo = [];
   historyRedo = [];
   historyCoalesce = { key: '', at: 0 };
@@ -1350,6 +1374,7 @@ async function restoreHistorySnapshot(snap) {
 }
 
 async function performUndo() {
+  flushPendingDirtyWork();
   if (!historyUndo.length || restoringHistory) return;
   const prev = historyUndo.pop();
   if (curHistorySnap) historyRedo.push(curHistorySnap);
@@ -1358,6 +1383,7 @@ async function performUndo() {
 }
 
 async function performRedo() {
+  flushPendingDirtyWork();
   if (!historyRedo.length || restoringHistory) return;
   const next = historyRedo.pop();
   if (curHistorySnap) historyUndo.push(curHistorySnap);
@@ -1365,21 +1391,45 @@ async function performRedo() {
   setToast('已重做');
 }
 
+function flushPendingDirtyWork() {
+  if (!pendingDirtyTimer) return;
+  clearTimeout(pendingDirtyTimer);
+  pendingDirtyTimer = 0;
+  const key = pendingHistoryKey;
+  pendingHistoryKey = '';
+  if (!restoringHistory) recordHistory('', { coalesceKey: key });
+  updateExportBox(true);
+  updateSaveUI();
+}
+
 function markDirtyAndScheduleAutoSave({ immediate = false, skipHistory = false, historyKey = '' } = {}) {
   userTouchedSinceLoad = true;
-  if (!skipHistory && !restoringHistory) recordHistory('', { coalesceKey: historyKey });
-  updateExportBox();
-  updateSaveUI('dirty');
+  if (historyKey && !immediate) {
+    // 高频连续输入(拖体型滑杆/锚点等):每事件只标脏,历史快照与导出框
+    // 全量序列化合并到停顿 300ms 后做一次,避免主线程被反复占满卡死。
+    // 历史语义不变:curHistorySnap 仍是本轮修改前快照,停顿后捕获终态入栈。
+    if (!skipHistory) pendingHistoryKey = historyKey;
+    updateSaveUI('dirty');
+    clearTimeout(pendingDirtyTimer);
+    pendingDirtyTimer = setTimeout(flushPendingDirtyWork, 300);
+  } else {
+    flushPendingDirtyWork();
+    if (!skipHistory && !restoringHistory) recordHistory('', { coalesceKey: historyKey });
+    updateExportBox();
+    updateSaveUI('dirty');
+  }
   clearTimeout(autoSaveTimer);
   if (!autoSaveEnabled || !canAutoSaveNow()) return;
   if (immediate) {
     saveAllChanges({ manual: false, silent: true });
   } else {
+    // 连续调整时拉长自动保存间隔(松手 change 事件仍立即保存),
+    // 避免保存的刷盘/重渲染/清媒体缓存与拖动互相抢主线程。
     autoSaveTimer = setTimeout(() => {
       if (autoSaveEnabled && canAutoSaveNow() && isDirty()) {
         saveAllChanges({ manual: false, silent: true });
       }
-    }, 500);
+    }, historyKey ? 1500 : 500);
   }
 }
 
@@ -1895,7 +1945,7 @@ function hitTestBoxes(px, py, act, mf) {
     const [lx, ly] = toBoxLocal(obb, px, py);
     const hw = obb.w * 0.5, hh = obb.h * 0.5;
     const isSel = selectedBox && target.kind === selectedBox.kind && target.index === selectedBox.index;
-    const allowHandles = isSel || (editMode === 'micro' && target.kind === 'micro') || (editMode === 'eyes' && target.kind === 'eye');
+    const allowHandles = true; // 直接选取：任意模式下选框手柄均可命中
     if (allowHandles) {
       if (Math.hypot(lx, ly - (-hh - rotDist)) <= hr * 1.45) {
         return { target, obb, op: 'rotate', cursor: 'grab' };
@@ -1962,7 +2012,7 @@ function drawMicroOverlays(ctx, mf) {
   for (const item of listVisibleBoxes(act, mf)) {
     const isSel = selectedBox && item.target.kind === selectedBox.kind && item.target.index === selectedBox.index;
     const activeMode = (editMode === 'micro' && item.target.kind === 'micro') || (editMode === 'eyes' && item.target.kind === 'eye');
-    drawOBB(item.obb, item.color, item.label, isSel || (activeMode && !selectedBox));
+    drawOBB(item.obb, item.color, item.label, true); // 直接选取：始终显示手柄
   }
   if (boxInteract && boxInteract.op === 'create') {
     const x0 = Math.min(boxInteract.x0, boxInteract.x1);
@@ -2079,6 +2129,7 @@ function pickAnimFrame(media, act, tSec) {
 }
 
 async function drawSeatPreview() {
+  const seq = ++seatRenderSeq;
   const c = $('seatCanvas');
   const ctx = c.getContext('2d');
   const cv = curSpec.canvas;
@@ -2101,6 +2152,7 @@ async function drawSeatPreview() {
   if (ghostOn && defId && curActId !== defId && curSpec.actionMap.has(defId)) {
     const gAct = curSpec.actionMap.get(defId);
     const gm = await getActionMedia(curSpec, curVariant, gAct);
+    if (seq !== seatRenderSeq) return;
     if (gm[0]) {
       const gf = gAct.frames[0];
       const gax = Number.isFinite(gf.ax) ? gf.ax : gm[0].w * 0.5;
@@ -2118,6 +2170,7 @@ async function drawSeatPreview() {
   const act = curSpec.actionMap.get(curActId);
   if (act) {
     const media = await getActionMedia(curSpec, curVariant, act);
+    if (seq !== seatRenderSeq) return;
     const tSec = performance.now() / 1000;
     const picked = pickAnimFrame(media, act, tSec);
     if (picked && picked.item) {
@@ -2237,6 +2290,7 @@ async function drawSeatPreview() {
 }
 
 async function drawGridPreview() {
+  const seq = ++gridRenderSeq;
   const c = $('gridCanvas');
   const ctx = c.getContext('2d');
   const list = curSpec.actions;
@@ -2266,6 +2320,7 @@ async function drawGridPreview() {
     ctx.stroke();
 
     const media = await getActionMedia(curSpec, curVariant, act);
+    if (seq !== gridRenderSeq) return;
     if (media[0]) {
       const f = act.frames[0];
       const fax = Number.isFinite(f.ax) ? f.ax : media[0].w * 0.5;
@@ -2286,6 +2341,22 @@ function drawPreviews() {
   else drawGridPreview();
 }
 
+// 高频输入时把编辑器+预览重绘合并到下一帧,同一帧内多次输入只画一次
+function scheduleDraw({ editor = true, previews = true } = {}) {
+  drawWantEditor = drawWantEditor || editor;
+  drawWantPreviews = drawWantPreviews || previews;
+  if (drawRafId) return;
+  drawRafId = requestAnimationFrame(() => {
+    drawRafId = 0;
+    const wantEditor = drawWantEditor;
+    const wantPreviews = drawWantPreviews;
+    drawWantEditor = false;
+    drawWantPreviews = false;
+    if (wantEditor) drawEditor();
+    if (wantPreviews) drawPreviews();
+  });
+}
+
 function clearEditingCaches() {
   for (const item of editedAssets.values()) {
     if (item && item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
@@ -2302,6 +2373,9 @@ function clearEditingCaches() {
 
 function loadCharacterSpec(spec, labelInSession = null, sessionKey = null, preserveState = null) {
   clearTimeout(autoSaveTimer);
+  clearTimeout(pendingDirtyTimer);
+  pendingDirtyTimer = 0;
+  pendingHistoryKey = '';
   clearEditingCaches();
   userTouchedSinceLoad = false;
   curSpec = normalizeManifest(JSON.parse(JSON.stringify(spec.raw || spec)), {
@@ -2770,6 +2844,43 @@ async function applyPointClick(px, py, isDown, ev = null) {
     return;
   }
 
+  // 直接选取：锚点/抓点模式下，点中微动框/眼睛框直接选中拖动，点中抓点直接拖抓点，
+  // 无需先切换到对应模式按钮；点空白处仍按当前模式放置锚点/抓点。
+  if ((editMode === 'anchor' || editMode === 'grab') && !boxInteract) {
+    const media = await getActionMedia(curSpec, curVariant, act);
+    const mf = media[Math.min(curFrameIdx, media.length - 1)];
+    if (mf && isDown) {
+      const hit = hitTestBoxes(px, py, act, mf);
+      const f0 = effectiveFrameParams(act, curFrameIdx);
+      const grab = effectiveGrabPoint(act);
+      const near = (pt) => pt && Math.hypot(px - pt.x, py - pt.y) <= 12 / zoom;
+      const anchorPt = (Number.isFinite(f0.ax) && Number.isFinite(f0.ay)) ? { x: f0.ax, y: f0.ay } : null;
+      // 锚点/抓点十字优先于选框内部（手柄命中仍归选框）
+      if (hit && hit.op !== 'move') {
+        selectedBox = { ...hit.target };
+        boxInteract = { op: hit.op, target: { ...hit.target }, startPx: px, startPy: py, startOBB: { ...hit.obb }, handle: hit.handle, hx: hit.hx || 0, hy: hit.hy || 0, mf, changed: false };
+        syncBoxAngleUI(); drawEditor(); return;
+      }
+      if (editMode === 'anchor' && grab && near(grab) && !near(anchorPt)) {
+        setEditMode('grab'); return;
+      } else if (editMode === 'grab' && anchorPt && near(anchorPt) && !near(grab)) {
+        setEditMode('anchor'); return;
+      } else if (hit && !near(anchorPt) && !near(grab)) {
+        selectedBox = { ...hit.target };
+        boxInteract = { op: hit.op, target: { ...hit.target }, startPx: px, startPy: py, startOBB: { ...hit.obb }, handle: hit.handle, hx: hit.hx || 0, hy: hit.hy || 0, mf, changed: false };
+        syncBoxAngleUI(); drawEditor(); return;
+      } else if (!hit) {
+        selectedBox = null; syncBoxAngleUI();
+      }
+    }
+  }
+  if (boxInteract && (editMode === 'anchor' || editMode === 'grab')) {
+    // 直接选取拖动中：复用微动/眼睛的移动缩放旋转逻辑
+    const saved = editMode; editMode = boxInteract.target.kind === 'micro' ? 'micro' : 'eyes';
+    try { await applyPointClick(px, py, isDown, ev); } finally { editMode = saved; }
+    return;
+  }
+
   if (editMode === 'grab') {
     setWritableGrabPoint(act, { x: Math.round(px), y: Math.round(py) });
   } else {
@@ -2779,8 +2890,7 @@ async function applyPointClick(px, py, isDown, ev = null) {
   }
   await syncInputs();
   refreshListRow(curActId);
-  drawEditor();
-  drawPreviews();
+  scheduleDraw();
   markDirtyAndScheduleAutoSave({ historyKey: editMode === 'grab' ? 'drag_grab' : 'drag_anchor' });
 }
 
@@ -2818,7 +2928,7 @@ $('editCanvas').addEventListener('pointermove', async ev => {
   if (draggingPt && !['eyedropper', 'hole'].includes(editMode)) {
     applyPointClick(x, y, false, ev);
   } else {
-    if (editMode === 'micro' || editMode === 'eyes') {
+    if (['micro','eyes','anchor','grab'].includes(editMode)) {
       const act = curSpec && curSpec.actionMap.get(curActId);
       const media = act ? await getActionMedia(curSpec, curVariant, act) : [];
       const mf = media[Math.min(curFrameIdx, media.length - 1)];
@@ -2953,7 +3063,7 @@ for (const [id, key] of [['cW', 'width'], ['cH', 'height'], ['cAx', 'anchorX'], 
     if (!Number.isFinite(v)) return;
     curSpec.canvas[key] = v;
     $('canvasBadge').textContent = `${curSpec.canvas.width}×${curSpec.canvas.height}`;
-    drawPreviews();
+    scheduleDraw({ editor: false });
     markDirtyAndScheduleAutoSave({ historyKey: `canvas_${key}` });
   });
   $(id).addEventListener('change', () => {
@@ -2971,7 +3081,7 @@ $('inAx').addEventListener('input', () => {
   } else {
     ensureWritableFrameParams(act, curFrameIdx).ax = v;
   }
-  refreshListRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave({ historyKey: 'in_ax' });
+  refreshListRow(curActId); scheduleDraw(); markDirtyAndScheduleAutoSave({ historyKey: 'in_ax' });
 });
 $('inAx').addEventListener('change', () => {
   if (autoSaveEnabled && canAutoSaveNow() && isDirty()) saveAllChanges({ manual: false, silent: true });
@@ -2987,7 +3097,7 @@ $('inAy').addEventListener('input', () => {
   } else {
     ensureWritableFrameParams(act, curFrameIdx).ay = v;
   }
-  refreshListRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave({ historyKey: 'in_ay' });
+  refreshListRow(curActId); scheduleDraw(); markDirtyAndScheduleAutoSave({ historyKey: 'in_ay' });
 });
 $('inAy').addEventListener('change', () => {
   if (autoSaveEnabled && canAutoSaveNow() && isDirty()) saveAllChanges({ manual: false, silent: true });
@@ -3000,7 +3110,7 @@ function setBodyScale(val, { syncNumberInput = true } = {}) {
   ensureWritableFrameParams(act, curFrameIdx).s = v;
   if (syncNumberInput) $('inS').value = v.toFixed(2);
   $('inSRange').value = clamp(v, 0.02, 8);
-  refreshListRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave({ historyKey: 'body_s' });
+  refreshListRow(curActId); scheduleDraw(); markDirtyAndScheduleAutoSave({ historyKey: 'body_s' });
 }
 
 $('inS').addEventListener('input', () => {
@@ -4203,7 +4313,7 @@ $('btnExportZip').onclick = async () => {
 
 $('btnDownload').onclick = async () => {
   try {
-    updateExportBox();
+    updateExportBox(true);
     const blob = new Blob([$('outBox').value], { type: 'application/json;charset=utf-8' });
     const res = await saveFileWithDialog({
       defaultName: 'character.json',
@@ -4220,7 +4330,7 @@ $('btnDownload').onclick = async () => {
 };
 
 $('btnCopy').onclick = async () => {
-  updateExportBox();
+  updateExportBox(true);
   const box = $('outBox');
   let ok = false;
   try { await navigator.clipboard.writeText(box.value); ok = true; } catch (_) {}
@@ -4338,7 +4448,7 @@ window.addEventListener('keydown', e => {
     f.ax = (f.ax || 0) + dx;
     f.ay = (f.ay || 0) + dy;
   }
-  syncInputs(); refreshListRow(curActId); drawEditor(); drawPreviews(); markDirtyAndScheduleAutoSave({ historyKey: 'arrow_nudge' });
+  syncInputs(); refreshListRow(curActId); scheduleDraw(); markDirtyAndScheduleAutoSave({ historyKey: 'arrow_nudge' });
 });
 
 async function boot() {
@@ -4394,7 +4504,7 @@ async function boot() {
 
   clearInterval(animTimer);
   animTimer = setInterval(() => {
-    if (previewTab === 'seat' && animOn && curSpec) {
+    if (previewTab === 'seat' && animOn && curSpec && !document.hidden) {
       const act = curSpec.actionMap.get(curActId);
       const hasAnim = act && (
         act.frames.length > 1

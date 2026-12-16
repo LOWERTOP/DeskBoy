@@ -1,6 +1,6 @@
 [package]
 name = "dazhuang"
-version = "2.3.0-5-Dev.7"
+version = "2.3.0-5-Dev.8"
 description = "大壮桌宠 全平台版"
 authors = ["dazhuang"]
 edition = "2021"
