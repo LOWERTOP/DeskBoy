@@ -2129,7 +2129,8 @@ async function drawSeatPreview() {
           const bKey = `${curSpec.id}|${curVariant}|${curActId}|${picked.idx}|${JSON.stringify(effEyes)}`;
           if (previewBlinkCache.key !== bKey) {
             const copy = sourceToCanvas(mf.source);
-            const syn = synthClosed(copy, effEyes, true);
+            const refinedBlink = ['glance','doze','phone','blank','surprise','huglegs','sniff','sitgrieve','scratch','footup','liechin','liehead','lieknee'].includes(curActId) && (!act.frames || act.frames.length <= 1);
+            const syn = synthClosed(copy, effEyes, true, refinedBlink);
             previewBlinkCache = { key: bKey, canvas: syn || null };
           }
           if (previewBlinkCache.canvas) drawSrc = previewBlinkCache.canvas;

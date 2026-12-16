@@ -55,6 +55,9 @@ const S = {
   lastRightOpenAt: 0, rightDownAt: 0,
   // 吸附边缘偷看：{ side: 'left'|'right'|'top'|'bottom' }
   peek: null, peekCursorAt: 0, peekCur: null,
+  // 上次 applyConfig 已生效的 snap_edge 值（null=尚未应用）：只在开关真正
+  // 切换时才强制进/出偷看，见 applyConfig 处说明
+  snapEdgeApplied: null,
   // 传送演出（新建文件夹围观 / 右键召唤删除）
   show: null,
   // 多只大壮碰撞
@@ -657,8 +660,19 @@ async function applyConfig(cfg, initial) {
   engine.zzzEnabled = pet.zzz !== 0;
   if (IS_MAIN) {
     bridge.setTaskbarGuard(pet.taskbar_guard !== 0);
-    if (!pet.snap_edge && S.peek) exitPeek(true);
-    else if (pet.snap_edge && !S.peek && !S.dragging && !S.phys && !firstLoad) maybeSnapEdge(true);
+    // 贴边偷看只在 snap_edge 开关真正切换时强制进/出。旧实现每次
+    // applyConfig（面板里勾选/取消任一动作都会走 apply）都 maybeSnapEdge(true)
+    // 无条件强制偷看：大壮明明已磁吸坐在任务栏上（或用户点一下退出了偷看），
+    // 勾一个动作就被底边偷看再往下挪一截（只露半个头），且 enterPeek 把
+    // dwell 锁到 1e9、applySeat 又被 peek 挡住，动作不再切换，看着像卡死。
+    // 开关没变时不重定位：拖拽松手（maybeSnapEdge(false)）与启动定时器
+    // 已负责该贴边时贴边。
+    const snapEdgeOn = !!pet.snap_edge;
+    const snapEdgeChanged = S.snapEdgeApplied !== null
+      && S.snapEdgeApplied !== snapEdgeOn;
+    S.snapEdgeApplied = snapEdgeOn;
+    if (snapEdgeChanged && !snapEdgeOn && S.peek) exitPeek(true);
+    else if (snapEdgeChanged && snapEdgeOn && !S.peek && !S.dragging && !S.phys && !firstLoad) maybeSnapEdge(true);
   }
 
   if (bridge.isAndroid() && S.panelOpen) dockPetForPanel(true);
@@ -814,6 +828,12 @@ function bindEvents() {
     if (!IS_MAIN) return;
     S.panelOpen = false;
     S.followPausedUntil = 0;
+    // 面板打开期间前台是面板自身，原生 follow 线程发来的 seat 恒为
+    // 「任务栏」且被 panelOpen 挡住积攒成 seatDirty。关面板后若直接
+    // applySeat，就会先把人从窗口顶/任务栏座位拽落到任务栏底（往下挪），
+    // 等前台窗口的 seat 再到才滑回去。过期目标直接丢弃：前台真正变化时
+    // follow 线程的 SeatKey 必然变化并重新发 seat，不会漏跟随。
+    S.seatDirty = false;
     if (bridge.isAndroid()) {
       dockPetForPanel(false);
       const lay = layoutNow();
@@ -2381,11 +2401,16 @@ async function onPanelCmd(p) {
       break;
     }
     case 'apply': {
-      await registry.refresh();
       const patch = p.patch || {};
       const prevCharId = S.cfg.pet.character || 'dazhuang';
       const nextCharId = (patch.pet && patch.pet.character) || prevCharId;
       const charChanged = nextCharId !== prevCharId;
+      const prevPet = { ...S.cfg.pet };
+      // 只在换角色时才重扫角色目录：勾选/取消动作这类纯 loop 变更也
+      // registry.refresh() 会让每次勾选都做一遍目录扫描+清单解析，
+      // 且 apply 在 panelCmdChain 里串行排队，连续勾选时队列越积越长、
+      // 面板像卡死。角色素材变更有 characters-changed 事件单独刷新。
+      if (charChanged) await registry.refresh();
 
       if (patch.pet) {
         for (const k of Object.keys(patch.pet)) {
@@ -2411,23 +2436,29 @@ async function onPanelCmd(p) {
       if (patch.nextRemindId) S.cfg.nextRemindId = patch.nextRemindId;
       if (Array.isArray(patch.ring)) S.cfg.ring = patch.ring.slice(0, 8);
       await applyConfig(S.cfg, false);
-      if (patch.pet && patch.pet.hide_key) {
+      // 原生副作用只在对应字段真的变了才下发：面板 save() 每次都带全部
+      // keep 字段，旧实现勾选一个动作就重注册热键、重写开机自启/右键菜单
+      // 注册表、再调 set_instances（其忙等自旋会占住异步运行时线程）。
+      // 这些同步命令跑在主线程，连续勾选时逐个排队，表现为软件卡死。
+      const petChanged = k => !!(patch.pet && k in patch.pet
+        && String(patch.pet[k]) !== String(prevPet[k]));
+      if (petChanged('hide_key') && patch.pet.hide_key) {
         bridge.registerHotkey(patch.pet.hide_key).catch(() => false);
       }
-      if (patch.pet && ('shot_enabled' in patch.pet || 'shot_key' in patch.pet)) {
+      if (petChanged('shot_enabled') || petChanged('shot_key')) {
         const accel = S.cfg.pet.shot_enabled ? (S.cfg.pet.shot_key || 'Ctrl+Alt+S') : '';
         bridge.registerShotHotkey(accel).catch(() => false);
       }
-      if (patch.pet && 'autostart' in patch.pet) {
+      if (petChanged('autostart')) {
         bridge.setAutostart(!!patch.pet.autostart).catch(() => false);
       }
-      if (patch.pet && 'summon_menu' in patch.pet) {
+      if (petChanged('summon_menu')) {
         const want = !!patch.pet.summon_menu;
         bridge.setSummonMenu(want).then(ok => {
           if (want && !ok) engine.setOSD('info', '右键菜单注册失败', 0, 2.4);
         }).catch(() => {});
       }
-      if (patch.pet && 'instances' in patch.pet) {
+      if (petChanged('instances')) {
         bridge.setInstances(patch.pet.instances || 0).catch(() => 0);
       }
       await persist();

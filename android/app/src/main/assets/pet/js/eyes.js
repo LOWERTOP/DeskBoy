@@ -133,7 +133,7 @@ function medianRing(a, W, H, x0, y0, x1, y1) {
   });
 }
 
-function synthClosedAligned(sourceCanvas, coarseList, fixed = false) {
+function synthClosedAligned(sourceCanvas, coarseList, fixed = false, refined = false) {
   const W = sourceCanvas.width, H = sourceCanvas.height;
   const ctx = sourceCanvas.getContext('2d', { willReadFrequently: true });
   const img = ctx.getImageData(0, 0, W, H);
@@ -146,7 +146,8 @@ function synthClosedAligned(sourceCanvas, coarseList, fixed = false) {
 
   const lashes = [];
   for (const rect of rects) {
-    let [x0, y0, x1, y1] = rect;
+    // 不外扩：标定框已不小于眼睛，外扩会压眉毛/鼻子像素
+    let [x0, y0, x1, y1] = [rect[0], rect[1], rect[2], rect[3]];
     x0 = Math.max(0, Math.round(x0)); y0 = Math.max(0, Math.round(y0));
     x1 = Math.min(W - 1, Math.round(x1)); y1 = Math.min(H - 1, Math.round(y1));
     const w = x1 - x0 + 1, h = y1 - y0 + 1;
@@ -176,16 +177,34 @@ function synthClosedAligned(sourceCanvas, coarseList, fixed = false) {
       }
       if (!lcol) lcol = rcol.slice();
       if (!rcol) rcol = lcol.slice();
-      lcol = lcol.map((v, k) => Math.min(ref[k] + 22, Math.max(ref[k] - 22, v)));
-      rcol = rcol.map((v, k) => Math.min(ref[k] + 22, Math.max(ref[k] - 22, v)));
+      const clampBand = refined ? 12 : 22;
+      lcol = lcol.map((v, k) => Math.min(ref[k] + clampBand, Math.max(ref[k] - clampBand, v)));
+      rcol = rcol.map((v, k) => Math.min(ref[k] + clampBand, Math.max(ref[k] - clampBand, v)));
+      // 行间平滑：逐行取色在发际/衣领附近会跳变形成横向色带（sock5 右眼）
+      if (refined && prev) {
+        lcol = lcol.map((v, k) => v * 0.55 + prev[k] * 0.45);
+        rcol = rcol.map((v, k) => v * 0.55 + prev[k] * 0.45);
+      }
       prev = [(lcol[0] + rcol[0]) / 2, (lcol[1] + rcol[1]) / 2, (lcol[2] + rcol[2]) / 2];
       for (let x = 0; x < w; x++) {
         const t = w > 1 ? x / (w - 1) : 0;
         const i = (y * W + x0 + x) * 4;
-        const fx = Math.max(1, w * 0.10), fy = Math.max(1, h * 0.10);
-        const ex = Math.min(x, w - 1 - x) / fx;
-        const ey = Math.min(y - y0, y1 - y) / fy;
-        const m = Math.min(1, Math.max(0, Math.min(ex, ey)));
+        let m;
+        if (refined) {
+          // 单图睁眼：标定框 = 眼盒外扩 1-2px；框内（距边 >=1px）全覆盖，
+          // 否则眼角像素只混合 41-83% 留残色；底/侧边行半覆盖清下眼睑高光，
+          // 顶边行不触碰防擦眉，框外眉毛/鼻子像素不触碰
+          const dx = Math.min(x, w - 1 - x), dy = Math.min(y - y0, y1 - y);
+          if (dx >= 1 && dy >= 1) m = 1;
+          else if (y === y1 && dx >= 1) m = 0.75;
+          else if (dx === 0 && dy >= 1) m = 0.5;
+          else m = 0;
+        } else {
+          const fx = Math.max(1, w * 0.10), fy = Math.max(1, h * 0.10);
+          const ex = Math.min(x, w - 1 - x) / fx;
+          const ey = Math.min(y - y0, y1 - y) / fy;
+          m = Math.min(1, Math.max(0, Math.min(ex, ey)));
+        }
         if (m <= 0) continue;
         a[i] = a[i] * (1 - m) + (lcol[0] * (1 - t) + rcol[0] * t) * m;
         a[i + 1] = a[i + 1] * (1 - m) + (lcol[1] * (1 - t) + rcol[1] * t) * m;
@@ -201,14 +220,14 @@ function synthClosedAligned(sourceCanvas, coarseList, fixed = false) {
   for (const l of lashes) {
     ctx.save();
     ctx.strokeStyle = `rgb(${l.iris[0]},${l.iris[1]},${l.iris[2]})`;
-    ctx.lineWidth = Math.max(2, l.h * 0.15);
+    ctx.lineWidth = refined ? Math.max(1.2, l.h * 0.055) : Math.max(2, l.h * 0.15);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.beginPath();
     for (let k = 0; k <= 40; k++) {
       const t = k / 40;
-      const x = l.x0 + (0.08 + 0.84 * t) * l.w;
-      const y = l.y0 + l.h * 0.52 + l.h * 0.20 * Math.sin(Math.PI * t);
+      const x = refined ? l.x0 + 2 + (l.w - 5) * t : l.x0 + (0.08 + 0.84 * t) * l.w;
+      const y = l.y0 + l.h * (refined ? 0.50 : 0.52) + l.h * (refined ? 0.18 : 0.20) * Math.sin(Math.PI * t);
       if (k === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
@@ -218,7 +237,7 @@ function synthClosedAligned(sourceCanvas, coarseList, fixed = false) {
   return sourceCanvas;
 }
 
-export function synthClosed(sourceCanvas, coarseList, fixed = false) {
+export function synthClosed(sourceCanvas, coarseList, fixed = false, refined = false) {
   if (!sourceCanvas || !Array.isArray(coarseList) || !coarseList.length) return null;
   const items = coarseList
     .filter(r => Array.isArray(r) && r.length >= 4)
@@ -231,7 +250,7 @@ export function synthClosed(sourceCanvas, coarseList, fixed = false) {
   const rotated = items.filter(it => Math.abs(it.deg) >= 0.25);
   let okCount = 0;
   if (aligned.length) {
-    if (synthClosedAligned(sourceCanvas, aligned.map(it => it.rect), fixed)) okCount++;
+    if (synthClosedAligned(sourceCanvas, aligned.map(it => it.rect), fixed, refined)) okCount++;
   }
   if (rotated.length) {
     const dstCtx = sourceCanvas.getContext('2d');
@@ -260,19 +279,29 @@ export function synthClosed(sourceCanvas, coarseList, fixed = false) {
         Math.round(pw * 0.5 + bw * 0.5),
         Math.round(ph * 0.5 + bh * 0.5)
       ];
-      if (!synthClosedAligned(patch, [localRect], fixed)) continue;
+      if (!synthClosedAligned(patch, [localRect], fixed, refined)) continue;
       okCount++;
       dstCtx.save();
       dstCtx.translate(cx, cy);
       dstCtx.rotate(rad);
       dstCtx.beginPath();
-      dstCtx.rect(-bw * 0.5, -bh * 0.5, bw, bh);
+      // refined 贴回须含框底行/右列（bw+1/bh+1），否则底边残留未遮盖像素
+      if (refined) dstCtx.roundRect(-bw * 0.5, -bh * 0.5, bw + 1, bh + 1, 2);
+      else dstCtx.rect(-bw * 0.5, -bh * 0.5, bw, bh);
       dstCtx.clip();
-      dstCtx.drawImage(
-        patch,
-        pw * 0.5 - bw * 0.5, ph * 0.5 - bh * 0.5, bw, bh,
-        -bw * 0.5, -bh * 0.5, bw, bh
-      );
+      if (refined) {
+        dstCtx.drawImage(
+          patch,
+          pw * 0.5 - bw * 0.5, ph * 0.5 - bh * 0.5, bw + 1, bh + 1,
+          -bw * 0.5, -bh * 0.5, bw + 1, bh + 1
+        );
+      } else {
+        dstCtx.drawImage(
+          patch,
+          pw * 0.5 - bw * 0.5, ph * 0.5 - bh * 0.5, bw, bh,
+          -bw * 0.5, -bh * 0.5, bw, bh
+        );
+      }
       dstCtx.restore();
     }
   }
@@ -310,6 +339,10 @@ export function detectEyeCoarse(canvas) {
   return [best[1],best[2]].map(c=>{const w=c[2]-c[0]+1,h=c[3]-c[1]+1;
     return [Math.max(0,c[0]-w*0.5),Math.max(0,c[1]-h*0.7),Math.min(W,c[2]+w*0.5),Math.min(H,c[3]+h*0.9)];});
 }
+const REFINED_BLINK_POSES = new Set([
+  'glance', 'doze', 'phone', 'blank', 'surprise', 'huglegs', 'sniff',
+  'sitgrieve', 'scratch', 'footup', 'liechin', 'liehead', 'lieknee'
+]);
 export function buildClosedMap(sprites, eyeCoarse = EYE_COARSE, eyeFixed = EYE_FIXED) {
   // sprites: Map key -> canvas（原尺寸）；合成时在副本上操作，绝不改睁眼素材
   const map = new Map();
@@ -317,21 +350,21 @@ export function buildClosedMap(sprites, eyeCoarse = EYE_COARSE, eyeFixed = EYE_F
     const src = sprites.get(key);
     if (!src) continue;
     try {
-      const out = synthClosed(cloneCanvas(src), eyeCoarse[key], false);
+      const out = synthClosed(cloneCanvas(src), eyeCoarse[key], false, REFINED_BLINK_POSES.has(key));
       if (out) map.set(key, out);
     } catch (e) { /* 忽略单帧失败 */ }
   }
   for (const [key, src] of sprites) {
     if (map.has(key) || (eyeCoarse && eyeCoarse[key]) || (eyeFixed && eyeFixed[key])) continue;
     try { const coarse = detectEyeCoarse(src);
-      if (coarse) { const out = synthClosed(cloneCanvas(src), coarse, false); if (out) map.set(key, out); }
+      if (coarse) { const out = synthClosed(cloneCanvas(src), coarse, false, REFINED_BLINK_POSES.has(key)); if (out) map.set(key, out); }
     } catch (e) {}
   }
   for (const key of Object.keys(eyeFixed || {})) {
     const src = sprites.get(key);
     if (!src) continue;
     try {
-      const out = synthClosed(cloneCanvas(src), eyeFixed[key], true);
+      const out = synthClosed(cloneCanvas(src), eyeFixed[key], true, REFINED_BLINK_POSES.has(key));
       if (out) map.set(key, out);
     } catch (e) { /* 忽略单帧失败 */ }
   }

@@ -27,7 +27,7 @@ class PetBridge(
 ) {
 
     companion object {
-        const val VERSION = "2.3.0-5-Dev.05"
+        const val VERSION = "2.3.0-5-Dev.06"
         // 在线更新地址固定内置，不再暴露给用户配置
         const val UPDATE_URL = "https://kejiruanku.cc.cd/dazhuang/latest.json"
 
