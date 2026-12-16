@@ -1691,7 +1691,7 @@ async fn set_instances(app: AppHandle, n: u32) -> Result<u32, String> {
         }
         if let Ok(mut m) = state.desired_rects.lock() {
             m.remove(&label);
-        }
+        };
     }
     // 返回实际存在的额外窗口数，建失败时面板能看到真实结果
     // destroy 是异步的，只数目标范围内的窗口，避免把待销毁的也算进去
