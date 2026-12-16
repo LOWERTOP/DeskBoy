@@ -170,15 +170,16 @@ pub fn lbutton_down() -> bool {
     unsafe { CGEventSourceButtonState(1, 0) != 0 }
 }
 
-static PANEL_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// 设置面板打开/关闭：与 Windows 同语义，面板开着时新桌宠不置顶盖面板
-pub fn set_panel_open(open: bool) {
-    PANEL_OPEN.store(open, std::sync::atomic::Ordering::Relaxed);
-}
-
-pub fn panel_open() -> bool {
-    PANEL_OPEN.load(std::sync::atomic::Ordering::Relaxed)
+pub fn set_fx_hwnd(_hwnd: isize) {}
+pub fn set_shot_hwnd(_hwnd: isize) {}
+pub fn bring_topmost_no_activate(_hwnd: isize) {}
+pub fn set_pin_topmost(_on: bool) {}
+pub fn force_pin_topmost(_hwnd: isize) {}
+pub fn rbutton_down() -> bool { false }
+pub fn bring_window_to_front(_hwnd: isize) {}
+pub fn register_pet_hwnd(_hwnd: isize) {}
+pub fn cursor_monitor_rect() -> Option<(i32, i32, i32, i32)> {
+    virtual_screen()
 }
 
 /// 本地时间戳 YYYYMMDD_HHMMSS（截图文件名用）

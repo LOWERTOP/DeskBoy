@@ -175,10 +175,15 @@
     flex: 1;
     overflow: auto;
     display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 20px;
     position: relative;
+  }
+  /* 用内层 margin:auto 替代 flex align/justify center：放大超屏时自动退回原点，
+     避免负向居中溢出导致顶部/左侧内容无法滚动到达 */
+  .canvas-stage {
+    margin: auto;
+    padding: 20px;
+    flex-shrink: 0;
+    display: inline-flex;
   }
   .canvas-wrap.dragover { outline: 2px dashed var(--accent); outline-offset: -8px; background: rgba(56,189,248,0.06); }
   .checker {
@@ -197,6 +202,7 @@
   .bg-magenta { background: #ff00ff; }
   #editCanvas {
     display: block;
+    flex-shrink: 0;
     cursor: crosshair;
     box-shadow: 0 12px 36px rgba(0,0,0,0.55);
     border: 1px solid var(--border);
@@ -335,6 +341,7 @@
     <select id="charSelect" style="min-width:165px"></select>
     <button id="btnRenameChar" title="重命名当前自定义角色" style="display:none">重命名</button>
     <button id="btnDeleteChar" class="danger" title="删除当前自定义角色" style="display:none">删除角色</button>
+    <button id="btnResetBuiltin" class="danger" title="清除已保存的自定义覆盖，恢复原装大壮默认参数与素材" style="display:none">恢复原装默认</button>
   </div>
   <div class="field">
     <span>变体</span>
@@ -385,8 +392,11 @@
       </div>
       <div class="field">
         <span>微动 / 眨眼</span>
-        <button id="modeMicro" title="在画布上拖出微动区域（腿部、头部等），再在下方选择方向与幅度">黄色: 微动区域</button>
-        <button id="modeEyes" title="在画布上依次拖出左右两只眼睛的范围（需要两个框）">品红: 眼睛范围</button>
+        <button id="modeMicro" title="在画布上拖出微动区域，也可直接拖动已添加选区的边框/角点缩放或顶部手柄旋转">黄色: 微动区域</button>
+        <button id="modeEyes" title="在画布上依次拖出左右两只眼睛的范围，也可直接拖动已添加选区缩放或旋转">品红: 眼睛范围</button>
+        <span>旋转</span><input type="number" id="inBoxAngle" min="-180" max="180" step="1" value="0" style="width:56px" title="当前选中选区的旋转角度（度）"><span>°</span>
+        <button id="btnBoxAngle0" title="重置当前选区角度为 0°">0°</button>
+        <button id="btnDelSelBox" title="删除当前选中的选区 (Delete)" style="display:none">删选区</button>
         <button id="btnClearMicro" title="清除当前动作的微动区域">清除微动</button>
         <button id="btnClearEyes" title="清除当前动作的眼睛范围（恢复自动找眼）">清除眼睛</button>
       </div>
@@ -424,6 +434,8 @@
         <button id="btnAutoFitAll" title="为当前角色所有动作自动适配大小与落脚点">全部适配</button>
       </div>
       <button id="btnToggleMatte">智能抠图</button>
+      <button id="btnUndo" title="撤销上一步修改 (Ctrl+Z)" disabled>↶ 撤销</button>
+      <button id="btnRedo" title="重做 (Ctrl+Y / Ctrl+Shift+Z)" disabled>↷ 重做</button>
       <button id="btnResetOne">还原当前</button>
       <button id="btnSaveTop" class="ok" title="保存当前角色的锚点、体型与抠图修改 (Ctrl+S)">保存修改</button>
       <label class="field" id="autoSaveWrap" title="调整锚点、体型或画布后自动保存">
@@ -504,11 +516,13 @@
     </div>
 
     <div class="canvas-wrap" id="canvasWrap">
-      <canvas id="editCanvas" class="checker"></canvas>
+      <div class="canvas-stage" id="canvasStage">
+        <canvas id="editCanvas" class="checker"></canvas>
+      </div>
     </div>
     <div class="statusbar">
       <span id="hoverInfo">鼠标坐标: -</span>
-      <span>滚轮缩放视图 · 点击/拖动定位 · 方向键 ±1px · Shift+方向键 ±5px · 拖入图片</span>
+      <span>滚轮以鼠标为中心缩放 · Ctrl+Z/Y 撤销重做 · 拖动选区控制点可缩放/旋转 · 方向键 ±1px (Shift ±5px) · 拖入图片</span>
     </div>
   </section>
 

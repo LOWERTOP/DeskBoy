@@ -197,12 +197,17 @@ function drawImpact(t, elapsed) {
   const pop = popT < 0.7 ? easeOut(popT / 0.7) * 1.35 : 1.35 - 0.35 * easeOut((popT - 0.7) / 0.3);
   const textA = t < 0.65 ? 1 : Math.max(0, 1 - (t - 0.65) / 0.35);
   if (textA > 0.01) {
+    const fontPx = Math.round(54 * k);
+    const halfW = fontPx * 0.95 * pop + 6 * k;
+    const halfH = fontPx * 0.65 * pop + 6 * k;
+    const tx = Math.min(Math.max(halfW, cx + 62 * k), Math.max(halfW, BOX - halfW));
+    const ty = Math.min(Math.max(halfH, cy - 68 * k - 26 * t * k), Math.max(halfH, BOX - halfH));
     ctx.save();
-    ctx.translate(cx + 62 * k, cy - 68 * k - 26 * t * k);
+    ctx.translate(tx, ty);
     ctx.rotate(-0.18);
     ctx.scale(pop, pop);
     ctx.globalAlpha = textA;
-    ctx.font = `900 ${Math.round(54 * k)}px "Microsoft YaHei","PingFang SC",sans-serif`;
+    ctx.font = `900 ${fontPx}px "Microsoft YaHei","PingFang SC",sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineWidth = 10 * k;
@@ -284,4 +289,9 @@ async function onFly(p) {
 if (TAURI && TAURI.event) {
   TAURI.event.listen('sock-fly', e => onFly(e.payload || {}))
     .catch(e => invoke('debug_log', { msg: 'sock listen fail ' + e }).catch(() => {}));
+}
+if (TAURI && TAURI.core) {
+  invoke('sock_take_pending')
+    .then(p => { if (p) onFly(p); })
+    .catch(() => {});
 }

@@ -1,11 +1,33 @@
 // 配置与动作定义：与旧版 pet.ini 完全兼容（单文件、可迁移）
 // 统一动作画布与“着地/屁股”定位基准（所有动作切换、拖拽放手均以 (anchorX, anchorY) 落坐对齐）
 export const POSE_CANVAS = { W: 600, H: 712, anchorX: 284, anchorY: 496 };
-// 被拎起（struggle）时白衣捏起尖端在原图中的精确坐标，拖拽时锁定跟随鼠标
-export const STRUGGLE_GRAB = { x: 169, y: 4 };
-// 个别皮肤 struggle 捏起尖端位置不同（如白内为内裤后腰捏起），按皮肤覆盖抓点；未列出的皮肤用 STRUGGLE_GRAB
+// 被拎起（struggle）时捏起尖端/抓点在原图中的精确坐标，拖拽时锁定跟随鼠标
+export const STRUGGLE_GRAB = { x: 169, y: 6 };
+// 全部 9 套皮肤 struggle 抓取点（正装衣领、背心尖端、白内后腰、清凉头顶发梢）
 export const STRUGGLE_GRAB_BY_SKIN = {
-  summer_white_inner: { x: 105, y: 82 }
+  std_black: { x: 169, y: 6 },
+  std_white: { x: 169, y: 6 },
+  vest_black: { x: 166, y: 5 },
+  vest_white: { x: 166, y: 5 },
+  summer_black_socks: { x: 196, y: 12 },
+  summer_white_socks: { x: 196, y: 12 },
+  summer_black_inner: { x: 196, y: 12 },
+  summer_white_inner: { x: 105, y: 82 },
+  summer_barefoot: { x: 196, y: 12 }
+};
+// 按皮肤覆盖落位锚点：清凉系 struggle 为正面直立姿态，裆部下缘与正装/背心斜身姿态不同
+export const POSE_LAYOUT_BY_SKIN = {
+  struggle: {
+    std_black: { ax: 152, ay: 298, s: 1.10 },
+    std_white: { ax: 152, ay: 298, s: 1.10 },
+    vest_black: { ax: 152, ay: 298, s: 1.10 },
+    vest_white: { ax: 152, ay: 298, s: 1.10 },
+    summer_black_socks: { ax: 192, ay: 325, s: 1.05 },
+    summer_white_socks: { ax: 195, ay: 325, s: 1.05 },
+    summer_black_inner: { ax: 196, ay: 333, s: 1.05 },
+    summer_white_inner: { ax: 198, ay: 329, s: 1.05 },
+    summer_barefoot: { ax: 198, ay: 329, s: 1.05 }
+  }
 };
 export const HIP_RATIO = POSE_CANVAS.anchorY / POSE_CANVAS.H;
 export const DEFAULT_SCALE = 0.3;
@@ -29,7 +51,7 @@ export const POSE_LAYOUT = {
   laugh2:   { ax: 175, ay: 385, s: 1.00 },
   typing:   { ax: 165, ay: 370, s: 1.00 },
   shy:      { ax: 203, ay: 392, s: 1.00 },
-  struggle: { ax: 144, ay: 283, s: 1.10 },
+  struggle: { ax: 152, ay: 298, s: 1.10 },
   fall:     { ax: 160, ay: 352, s: 1.05 },
   tumble:   { ax: 215, ay: 166, s: 1.05 },
   sign:     { ax: 195, ay: 383, s: 1.00 },
@@ -123,51 +145,188 @@ export const POSE_REF = {
   liechin: [640, 400], liehead: [640, 400], lieknee: [640, 400]
 };
 
-// 睁眼动作的粗略眼位（原帧像素坐标，与 POSE_REF 同坐标系），用于合成闭眼帧。
-// 注意：旧动作眼位原先按 472×525 填充画布标定，2026-12-15 已减去填充偏移统一到原帧坐标；
-// 新增动作（委屈四动作/侧卧）本就是原帧坐标。合成在原帧画布上做，勿再加偏移。
-export const EYE_COARSE = {
-  phone: [[75, 125, 140, 180], [125, 120, 195, 175]],
-  blank: [[147, 89, 209, 143], [193, 97, 263, 163]],
-  surprise: [[124, 98, 174, 151], [178, 101, 234, 153]],
-  typing: [[80, 145, 140, 195], [135, 140, 205, 195]], // 精修定位：各皮肤眼位差约5px，粗框须罩住全部皮肤的双眼
-  doze: [[115, 138, 172, 172], [182, 136, 235, 170]],
-  fall: [[70, 105, 110, 145], [105, 100, 145, 140]],
-  music2: [[144, 124, 196, 160], [210, 126, 258, 162]],
-  music3: [[180, 120, 234, 156], [244, 120, 276, 152]],
-  sock1: [[182, 124, 224, 158], [232, 122, 278, 154]],
-  sock2: [[178, 90, 222, 124], [228, 92, 274, 126]],
-  sock3: [[202, 106, 240, 140], [248, 102, 285, 136]],
-  sock5: [[82, 66, 140, 102], [140, 68, 182, 102]],
-  liechin: [[490, 110, 545, 165], [545, 125, 595, 175]],
-  liehead: [[490, 165, 545, 220], [545, 180, 595, 230]],
-  lieknee: [[470, 65, 525, 120], [525, 80, 580, 135]]
-};
+// 睁眼动作的精确眼位 OBB（原帧像素坐标，与 POSE_REF 同坐标系，支持可选旋转角 [x0,y0,x1,y1,deg]）：
+// 全部 26 个睁眼静态帧均已按 9 套皮肤逐帧校准并覆盖闭合角度（sad/bored/stretch/yawn/laugh/laugh2/sign 本身闭眼）。
+export const EYE_COARSE = {};
 export const EYE_FIXED = {
-  shy: [[187, 125, 230, 158], [247, 124, 277, 157]],
-  glance: [[183, 120, 218, 148], [238, 120, 255, 147]],
-  huglegs: [[138, 192, 175, 215], [198, 188, 246, 210]],
-  sock4: [[170, 119, 192, 132], [207, 110, 236, 125]],
-  sniff: [[191, 147, 221, 166], [237, 155, 259, 175]],
-  sitgrieve: [[219, 163, 253, 180], [262, 164, 288, 180]],
-  scratch: [[219, 164, 254, 181], [260, 165, 286, 181]],
-  footup: [[134, 110, 170, 136], [188, 108, 222, 141]],
-  music: [[114, 114, 133, 144], [156, 132, 197, 162]] // 听歌第1帧：近侧眼贴耳机，精修易误抓，改固定框
+  glance: [[179, 123, 209, 143, -6], [232, 121, 248, 142, 6]],
+  doze: [[119, 146, 156, 162, -4], [185, 143, 218, 159]],
+  phone: [[99, 150, 127, 168, 7], [145, 145, 178, 165, -1]],
+  blank: [[160, 106, 189, 125, 23], [212, 130, 247, 149, 25]],
+  surprise: [[132, 118, 162, 146], [191, 120, 223, 148, 5]],
+  typing: [[88, 162, 117, 183, -4], [140, 158, 174, 179, -4]],
+  shy: [[191, 130, 227, 154], [251, 128, 276, 153]],
+  struggle: [[274, 68, 300, 86, 42], [303, 92, 330, 113, 42]],
+  fall: [[75, 112, 102, 135, -9], [111, 106, 139, 129, -9]],
+  tumble: [[381, 84, 405, 102, 15], [415, 93, 426, 108, 15]],
+  sock1: [[190, 130, 221, 152, -3], [241, 128, 272, 150, -3]],
+  sock2: [[187, 94, 215, 119], [237, 95, 266, 121]],
+  sock3: [[207, 111, 236, 134], [254, 108, 282, 132]],
+  sock4: [[169, 118, 192, 133, -10], [207, 110, 233, 127, -10]],
+  sock5: [[99, 71, 130, 96], [146, 71, 172, 96]],
+  music: [[116, 114, 139, 139, 22], [157, 130, 192, 161, 22]],
+  music2: [[155, 131, 189, 155], [216, 132, 249, 157]],
+  music3: [[191, 126, 226, 150], [249, 124, 272, 149]],
+  huglegs: [[141, 198, 170, 209, 10], [203, 192, 241, 205, -10]],
+  sniff: [[189, 148, 218, 162, 8], [238, 157, 257, 171, 4]],
+  sitgrieve: [[223, 164, 252, 177, 5], [271, 168, 289, 180, -6]],
+  scratch: [[221, 165, 252, 178, 4], [271, 169, 290, 181, -6]],
+  footup: [[139, 114, 166, 129, -3], [187, 122, 206, 137, 13]],
+  // 侧卧三动作：双眼同角，角 = 四眼角连线（面部水平线）方向，闭眼线四端点共线
+  liechin: [[495, 124, 526, 148, 28], [548, 149, 571, 174, 28]],
+  liehead: [[505, 175, 532, 200, 33], [550, 203, 571, 227, 33]],
+  lieknee: [[471, 78, 495, 104, 24], [520, 100, 550, 128, 24]]
 };
-// 个别皮肤同一动作眼位与通用表差一截（如正装抱腿头抬得高、清凉张望整体左移约10px），
-// 按皮肤覆盖固定框；未列出的皮肤用 EYE_FIXED 通用表
+
+const _VEST_AND_SUMMER = [
+  'vest_black', 'vest_white',
+  'summer_black_socks', 'summer_white_socks',
+  'summer_black_inner', 'summer_white_inner', 'summer_barefoot'
+];
+const _ALL_SUMMER = [
+  'summer_black_socks', 'summer_white_socks',
+  'summer_black_inner', 'summer_white_inner', 'summer_barefoot'
+];
+const _mapSkins = (skins, val) => Object.fromEntries(skins.map(s => [s, val]));
+
+// 按皮肤覆盖精确眼位（跨皮肤头位/体型偏移动作已全部对齐；未列出的皮肤沿用 EYE_FIXED）
 export const EYE_FIXED_BY_SKIN = {
-  huglegs: {
-    std_black: [[180, 155, 224, 181], [242, 159, 275, 186]],
-    std_white: [[180, 155, 224, 181], [242, 159, 275, 186]]
-  },
   glance: {
-    summer_black_socks: [[172, 118, 214, 151], [227, 118, 250, 150]],
-    summer_white_socks: [[172, 118, 214, 151], [227, 118, 250, 150]],
-    summer_black_inner: [[172, 118, 214, 151], [227, 118, 250, 150]],
-    summer_white_inner: [[172, 118, 214, 151], [227, 118, 250, 150]],
-    summer_barefoot: [[172, 118, 214, 151], [227, 118, 250, 150]]
+    std_black: [[188, 121, 218, 142, -6], [240, 120, 255, 140, 6]],
+    std_white: [[188, 121, 218, 142, -6], [240, 120, 255, 140, 6]],
+    vest_black: [[184, 122, 214, 143, -6], [236, 122, 252, 142, 6]],
+    vest_white: [[183, 123, 214, 143, -6], [238, 122, 252, 141, 6]],
+    summer_white_socks: [[177, 123, 208, 144, -6], [230, 121, 245, 142, 6]],
+    summer_black_inner: [[177, 123, 207, 144, -6], [230, 121, 245, 142, 6]],
+    summer_white_inner: [[177, 123, 207, 144, -6], [230, 121, 245, 142, 6]],
+    summer_barefoot: [[176, 122, 206, 143, -6], [229, 120, 244, 141, 6]]
+  },
+  doze: {
+    std_black: [[125, 149, 163, 165, -4], [192, 146, 226, 162]],
+    std_white: [[125, 149, 163, 165, -4], [192, 146, 226, 162]],
+    vest_black: [[115, 150, 155, 166, -4], [186, 148, 221, 164]],
+    vest_white: [[115, 150, 155, 166, -4], [186, 147, 221, 164]],
+    summer_black_socks: [[119, 143, 156, 159, -4], [185, 140, 218, 156]],
+    summer_white_socks: [[119, 143, 156, 159, -4], [185, 140, 218, 156]],
+    summer_black_inner: [[117, 146, 155, 162, -4], [183, 143, 217, 159]],
+    summer_white_inner: [[119, 143, 156, 159, -4], [185, 140, 218, 156]]
+  },
+  phone: {
+    std_black: [[87, 150, 118, 168, 7], [137, 145, 170, 165, -1]],
+    std_white: [[87, 150, 118, 168, 7], [137, 145, 170, 165, -1]],
+    vest_black: [[99, 150, 127, 168, 7], [146, 145, 179, 168, -1]],
+    vest_white: [[99, 150, 127, 168, 7], [146, 145, 179, 168, -1]],
+    summer_black_socks: [[99, 150, 123, 168, 7], [145, 145, 178, 165, -1]],
+    summer_black_inner: [[105, 155, 127, 169, 7], [145, 145, 178, 165, -1]]
+  },
+  blank: {
+    std_black: [[160, 107, 189, 127, 23], [212, 131, 246, 151, 25]],
+    std_white: [[160, 107, 189, 127, 23], [212, 131, 246, 151, 25]],
+    vest_black: [[159, 107, 188, 127, 23], [210, 133, 245, 152, 25]],
+    vest_white: [[158, 107, 188, 127, 23], [210, 133, 245, 152, 25]],
+    summer_black_socks: [[160, 104, 190, 124, 23], [213, 128, 247, 148, 25]],
+    summer_white_socks: [[160, 104, 190, 124, 23], [213, 128, 247, 148, 25]],
+    summer_black_inner: [[160, 104, 189, 124, 23], [212, 129, 247, 148, 25]],
+    summer_white_inner: [[160, 104, 190, 124, 23], [213, 128, 247, 148, 25]]
+  },
+  surprise: {
+    summer_black_socks: [[141, 121, 163, 143], [191, 117, 223, 145, 5]],
+    summer_white_socks: [[141, 121, 163, 143], [191, 117, 223, 145, 5]],
+    summer_white_inner: [[141, 121, 163, 143], [191, 117, 223, 145, 5]]
+  },
+  huglegs: {
+    std_black: [[186, 158, 217, 174, 10], [246, 162, 270, 178, -10]],
+    std_white: [[188, 158, 217, 174, 10], [245, 162, 268, 178, -10]]
+  },
+  liechin: {
+    std_black: [[495, 117, 525, 142, 28], [547, 143, 570, 168, 28]],
+    std_white: [[495, 118, 525, 143, 27], [547, 143, 571, 168, 27]]
+  },
+  liehead: {
+    vest_white: [[505, 173, 532, 200, 34], [550, 203, 571, 227, 34]]
+  },
+  lieknee: {
+    std_black: [[469, 78, 493, 103, 24], [518, 100, 548, 127, 24]],
+    std_white: [[470, 76, 494, 104, 25], [519, 100, 548, 128, 25]],
+    summer_white_socks: [[471, 74, 495, 100, 24], [521, 97, 551, 124, 24]]
+  },
+  typing: {
+    vest_black: [[93, 162, 122, 183, -4], [145, 159, 179, 180, -4]],
+    vest_white: [[93, 162, 122, 183, -4], [145, 159, 179, 180, -4]],
+    summer_black_socks: [[91, 160, 120, 181, -4], [143, 157, 177, 178, -4]],
+    summer_white_socks: [[91, 160, 120, 181, -4], [143, 157, 177, 178, -4]],
+    summer_black_inner: [[91, 160, 120, 181, -4], [143, 157, 177, 178, -4]],
+    summer_white_inner: [[91, 160, 120, 181, -4], [143, 157, 177, 178, -4]],
+    summer_barefoot: [[91, 160, 120, 181, -4], [143, 157, 177, 178, -4]]
+  },
+  shy: {
+    summer_black_socks: [[191, 126, 227, 150], [251, 124, 276, 149]],
+    summer_white_socks: [[191, 126, 227, 150], [251, 124, 276, 149]],
+    summer_black_inner: [[191, 126, 227, 150], [251, 124, 276, 149]],
+    summer_white_inner: [[191, 126, 227, 150], [251, 124, 276, 149]],
+    summer_barefoot: [[191, 126, 227, 150], [251, 124, 276, 149]]
+  },
+  struggle: {
+    summer_black_socks: [[186, 91, 217, 117, 6], [233, 96, 258, 122, 6]],
+    summer_white_socks: [[184, 86, 217, 115, 4], [232, 91, 258, 119, 4]],
+    summer_black_inner: [[190, 86, 222, 117], [237, 87, 264, 117]],
+    summer_white_inner: [[183, 81, 219, 111, 2], [233, 84, 261, 112, 2]],
+    summer_barefoot: [[175, 86, 210, 115, 4], [224, 89, 249, 117, 4]]
+  },
+  tumble: {
+    vest_black: [[385, 82, 409, 100, 15], [418, 91, 429, 106, 15]],
+    vest_white: [[385, 82, 409, 100, 15], [418, 91, 429, 106, 15]],
+    summer_black_socks: [[385, 82, 409, 100, 15], [418, 91, 429, 106, 15]],
+    summer_white_socks: [[385, 82, 409, 100, 15], [418, 91, 429, 106, 15]],
+    summer_black_inner: [[385, 82, 409, 100, 15], [418, 91, 429, 106, 15]],
+    summer_white_inner: [[385, 82, 409, 100, 15], [418, 91, 429, 106, 15]],
+    summer_barefoot: [[385, 82, 409, 100, 15], [418, 91, 429, 106, 15]]
+  },
+  sock5: {
+    vest_black: [[112, 70, 143, 95], [159, 70, 185, 95]],
+    vest_white: [[112, 70, 143, 95], [159, 70, 185, 95]],
+    summer_black_socks: [[112, 70, 143, 95], [159, 70, 185, 95]],
+    summer_white_socks: [[112, 70, 143, 95], [159, 70, 185, 95]],
+    summer_black_inner: [[114, 70, 145, 95], [161, 70, 187, 95]],
+    summer_white_inner: [[114, 70, 145, 95], [161, 70, 187, 95]],
+    summer_barefoot: [[114, 70, 145, 95], [161, 70, 187, 95]]
   }
+};
+
+// 坐姿小腿以下微动选区（归一化原图坐标 + 旋转角）：严格位于膝盖下方，不触碰大腿、短裤、手部或小腿以外区域
+export const MICRO_MOTION = {
+  glance:    { enabled: true, box: [0.16, 0.795, 0.88, 0.99], angle: 0,   mode: 'sway', amp: 4.5, period: 3.2 },
+  doze:      { enabled: true, box: [0.16, 0.79,  0.88, 0.99], angle: 0,   mode: 'sway', amp: 4.0, period: 3.6 },
+  sad:       { enabled: true, box: [0.16, 0.79,  0.88, 0.99], angle: 0,   mode: 'sway', amp: 3.0, period: 4.2 },
+  phone:     { enabled: true, box: [0.12, 0.775, 0.82, 0.99], angle: 5,   mode: 'sway', amp: 4.5, period: 3.2 },
+  bored:     { enabled: true, box: [0.12, 0.78,  0.80, 0.99], angle: 5,   mode: 'sway', amp: 4.0, period: 3.4 },
+  blank:     { enabled: true, box: [0.09, 0.79,  0.76, 0.99], angle: 7,   mode: 'sway', amp: 4.0, period: 3.4 },
+  surprise:  { enabled: true, box: [0.06, 0.77,  0.68, 0.99], angle: 6,   mode: 'sway', amp: 4.5, period: 2.8 },
+  stretch:   { enabled: true, box: [0.10, 0.81,  0.70, 0.99], angle: 8,   mode: 'sway', amp: 4.0, period: 3.2 },
+  yawn:      { enabled: true, box: [0.09, 0.79,  0.74, 0.99], angle: 8,   mode: 'sway', amp: 4.0, period: 3.4 },
+  laugh:     { enabled: true, box: [0.16, 0.77,  0.74, 0.99], angle: 0,   mode: 'sway', amp: 5.0, period: 2.6 },
+  laugh2:    { enabled: true, box: [0.16, 0.77,  0.74, 0.99], angle: 0,   mode: 'sway', amp: 5.0, period: 2.6 },
+  typing:    { enabled: true, box: [0.12, 0.80,  0.80, 0.99], angle: 7,   mode: 'sway', amp: 4.5, period: 2.4 },
+  shy:       { enabled: true, box: [0.20, 0.80,  0.88, 0.99], angle: 0,   mode: 'sway', amp: 4.5, period: 3.0 },
+  sign:      { enabled: true, box: [0.16, 0.79,  0.86, 0.99], angle: 0,   mode: 'sway', amp: 4.5, period: 3.0 },
+  music:     { enabled: true, box: [0.14, 0.80,  0.86, 0.99], angle: 0,   mode: 'sway', amp: 5.0, period: 2.4 },
+  music2:    { enabled: true, box: [0.14, 0.80,  0.86, 0.99], angle: 0,   mode: 'sway', amp: 5.0, period: 2.4 },
+  music3:    { enabled: true, box: [0.14, 0.80,  0.86, 0.99], angle: 0,   mode: 'sway', amp: 5.0, period: 2.4 },
+  sock1:     { enabled: true, box: [0.26, 0.78,  0.88, 0.99], angle: 0,   mode: 'sway', amp: 4.0, period: 2.8 },
+  sock2:     { enabled: true, box: [0.33, 0.78,  0.66, 0.99], angle: 0,   mode: 'sway', amp: 4.5, period: 2.8 },
+  sock3:     { enabled: true, box: [0.34, 0.75,  0.86, 0.99], angle: 5,   mode: 'sway', amp: 4.5, period: 2.8 },
+  sock4:     { enabled: true, box: [0.12, 0.77,  0.68, 0.99], angle: 5,   mode: 'sway', amp: 4.5, period: 2.8 },
+  sock5:     { enabled: true, box: [0.20, 0.77,  0.72, 0.99], angle: 4,   mode: 'sway', amp: 4.5, period: 2.8 },
+  sitgrieve: { enabled: true, box: [0.12, 0.785, 0.88, 0.99], angle: 0,   mode: 'sway', amp: 3.5, period: 3.6 },
+  scratch:   { enabled: true, box: [0.12, 0.785, 0.88, 0.99], angle: 0,   mode: 'sway', amp: 3.5, period: 3.6 },
+  sniff:     { enabled: true, box: [0.46, 0.83,  0.80, 0.99], angle: -42, mode: 'sway', amp: 3.5, period: 3.4 },
+  footup:    { enabled: true, box: [0.16, 0.78,  0.48, 0.99], angle: -22, mode: 'sway', amp: 4.0, period: 3.2 },
+  huglegs:   { enabled: true, box: [0.53, 0.85,  0.96, 0.99], angle: 0,   mode: 'sway', amp: 3.0, period: 3.6 }
+};
+
+export const MICRO_MOTION_BY_SKIN = {
+  huglegs: _mapSkins(_VEST_AND_SUMMER, { enabled: true, box: [0.05, 0.82, 0.50, 0.99], angle: 0, mode: 'sway', amp: 3.0, period: 3.6 }),
+  sock5:   _mapSkins(_VEST_AND_SUMMER, { enabled: true, box: [0.23, 0.77, 0.76, 0.99], angle: 4, mode: 'sway', amp: 4.5, period: 2.8 })
 };
 
 // 默认激活全部非触发动作（idle+oneshot，含新增委屈四动作）；触发动作（NO_LOOP）默认不进循环
@@ -192,9 +351,10 @@ export const DEFAULTS = {
     snap_edge: 0,
     // 新建文件夹时偷偷传送过来围观
     peek_folder: 0,
-    // 按住鼠标出现圆环快捷菜单
-    ring_menu: 1,
-    // 截图快捷键
+    // 按住鼠标出现圆环快捷菜单（默认关闭）
+    ring_menu: 0,
+    // 截图功能开关（默认关闭）与快捷键
+    shot_enabled: 0,
     shot_key: 'Ctrl+Alt+S',
     // 桌面右键菜单「召唤大壮」
     summon_menu: 0,
@@ -209,7 +369,7 @@ export const DEFAULTS = {
 
 const BOOL_KEYS = new Set(['follow', 'pin', 'seq', 'clip', 'music', 'remember',
   'sock_black', 'autostart', 'right_click', 'key_log', 'pin_topmost', 'beta_update',
-  'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'summon_menu']);
+  'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_enabled', 'summon_menu']);
 const NUM_KEYS = new Set(['ver', 'x', 'y', 'scale', 'hip', 'music_peak',
   'backlight', 'instances']);
 const LIST_KEYS = new Set(['loop', 'action_order']);
@@ -530,6 +690,7 @@ export function serializeConfig(cfg) {
   push('snap_edge', p.snap_edge ? '1' : '0');
   push('peek_folder', p.peek_folder ? '1' : '0');
   push('ring_menu', p.ring_menu ? '1' : '0');
+  push('shot_enabled', p.shot_enabled ? '1' : '0');
   push('shot_key', p.shot_key || 'Ctrl+Alt+S');
   push('summon_menu', p.summon_menu ? '1' : '0');
   push('instances', Math.min(5, Math.max(0, Math.round(Number(p.instances) || 0))));

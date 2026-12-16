@@ -1,7 +1,7 @@
 {
   "name": "dazhuang",
   "private": true,
-  "version": "2.3.0-5-Dev.2",
+  "version": "2.3.0-5-Dev.6",
   "description": "大壮桌宠 · 全平台版（Windows / macOS / Android）",
   "scripts": {
     "dev": "tauri dev",

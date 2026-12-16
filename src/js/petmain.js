@@ -51,9 +51,13 @@ const S = {
   hoverPreview: null, // 动作界面划过预览: {restore, remain} 移开恢复原动作
   lastTapAt: 0,
   // 圆环快捷菜单
-  ring: null, ringInfo: null, ringOpening: false,
+  ring: null, ringInfo: null, ringOpening: false, ringResolving: false,
+  lastRightOpenAt: 0, rightDownAt: 0,
   // 吸附边缘偷看：{ side: 'left'|'right'|'top'|'bottom' }
   peek: null, peekCursorAt: 0, peekCur: null,
+  // 上次 applyConfig 已生效的 snap_edge 值（null=尚未应用）：只在开关真正
+  // 切换时才强制进/出偷看，见 applyConfig 处说明
+  snapEdgeApplied: null,
   // 传送演出（新建文件夹围观 / 右键召唤删除）
   show: null,
   // 多只大壮碰撞
@@ -204,10 +208,11 @@ function footLine(lay, s) {
 
 function bodyRect(x, y, lay, s) {
   const sc = Number.isFinite(s) ? s : (S.coordScale || 1);
-  const W = lay.W * sc;
+  const baseW = (lay.baseW || lay.W) * sc;
+  const bx = x + (lay.padL || 0) * sc;
   return {
-    x0: x + W * BODY_X0,
-    x1: x + W * BODY_X1,
+    x0: bx + baseW * BODY_X0,
+    x1: bx + baseW * BODY_X1,
     y0: y + headLine(lay, sc),
     y1: y + footLine(lay, sc)
   };
@@ -216,7 +221,7 @@ function bodyRect(x, y, lay, s) {
 // 本体至少要露出多少（宽/高，物理像素）：够看清，也够点中
 function visibleNeed(lay, frac, s) {
   const sc = Number.isFinite(s) ? s : (S.coordScale || 1);
-  const bw = Math.max(1, lay.W * (BODY_X1 - BODY_X0) * sc);
+  const bw = Math.max(1, (lay.baseW || lay.W) * (BODY_X1 - BODY_X0) * sc);
   const bh = Math.max(1, (footLine(lay, sc) - headLine(lay, sc)));
   return {
     w: Math.max(20 * sc, bw * frac),
@@ -513,7 +518,11 @@ async function boot() {
   watchViewport();
   if (IS_MAIN) {
     await bridge.registerHotkey(S.cfg.pet.hide_key).catch(() => false);
-    if (S.cfg.pet.shot_key) bridge.registerShotHotkey(S.cfg.pet.shot_key).catch(() => false);
+    if (S.cfg.pet.shot_enabled && S.cfg.pet.shot_key) {
+      bridge.registerShotHotkey(S.cfg.pet.shot_key).catch(() => false);
+    } else {
+      bridge.registerShotHotkey('').catch(() => false);
+    }
     // 启动时按配置补齐额外的大壮：旧实现只在面板下发 patch 时创建，
     // pet.ini 里 instances=2 重启后一只都不会多出来
     if (bridge.isDesktop() && S.cfg.pet.instances > 0) {
@@ -651,8 +660,19 @@ async function applyConfig(cfg, initial) {
   engine.zzzEnabled = pet.zzz !== 0;
   if (IS_MAIN) {
     bridge.setTaskbarGuard(pet.taskbar_guard !== 0);
-    if (!pet.snap_edge && S.peek) exitPeek(true);
-    else if (pet.snap_edge && !S.peek && !S.dragging && !S.phys && !firstLoad) maybeSnapEdge(true);
+    // 贴边偷看只在 snap_edge 开关真正切换时强制进/出。旧实现每次
+    // applyConfig（面板里勾选/取消任一动作都会走 apply）都 maybeSnapEdge(true)
+    // 无条件强制偷看：大壮明明已磁吸坐在任务栏上（或用户点一下退出了偷看），
+    // 勾一个动作就被底边偷看再往下挪一截（只露半个头），且 enterPeek 把
+    // dwell 锁到 1e9、applySeat 又被 peek 挡住，动作不再切换，看着像卡死。
+    // 开关没变时不重定位：拖拽松手（maybeSnapEdge(false)）与启动定时器
+    // 已负责该贴边时贴边。
+    const snapEdgeOn = !!pet.snap_edge;
+    const snapEdgeChanged = S.snapEdgeApplied !== null
+      && S.snapEdgeApplied !== snapEdgeOn;
+    S.snapEdgeApplied = snapEdgeOn;
+    if (snapEdgeChanged && !snapEdgeOn && S.peek) exitPeek(true);
+    else if (snapEdgeChanged && snapEdgeOn && !S.peek && !S.dragging && !S.phys && !firstLoad) maybeSnapEdge(true);
   }
 
   if (bridge.isAndroid() && S.panelOpen) dockPetForPanel(true);
@@ -713,12 +733,36 @@ function bindEvents() {
   canvas.addEventListener('lostpointercapture', abortDrag);
   window.addEventListener('blur', abortDrag);
   document.addEventListener('visibilitychange', () => { if (document.hidden) abortDrag(); });
-  canvas.addEventListener('contextmenu', e => {
-    e.preventDefault();
+  const openSettingsFromRightClick = () => {
     if (!IS_MAIN) return;
     if (!S.cfg || !S.cfg.pet.right_click) return;
+    const t = now();
+    if (t - (S.lastRightOpenAt || 0) < 0.25) return;
+    S.lastRightOpenAt = t;
     bridge.openPanel('home');
-  });
+  };
+  document.addEventListener('contextmenu', e => {
+    const t = e.target;
+    if (t && t.id === 'panel-root') return;
+    e.preventDefault();
+    openSettingsFromRightClick();
+  }, true);
+  document.addEventListener('mousedown', e => {
+    if (e.button !== 2) return;
+    const t = e.target;
+    if (t && t.id === 'panel-root') return;
+    S.rightDownAt = now();
+  }, true);
+  // 部分 WebView2 非激活状态下右键松开会吞掉 contextmenu，用 mouseup 兜底打开设置
+  document.addEventListener('mouseup', e => {
+    if (e.button !== 2) return;
+    const t = e.target;
+    if (t && t.id === 'panel-root') return;
+    if (!IS_MAIN || !S.cfg || !S.cfg.pet.right_click) return;
+    setTimeout(() => {
+      if (now() - (S.lastRightOpenAt || 0) > 0.25) openSettingsFromRightClick();
+    }, 40);
+  }, true);
   canvas.addEventListener('dblclick', e => {
     e.preventDefault();
     if (S.remind) endRemind(true);
@@ -743,7 +787,9 @@ function bindEvents() {
   bridge.on('clip', p => { if (IS_MAIN) onClip(p); });
   bridge.on('folder-new', p => { if (IS_MAIN) onFolderNew(p); });
   bridge.on('summon', p => { if (IS_MAIN) onSummon(p); });
-  bridge.on('shot-hotkey', () => { if (IS_MAIN) bridge.startShot(); });
+  bridge.on('shot-hotkey', () => {
+    if (IS_MAIN && S.cfg && S.cfg.pet && S.cfg.pet.shot_enabled) bridge.startShot();
+  });
   bridge.on('window-sync', p => {
     if (!p) return;
     if (p.label && p.label !== LABEL) return;
@@ -782,6 +828,12 @@ function bindEvents() {
     if (!IS_MAIN) return;
     S.panelOpen = false;
     S.followPausedUntil = 0;
+    // 面板打开期间前台是面板自身，原生 follow 线程发来的 seat 恒为
+    // 「任务栏」且被 panelOpen 挡住积攒成 seatDirty。关面板后若直接
+    // applySeat，就会先把人从窗口顶/任务栏座位拽落到任务栏底（往下挪），
+    // 等前台窗口的 seat 再到才滑回去。过期目标直接丢弃：前台真正变化时
+    // follow 线程的 SeatKey 必然变化并重新发 seat，不会漏跟随。
+    S.seatDirty = false;
     if (bridge.isAndroid()) {
       dockPetForPanel(false);
       const lay = layoutNow();
@@ -1082,9 +1134,15 @@ async function openRing(cx, cy) {
       return false;
     }
     S.ringInfo = info;
-    // 半径按光标所在显示器 scale 放大，高 DPI 下不再偏小（M11）
-    const ringScale = monitorAt(cx, cy).scale || S.coordScale || 1;
-    S.ring = { cx, cy, items: ringItems(), active: -1, id: 'ring' + Date.now(), r: RING_R * ringScale };
+    // 半径按光标所在显示器 scale 放大，并将圆心限制在当前显示器边界内，避免跨拓展屏被切半
+    const mon = monitorAt(cx, cy);
+    const ringScale = mon.scale || S.coordScale || 1;
+    const r = RING_R * ringScale;
+    const pad = r + 12 * ringScale;
+    const rcx = (mon.w > pad * 2) ? clamp(cx, mon.x + pad, mon.x + mon.w - pad) : mon.x + mon.w * 0.5;
+    const rcy = (mon.h > pad * 2) ? clamp(cy, mon.y + pad, mon.y + mon.h - pad) : mon.y + mon.h * 0.5;
+    S.ring = { cx: rcx, cy: rcy, items: ringItems(), active: -1, id: 'ring' + Date.now(), r };
+    S.ring.active = ringHit(cx, cy);
     sendRing();
     cancelHold(); // 圆环已出现，3 秒长按开面板不再计时
     return true;
@@ -1138,7 +1196,7 @@ function resolveRing() {
   const r = S.ring;
   closeRing();
   if (!r) return;
-  if (r.active === -2) { bridge.openPanel('ring'); return; }
+  if (r.active === -2) { bridge.openPanel('home'); return; }
   if (r.active < 0) return;
   const it = r.items[r.active];
   if (!it) return;
@@ -1152,6 +1210,24 @@ function resolveRing() {
   });
 }
 
+// 同步拖拽旋转外扩画布并保持抓取点/锚点在桌面上绝对位置不动
+function syncDragSpinPad(on) {
+  const prevL = engine.spinPadLc || 0;
+  const prevT = engine.spinPadTc || 0;
+  const res = engine.setDragSpinPad(on);
+  if (!res || !res.changed) return false;
+  const s = S.coordScale || 1;
+  const dx = Math.round((res.padLc - prevL) * s);
+  const dy = Math.round((res.padTc - prevT) * s);
+  const lay = layoutNow();
+  if (S.dragGrab && S.dragging && !S.dragFromPeek) {
+    S.dragGrab.fx = clamp((lay.grabX || lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
+    S.dragGrab.fy = clamp((lay.grabY || lay.H * 0.25) / Math.max(1, lay.H), 0, 1);
+  }
+  moveWindow(S.x - dx, S.y - dy);
+  return true;
+}
+
 // 圆环菜单打开期间松手：触发扇区并把拖拽收尾（窗口回到按下前的位置）
 function finishRingDrag(grab) {
   resolveRing();
@@ -1162,13 +1238,15 @@ function finishRingDrag(grab) {
   S.dragGrab = null;
   S.dragPolling = false;
   engine.dragging = false;
+  engine.resetDragPendulum();
+  syncDragSpinPad(false);
   bridge.setDragging(false);
   S.snap = null;
   S.snapRect = null;
   if (grab && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
     moveWindow(grab.startX, grab.startY);
   }
-  if (!S.remind) engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
+  if (grab && grab.moved && !S.remind) engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
 }
 
 // ---------- 吸附屏幕边缘偷看 ----------
@@ -1346,11 +1424,9 @@ async function onSummon(p) {
       bridge.sockHide();
     }
     if (info) bridge.fxSend({ type: 'clear', layer: 'fx' });
-    // 4) 开传送门回原位
+    // 4) 开传送门回原位（仅互动演出，不实际删除任何文件）
     await teleportTo(home.x, home.y);
-    // 5) 文件丢进回收站
-    const err = await bridge.trashFile(p.path);
-    engine.setOSD('info', err ? ('删除失败：' + err) : '已丢进回收站', 0, 2.4);
+    engine.setOSD('info', '废纸扔飞啦（原文件完好无损）', 0, 2.4);
   } finally {
     if (info) bridge.fxHide();
     S.show = null;
@@ -1403,7 +1479,9 @@ function snapDrag(nx, ny, lay, s) {
   // 缩放按锚点所在显示器取，不按光标所在屏：跨 DPI 屏拖拽时两者不同，
   // 用光标屏缩放算窗宽/锚点会吸偏一截。
   const s0 = Number.isFinite(s) ? s : (S.coordScale || 1);
-  const mon = monitorAt(nx + lay.W * s0 / 2, ny + seatAnchorY(lay, s0));
+  const padL = lay.padL || 0;
+  const baseW = lay.baseW || lay.W;
+  const mon = monitorAt(nx + (padL + baseW * 0.5) * s0, ny + seatAnchorY(lay, s0));
   const ms = mon.scale || s0;
   const anchorOff = seatAnchorY(lay, ms);
   const anchorY = ny + anchorOff;
@@ -1413,19 +1491,21 @@ function snapDrag(nx, ny, lay, s) {
   const headOk = headY >= mon.work_y - 8 * ms;
   if (headOk && Math.abs(anchorY - workBottom) <= SNAP_PX * ms) {
     S.snap = { kind: 'taskbar' };
-    return [clamp(nx, mon.work_x, Math.max(mon.work_x, mon.work_x + mon.work_w - lay.W * ms)),
-      Math.round(workBottom - anchorOff), true];
+    const minX = mon.work_x - padL * ms;
+    const maxX = Math.max(minX, mon.work_x + mon.work_w - (padL + baseW) * ms);
+    return [clamp(nx, minX, maxX), Math.round(workBottom - anchorOff), true];
   }
   const r = S.snapRect;
   // 探测结果会过期：窗口已移动/关闭时还按旧矩形吸，就是吸到空气上
   const fresh = r && (now() - (S.snapRectAt || 0) <= 0.4);
   if (fresh && !r.is_taskbar && Math.abs(anchorY - r.y) <= SNAP_PX * ms &&
-      nx + lay.W * ms > r.x && nx < r.x + r.w &&
+      nx + (padL + baseW) * ms > r.x && nx + padL * ms < r.x + r.w &&
       r.y - anchorOff + headLine(lay, ms) >= mon.work_y - 8 * ms) {
     S.snap = { kind: 'window', rect: r };
     const pad = 8 * ms;
-    return [clamp(nx, r.x + pad, Math.max(r.x + pad, r.x + r.w - lay.W * ms - pad)),
-      Math.round(r.y - anchorOff), true];
+    const minX = r.x + pad - padL * ms;
+    const maxX = Math.max(minX, r.x + r.w - (padL + baseW) * ms - pad);
+    return [clamp(nx, minX, maxX), Math.round(r.y - anchorOff), true];
   }
   S.snap = null;
   return [nx, ny, false];
@@ -1437,15 +1517,31 @@ function pollSnapRect(nx, ny, lay, s) {
   // 按屁股锚点探测顶边邻近窗口，不能用光标点：抓取点在头部，
   // 锚点贴近窗口顶边时光标还在窗口外，旧实现窗口吸附从不触发
   const s0 = Number.isFinite(s) ? s : (S.coordScale || 1);
-  const mon = monitorAt(nx + lay.W * s0 / 2, ny + seatAnchorY(lay, s0));
+  const padL = lay.padL || 0;
+  const baseW = lay.baseW || lay.W;
+  const mon = monitorAt(nx + (padL + baseW * 0.5) * s0, ny + seatAnchorY(lay, s0));
   const ms = mon.scale || s0;
   const anchorY = ny + seatAnchorY(lay, ms);
-  bridge.snapTarget(nx, nx + lay.W * ms, anchorY, SNAP_PX * ms)
+  bridge.snapTarget(nx + padL * ms, nx + (padL + baseW) * ms, anchorY, SNAP_PX * ms)
     .then(r => { S.snapPolling = false; S.snapRect = r; S.snapRectAt = now(); })
     .catch(() => { S.snapPolling = false; });
 }
 
 // ---------- 拖拽 / 抛飞 ----------
+// 真正开始拖拽位移时才切入抓起动画与单摆物理：避免单击或长按呼出圆环时误闪出抓起姿态
+function activateDragMotion(t = now()) {
+  if (!S.dragging || !S.dragGrab || S.dragGrab.moved || S.ring || S.ringOpening) return false;
+  S.dragGrab.moved = true;
+  cancelHold();
+  S.snapHold = null; // 真正拖动后才解除手动吸附保持，松手按新落点决定
+  engine.dragging = true;
+  engine.resetDragPendulum();
+  const dragAct = engine.resolveBinding('drag');
+  if (!S.remind && dragAct) engine.setAction(dragAct, t, { dwell: 1e9 });
+  syncDragSpinPad(true);
+  return true;
+}
+
 function onPointerDown(e) {
   // 只排除右键/中键：WebView2 偶尔给出 button=-1 的 pointerdown，
   // 用 e.button !== 0 会把正常按下也挡掉（表现为完全点不动）
@@ -1472,7 +1568,6 @@ function onPointerDown(e) {
   S.dirty = true;
   S.phys = null;
   S.slide = null;
-  S.snapHold = null; // 重新拖拽即解除手动吸附保持，松手后按新落点决定
   S.dragging = true;
   S.dragPointerId = (e.pointerId !== undefined) ? e.pointerId : null;
   S.dragSeq++;
@@ -1481,13 +1576,7 @@ function onPointerDown(e) {
   S.dragSamples = [];
   S.lastPtrAt = now();
   S.dragPrev = isLoopAction(engine.act) ? engine.act : (engine.resolveBinding('default') || 'glance');
-  engine.dragging = true;
-  engine.dragShake = 0;
   bridge.setDragging(true);
-  // 提醒展示中（举牌 / 扔袜子）按住不切成挣扎姿势：动作和点击区域保持稳定，
-  // 否则两次点击之间人物轮廓变了，第二次点击可能落到透明区，双击就收不到
-  const dragAct = engine.resolveBinding('drag');
-  if (!S.remind && dragAct) engine.setAction(dragAct, now(), { dwell: 1e9 });
   try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
 
   if (bridge.isDesktop()) {
@@ -1500,8 +1589,7 @@ function onPointerDown(e) {
       const mon = monitorAt(cur[0], cur[1]);
       const s = mon.scale || S.coordScale || 1;
       S.coordScale = s;
-      // 普通拖拽：窗口立刻把「抓头发点」对到光标下（手感）。从偷看回位时不能这么做，
-      // 否则刚回位的人又被拽到屏幕边上，等于没回来。
+      // 仅记录抓点比例，不立即移动窗口或切换抓起动作；等鼠标移动超过阈值后再触发抓起动画与抓点对齐
       const fx = fromPeek
         ? clamp((cur[0] - startX) / Math.max(1, lay.W * s), 0, 1)
         : clamp((lay.grabX || lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
@@ -1511,10 +1599,6 @@ function onPointerDown(e) {
       S.dragGrab = {
         fx, fy, startX, startY, startCurX: cur[0], startCurY: cur[1], moved: false
       };
-      if (!fromPeek) {
-        const [nx, ny] = clampToVisibleMonitors(cur[0] - fx * lay.W * s, cur[1] - fy * lay.H * s, lay);
-        moveWindow(nx, ny);
-      }
       S.dragSamples = [{ t: now(), x: cur[0], y: cur[1] }];
     }).catch(() => {});
   } else {
@@ -1526,8 +1610,7 @@ function onPointerDown(e) {
 function onPointerMove(e) {
   if (S.dragging && S.dragPointerId !== null && e.pointerId !== undefined
     && e.pointerId !== S.dragPointerId) return;
-  // 按住判定用屏幕坐标：桌面端按下瞬间窗口会把抓取点对到光标下，
-  // 窗口移动会让 clientX/Y 相对变化并触发一次 pointermove，用它判断会把按住误取消
+  // 按住判定用屏幕坐标：桌面端真正拖动后才会移动窗口，避免 clientX/Y 相对变化误取消按住
   if (S.holdStartAt && Number.isFinite(S.holdScreenX)) {
     if (Math.hypot(e.screenX - S.holdScreenX, e.screenY - S.holdScreenY) > 10) cancelHold();
   }
@@ -1535,19 +1618,17 @@ function onPointerMove(e) {
   e.preventDefault();
   const t = now();
   S.lastPtrAt = t;
-  const last = S.dragSamples[S.dragSamples.length - 1];
-  if (last) {
-    const dtp = Math.max(0.008, t - last.t);
-    const mdx = e.screenX - last.x, mdy = e.screenY - last.y;
-    const speed = Math.hypot(mdx, mdy) / dtp;
-    engine.dragShake = Math.min(1, Math.max(engine.dragShake * 0.72, speed / 2400));
-    // 甩动方向（低通）：决定 360° 摇晃的朝向，静止时速度衰减到 0 自然停摆
-    const mag = Math.hypot(mdx, mdy) || 1;
-    engine.dragDirX = engine.dragDirX * 0.6 + (mdx / mag) * 0.4;
-    engine.dragDirY = engine.dragDirY * 0.6 + (mdy / mag) * 0.4;
-  }
-  if (!S.dragGrab.moved && Math.hypot(e.screenX - S.dragGrab.screenX, e.screenY - S.dragGrab.screenY) >= 6) {
-    S.dragGrab.moved = true;
+  if (!S.dragGrab.moved) {
+    if (Math.hypot(e.screenX - S.dragGrab.screenX, e.screenY - S.dragGrab.screenY) < 6) return;
+    if (!activateDragMotion(t)) return;
+    S.dragSamples = [{ t, x: e.screenX, y: e.screenY }];
+  } else {
+    const last = S.dragSamples[S.dragSamples.length - 1];
+    if (last) {
+      const dtp = Math.max(0.008, t - last.t);
+      const mdx = e.screenX - last.x, mdy = e.screenY - last.y;
+      engine.pushDragMotion(mdx / dtp, mdy / dtp, dtp);
+    }
   }
   const rawX = S.dragGrab.startX + (e.screenX - S.dragGrab.screenX);
   const rawY = S.dragGrab.startY + (e.screenY - S.dragGrab.screenY);
@@ -1567,34 +1648,35 @@ function pollDragCursor() {
     const t = now();
     S.lastPtrAt = t;
     if (S.ring || S.ringOpening) return;
-    const lay = layoutNow();
     const mon = monitorAt(cur[0], cur[1]);
     const s = mon.scale || S.coordScale || 1;
     S.coordScale = s;
-    const last = S.dragSamples[S.dragSamples.length - 1];
-    if (last) {
-      const dtp = Math.max(0.008, t - last.t);
-      const mdx = cur[0] - last.x, mdy = cur[1] - last.y;
-      const speed = Math.hypot(mdx, mdy) / (dtp * Math.max(1, s));
-      engine.dragShake = Math.min(1, Math.max(engine.dragShake * 0.72, speed / 2400));
-      const mag = Math.hypot(mdx, mdy) || 1;
-      engine.dragDirX = engine.dragDirX * 0.6 + (mdx / mag) * 0.4;
-      engine.dragDirY = engine.dragDirY * 0.6 + (mdy / mag) * 0.4;
+    const dist = Math.hypot(cur[0] - S.dragGrab.startCurX, cur[1] - S.dragGrab.startCurY);
+    if (!S.dragGrab.moved) {
+      if (dist < 6 * s) {
+        S.dragSamples = [{ t, x: cur[0], y: cur[1] }];
+        return;
+      }
+      if (!activateDragMotion(t)) return;
+      S.dragSamples = [{ t, x: cur[0], y: cur[1] }];
+    } else {
+      const last = S.dragSamples[S.dragSamples.length - 1];
+      if (last) {
+        const dtp = Math.max(0.008, t - last.t);
+        const mdx = cur[0] - last.x, mdy = cur[1] - last.y;
+        const sc = Math.max(1, s);
+        engine.pushDragMotion(mdx / (dtp * sc), mdy / (dtp * sc), dtp);
+      }
     }
-    if (S.holdStartAt && Math.hypot(cur[0] - S.dragGrab.startCurX, cur[1] - S.dragGrab.startCurY) >= 10 * s) {
-      cancelHold();
-    }
-    if (!S.dragGrab.moved && Math.hypot(cur[0] - S.dragGrab.startCurX, cur[1] - S.dragGrab.startCurY) >= 6 * s) {
-      S.dragGrab.moved = true;
-    }
-    const ox = S.dragGrab.fx * lay.W * s;
-    const oy = S.dragGrab.fy * lay.H * s;
+    const layNow = layoutNow();
+    const ox = S.dragGrab.fx * layNow.W * s;
+    const oy = S.dragGrab.fy * layNow.H * s;
     // 先磁吸、后夹取：先夹取会把锚点挡在吸附线之外（旧顺序下任务栏磁吸够不到），
     // 磁吸命中时落点本身就是合法座位，不再过夹取
     const rawX = cur[0] - ox, rawY = cur[1] - oy;
-    pollSnapRect(rawX, rawY, lay, s);
-    let [nx, ny, snappedDrag] = snapDrag(rawX, rawY, lay, s);
-    if (!snappedDrag) [nx, ny] = clampToVisibleMonitors(rawX, rawY, lay);
+    pollSnapRect(rawX, rawY, layNow, s);
+    let [nx, ny, snappedDrag] = snapDrag(rawX, rawY, layNow, s);
+    if (!snappedDrag) [nx, ny] = clampToVisibleMonitors(rawX, rawY, layNow);
     moveWindow(nx, ny);
     S.dragSamples.push({ t, x: cur[0], y: cur[1] });
     S.dragSamples = S.dragSamples.filter(sp => t - sp.t < 0.25);
@@ -1605,22 +1687,37 @@ function onPointerUp(e) {
   if (e && S.dragging && S.dragPointerId !== null && e.pointerId !== undefined
     && e.pointerId !== S.dragPointerId) return;
   if (S.ring) {
-    // 圆环菜单打开时松手 = 触发扇区，窗口回到按下前的位置
+    // 圆环菜单打开时松手 = 先对齐最新物理光标坐标再触发扇区，窗口回到按下前的位置
+    if (S.ringResolving) return;
     cancelHold();
-    finishRingDrag(S.dragGrab);
+    const grab = S.dragGrab;
+    if (bridge.isDesktop()) {
+      S.ringResolving = true;
+      bridge.cursorPos().then(cur => {
+        if (cur && S.ring) updateRingCursor(cur[0], cur[1]);
+      }).catch(() => {}).finally(() => {
+        S.ringResolving = false;
+        if (S.ring) finishRingDrag(grab);
+      });
+    } else {
+      finishRingDrag(grab);
+    }
     return;
   }
   cancelHold();
   if (!S.dragging) return;
   const grab = S.dragGrab;
+  const wasMoved = !!(grab && grab.moved);
   S.dragging = false;
   S.dragPointerId = null;
   S.dragSeq++;
   S.dragGrab = null;
   S.dragPolling = false;
   engine.dragging = false;
+  engine.resetDragPendulum();
+  syncDragSpinPad(false);
   bridge.setDragging(false);
-  const snapped = !!(S.snap && grab && grab.moved);
+  const snapped = !!(S.snap && wasMoved);
   if (snapped) {
     S.attached = S.snap.kind === 'taskbar' ? { kind: 'taskbar' } : { kind: 'window', id: (S.snap.rect && S.snap.rect.id) || 0 };
     S.dropHoldId = 0;
@@ -1635,21 +1732,21 @@ function onPointerUp(e) {
       S.seatApplied = { id: S.snap.rect.id || 0, x: S.snap.rect.x };
     }
   }
-  else if (grab && grab.moved) S.attached = null;
+  else if (wasMoved) S.attached = null;
   S.snap = null; S.snapRect = null;
-  const [vx, vy] = snapped ? [0, 0] : dragVelocity(now());
+  const [vx, vy] = (snapped || !wasMoved) ? [0, 0] : dragVelocity(now());
   S.dragSamples = []; // 松手后清理样本，不留到下一次拖拽（M15）
   const speed = Math.hypot(vx, vy);
   const s = currentScale();
   const flyAct = engine.resolveBinding('throwFly');
-  if (flyAct && speed > THROW_MIN * s) {
+  if (wasMoved && flyAct && speed > THROW_MIN * s) {
     startThrow(vx, vy);
   } else {
-    if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
+    if (!wasMoved && grab && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
       moveWindow(grab.startX, grab.startY);
     }
-    if (grab && !grab.moved) noteTap();
-    if (!S.remind) engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
+    if (!wasMoved) noteTap();
+    if (!S.remind && wasMoved) engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
     S.followPausedUntil = now() + 0.35;
     S.cfg.pet.x = S.x;
     S.cfg.pet.y = S.y;
@@ -1657,7 +1754,7 @@ function onPointerUp(e) {
     if (!snapped && S.cfg.pet.follow) bridge.requestSeat(); // 已吸附落座不被前台窗口覆盖
     // 贴边偷看模式：松手后靠近屏幕边就贴边偷看；但已磁吸落座的不再抢——
     // 坐在任务栏上时眼睛离屏幕底很近，不加这个守卫每次落座都会变成底边偷看
-    if (grab && grab.moved && !snapped) maybeSnapEdge(false);
+    if (wasMoved && !snapped) maybeSnapEdge(false);
   }
 }
 
@@ -1683,13 +1780,16 @@ function abortDrag() {
   cancelHold();
   if (!S.dragging) return;
   const grab = S.dragGrab;
-  const abortedSnap = (S.snap && grab && grab.moved) ? S.snap : null;
+  const wasMoved = !!(grab && grab.moved);
+  const abortedSnap = (S.snap && wasMoved) ? S.snap : null;
   S.dragging = false;
   S.dragPointerId = null;
   S.dragSeq++;
   S.dragGrab = null;
   S.dragPolling = false;
   engine.dragging = false;
+  engine.resetDragPendulum();
+  syncDragSpinPad(false);
   bridge.setDragging(false);
   S.dragSamples = [];
   S.snap = null; S.snapRect = null;
@@ -1702,10 +1802,10 @@ function abortDrag() {
     };
     S.seatDirty = false;
   }
-  if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
+  if (!wasMoved && grab && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
     moveWindow(grab.startX, grab.startY);
   }
-  if (!S.remind && S.dragPrev && engine.hasAction(S.dragPrev)) {
+  if (!S.remind && wasMoved && S.dragPrev && engine.hasAction(S.dragPrev)) {
     engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
   }
   S.followPausedUntil = now() + 0.35;
@@ -1956,7 +2056,6 @@ function finishThrow() {
 function onKey(p) {
   if (!p || !p.ch || S.hidden) return;
   if (S.cfg && S.cfg.pet && S.cfg.pet.key_log === 0) return;
-  if (S.panelOpen) return;
   const t = now();
   if (t - S.lastKey < KEY_COOLDOWN) return;
   S.lastKey = t;
@@ -1964,12 +2063,12 @@ function onKey(p) {
   S.dirty = true;
   engine.addBubble(p.ch, t);
   S.typingUntil = t + TYPING_HOLD;
+  S.shyActive = false;
   const typingAct = engine.resolveBinding('typing');
-  if (!S.phys && !S.remind && !S.dragging && typingAct) {
-    if (engine.act === typingAct) {
-      S.typingActive = true;
-    } else if (!engine.blend) {
-      S.typingActive = true;
+  if (!S.phys && !S.remind && !S.dragging && typingAct && engine.hasAction(typingAct)) {
+    S.typingActive = true;
+    if (engine.act !== typingAct) {
+      // 淡化过渡期（如刚切完其它动作）也直接抢占到打字动作，不能把按键反馈吞掉
       engine.setAction(typingAct, t, { dwell: 1e9 });
     }
     // 先切到敲键盘动作再触发眨眼：从无眨眼动作敲键时不把眨眼耗在切换淡化期
@@ -2302,11 +2401,16 @@ async function onPanelCmd(p) {
       break;
     }
     case 'apply': {
-      await registry.refresh();
       const patch = p.patch || {};
       const prevCharId = S.cfg.pet.character || 'dazhuang';
       const nextCharId = (patch.pet && patch.pet.character) || prevCharId;
       const charChanged = nextCharId !== prevCharId;
+      const prevPet = { ...S.cfg.pet };
+      // 只在换角色时才重扫角色目录：勾选/取消动作这类纯 loop 变更也
+      // registry.refresh() 会让每次勾选都做一遍目录扫描+清单解析，
+      // 且 apply 在 panelCmdChain 里串行排队，连续勾选时队列越积越长、
+      // 面板像卡死。角色素材变更有 characters-changed 事件单独刷新。
+      if (charChanged) await registry.refresh();
 
       if (patch.pet) {
         for (const k of Object.keys(patch.pet)) {
@@ -2332,22 +2436,29 @@ async function onPanelCmd(p) {
       if (patch.nextRemindId) S.cfg.nextRemindId = patch.nextRemindId;
       if (Array.isArray(patch.ring)) S.cfg.ring = patch.ring.slice(0, 8);
       await applyConfig(S.cfg, false);
-      if (patch.pet && patch.pet.hide_key) {
+      // 原生副作用只在对应字段真的变了才下发：面板 save() 每次都带全部
+      // keep 字段，旧实现勾选一个动作就重注册热键、重写开机自启/右键菜单
+      // 注册表、再调 set_instances（其忙等自旋会占住异步运行时线程）。
+      // 这些同步命令跑在主线程，连续勾选时逐个排队，表现为软件卡死。
+      const petChanged = k => !!(patch.pet && k in patch.pet
+        && String(patch.pet[k]) !== String(prevPet[k]));
+      if (petChanged('hide_key') && patch.pet.hide_key) {
         bridge.registerHotkey(patch.pet.hide_key).catch(() => false);
       }
-      if (patch.pet && 'shot_key' in patch.pet) {
-        bridge.registerShotHotkey(patch.pet.shot_key || '').catch(() => false);
+      if (petChanged('shot_enabled') || petChanged('shot_key')) {
+        const accel = S.cfg.pet.shot_enabled ? (S.cfg.pet.shot_key || 'Ctrl+Alt+S') : '';
+        bridge.registerShotHotkey(accel).catch(() => false);
       }
-      if (patch.pet && 'autostart' in patch.pet) {
+      if (petChanged('autostart')) {
         bridge.setAutostart(!!patch.pet.autostart).catch(() => false);
       }
-      if (patch.pet && 'summon_menu' in patch.pet) {
+      if (petChanged('summon_menu')) {
         const want = !!patch.pet.summon_menu;
         bridge.setSummonMenu(want).then(ok => {
           if (want && !ok) engine.setOSD('info', '右键菜单注册失败', 0, 2.4);
         }).catch(() => {});
       }
-      if (patch.pet && 'instances' in patch.pet) {
+      if (petChanged('instances')) {
         bridge.setInstances(patch.pet.instances || 0).catch(() => 0);
       }
       await persist();
@@ -2476,7 +2587,15 @@ function tickInner() {
     S.hoverT0 = t;
   }
 
-  // 打字姿态维持
+  // 打字姿态守护：按键窗口内若动作未切过去或被其它状态打断后恢复，立刻切回打字；超时退出
+  if (t < S.typingUntil && !S.hidden && !S.phys && !S.remind && !S.dragging && !S.show && !S.peek
+    && typingAct && engine.hasAction(typingAct)) {
+    S.typingActive = true;
+    if (engine.act !== typingAct && !engine.blend) {
+      S.shyActive = false;
+      engine.setAction(typingAct, t, { dwell: 1e9 });
+    }
+  }
   if (S.typingActive && t >= S.typingUntil && !busy) {
     S.typingActive = false;
     if (typingAct && engine.act === typingAct) {
@@ -2547,13 +2666,13 @@ function tickInner() {
   }
 
   // 圆环菜单打开期间独立轮询光标与左键状态（拖拽轮询可能因指针捕获丢失而停摆）
-  if (S.ring && t - (S.ringPollAt || 0) > 0.05) {
+  if (S.ring && !S.ringResolving && t - (S.ringPollAt || 0) > 0.05) {
     S.ringPollAt = t;
     bridge.cursorPos().then(cur => {
-      if (!S.ring) return null;
+      if (!S.ring || S.ringResolving) return null;
       if (cur) updateRingCursor(cur[0], cur[1]);
       return bridge.lbuttonDown().then(down => {
-        if (S.ring && !down) {
+        if (S.ring && !S.ringResolving && !down) {
           cancelHold();
           finishRingDrag(S.dragGrab);
         }
@@ -2597,7 +2716,7 @@ function tickInner() {
 
   const highRate = !!(S.dragging || S.slide || S.phys || engine.blend);
   let rendered = false;
-  if (!S.hidden && (highRate || t - S.lastRenderAt >= 1 / 30)) {
+  if (!S.hidden && (highRate || (t - S.lastRenderAt >= 1 / 30 && engine.needsRender(t)))) {
     S.lastRenderAt = t;
     engine.render(t);
     rendered = true;

@@ -2,7 +2,7 @@
 import {
   POSE_CANVAS, STRUGGLE_GRAB, POSE_LAYOUT, FILES, ACTIONS,
   NO_LOOP, ONESHOT, SKINS, SKIN_DIRS, DEFAULT_SKIN, POSE_REF,
-  EYE_COARSE, EYE_FIXED, DEFAULT_SCALE, DWELL
+  EYE_COARSE, EYE_FIXED, MICRO_MOTION, DEFAULT_SCALE, DWELL
 } from './config.js';
 import { bridge } from './bridge.js';
 
@@ -75,9 +75,19 @@ function buildBuiltinDazhuangRaw() {
         frameDur: 0.24,
         dwell: DWELL.slice(),
         frames: mFrames,
-        blink: { mode: 'auto', eyeCoarseList: [null, EYE_COARSE.music2, EYE_COARSE.music3, EYE_COARSE.music2], eyeFixedList: [EYE_FIXED.music, null, null, null] },
+        blink: {
+          mode: 'auto',
+          frameKeys: ['music', 'music2', 'music3', 'music2'],
+          eyeFixedList: [EYE_FIXED.music, EYE_FIXED.music2, EYE_FIXED.music3, EYE_FIXED.music2]
+        },
         effects: {
-          legSwing: true,
+          legSwing: false,
+          microMotion: {
+            ...MICRO_MOTION.music,
+            box: MICRO_MOTION.music.box.slice(),
+            frameKeys: ['music', 'music2', 'music3', 'music2'],
+            list: [MICRO_MOTION.music, MICRO_MOTION.music2, MICRO_MOTION.music3, MICRO_MOTION.music2]
+          },
           notes: {
             enabled: true,
             spots: [[0.250, 0.200], [0.195, 0.100], [0.325, 0.045],
@@ -111,13 +121,25 @@ function buildBuiltinDazhuangRaw() {
         frameDur: 0.45,
         dwell: DWELL.slice(),
         frames: sFrames,
-        blink: { mode: 'auto', eyeCoarseList: [EYE_COARSE.sock1, EYE_COARSE.sock2, EYE_COARSE.sock3, null, EYE_COARSE.sock5], eyeFixedList: [null, null, null, EYE_FIXED.sock4, null] },
+        blink: {
+          mode: 'auto',
+          frameKeys: ['sock1', 'sock2', 'sock3', 'sock4', 'sock5'],
+          eyeFixedList: [EYE_FIXED.sock1, EYE_FIXED.sock2, EYE_FIXED.sock3, EYE_FIXED.sock4, EYE_FIXED.sock5]
+        },
         projectile: {
           file: 'sockfly.webp',
           launchFrame: 4,
           origin: [0.26, 0.28]
         },
-        effects: { legSwing: true }
+        effects: {
+          legSwing: false,
+          microMotion: {
+            ...MICRO_MOTION.sock1,
+            box: MICRO_MOTION.sock1.box.slice(),
+            frameKeys: ['sock1', 'sock2', 'sock3', 'sock4', 'sock5'],
+            list: [MICRO_MOTION.sock1, MICRO_MOTION.sock2, MICRO_MOTION.sock3, MICRO_MOTION.sock4, MICRO_MOTION.sock5]
+          }
+        }
       });
       continue;
     }
@@ -132,7 +154,10 @@ function buildBuiltinDazhuangRaw() {
       ? { mode: 'auto', eyeFixed: EYE_FIXED[id] }
       : (EYE_COARSE[id] ? { mode: 'auto', eyeCoarse: EYE_COARSE[id] } : { mode: 'none' });
 
-    const effects = { legSwing: !['tumble', 'huglegs', 'sniff', 'sitgrieve', 'scratch', 'footup', 'liechin', 'liehead', 'lieknee'].includes(id) }; // 侧卧不摆腿
+    const effects = { legSwing: false };
+    if (MICRO_MOTION[id]) {
+      effects.microMotion = { ...MICRO_MOTION[id], box: MICRO_MOTION[id].box.slice() };
+    }
     if (['huglegs', 'sniff', 'sitgrieve', 'scratch', 'footup'].includes(id)) effects.hugSway = { enabled: true }; // 委屈类：轻晃+抽泣微颤
     if (id === 'doze' || id === 'sad') effects.zzz = { enabled: true, origin: [0.62, 0.15] }; // 上游2.3.0: 睡觉Zzz
     if (id === 'typing') {
@@ -170,7 +195,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '2.3.0-5-Dev.02',
+    version: '2.3.0-5-Dev.06',
     builtin: true,
     avatar: 'avatar_shy.png',
     defaultScale: DEFAULT_SCALE,
@@ -286,6 +311,9 @@ export function normalizeManifest(raw, meta = {}) {
             : [0.3, 0.3]
         }
       : null;
+    const skinOverrides = (a.skinOverrides && typeof a.skinOverrides === 'object')
+      ? JSON.parse(JSON.stringify(a.skinOverrides))
+      : null;
     actions.push({
       id: aid,
       label: String(a.label || aid),
@@ -297,7 +325,9 @@ export function normalizeManifest(raw, meta = {}) {
       grabPoint,
       blink,
       projectile,
-      effects: a.effects && typeof a.effects === 'object' ? { ...a.effects } : {}
+      effects: a.effects && typeof a.effects === 'object' ? { ...a.effects } : {},
+      userEdited: !!a.userEdited,
+      skinOverrides
     });
   }
 
@@ -331,6 +361,7 @@ export function normalizeManifest(raw, meta = {}) {
     version: String(src.version || '1.0.0'),
     builtin: !!meta.isBuiltin,
     installed: !!(meta.installed || src.installed),
+    hasOverride: !!(meta.hasOverride || src.hasOverride),
     avatar: String(src.avatar || (actions[0] ? actions[0].frames[0].file : '')).replace(/\\/g, '/'),
     defaultScale: defScaleN !== null && defScaleN > 0 ? defScaleN : 0.35,
     defaultAction,
@@ -379,12 +410,30 @@ export function resolveAssetUrls(charSpec, variantId, relFile, opts = {}) {
   const clean = String(relFile).replace(/\\/g, '/').replace(/^\/+/, '');
   if (/^(https?:|blob:|data:)/i.test(clean)) return [clean];
 
-  // 内置大壮使用九套 WebP 服装目录。缺图不再静默回退正装黑袜（会混入错误服装
-  // 且掩盖资产问题，M18）：只给本皮肤路径，加载失败由 engine.loadReport 报告。
+  // 内置大壮使用九套 WebP 服装目录；若存在本地覆盖保存（hasOverride / installed），
+  // 优先读取本地覆盖目录中的已修改/新加素材，未修改的仍回退到随包静态资源。
   if (charSpec && charSpec.builtin && charSpec.id === 'dazhuang') {
     const assetRoot = opts.assetRoot || 'assets';
     const dir = SKIN_DIRS[variantId] || SKIN_DIRS[DEFAULT_SKIN];
-    return [joinUrl(assetRoot, `${dir}/${clean}`)];
+    const out = [];
+    if (charSpec.blobMap instanceof Map) {
+      const cands = [dir ? `${dir}/${clean}` : clean, clean];
+      for (const c of cands) {
+        const hit = charSpec.blobMap.get(c) || charSpec.blobMap.get(c.toLowerCase());
+        if (hit && !out.includes(hit)) out.push(hit);
+      }
+    }
+    if (charSpec.hasOverride || charSpec.installed) {
+      const base = opts.baseUrl || charSpec.baseUrl
+        || `${bridge.charProtocolBase()}/${encodeURIComponent(charSpec.id)}`;
+      for (const c of [dir ? `${dir}/${clean}` : clean, clean]) {
+        const u = appendRev(joinUrl(base, c), charSpec.rev);
+        if (!out.includes(u)) out.push(u);
+      }
+    }
+    const bundled = joinUrl(assetRoot, `${dir}/${clean}`);
+    if (!out.includes(bundled)) out.push(bundled);
+    return out;
   }
 
   const variant = (charSpec.variants || []).find(v => v.id === variantId);
@@ -492,7 +541,22 @@ export class CharacterRegistry {
       const entries = await bridge.listCharacters();
       if (Array.isArray(entries)) {
         for (const item of entries) {
-          if (!item || !item.id || item.id === 'dazhuang') continue;
+          if (!item || !item.id) continue;
+          if (item.id === 'dazhuang') {
+            if (!item.error && item.manifest) {
+              const spec = normalizeManifest(item.manifest, {
+                id: 'dazhuang',
+                rev: item.rev || 0,
+                installed: true,
+                isBuiltin: true,
+                hasOverride: true
+              });
+              if (spec.actions.length) {
+                this.map.set('dazhuang', spec);
+              }
+            }
+            continue;
+          }
           if (item.error || !item.manifest) {
             this.errors.push({ id: item.id, error: item.error || '清单无效' });
             continue;
