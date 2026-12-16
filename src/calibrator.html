@@ -547,6 +547,7 @@
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button id="btnSaveTauri" class="ok" style="display:none">保存到角色并热生效</button>
           <button id="btnExportZip">导出角色 ZIP</button>
+          <label title="不勾选：只导出当前变体；勾选：导出当前角色的全部变体，之后调整动画只需单独更新这个包" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none"><input type="checkbox" id="chkExportAllVariants">导出全部变体</label>
           <button id="btnDownload" class="primary">下载 JSON</button>
           <button id="btnCopy">复制 JSON</button>
         </div>
@@ -587,7 +588,7 @@
       </div>
       <div class="guide-step"><b>3. 保存、重命名与导出路径</b><br>
         • 导入后的临时角色可点顶部 <b>重命名</b> 或 <b>删除角色</b>，桌面端点 <b>保存并安装</b> 即可写入磁盘并热更新到桌宠。<br>
-        • 点击 <b>导出角色 ZIP</b> 或 <b>下载 JSON</b> 时均会弹出保存位置选择框；也可点右侧 <b>设置默认路径</b> 预设导出目录。
+        • 点击 <b>导出角色 ZIP</b> 时，不勾选「导出全部变体」只导出当前变体，勾选则导出当前角色的全部变体；导出 ZIP 或 <b>下载 JSON</b> 时均会弹出保存位置选择框；也可点右侧 <b>设置默认路径</b> 预设导出目录。
       </div>
       <div class="guide-step"><b>快捷键</b>：方向键微调 1px · Shift+方向键微调 5px · Ctrl+S 保存 · 画布滚轮缩放视图</div>
     </div>

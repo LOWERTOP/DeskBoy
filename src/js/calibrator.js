@@ -864,7 +864,7 @@ function syncCanvasInputs() {
   $('canvasBadge').textContent = `${c.width}×${c.height}`;
 }
 
-function buildExportManifest() {
+function buildExportManifest(variantIds = null) {
   const raw = JSON.parse(JSON.stringify(curSpec.raw || {}));
   delete raw.builtin;
   raw.schemaVersion = curSpec.schemaVersion || 1;
@@ -875,7 +875,10 @@ function buildExportManifest() {
   raw.defaultScale = curSpec.defaultScale;
   raw.defaultAction = curSpec.defaultAction;
   raw.canvas = { ...curSpec.canvas };
-  raw.variants = curSpec.variants.map(v => {
+  const exportVariants = Array.isArray(variantIds) && variantIds.length
+    ? curSpec.variants.filter(v => variantIds.includes(v.id))
+    : curSpec.variants;
+  raw.variants = exportVariants.map(v => {
     const vo = { id: v.id, name: v.name, dir: v.dir };
     if (v.fixedSocks) vo.fixedSocks = true;
     return vo;
@@ -904,7 +907,12 @@ function buildExportManifest() {
       effects: a.effects
     };
     if (a.userEdited) obj.userEdited = true;
-    if (a.skinOverrides && Object.keys(a.skinOverrides).length) obj.skinOverrides = a.skinOverrides;
+    if (a.skinOverrides && Object.keys(a.skinOverrides).length) {
+      obj.skinOverrides = Array.isArray(variantIds) && variantIds.length
+        ? Object.fromEntries(Object.entries(a.skinOverrides).filter(([vid]) => variantIds.includes(vid)))
+        : a.skinOverrides;
+      if (!Object.keys(obj.skinOverrides).length) delete obj.skinOverrides;
+    }
     if (a.grabPoint) obj.grabPoint = { x: Math.round(a.grabPoint.x), y: Math.round(a.grabPoint.y) };
     if (a.projectile) obj.projectile = a.projectile;
     return obj;
@@ -4081,17 +4089,36 @@ if ($('btnClearExportDir')) $('btnClearExportDir').onclick = clearDefaultExportD
 
 $('btnExportZip').onclick = async () => {
   try {
-    const manifest = buildExportManifest();
+    const exportAllVariants = !!($('chkExportAllVariants') && $('chkExportAllVariants').checked);
+    const variantIds = exportAllVariants
+      ? curSpec.variants.map(v => v.id)
+      : [curVariant];
+    const manifest = buildExportManifest(variantIds);
     const entries = [{ path: 'character.json', data: JSON.stringify(manifest, null, 2) }];
     const added = new Set(['character.json']);
+    const normDir = v => (v && v.dir ? v.dir.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : '');
+    const otherDirs = curSpec.variants
+      .filter(v => !variantIds.includes(v.id))
+      .map(normDir).filter(Boolean);
+    const belongsToExport = relPath => !otherDirs.some(d => relPath === d || relPath.startsWith(d + '/'));
+    const findEdited = relPath => {
+      for (const vid of variantIds) {
+        const hit = editedAssets.get(assetKey(vid, relPath));
+        if (hit) return hit;
+      }
+      for (const item of editedAssets.values()) {
+        if (item && item.diskRelPath === relPath) return item;
+      }
+      return null;
+    };
 
     if (curSpec.rawFileMap instanceof Map) {
       for (const [relPath, rawItem] of curSpec.rawFileMap.entries()) {
         const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
-        if (!cleanRel || added.has(cleanRel)) continue;
-        const edited = editedAssets.get(assetKey(curVariant, cleanRel));
+        if (!cleanRel || added.has(cleanRel) || !belongsToExport(cleanRel)) continue;
+        const edited = findEdited(cleanRel);
         const zipPath = edited ? (edited.diskRelPath || cleanRel) : cleanRel;
-        if (added.has(zipPath)) continue;
+        if (added.has(zipPath) || !belongsToExport(zipPath)) continue;
         added.add(zipPath);
         if (edited) {
           entries.push({ path: zipPath, data: edited.pngBytes || await canvasToPngBytes(edited.canvas) });
@@ -4102,11 +4129,12 @@ $('btnExportZip').onclick = async () => {
       }
     }
 
-    const pushAsset = async (rel, canvasFallback = null) => {
+    const missingAssets = [];
+    const pushAsset = async (variantId, rel, canvasFallback = null, zipPathOverride = '') => {
       if (!rel) return;
-      const diskRel = resolveDiskRelPath(curSpec, curVariant, rel);
-      const edited = editedAssets.get(assetKey(curVariant, rel));
-      const zipPath = edited ? (edited.diskRelPath || diskRel) : diskRel;
+      const diskRel = resolveDiskRelPath(curSpec, variantId, rel);
+      const edited = editedAssets.get(assetKey(variantId, rel)) || findEdited(diskRel);
+      const zipPath = zipPathOverride || (edited ? (edited.diskRelPath || diskRel) : diskRel);
       if (added.has(zipPath)) return;
       added.add(zipPath);
 
@@ -4119,7 +4147,7 @@ $('btnExportZip').onclick = async () => {
         entries.push({ path: zipPath, data: pendingRawBlobs.get(diskRel) });
         return;
       }
-      const urls = resolveAssetUrls(curSpec, curVariant, rel, {
+      const urls = resolveAssetUrls(curSpec, variantId, rel, {
         assetRoot: assetRootFor(curSpec), baseUrl: curSpec.baseUrl
       });
       for (const u of urls) {
@@ -4133,23 +4161,29 @@ $('btnExportZip').onclick = async () => {
       }
       if (canvasFallback) {
         entries.push({ path: zipPath, data: await canvasToPngBytes(canvasFallback) });
+        return;
       }
+      missingAssets.push(zipPath);
     };
 
-    if (curSpec.avatar) await pushAsset(curSpec.avatar);
-    for (const act of curSpec.actions) {
-      const media = await getActionMedia(curSpec, curVariant, act, false);
-      for (let i = 0; i < act.frames.length; i++) {
-        const rel = act.frames[i].file;
-        const mf = media[Math.min(i, media.length - 1)];
-        await pushAsset(rel, mf ? sourceToCanvas(mf.source) : null);
+    if (curSpec.avatar) await pushAsset(variantIds[0], curSpec.avatar, null, curSpec.avatar);
+    for (const variantId of variantIds) {
+      for (const act of curSpec.actions) {
+        const media = await getActionMedia(curSpec, variantId, act, false);
+        for (let i = 0; i < act.frames.length; i++) {
+          const rel = act.frames[i].file;
+          const mf = media[Math.min(i, media.length - 1)];
+          await pushAsset(variantId, rel, mf ? sourceToCanvas(mf.source) : null);
+        }
+        if (act.blink && act.blink.closedFile) await pushAsset(variantId, act.blink.closedFile);
+        if (act.projectile && act.projectile.file) await pushAsset(variantId, act.projectile.file);
       }
-      if (act.blink && act.blink.closedFile) await pushAsset(act.blink.closedFile);
-      if (act.projectile && act.projectile.file) await pushAsset(act.projectile.file);
     }
 
     const blob = buildZipBlob(entries);
-    const defaultName = `${curSpec.id || 'character'}.zip`;
+    const defaultName = exportAllVariants
+      ? `${curSpec.id || 'character'}.zip`
+      : `${curSpec.id || 'character'}-${curVariant}.zip`;
     const res = await saveFileWithDialog({
       defaultName,
       filterName: '角色压缩包 (.zip)',
@@ -4158,7 +4192,10 @@ $('btnExportZip').onclick = async () => {
       bytesOrBlob: blob
     });
     if (!res.saved) return setToast('已取消导出 ZIP');
-    setToast(`已导出完整角色包（${entries.length} 个文件）：${res.path}`);
+    const scopeLabel = exportAllVariants
+      ? `全部 ${variantIds.length} 个变体`
+      : `当前变体「${(getVariantObj(curSpec, curVariant) || {}).name || curVariant}」`;
+    setToast(`已导出${scopeLabel}角色包（${entries.length} 个文件${missingAssets.length ? `，缺 ${missingAssets.length} 个素材` : ''}）：${res.path}`, missingAssets.length > 0);
   } catch (err) {
     setToast('导出 ZIP 失败：' + err.message, true);
   }
