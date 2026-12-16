@@ -42,7 +42,7 @@ const S = {
   musicOn: false, musicLoudT0: 0, musicLoudLast: 0, noteAt: 0, audioAt: 0,
   remind: null, lastKey: 0, hidden: false, autoHidden: false,
   clipText: '', clipAt: 0, followPausedUntil: 0,
-  seat: null, seatDirty: false, attached: null, dropHoldId: 0, statSaveAt: 0, maskAt: 0, lastMask: null,
+  seat: null, seatDirty: false, attached: null, dropHoldId: 0, snapHold: null, seatApplied: null, statSaveAt: 0, maskAt: 0, lastMask: null,
   lastMaskAct: '', lastMaskScale: 0,
   lastRenderAt: 0, saveAt: 0, dirty: false,
   panelOpen: false, volAt: 0, lastVolume: null,
@@ -155,8 +155,10 @@ function monitorAt(x, y, w = 0, h = 0) {
 
 function currentScale() {
   const lay = layoutNow();
-  return monitorAt(S.x, S.y, lay.W * (S.coordScale || 1), lay.H * (S.coordScale || 1)).scale
-    || S.coordScale || 1;
+  const s0 = S.coordScale || 1;
+  // 按屁股锚点所在显示器取缩放：整窗中心在跨屏/坐任务栏时可能落在另一块屏上
+  return monitorAt(S.x + lay.W * s0 * 0.5, S.y + seatAnchorY(lay, s0)).scale
+    || s0;
 }
 
 function hasMonitorOverlap(x, y, logLay) {
@@ -177,50 +179,62 @@ function hasMonitorOverlap(x, y, logLay) {
 // 左右也有透明边，所以判断「还看不看得见 / 点不点得到」必须用本体：
 // 用整窗重叠率判断时，透明边占满那点重叠，人物其实已经整只在屏幕外，
 // 命中掩膜又全是透明 → 鼠标直接穿透窗口，桌宠就再也拉不回来了。
-// 人物本体在窗口里的占比（实测：头顶约 30%H、脚底约 92%H，左右各留 16% 透明边）。
-// 旧实现拿姿态锚点 anchorY 当「脚底」，它只到窗口 45% 高，于是落坐/裁剪/可点判定全高了一百多像素：
-// 大壮被摆到任务栏以下只露个头顶、鼠标点不到 → 就是「拖到看不见的地方拉不回来」。
-const BODY_X0 = 0.16, BODY_X1 = 0.84, BODY_Y0 = 0.30, BODY_Y1 = 0.92;
+// 纵向头顶/脚底必须由 layout 的 headTopY/feetY 派生，不能写死占窗高比例：
+// headroom 是固定像素（70+70×缩放），不随人物等比，写死比例在默认缩放下
+// 头顶就差约 37px、脚底差约 8px，缩放越大差得越多（见 seat-anchor 审计）。
+// 横向 layout 没有本体边界数据，暂保留左右各 16% 透明边的实测占比。
+const BODY_X0 = 0.16, BODY_X1 = 0.84;
 
-// 脚底线（窗口顶到本体内底边的物理像素距离）
-function footLine(lay, s) {
+function headLine(lay, s) {
   const sc = Number.isFinite(s) ? s : (S.coordScale || 1);
-  return (lay || layoutNow()).H * sc * BODY_Y1;
+  const L = lay || layoutNow();
+  return (Number.isFinite(L.headTopY) ? L.headTopY : L.H * 0.30) * sc;
 }
 
-function bodyRect(x, y, lay) {
-  const s = S.coordScale || 1;
-  const W = lay.W * s, H = lay.H * s;
+// 脚底线（窗口顶到脚底的物理像素距离）
+function footLine(lay, s) {
+  const sc = Number.isFinite(s) ? s : (S.coordScale || 1);
+  const L = lay || layoutNow();
+  return (Number.isFinite(L.feetY) ? L.feetY : L.H * 0.92) * sc;
+}
+
+function bodyRect(x, y, lay, s) {
+  const sc = Number.isFinite(s) ? s : (S.coordScale || 1);
+  const W = lay.W * sc;
   return {
     x0: x + W * BODY_X0,
     x1: x + W * BODY_X1,
-    y0: y + H * BODY_Y0,
-    y1: y + H * BODY_Y1
+    y0: y + headLine(lay, sc),
+    y1: y + footLine(lay, sc)
   };
 }
 
 // 本体至少要露出多少（宽/高，物理像素）：够看清，也够点中
-function visibleNeed(lay, frac) {
-  const s = S.coordScale || 1;
-  const bw = Math.max(1, lay.W * (BODY_X1 - BODY_X0) * s);
-  const bh = Math.max(1, lay.H * (BODY_Y1 - BODY_Y0) * s);
+function visibleNeed(lay, frac, s) {
+  const sc = Number.isFinite(s) ? s : (S.coordScale || 1);
+  const bw = Math.max(1, lay.W * (BODY_X1 - BODY_X0) * sc);
+  const bh = Math.max(1, (footLine(lay, sc) - headLine(lay, sc)));
   return {
-    w: Math.max(20 * s, bw * frac),
-    h: Math.max(20 * s, bh * frac)
+    w: Math.max(20 * sc, bw * frac),
+    h: Math.max(20 * sc, bh * frac)
   };
 }
 
 // 落位时本体至少要露出 75%：只留 45% 时人物其实已被切掉大半个身子，
-// 看着就是「人卡在屏幕边上」，而且点中全靠那点边角，非常难抓回来
+// 看着就是「人卡在屏幕边上」，而且点中全靠那点边角，非常难抓回来。
+// 注意坐任务栏时双腿垂到工作区底边以下，本体露出比约 77%（头顶到锚点 /
+// 头顶到脚底，与缩放无关），刚好在 75% 之上——别把这个比例再调高。
 const CLAMP_FRAC = 0.75;
 
-// 本体在某块显示器的工作区里是否还「看得见、点得到」
+// 本体在某块显示器的工作区里是否还「看得见、点得到」。
+// 本体尺寸按各显示器自己的缩放算：跨 DPI 屏时用当前屏缩放判另一块屏会误判。
 function petReachable(x, y, lay, frac) {
   const f = Number.isFinite(frac) ? frac : 0.45;
-  const a = bodyRect(x, y, lay);
-  const need = visibleNeed(lay, f);
   const mons = S.monitors && S.monitors.length ? S.monitors : [fallbackMonitor()];
   for (const m of mons) {
+    const s = m.scale || S.coordScale || 1;
+    const a = bodyRect(x, y, lay, s);
+    const need = visibleNeed(lay, f, s);
     const ix = Math.min(a.x1, m.work_x + m.work_w) - Math.max(a.x0, m.work_x);
     const iy = Math.min(a.y1, m.work_y + m.work_h) - Math.max(a.y0, m.work_y);
     if (ix >= need.w && iy >= need.h) return true;
@@ -230,32 +244,30 @@ function petReachable(x, y, lay, frac) {
 
 function clampToVisibleMonitors(x, y, logLay) {
   const lay = logLay || layoutNow();
+  // 纵向约束按「锚点线」而不是脚底：坐任务栏/窗口顶的正常形态就是锚点贴边、
+  // 双腿垂到工作区外。旧实现强制脚底不低于工作区底边，把人整体上推一截，
+  // 屁股悬空不说，拖拽时锚点根本够不到任务栏上沿，任务栏磁吸永不触发。
+  // 目标显示器按锚点所在位置选（上下叠屏时整窗中心可能在另一块屏）。
+  const s0 = S.coordScale || 1;
+  const m = monitorAt(x + lay.W * s0 * 0.5, y + seatAnchorY(lay, s0));
+  const s = m.scale || s0;
+  const a = bodyRect(x, y, lay, s);
+  const anchor = y + seatAnchorY(lay, s);
+  const workBottom = m.work_y + m.work_h;
+  let dy = 0;
+  if (anchor > workBottom) dy = workBottom - anchor;
+  // 头顶不能出工作区顶；与锚点约束冲突时（人物比工作区还高）优先保头顶可见可点
+  if (a.y0 + dy < m.work_y) dy = m.work_y - a.y0;
   if (petReachable(x, y, lay, CLAMP_FRAC)) {
-    // 横向允许挂出去一点（塞到屏幕边），纵向必须整只人都在工作区内：
-    // 允许脚底低于任务栏时，人物下半截会被任务栏/屏幕底边切掉，看着就是「人掉到看不见的地方」
-    const a = bodyRect(x, y, lay);
-    const m = monitorAt(x + lay.W * (S.coordScale || 1) * 0.5,
-      y + lay.H * (S.coordScale || 1) * 0.5, lay.W * (S.coordScale || 1), lay.H * (S.coordScale || 1));
-    const bh = Math.max(1, a.y1 - a.y0);
-    let dy = 0;
-    if (a.y1 > m.work_y + m.work_h) dy = m.work_y + m.work_h - a.y1;
-    else if (a.y0 < m.work_y) dy = m.work_y - a.y0;
-    if (bh > m.work_h) dy = m.work_y - a.y0;
+    // 横向允许挂出去一点（塞到屏幕边），纵向只做上面的锚点/头顶约束
     return [Math.round(x), Math.round(y + dy)];
   }
-  const s = S.coordScale || 1;
-  const need = visibleNeed(lay, CLAMP_FRAC);
-  const a = bodyRect(x, y, lay);
-  const m = monitorAt(x + lay.W * s * 0.5, y + lay.H * s * 0.5, lay.W * s, lay.H * s);
+  const need = visibleNeed(lay, CLAMP_FRAC, s);
   let dx = 0;
-  let dy = 0;
   const xMin = m.work_x + need.w;              // 本体右沿至少推到这里
   const xMax = m.work_x + m.work_w - need.w;   // 本体左沿至少留在这里
   if (a.x1 < xMin) dx = xMin - a.x1;
   else if (a.x0 > xMax) dx = xMax - a.x0;
-  // 纵向整只人塞回工作区
-  if (a.y1 > m.work_y + m.work_h) dy = m.work_y + m.work_h - a.y1;
-  if (a.y0 + dy < m.work_y) dy = m.work_y - a.y0;
   return [Math.round(x + dx), Math.round(y + dy)];
 }
 
@@ -286,6 +298,8 @@ function mySlot() {
 function recallPet(reason) {
   if (!S.ready || S.dragging) return false;
   const seat = defaultSeat(mySlot());
+  S.snapHold = null;
+  S.seatDirty = false;
   S.peek = null;
   S.peekHome = null;
   engine.peekTilt = 0;
@@ -309,16 +323,15 @@ function recallPet(reason) {
 
 // 落座锚点线（窗口顶到「用户设定锚点」的物理像素距离）。
 // 角色助手里的锚点是用户对「坐在哪儿」的定义，落座 / 抛飞落地 / 窗口吸附
-// 都必须按它对齐，不能再拿固定的本体底边（BODY_Y1）代替，否则改锚点没有任何效果。
+// 都必须按它对齐，不能再拿固定的本体底边代替，否则改锚点没有任何效果。
 function seatAnchorY(lay, s) {
   const sc = Number.isFinite(s) ? s : (S.coordScale || 1);
   const L = lay || layoutNow();
-  const anchor = L.anchorY * sc;
-  const body = L.H * sc * BODY_Y1;
-  // 用户设定的锚点优先，但夹在本体底边 ±8%H 内：
-  // 既不让人整条腿压进任务栏，也不让人悬空一截
-  const pad = 0.08 * L.H * sc;
-  return Math.min(Math.max(anchor, body - pad), body + pad);
+  // 直接用真锚点，不再夹取：旧实现把锚点夹进「本体底边 0.92H ±8%H」，
+  // 下限 0.84H 恒高于真锚点（默认缩放真锚点约 0.79H，缩放越大占比越低），
+  // 锚点被截断、屁股悬空，用户在角色助手里改锚点也毫无效果。
+  // 极端值已在上游挡住：engine.setHip 把 hip 夹在 0.3~0.9，锚点恒在窗内。
+  return (Number.isFinite(L.anchorY) ? L.anchorY : footLine(L, 1)) * sc;
 }
 
 // 任务栏/屏幕底部落坐 Y：让用户设定的锚点贴在工作区底边（任务栏上沿）
@@ -470,7 +483,7 @@ async function boot() {
   await pushWindowRect(S.x, S.y, layout.W, layout.H);
   log('boot: rect ' + S.x + ',' + S.y + ',' + layout.W + ',' + layout.H);
   log('boot: body W=' + Math.round(layout.W * S.coordScale) + ' H=' + Math.round(layout.H * S.coordScale)
-    + ' s=' + S.coordScale + ' head=' + Math.round(layout.H * S.coordScale * BODY_Y0)
+    + ' s=' + S.coordScale + ' head=' + Math.round(headLine(layout, S.coordScale))
     + ' foot=' + Math.round(footLine(layout, S.coordScale))
     + ' reach=' + petReachable(S.x, S.y, layout, CLAMP_FRAC));
   // 贴边偷看开关已开：启动后直接贴到最近的屏幕边
@@ -830,7 +843,8 @@ function onSeat(rect) {
   if (S.dropHoldId && !rect.is_taskbar && rect.id === S.dropHoldId) return;
   if (rect.gone) S.dropHoldId = rect.next_id || -1;
   else if (!rect.is_taskbar) S.dropHoldId = 0;
-  S.attached = rect.is_taskbar ? { kind: 'taskbar' } : { kind: 'window', id: rect.id || 0 };
+  // attached 只在 applySeat 真正落座后写：这里提前写会让「是否正坐在该窗口上」
+  // 的跟随判定恒为真，人被拖走后窗口一动又把人拽回去
   S.seat = rect;
   S.seatDirty = true;
   applySeat();
@@ -842,38 +856,72 @@ function applySeat() {
   const rect = S.seat;
   if (!S.seatDirty || !rect || !S.ready || !S.cfg) return;
   if (S.dragging || S.phys || S.remind || S.panelOpen || S.slide) return; // slide中保留dirty，滑完主循环补
-  if (!S.cfg.pet.follow) return;
+  if (!S.cfg.pet.follow) { S.seatDirty = false; return; } // 关着吸附就别攒着，免得日后打开时按过期位置跳
+  if (S.peek) return; // 贴边偷看中不被吸附拉走；退出偷看后保留的dirty再补上
   if (now() < S.followPausedUntil) return;
+
+  // 手动拖拽吸附落座后，不被「落座那一刻的前台窗口」移动/缩放或点桌面抢走：
+  // 只有用户主动切到另一个前台窗口（新 id）才恢复跟随；吸附的窗口本身成为
+  // 前台时跟随它移动；它关闭/最小化（gone）则正常掉落任务栏。
+  const hold = S.snapHold;
+  if (hold && !rect.gone) {
+    if (rect.is_taskbar) {
+      if (hold.kind === 'window') { S.seatDirty = false; return; }
+    } else if (rect.id && rect.id === hold.id) {
+      hold.fgId = rect.id;
+    } else if (rect.id && rect.id === hold.fgId) {
+      S.seatDirty = false; return;
+    } else {
+      S.snapHold = null; // 切到了新前台窗口，恢复跟随
+    }
+  } else if (hold && rect.gone) {
+    S.snapHold = null;
+  }
   S.seatDirty = false;
 
   const lay = layoutNow();
-  const mon = monitorAt(rect.x, rect.y, rect.w, rect.h);
+  const work = rect.work || null;
+  // 显示器按工作区中心选，与原生给的 work（前台窗口所在屏）对齐缩放；
+  // 按窗口矩形中心选时，跨屏窗口会拿到另一块屏的缩放。
+  const mon = work
+    ? monitorAt(work.x + work.w * 0.5, work.y + work.h * 0.5)
+    : monitorAt(rect.x, rect.y, rect.w, rect.h);
   const s = mon.scale || 1;
-  const petMon = monitorAt(S.x, S.y, lay.W * (S.coordScale || 1), lay.H * (S.coordScale || 1));
+  const wk = work || { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h };
+  const s0 = S.coordScale || 1;
+  const petMon = monitorAt(S.x + lay.W * s0 * 0.5, S.y + seatAnchorY(lay, s0));
   const cross = petMon.x !== mon.x || petMon.y !== mon.y;
   S.coordScale = s;
   const W = Math.round(lay.W * s);
   const anchorY = Math.round(seatAnchorY(lay, s));
-  const headTopY = Math.round(lay.H * s * BODY_Y0);
-  const work = rect.work || { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h };
-  const bottom = seatBottomY(work, lay, s);
+  const headTopY = Math.round(headLine(lay, s));
+  const bottom = seatBottomY(wk, lay, s);
 
   let tx = S.x;
   let ty = bottom;
+  let seatedWindow = false;
   if (!rect.is_taskbar) {
     const y0 = Math.round(rect.y - anchorY);
-    if (y0 + headTopY >= Math.round(work.y) - Math.round(8 * s)) {
+    if (y0 + headTopY >= Math.round(wk.y) - Math.round(8 * s)) {
+      // 同一窗口移动时按位移跟随（保持相对位置），旧实现只把 x 夹回窗口范围，
+      // 窗口横向拖动时桌宠原地不动，直到被窗口边推着走
+      const applied = S.seatApplied;
+      const seatedHere = (S.attached && S.attached.kind === 'window' && S.attached.id === rect.id)
+        || (S.snapHold && S.snapHold.id === rect.id);
+      if (applied && applied.id === rect.id && seatedHere) tx = S.x + (rect.x - applied.x);
       const pad = Math.round(8 * s);
       const xmin = rect.x + pad;
       const xmax = rect.x + rect.w - W - pad;
-      tx = xmax < xmin ? rect.x + Math.round((rect.w - W) / 2) : clamp(S.x, xmin, xmax);
+      tx = xmax < xmin ? rect.x + Math.round((rect.w - W) / 2) : clamp(tx, xmin, xmax);
       ty = Math.min(y0, bottom);
+      seatedWindow = ty < bottom - 1;
     }
   }
-  if (ty >= bottom - 1) {
-    // 落地到工作区底部（任务栏 / 最大化窗口）时水平方向限制在工作区内
-    tx = clamp(tx, work.x, Math.max(work.x, work.x + work.w - W));
-  }
+  // 水平方向始终限制在工作区内：窗口跨屏/部分出屏时人也不能挂到屏外
+  tx = clamp(tx, wk.x, Math.max(wk.x, wk.x + wk.w - W));
+  S.seatApplied = { id: rect.is_taskbar ? 0 : (rect.id || 0), x: rect.x };
+  // 头顶放不下而落回任务栏时不能记成「坐在窗口上」，否则后续跟随位移判定全错
+  S.attached = seatedWindow ? { kind: 'window', id: rect.id || 0 } : { kind: 'taskbar' };
 
   // 窗口最大化时窗口顶边在屏幕外，桌宠只能落回地面：这里走自由落体 + 落地翻滚，
   // 不再用匀速平移，视觉上和"松手抛出"一致
@@ -1077,6 +1125,7 @@ function enterPeek(side) {
   else if (side === 'top' && mon.y - y < sliver) y = mon.y - sliver;
   else if (side === 'bottom' && y + hPhys - (mon.work_y + mon.work_h) < sliver) y = mon.work_y + mon.work_h - sliver;
   S.peek = { side };
+  S.snapHold = null;
   S.peekHome = { x: S.x, y: S.y };
   S.slide = null;
   S.phys = null;
@@ -1110,7 +1159,10 @@ function maybeSnapEdge(force) {
   if (!S.cfg || !S.cfg.pet.snap_edge || S.show) return;
   const e = nearestEdge();
   const s = S.coordScale || 1;
-  if (force || e.dist <= 180 * s) enterPeek(e.side);
+  // 阈值须随人物缩放走：只按 DPI 的 180px 在大缩放下够不到——
+  // 坐在任务栏上时眼睛到屏幕底的距离随人物变大，底边偷看永不触发
+  const lay = layoutNow();
+  if (force || e.dist <= Math.max(180 * s, lay.H * s * 0.45)) enterPeek(e.side);
   else if (S.peek) exitPeek(false);
 }
 
@@ -1239,8 +1291,11 @@ async function updateCollide(t) {
   let vx = S.collide.vx;
   for (const p of peers) {
     // 用身体中段矩形做碰撞（忽略头顶留白）
-    const ax0 = S.x + w * 0.2, ax1 = S.x + w * 0.8, ay0 = S.y + h * 0.35, ay1 = S.y + h;
-    const bx0 = p.x + p.w * 0.2, bx1 = p.x + p.w * 0.8, by0 = p.y + p.h * 0.35, by1 = p.y + p.h;
+    const ay0 = S.y + headLine(lay, s), ay1 = S.y + footLine(lay, s);
+    const ax0 = S.x + w * 0.2, ax1 = S.x + w * 0.8;
+    const hy = lay.H > 0 ? headLine(lay, 1) / lay.H : 0.35;
+    const fy = lay.H > 0 ? footLine(lay, 1) / lay.H : 1;
+    const bx0 = p.x + p.w * 0.2, bx1 = p.x + p.w * 0.8, by0 = p.y + p.h * hy, by1 = p.y + p.h * fy;
     if (ax1 <= bx0 || bx1 <= ax0 || ay1 <= by0 || by1 <= ay0) continue;
     const ox = Math.min(ax1 - bx0, bx1 - ax0);
     const dir = (ax0 + ax1) / 2 < (bx0 + bx1) / 2 ? -1 : 1;
@@ -1257,22 +1312,33 @@ async function updateCollide(t) {
 // ---------- 拖拽吸附 ----------
 const SNAP_PX = 24;
 function snapDrag(nx, ny, lay, s) {
-  // 返回 [x,y,snapped]：屁股锚点靠近任务栏顶/窗口顶时磁吸
-  const anchorY = ny + seatAnchorY(lay, s);
-  const mon = monitorAt(nx + lay.W * s / 2, anchorY);
+  // 返回 [x,y,snapped]：屁股锚点靠近任务栏顶/窗口顶时磁吸。
+  // 缩放按锚点所在显示器取，不按光标所在屏：跨 DPI 屏拖拽时两者不同，
+  // 用光标屏缩放算窗宽/锚点会吸偏一截。
+  const s0 = Number.isFinite(s) ? s : (S.coordScale || 1);
+  const mon = monitorAt(nx + lay.W * s0 / 2, ny + seatAnchorY(lay, s0));
+  const ms = mon.scale || s0;
+  const anchorOff = seatAnchorY(lay, ms);
+  const anchorY = ny + anchorOff;
+  const headY = ny + headLine(lay, ms);
   const workBottom = mon.work_y + mon.work_h;
-  if (Math.abs(anchorY - workBottom) <= SNAP_PX * s) {
+  // 头顶会出工作区顶就不吸（与 applySeat 同一口径）：吸上去人被屏幕顶切掉半个头
+  const headOk = headY >= mon.work_y - 8 * ms;
+  if (headOk && Math.abs(anchorY - workBottom) <= SNAP_PX * ms) {
     S.snap = { kind: 'taskbar' };
-    return [clamp(nx, mon.work_x, Math.max(mon.work_x, mon.work_x + mon.work_w - lay.W * s)),
-      Math.round(workBottom - seatAnchorY(lay, s)), true];
+    return [clamp(nx, mon.work_x, Math.max(mon.work_x, mon.work_x + mon.work_w - lay.W * ms)),
+      Math.round(workBottom - anchorOff), true];
   }
   const r = S.snapRect;
-  if (r && !r.is_taskbar && Math.abs(anchorY - r.y) <= SNAP_PX * s &&
-      nx + lay.W * s > r.x && nx < r.x + r.w) {
+  // 探测结果会过期：窗口已移动/关闭时还按旧矩形吸，就是吸到空气上
+  const fresh = r && (now() - (S.snapRectAt || 0) <= 0.4);
+  if (fresh && !r.is_taskbar && Math.abs(anchorY - r.y) <= SNAP_PX * ms &&
+      nx + lay.W * ms > r.x && nx < r.x + r.w &&
+      r.y - anchorOff + headLine(lay, ms) >= mon.work_y - 8 * ms) {
     S.snap = { kind: 'window', rect: r };
-    const pad = 8 * s;
-    return [clamp(nx, r.x + pad, Math.max(r.x + pad, r.x + r.w - lay.W * s - pad)),
-      Math.round(r.y - seatAnchorY(lay, s)), true];
+    const pad = 8 * ms;
+    return [clamp(nx, r.x + pad, Math.max(r.x + pad, r.x + r.w - lay.W * ms - pad)),
+      Math.round(r.y - anchorOff), true];
   }
   S.snap = null;
   return [nx, ny, false];
@@ -1283,9 +1349,12 @@ function pollSnapRect(nx, ny, lay, s) {
   S.snapAt = t; S.snapPolling = true;
   // 按屁股锚点探测顶边邻近窗口，不能用光标点：抓取点在头部，
   // 锚点贴近窗口顶边时光标还在窗口外，旧实现窗口吸附从不触发
-  const anchorY = ny + seatAnchorY(lay, s);
-  bridge.snapTarget(nx, nx + lay.W * s, anchorY, SNAP_PX * s)
-    .then(r => { S.snapPolling = false; S.snapRect = r; })
+  const s0 = Number.isFinite(s) ? s : (S.coordScale || 1);
+  const mon = monitorAt(nx + lay.W * s0 / 2, ny + seatAnchorY(lay, s0));
+  const ms = mon.scale || s0;
+  const anchorY = ny + seatAnchorY(lay, ms);
+  bridge.snapTarget(nx, nx + lay.W * ms, anchorY, SNAP_PX * ms)
+    .then(r => { S.snapPolling = false; S.snapRect = r; S.snapRectAt = now(); })
     .catch(() => { S.snapPolling = false; });
 }
 
@@ -1314,6 +1383,7 @@ function onPointerDown(e) {
   S.dirty = true;
   S.phys = null;
   S.slide = null;
+  S.snapHold = null; // 重新拖拽即解除手动吸附保持，松手后按新落点决定
   S.dragging = true;
   S.dragSeq++;
   S.dragGrab = null;
@@ -1427,9 +1497,12 @@ function pollDragCursor() {
     }
     const ox = S.dragGrab.fx * lay.W * s;
     const oy = S.dragGrab.fy * lay.H * s;
-    let [nx, ny] = clampToVisibleMonitors(cur[0] - ox, cur[1] - oy, lay);
-    pollSnapRect(nx, ny, lay, s);
-    [nx, ny] = snapDrag(nx, ny, lay, s);
+    // 先磁吸、后夹取：先夹取会把锚点挡在吸附线之外（旧顺序下任务栏磁吸够不到），
+    // 磁吸命中时落点本身就是合法座位，不再过夹取
+    const rawX = cur[0] - ox, rawY = cur[1] - oy;
+    pollSnapRect(rawX, rawY, lay, s);
+    let [nx, ny, snappedDrag] = snapDrag(rawX, rawY, lay, s);
+    if (!snappedDrag) [nx, ny] = clampToVisibleMonitors(rawX, rawY, lay);
     moveWindow(nx, ny);
     S.dragSamples.push({ t, x: cur[0], y: cur[1] });
     S.dragSamples = S.dragSamples.filter(sp => t - sp.t < 0.25);
@@ -1453,7 +1526,20 @@ function onPointerUp() {
   engine.dragging = false;
   bridge.setDragging(false);
   const snapped = !!(S.snap && grab && grab.moved);
-  if (snapped) { S.attached = S.snap.kind === 'taskbar' ? { kind: 'taskbar' } : { kind: 'window', id: (S.snap.rect && S.snap.rect.id) || 0 }; S.dropHoldId = 0; }
+  if (snapped) {
+    S.attached = S.snap.kind === 'taskbar' ? { kind: 'taskbar' } : { kind: 'window', id: (S.snap.rect && S.snap.rect.id) || 0 };
+    S.dropHoldId = 0;
+    // 记住手动吸附：跟随逻辑不得立刻把人从刚吸住的位置抢走（见 applySeat）
+    S.snapHold = {
+      kind: S.snap.kind,
+      id: (S.snap.rect && S.snap.rect.id) || 0,
+      fgId: (S.seat && !S.seat.is_taskbar && S.seat.id) || 0
+    };
+    S.seatDirty = false;
+    if (S.snap.kind === 'window' && S.snap.rect) {
+      S.seatApplied = { id: S.snap.rect.id || 0, x: S.snap.rect.x };
+    }
+  }
   else if (grab && grab.moved) S.attached = null;
   S.snap = null; S.snapRect = null;
   const [vx, vy] = snapped ? [0, 0] : dragVelocity();
@@ -1473,8 +1559,9 @@ function onPointerUp() {
     S.cfg.pet.y = S.y;
     S.dirty = true;
     if (!snapped && S.cfg.pet.follow) bridge.requestSeat(); // 已吸附落座不被前台窗口覆盖
-    // 吸附模式：松手后靠近屏幕边就贴边偷看，否则保持原位
-    if (grab && grab.moved) maybeSnapEdge(false);
+    // 贴边偷看模式：松手后靠近屏幕边就贴边偷看；但已磁吸落座的不再抢——
+    // 坐在任务栏上时眼睛离屏幕底很近，不加这个守卫每次落座都会变成底边偷看
+    if (grab && grab.moved && !snapped) maybeSnapEdge(false);
   }
 }
 
@@ -1500,6 +1587,7 @@ function abortDrag() {
   cancelHold();
   if (!S.dragging) return;
   const grab = S.dragGrab;
+  const abortedSnap = (S.snap && grab && grab.moved) ? S.snap : null;
   S.dragging = false;
   S.dragSeq++;
   S.dragGrab = null;
@@ -1507,6 +1595,16 @@ function abortDrag() {
   engine.dragging = false;
   bridge.setDragging(false);
   S.dragSamples = [];
+  S.snap = null; S.snapRect = null;
+  if (abortedSnap) {
+    S.attached = abortedSnap.kind === 'taskbar' ? { kind: 'taskbar' } : { kind: 'window', id: (abortedSnap.rect && abortedSnap.rect.id) || 0 };
+    S.snapHold = {
+      kind: abortedSnap.kind,
+      id: (abortedSnap.rect && abortedSnap.rect.id) || 0,
+      fgId: (S.seat && !S.seat.is_taskbar && S.seat.id) || 0
+    };
+    S.seatDirty = false;
+  }
   if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
     moveWindow(grab.startX, grab.startY);
   }
@@ -1517,7 +1615,7 @@ function abortDrag() {
   S.cfg.pet.x = S.x;
   S.cfg.pet.y = S.y;
   S.dirty = true;
-  if (S.cfg.pet.follow) bridge.requestSeat();
+  if (!abortedSnap && S.cfg.pet.follow) bridge.requestSeat();
   log('drag aborted');
 }
 
@@ -1593,11 +1691,12 @@ function dragVelocity() {
 }
 
 function startThrow(vx, vy) {
+  S.snapHold = null;
   const t = now();
   const s = currentScale();
   const maxV = THROW_MAX * s;
   const lay = layoutNow();
-  const mon = monitorAt(S.x + lay.W * s * 0.5, S.y + footLine(lay, s) - 1);
+  const mon = monitorAt(S.x + lay.W * s * 0.5, S.y + seatAnchorY(lay, s) - 1);
   const floor = seatBottomY(
     { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h }, lay, s
   );
@@ -1631,7 +1730,7 @@ function updatePhysics(t) {
 
   const lay = layoutNow();
   const estS = S.coordScale || 1;
-  const mon = monitorAt(p.x + lay.W * estS * 0.5, p.y + footLine(lay, estS) - 1);
+  const mon = monitorAt(p.x + lay.W * estS * 0.5, p.y + seatAnchorY(lay, estS) - 1);
   const s = mon.scale || 1;
   S.coordScale = s;
   const pw = lay.W * s;
@@ -1712,7 +1811,7 @@ function updatePhysics(t) {
 function finishThrow() {
   const lay = layoutNow();
   const estS = S.coordScale || 1;
-  const mon = monitorAt(S.x + lay.W * estS * 0.5, S.y + footLine(lay, estS) - 1);
+  const mon = monitorAt(S.x + lay.W * estS * 0.5, S.y + seatAnchorY(lay, estS) - 1);
   const s = mon.scale || 1;
   S.coordScale = s;
   const floor = seatBottomY(

@@ -1850,7 +1850,10 @@ fn spawn_follow(app: AppHandle) {
             let fg_id = fg.as_ref().map(|i| i.id).unwrap_or(0);
             // 吸附目标窗口关闭/最小化：发 gone 任务栏落座，前端重力掉落且不跳新前台窗口
             let gone = pet_mr.is_some() && prev_fg_id != 0 && fg_id != prev_fg_id && platform::window_gone(prev_fg_id);
-            if fg_id != 0 { prev_fg_id = fg_id; }
+            // 无条件更新：旧实现 fg 为桌面(0) 时不更新，prev 指向已关闭窗口，
+            // 之后用户切到任何新窗口都会再误报一次 gone，把新窗口误判为
+            // 「掉落后不自动跳过去」的目标，吸附跟随就此卡死
+            prev_fg_id = fg_id;
             let (rect, work, is_taskbar) = if gone {
                 let pm = pet_mr.as_ref().unwrap();
                 let work = WorkRect { x: pm.work_x, y: pm.work_y, w: pm.work_w, h: pm.work_h };
