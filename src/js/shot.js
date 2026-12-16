@@ -16,6 +16,7 @@ let selDrag = null;
 let shape = null;         // 正在绘制的标注
 let shapes = [];          // 已完成标注
 let loadingShot = false;
+let lastShotSeq = 0;
 
 function toast(msg, isErr = false) {
   const el = document.getElementById('toast');
@@ -85,6 +86,10 @@ async function loadShot() {
       setTimeout(() => bridge.closeShot(), 800);
       return;
     }
+    if (data.seq && data.seq === lastShotSeq) {
+      return;
+    }
+    if (data.seq) lastShotSeq = data.seq;
     shot = {
       w: data.w, h: data.h, x: data.x || 0, y: data.y || 0,
       monX: Number.isFinite(data.monX) ? data.monX : (data.x || 0),

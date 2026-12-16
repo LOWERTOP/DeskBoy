@@ -133,7 +133,7 @@ function medianRing(a, W, H, x0, y0, x1, y1) {
   });
 }
 
-export function synthClosed(sourceCanvas, coarseList, fixed = false) {
+function synthClosedAligned(sourceCanvas, coarseList, fixed = false) {
   const W = sourceCanvas.width, H = sourceCanvas.height;
   const ctx = sourceCanvas.getContext('2d', { willReadFrequently: true });
   const img = ctx.getImageData(0, 0, W, H);
@@ -147,8 +147,8 @@ export function synthClosed(sourceCanvas, coarseList, fixed = false) {
   const lashes = [];
   for (const rect of rects) {
     let [x0, y0, x1, y1] = rect;
-    x0 = Math.max(0, x0); y0 = Math.max(0, y0);
-    x1 = Math.min(W - 1, x1); y1 = Math.min(H - 1, y1);
+    x0 = Math.max(0, Math.round(x0)); y0 = Math.max(0, Math.round(y0));
+    x1 = Math.min(W - 1, Math.round(x1)); y1 = Math.min(H - 1, Math.round(y1));
     const w = x1 - x0 + 1, h = y1 - y0 + 1;
     if (w < 3 || h < 3) continue;
     // 虹膜颜色：眼框内最暗像素
@@ -216,6 +216,67 @@ export function synthClosed(sourceCanvas, coarseList, fixed = false) {
     ctx.restore();
   }
   return sourceCanvas;
+}
+
+export function synthClosed(sourceCanvas, coarseList, fixed = false) {
+  if (!sourceCanvas || !Array.isArray(coarseList) || !coarseList.length) return null;
+  const items = coarseList
+    .filter(r => Array.isArray(r) && r.length >= 4)
+    .map(r => ({
+      rect: [Number(r[0]) || 0, Number(r[1]) || 0, Number(r[2]) || 0, Number(r[3]) || 0],
+      deg: r.length >= 5 && Number.isFinite(Number(r[4])) ? Number(r[4]) : 0
+    }));
+  if (!items.length) return null;
+  const aligned = items.filter(it => Math.abs(it.deg) < 0.25);
+  const rotated = items.filter(it => Math.abs(it.deg) >= 0.25);
+  let okCount = 0;
+  if (aligned.length) {
+    if (synthClosedAligned(sourceCanvas, aligned.map(it => it.rect), fixed)) okCount++;
+  }
+  if (rotated.length) {
+    const dstCtx = sourceCanvas.getContext('2d');
+    for (const it of rotated) {
+      const [x0, y0, x1, y1] = it.rect;
+      const bw = Math.max(3, x1 - x0);
+      const bh = Math.max(3, y1 - y0);
+      const cx = (x0 + x1) * 0.5;
+      const cy = (y0 + y1) * 0.5;
+      const rad = it.deg * Math.PI / 180;
+      const pad = 20;
+      const pw = Math.ceil(bw) + pad * 2;
+      const ph = Math.ceil(bh) + pad * 2;
+      const patch = document.createElement('canvas');
+      patch.width = pw;
+      patch.height = ph;
+      const pctx = patch.getContext('2d', { willReadFrequently: true });
+      pctx.save();
+      pctx.translate(pw * 0.5, ph * 0.5);
+      pctx.rotate(-rad);
+      pctx.drawImage(sourceCanvas, -cx, -cy);
+      pctx.restore();
+      const localRect = [
+        Math.round(pw * 0.5 - bw * 0.5),
+        Math.round(ph * 0.5 - bh * 0.5),
+        Math.round(pw * 0.5 + bw * 0.5),
+        Math.round(ph * 0.5 + bh * 0.5)
+      ];
+      if (!synthClosedAligned(patch, [localRect], fixed)) continue;
+      okCount++;
+      dstCtx.save();
+      dstCtx.translate(cx, cy);
+      dstCtx.rotate(rad);
+      dstCtx.beginPath();
+      dstCtx.rect(-bw * 0.5, -bh * 0.5, bw, bh);
+      dstCtx.clip();
+      dstCtx.drawImage(
+        patch,
+        pw * 0.5 - bw * 0.5, ph * 0.5 - bh * 0.5, bw, bh,
+        -bw * 0.5, -bh * 0.5, bw, bh
+      );
+      dstCtx.restore();
+    }
+  }
+  return okCount > 0 ? sourceCanvas : null;
 }
 
 function cloneCanvas(src) {

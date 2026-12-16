@@ -47,6 +47,10 @@ fn is_reserved_id(id: &str) -> bool {
     RESERVED_IDS.iter().any(|r| *r == low)
 }
 
+fn is_non_builtin_reserved_id(id: &str) -> bool {
+    is_reserved_id(id) && id != RESERVED_ID
+}
+
 fn is_reserved_name(name: &str) -> bool {
     let low = name.trim().to_ascii_lowercase();
     RESERVED_NAMES.iter().any(|r| *r == low)
@@ -359,7 +363,7 @@ pub fn list_characters(root: &Path) -> Vec<CharacterEntry> {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name.starts_with('.') || !is_valid_id(name) || name == RESERVED_ID {
+        if name.starts_with('.') || !is_valid_id(name) {
             continue;
         }
         if !path.join("character.json").exists() {
@@ -1255,8 +1259,8 @@ pub fn upsert_action(
     projectile_source: Option<String>,
     bindings_patch: Option<HashMap<String, bool>>,
 ) -> Result<CharacterEntry, String> {
-    if !is_valid_id(char_id) || char_id == RESERVED_ID {
-        return Err("不允许修改内置角色".to_string());
+    if !is_valid_id(char_id) || is_non_builtin_reserved_id(char_id) {
+        return Err("非法角色 ID".to_string());
     }
     let char_dir = root.join(char_id);
     let manifest_path = char_dir.join("character.json");
@@ -1377,8 +1381,8 @@ pub fn delete_action(
     char_id: &str,
     action_id: &str,
 ) -> Result<CharacterEntry, String> {
-    if !is_valid_id(char_id) || char_id == RESERVED_ID {
-        return Err("不允许修改内置角色".to_string());
+    if !is_valid_id(char_id) || is_non_builtin_reserved_id(char_id) {
+        return Err("非法角色 ID".to_string());
     }
     let char_dir = root.join(char_id);
     let manifest_path = char_dir.join("character.json");
@@ -1458,8 +1462,8 @@ pub fn save_manifest(
     char_id: &str,
     mut manifest: serde_json::Value,
 ) -> Result<CharacterEntry, String> {
-    if !is_valid_id(char_id) || is_reserved_id(char_id) {
-        return Err("不允许直接覆盖内置角色".to_string());
+    if !is_valid_id(char_id) || is_non_builtin_reserved_id(char_id) {
+        return Err("非法角色 ID".to_string());
     }
     let char_dir = root.join(char_id);
     fs::create_dir_all(&char_dir).map_err(|e| e.to_string())?;
@@ -1478,8 +1482,8 @@ pub fn save_asset_bytes(
     rel_path: &str,
     bytes: &[u8],
 ) -> Result<CharacterEntry, String> {
-    if !is_valid_id(char_id) || is_reserved_id(char_id) {
-        return Err("不允许直接修改内置角色素材".to_string());
+    if !is_valid_id(char_id) || is_non_builtin_reserved_id(char_id) {
+        return Err("非法角色 ID".to_string());
     }
     if bytes.is_empty() || bytes.len() > 32 * 1024 * 1024 {
         return Err("素材体积超出限制（最大 32MB）".to_string());
@@ -1524,6 +1528,19 @@ pub fn delete_character(root: &Path, char_id: &str) -> Result<(), String> {
     if !is_valid_id(char_id) || char_id == RESERVED_ID {
         return Err("内置角色不可删除".to_string());
     }
+    remove_character_dir_checked(root, char_id)
+}
+
+/// 清除原装大壮的本地覆盖目录，使其恢复为安装包自带的默认参数与素材
+pub fn reset_builtin_character(root: &Path) -> Result<(), String> {
+    let link = root.join(RESERVED_ID);
+    if fs::symlink_metadata(&link).is_err() {
+        return Ok(());
+    }
+    remove_character_dir_checked(root, RESERVED_ID)
+}
+
+fn remove_character_dir_checked(root: &Path, char_id: &str) -> Result<(), String> {
     let Ok(base) = root.canonicalize() else {
         return Err("角色目录不存在".to_string());
     };

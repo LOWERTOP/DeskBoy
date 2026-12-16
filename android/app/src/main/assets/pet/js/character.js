@@ -286,6 +286,9 @@ export function normalizeManifest(raw, meta = {}) {
             : [0.3, 0.3]
         }
       : null;
+    const skinOverrides = (a.skinOverrides && typeof a.skinOverrides === 'object')
+      ? JSON.parse(JSON.stringify(a.skinOverrides))
+      : null;
     actions.push({
       id: aid,
       label: String(a.label || aid),
@@ -297,7 +300,9 @@ export function normalizeManifest(raw, meta = {}) {
       grabPoint,
       blink,
       projectile,
-      effects: a.effects && typeof a.effects === 'object' ? { ...a.effects } : {}
+      effects: a.effects && typeof a.effects === 'object' ? { ...a.effects } : {},
+      userEdited: !!a.userEdited,
+      skinOverrides
     });
   }
 
@@ -331,6 +336,7 @@ export function normalizeManifest(raw, meta = {}) {
     version: String(src.version || '1.0.0'),
     builtin: !!meta.isBuiltin,
     installed: !!(meta.installed || src.installed),
+    hasOverride: !!(meta.hasOverride || src.hasOverride),
     avatar: String(src.avatar || (actions[0] ? actions[0].frames[0].file : '')).replace(/\\/g, '/'),
     defaultScale: defScaleN !== null && defScaleN > 0 ? defScaleN : 0.35,
     defaultAction,
@@ -379,12 +385,30 @@ export function resolveAssetUrls(charSpec, variantId, relFile, opts = {}) {
   const clean = String(relFile).replace(/\\/g, '/').replace(/^\/+/, '');
   if (/^(https?:|blob:|data:)/i.test(clean)) return [clean];
 
-  // 内置大壮使用九套 WebP 服装目录。缺图不再静默回退正装黑袜（会混入错误服装
-  // 且掩盖资产问题，M18）：只给本皮肤路径，加载失败由 engine.loadReport 报告。
+  // 内置大壮使用九套 WebP 服装目录；若存在本地覆盖保存（hasOverride / installed），
+  // 优先读取本地覆盖目录中的已修改/新加素材，未修改的仍回退到随包静态资源。
   if (charSpec && charSpec.builtin && charSpec.id === 'dazhuang') {
     const assetRoot = opts.assetRoot || 'assets';
     const dir = SKIN_DIRS[variantId] || SKIN_DIRS[DEFAULT_SKIN];
-    return [joinUrl(assetRoot, `${dir}/${clean}`)];
+    const out = [];
+    if (charSpec.blobMap instanceof Map) {
+      const cands = [dir ? `${dir}/${clean}` : clean, clean];
+      for (const c of cands) {
+        const hit = charSpec.blobMap.get(c) || charSpec.blobMap.get(c.toLowerCase());
+        if (hit && !out.includes(hit)) out.push(hit);
+      }
+    }
+    if (charSpec.hasOverride || charSpec.installed) {
+      const base = opts.baseUrl || charSpec.baseUrl
+        || `${bridge.charProtocolBase()}/${encodeURIComponent(charSpec.id)}`;
+      for (const c of [dir ? `${dir}/${clean}` : clean, clean]) {
+        const u = appendRev(joinUrl(base, c), charSpec.rev);
+        if (!out.includes(u)) out.push(u);
+      }
+    }
+    const bundled = joinUrl(assetRoot, `${dir}/${clean}`);
+    if (!out.includes(bundled)) out.push(bundled);
+    return out;
   }
 
   const variant = (charSpec.variants || []).find(v => v.id === variantId);
@@ -492,7 +516,22 @@ export class CharacterRegistry {
       const entries = await bridge.listCharacters();
       if (Array.isArray(entries)) {
         for (const item of entries) {
-          if (!item || !item.id || item.id === 'dazhuang') continue;
+          if (!item || !item.id) continue;
+          if (item.id === 'dazhuang') {
+            if (!item.error && item.manifest) {
+              const spec = normalizeManifest(item.manifest, {
+                id: 'dazhuang',
+                rev: item.rev || 0,
+                installed: true,
+                isBuiltin: true,
+                hasOverride: true
+              });
+              if (spec.actions.length) {
+                this.map.set('dazhuang', spec);
+              }
+            }
+            continue;
+          }
           if (item.error || !item.manifest) {
             this.errors.push({ id: item.id, error: item.error || '清单无效' });
             continue;

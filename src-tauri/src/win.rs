@@ -98,6 +98,8 @@ extern "system" {
     ) -> i32;
     fn GetKeyboardLayout(thread: u32) -> isize;
     fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+    fn MapVirtualKeyW(code: u32, map_type: u32) -> u32;
+    fn AttachThreadInput(id_attach: u32, id_attach_to: u32, attach: i32) -> i32;
     fn SetWindowsHookExW(id: i32, proc_: HookProc, hmod: isize, thread: u32) -> isize;
     fn CallNextHookEx(hook: isize, code: i32, wp: usize, lp: isize) -> isize;
     fn GetMessageW(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32;
@@ -164,6 +166,7 @@ extern "system" {
 extern "system" {
     fn GetModuleHandleW(name: *const u16) -> isize;
     fn GetCurrentProcessId() -> u32;
+    fn GetCurrentThreadId() -> u32;
 }
 
 #[link(name = "gdi32")]
@@ -258,24 +261,30 @@ const GW_HWNDPREV: u32 = 3;
 const GW_OWNER: u32 = 4;
 
 const HWND_TOPMOST: isize = -1;
+const HWND_NOTOPMOST: isize = -2;
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
+const SWP_SHOWWINDOW: u32 = 0x0040;
 const SWP_NOOWNERZORDER: u32 = 0x0200;
 
+const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 const EVENT_OBJECT_SHOW: u32 = 0x8002;
 const EVENT_OBJECT_REORDER: u32 = 0x8004;
 const OBJID_WINDOW: i32 = 0;
 const OBJID_CLIENT: i32 = -4;
 const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
 const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
+const MAPVK_VSC_TO_VK_EX: u32 = 3;
 
 static KEY_TX: OnceLock<mpsc::Sender<(u32, u32, isize)>> = OnceLock::new();
 static PET_HWND: AtomicIsize = AtomicIsize::new(0);
+static PET_HWNDS: OnceLock<std::sync::Mutex<Vec<isize>>> = OnceLock::new();
 static FX_HWND: AtomicIsize = AtomicIsize::new(0);
 static SHOT_HWND: AtomicIsize = AtomicIsize::new(0);
 static TASKBAR_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static PIN_TOPMOST: AtomicBool = AtomicBool::new(false);
 static Z_EPOCH: OnceLock<Instant> = OnceLock::new();
 /// 每只桌宠各自的抬升节流（旧实现全局共享，多只时同一轮只有第一只被抬）
 static Z_LAST_RAISE: OnceLock<std::sync::Mutex<std::collections::HashMap<isize, u64>>> =
@@ -305,6 +314,38 @@ pub fn set_taskbar_guard(on: bool) {
 
 pub fn taskbar_guard() -> bool {
     TASKBAR_GUARD.load(Ordering::Relaxed)
+}
+
+/// 全屏置顶开关（pet.ini: pin_topmost）
+pub fn set_pin_topmost(on: bool) {
+    PIN_TOPMOST.store(on, Ordering::Relaxed);
+}
+
+pub fn register_pet_hwnd(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    let list = PET_HWNDS.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    if let Ok(mut v) = list.lock() {
+        if !v.contains(&hwnd) {
+            v.push(hwnd);
+        }
+        v.retain(|&h| unsafe { IsWindow(h) } != 0);
+    }
+}
+
+fn is_pet_hwnd(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    if hwnd == PET_HWND.load(Ordering::Relaxed) {
+        return true;
+    }
+    PET_HWNDS
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|v| v.contains(&hwnd))
+        .unwrap_or(false)
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -545,6 +586,47 @@ pub fn lbutton_down() -> bool {
     unsafe { (GetAsyncKeyState(0x01) as i16) < 0 }
 }
 
+/// 鼠标右键当前是否按下（右键点击桌宠期间锁住命中状态，防止中途变穿透导致打不开设置）
+pub fn rbutton_down() -> bool {
+    unsafe { (GetAsyncKeyState(0x02) as i16) < 0 }
+}
+
+/// 把非置顶的设置面板拉到普通应用最前并尝试激活焦点，同时不遮挡置顶桌宠
+pub fn bring_window_to_front(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER;
+    unsafe {
+        // 先瞬时放进 TOPMOST 再撤回 NOTOPMOST：能干净地越过全屏/普通窗口 Z 序，
+        // 同时保证设置页本身不留 TOPMOST，让桌宠依然盖在设置页与任务栏之上
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags | SWP_NOACTIVATE);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+        let fg = GetForegroundWindow();
+        let cur_tid = GetCurrentThreadId();
+        let fg_tid = if fg != 0 {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
+        } else {
+            0
+        };
+        if fg_tid != 0 && fg_tid != cur_tid {
+            AttachThreadInput(cur_tid, fg_tid, 1);
+            SetForegroundWindow(hwnd);
+            AttachThreadInput(cur_tid, fg_tid, 0);
+        } else {
+            SetForegroundWindow(hwnd);
+        }
+    }
+    let pet = PET_HWND.load(Ordering::Relaxed);
+    if pet != 0 {
+        if PIN_TOPMOST.load(Ordering::Relaxed) {
+            ensure_pin_topmost(pet, None);
+        } else {
+            ensure_above_taskbar(pet, None, TASKBAR_GUARD.load(Ordering::Relaxed));
+        }
+    }
+}
+
 pub fn set_fx_hwnd(hwnd: isize) {
     FX_HWND.store(hwnd, Ordering::Relaxed);
 }
@@ -617,29 +699,57 @@ pub fn ensure_pin_topmost(pet_hwnd: isize, _panel_hwnd: Option<isize>) {
     if pet_hwnd == 0 || unsafe { IsWindowVisible(pet_hwnd) } == 0 {
         return;
     }
-    // 全屏置顶是用户显式开启的语义：除系统右键菜单外，
-    // 其它置顶窗口在上面也要抬回去（旧实现遇到其它 topmost 直接 return，
-    // 与「所有应用之上」的文案不一致）
+    let ex_style = unsafe { GetWindowLongW(pet_hwnd, GWL_EXSTYLE) };
+    let lost_topmost = (ex_style & WS_EX_TOPMOST) == 0;
+    let mut obscured = false;
     let mut cur = unsafe { GetWindow(pet_hwnd, GW_HWNDPREV) };
     let mut steps = 0;
     while cur != 0 && steps < 64 {
-        if unsafe { IsWindowVisible(cur) } != 0 && !ours(cur) {
-            let top = (unsafe { GetWindowLongW(cur, GWL_EXSTYLE) } & WS_EX_TOPMOST) != 0;
-            if top && class_of(cur) == "#32768" {
+        if unsafe { IsWindowVisible(cur) } != 0 && !ours(cur) && !is_cloaked(cur) {
+            let cls = class_of(cur);
+            if cls == "#32768" {
                 return;
             }
-            break;
+            if cls != "Progman" && cls != "WorkerW" {
+                obscured = true;
+                break;
+            }
         }
         cur = unsafe { GetWindow(cur, GW_HWNDPREV) };
         steps += 1;
     }
-    raise_topmost_pair(pet_hwnd, None, 150);
+    if lost_topmost || obscured {
+        // 全屏独占/无边框全屏启动时，Windows DWM 常在 HWND_TOPMOST 同层把桌宠压下去；
+        // 用 NOTOPMOST->TOPMOST 重申可把桌宠重新推回最前
+        raise_topmost_pair_ex(pet_hwnd, 80, true);
+    }
+}
+
+/// 切换全屏窗口或刚开启全屏置顶时，立即重申一次 TOPMOST（不受 Z 序误判漏掉）
+pub fn force_pin_topmost(pet_hwnd: isize) {
+    if pet_hwnd == 0 || unsafe { IsWindowVisible(pet_hwnd) } == 0 {
+        return;
+    }
+    let mut cur = unsafe { GetWindow(pet_hwnd, GW_HWNDPREV) };
+    let mut steps = 0;
+    while cur != 0 && steps < 32 {
+        if unsafe { IsWindowVisible(cur) } != 0 && !ours(cur) && class_of(cur) == "#32768" {
+            return;
+        }
+        cur = unsafe { GetWindow(cur, GW_HWNDPREV) };
+        steps += 1;
+    }
+    raise_topmost_pair_ex(pet_hwnd, 0, true);
 }
 
 fn raise_topmost_pair(pet_hwnd: isize, _panel_hwnd: Option<isize>, throttle_ms: u64) {
-    let epoch = Z_EPOCH.get_or_init(Instant::now);
-    let now_ms = epoch.elapsed().as_millis() as u64 + 1;
-    {
+    raise_topmost_pair_ex(pet_hwnd, throttle_ms, false);
+}
+
+fn raise_topmost_pair_ex(pet_hwnd: isize, throttle_ms: u64, reassert: bool) {
+    if throttle_ms > 0 {
+        let epoch = Z_EPOCH.get_or_init(Instant::now);
+        let now_ms = epoch.elapsed().as_millis() as u64 + 1;
         let map = Z_LAST_RAISE.get_or_init(|| std::sync::Mutex::new(Default::default()));
         let Ok(mut map) = map.lock() else { return };
         let prev_ms = map.get(&pet_hwnd).copied().unwrap_or(0);
@@ -653,6 +763,9 @@ fn raise_topmost_pair(pet_hwnd: isize, _panel_hwnd: Option<isize>, throttle_ms: 
     }
     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
     unsafe {
+        if reassert {
+            SetWindowPos(pet_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+        }
         SetWindowPos(pet_hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
         // 特效层（圆环菜单）与截图覆盖层必须保持在桌宠之上，不能被抬升的桌宠盖住
         for overlay in [FX_HWND.load(Ordering::Relaxed), SHOT_HWND.load(Ordering::Relaxed)] {
@@ -672,7 +785,9 @@ unsafe extern "system" fn z_event_proc(
     _event_thread: u32,
     _event_time: u32,
 ) {
-    let trigger = if event == EVENT_OBJECT_REORDER {
+    let trigger = if event == EVENT_SYSTEM_FOREGROUND {
+        id_object == OBJID_WINDOW
+    } else if event == EVENT_OBJECT_REORDER {
         id_object == OBJID_WINDOW || id_object == OBJID_CLIENT
     } else if event == EVENT_OBJECT_SHOW {
         id_object == OBJID_WINDOW && hwnd != 0 && is_taskbar_or_preview_class(&class_of(hwnd))
@@ -686,13 +801,31 @@ unsafe extern "system" fn z_event_proc(
     if pet == 0 {
         return;
     }
-    ensure_above_taskbar(pet, None, TASKBAR_GUARD.load(Ordering::Relaxed));
+    if PIN_TOPMOST.load(Ordering::Relaxed) {
+        if event == EVENT_SYSTEM_FOREGROUND {
+            force_pin_topmost(pet);
+        } else {
+            ensure_pin_topmost(pet, None);
+        }
+    } else {
+        ensure_above_taskbar(pet, None, TASKBAR_GUARD.load(Ordering::Relaxed));
+    }
 }
 
-/// 通过 WinEventHook 实时监听任务栏 Z-order 重排与缩略图弹出，毫秒级将桌宠拉回任务栏之上
+/// 通过 WinEventHook 实时监听前台切换、任务栏 Z-order 重排与缩略图弹出，毫秒级保住置顶
 pub fn start_zorder_guard(pet_hwnd: isize, _panel_hwnd: isize) {
     PET_HWND.store(pet_hwnd, Ordering::Relaxed);
+    register_pet_hwnd(pet_hwnd);
     std::thread::spawn(|| unsafe {
+        let fg_hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            0,
+            z_event_proc,
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
         let hook = SetWinEventHook(
             EVENT_OBJECT_SHOW,
             EVENT_OBJECT_REORDER,
@@ -702,7 +835,7 @@ pub fn start_zorder_guard(pet_hwnd: isize, _panel_hwnd: isize) {
             0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
-        if hook == 0 {
+        if hook == 0 && fg_hook == 0 {
             return;
         }
         let mut msg: Msg = std::mem::zeroed();
@@ -714,6 +847,18 @@ pub fn start_zorder_guard(pet_hwnd: isize, _panel_hwnd: isize) {
 }
 
 fn vk_text(vk: u32, scan: u32, fg_hwnd: isize) -> Option<String> {
+    // 中文输入法（IME）组词期间系统钩子会收到 VK_PROCESSKEY (0xE5)，
+    // 通过扫描码反解真实物理键，避免打开中文输入法时打字动画与气泡完全失效
+    let vk = if vk == 0xE5 {
+        let mapped = unsafe { MapVirtualKeyW(scan & 0xFF, MAPVK_VSC_TO_VK_EX) };
+        if mapped != 0 && mapped != 0xE5 {
+            mapped
+        } else {
+            vk
+        }
+    } else {
+        vk
+    };
     let special = match vk {
         0x20 => Some("␣"),
         0x0D => Some("⏎"),
@@ -729,6 +874,10 @@ fn vk_text(vk: u32, scan: u32, fg_hwnd: isize) -> Option<String> {
         0x23 => Some("End"),
         0x21 => Some("PgUp"),
         0x22 => Some("PgDn"),
+        0x60..=0x69 => {
+            const KP: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+            Some(KP[(vk - 0x60) as usize])
+        }
         0x6A => Some("*"),
         0x6B => Some("+"),
         0x6D => Some("-"),
@@ -847,7 +996,8 @@ pub fn start_keyboard_hook(app: AppHandle) {
     }
     std::thread::spawn(move || {
         while let Ok((vk, scan, fg)) = rx.recv() {
-            if ours(fg) {
+            // 只跳过设置/校准器/截图等带输入的窗口，桌宠本体被点击激活时不抑制打字动画
+            if ours(fg) && !is_pet_hwnd(fg) {
                 continue;
             }
             if !KEY_ENABLED.load(Ordering::Relaxed) {

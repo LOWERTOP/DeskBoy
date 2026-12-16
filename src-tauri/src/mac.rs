@@ -173,6 +173,11 @@ pub fn lbutton_down() -> bool {
 pub fn set_fx_hwnd(_hwnd: isize) {}
 pub fn set_shot_hwnd(_hwnd: isize) {}
 pub fn bring_topmost_no_activate(_hwnd: isize) {}
+pub fn set_pin_topmost(_on: bool) {}
+pub fn force_pin_topmost(_hwnd: isize) {}
+pub fn rbutton_down() -> bool { false }
+pub fn bring_window_to_front(_hwnd: isize) {}
+pub fn register_pet_hwnd(_hwnd: isize) {}
 pub fn cursor_monitor_rect() -> Option<(i32, i32, i32, i32)> {
     virtual_screen()
 }

@@ -219,8 +219,8 @@ export const bridge = {
 
   async saveShotFile(bytes) {
     if (!hasTauri) return null;
-    const arr = bytes instanceof Uint8Array ? Array.from(bytes) : Array.from(new Uint8Array(bytes));
-    return await TAURI.core.invoke('save_shot_file', { bytes: arr });
+    const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return await TAURI.core.invoke('save_shot_file', buf);
   },
 
   async copyImage(w, h, rgba) {
@@ -485,6 +485,10 @@ export const bridge = {
 
   async deleteCharacter(charId) {
     if (hasTauri) return await TAURI.core.invoke('delete_character', { charId });
+  },
+
+  async resetBuiltinCharacter() {
+    if (hasTauri) return await TAURI.core.invoke('reset_builtin_character');
   },
 
   async openCharactersDir() {
