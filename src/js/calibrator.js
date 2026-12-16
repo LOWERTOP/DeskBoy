@@ -1,8 +1,8 @@
 // 角色助手：自由视图缩放、宽范围体型适配、非破坏性智能抠图与羽化
 import { bridge } from './bridge.js';
 import {
-  DEFAULT_SKIN, POSE_LAYOUT_BY_SKIN, STRUGGLE_GRAB_BY_SKIN,
-  EYE_FIXED_BY_SKIN, MICRO_MOTION_BY_SKIN
+  DEFAULT_SKIN, POSE_LAYOUT, POSE_LAYOUT_BY_SKIN, STRUGGLE_GRAB_BY_SKIN,
+  EYE_FIXED, EYE_FIXED_BY_SKIN, MICRO_MOTION, MICRO_MOTION_BY_SKIN
 } from './config.js';
 import {
   BUILTIN_DAZHUANG, BINDING_SLOTS, CharacterRegistry,
@@ -754,60 +754,104 @@ async function getActionMedia(spec, variantId, act, allowLiveMatte = true) {
   });
 }
 
+// 变体设定隔离:锚点/比例/抓点/微动/眼睛的编辑只写当前变体的
+// skinOverrides[curVariant],切换变体加载该变体自己的设定
+// (变体覆盖 > 内置按皮肤表 > 动作共享基础值),不再串变体。
+// 旧版把编辑写在共享字段且未记录变体:按默认加载的首个变体归属,
+// 其余变体回落到各自按皮肤表,不再继承首个变体的调整。
+function variantOverride(act, create = false) {
+  if (!act) return null;
+  if (create) {
+    if (!act.skinOverrides || typeof act.skinOverrides !== 'object') act.skinOverrides = {};
+    if (!act.skinOverrides[curVariant] || typeof act.skinOverrides[curVariant] !== 'object') {
+      act.skinOverrides[curVariant] = {};
+    }
+    act.skinOverrides[curVariant].userEdited = true;
+    act.userEdited = true;
+  }
+  const ov = act.skinOverrides && act.skinOverrides[curVariant];
+  return ov && typeof ov === 'object' ? ov : null;
+}
+function isFirstVariant() {
+  return !!(curSpec && curSpec.variants && curSpec.variants[0]
+    && curSpec.variants[0].id === curVariant);
+}
+function isBuiltinDazhuang() {
+  return !!(curSpec && curSpec.builtin && curSpec.id === 'dazhuang');
+}
+// 旧版共享编辑(无任何变体覆盖记录)是否应归当前变体(仅首个变体);
+// 新版编辑都记在 skinOverrides 里,共享字段保持基础值,各变体照常回落。
+function isLegacySharedEdit(act) {
+  if (!act || !act.userEdited) return false;
+  const ovs = act.skinOverrides && typeof act.skinOverrides === 'object'
+    ? Object.values(act.skinOverrides) : [];
+  return !ovs.some(o => o && o.userEdited);
+}
+function legacySharedApplies(act) {
+  return !isLegacySharedEdit(act) || isFirstVariant();
+}
+
 function effectiveFrameParams(act, frameIdx) {
   const f = act.frames[Math.min(frameIdx, act.frames.length - 1)] || act.frames[0];
-  if (f && frameIdx === 0 && curSpec && curSpec.builtin && curSpec.id === 'dazhuang') {
-    if (act.skinOverrides && act.skinOverrides[curVariant]) {
-      return act.skinOverrides[curVariant];
-    }
-    if (!act.userEdited && !userTouchedSinceLoad) {
-      const ov = POSE_LAYOUT_BY_SKIN[act.id] && POSE_LAYOUT_BY_SKIN[act.id][curVariant];
-      if (ov) return { ...f, ...ov };
-    }
+  const ov = variantOverride(act);
+  const frameOv = frameIdx === 0 ? ov
+    : (ov && Array.isArray(ov.frames) ? ov.frames[frameIdx] : null);
+  if (frameOv && (Number.isFinite(frameOv.ax) || Number.isFinite(frameOv.ay)
+    || Number.isFinite(frameOv.s))) {
+    return {
+      ...f,
+      ...(Number.isFinite(frameOv.ax) ? { ax: frameOv.ax } : {}),
+      ...(Number.isFinite(frameOv.ay) ? { ay: frameOv.ay } : {}),
+      ...(Number.isFinite(frameOv.s) ? { s: frameOv.s } : {})
+    };
+  }
+  if (frameIdx === 0 && isBuiltinDazhuang() && legacySharedApplies(act) === false) {
+    const t = (POSE_LAYOUT_BY_SKIN[act.id] && POSE_LAYOUT_BY_SKIN[act.id][curVariant])
+      || POSE_LAYOUT[act.id];
+    if (t) return { ...f, ...t };
+  }
+  if (frameIdx === 0 && isBuiltinDazhuang() && !isLegacySharedEdit(act)) {
+    const t = POSE_LAYOUT_BY_SKIN[act.id] && POSE_LAYOUT_BY_SKIN[act.id][curVariant];
+    if (t) return { ...f, ...t };
   }
   return f;
 }
 
 function effectiveGrabPoint(act) {
   if (!act) return null;
-  if (act.skinOverrides && act.skinOverrides[curVariant] && act.skinOverrides[curVariant].grabPoint) {
-    return act.skinOverrides[curVariant].grabPoint;
+  const ov = variantOverride(act);
+  if (ov && 'grabPoint' in ov) return ov.grabPoint || null;
+  if (isBuiltinDazhuang() && act.id === 'struggle' && !legacySharedApplies(act)) {
+    return STRUGGLE_GRAB_BY_SKIN[curVariant] || act.grabPoint;
   }
-  if (!act.userEdited && !userTouchedSinceLoad && curSpec && curSpec.builtin && curSpec.id === 'dazhuang' && act.id === 'struggle') {
-    const ov = STRUGGLE_GRAB_BY_SKIN[curVariant];
-    if (ov) return ov;
+  if (isBuiltinDazhuang() && act.id === 'struggle' && !isLegacySharedEdit(act)) {
+    return STRUGGLE_GRAB_BY_SKIN[curVariant] || act.grabPoint;
   }
   return act.grabPoint;
 }
 
 function ensureWritableFrameParams(act, frameIdx) {
-  act.userEdited = true;
-  if (frameIdx === 0 && curSpec && curSpec.builtin && curSpec.id === 'dazhuang' && act.id === 'struggle') {
-    if (!act.skinOverrides) act.skinOverrides = {};
-    if (!act.skinOverrides[curVariant]) {
-      const f0 = act.frames[0] || {};
-      const ov = POSE_LAYOUT_BY_SKIN.struggle && POSE_LAYOUT_BY_SKIN.struggle[curVariant];
-      const g0 = effectiveGrabPoint(act);
-      act.skinOverrides[curVariant] = {
-        ax: Number.isFinite(ov?.ax) ? ov.ax : f0.ax,
-        ay: Number.isFinite(ov?.ay) ? ov.ay : f0.ay,
-        s: Number.isFinite(ov?.s) ? ov.s : f0.s,
-        grabPoint: g0 ? { x: g0.x, y: g0.y } : null
-      };
+  const ov = variantOverride(act, true);
+  if (frameIdx === 0) {
+    if (!Number.isFinite(ov.ax) || !Number.isFinite(ov.ay) || !Number.isFinite(ov.s)) {
+      const eff = effectiveFrameParams(act, 0);
+      if (!Number.isFinite(ov.ax)) ov.ax = eff.ax;
+      if (!Number.isFinite(ov.ay)) ov.ay = eff.ay;
+      if (!Number.isFinite(ov.s)) ov.s = eff.s;
     }
-    return act.skinOverrides[curVariant];
+    return ov;
   }
-  return act.frames[Math.min(frameIdx, act.frames.length - 1)] || act.frames[0];
+  if (!Array.isArray(ov.frames)) ov.frames = [];
+  if (!ov.frames[frameIdx] || typeof ov.frames[frameIdx] !== 'object') {
+    const eff = effectiveFrameParams(act, frameIdx);
+    ov.frames[frameIdx] = { ax: eff.ax, ay: eff.ay, s: eff.s };
+  }
+  return ov.frames[frameIdx];
 }
 
 function setWritableGrabPoint(act, pt) {
-  act.userEdited = true;
-  if (curSpec && curSpec.builtin && curSpec.id === 'dazhuang' && act.id === 'struggle') {
-    const ov = ensureWritableFrameParams(act, 0);
-    ov.grabPoint = pt ? { x: pt.x, y: pt.y } : null;
-  } else {
-    act.grabPoint = pt ? { x: pt.x, y: pt.y } : null;
-  }
+  const ov = variantOverride(act, true);
+  ov.grabPoint = pt ? { x: pt.x, y: pt.y } : null;
 }
 
 // ---------------- 视图自由缩放 ----------------
@@ -1650,16 +1694,16 @@ async function syncInputs() {
   if (!Number.isFinite(f.s)) f.s = 1.0;
 
   if (editMode === 'grab') {
-    if (!act.grabPoint) act.grabPoint = { x: Math.round(f.ax), y: 12 };
-    $('inAx').value = Math.round(act.grabPoint.x);
-    $('inAy').value = Math.round(act.grabPoint.y);
+    const gp = effectiveGrabPoint(act) || { x: Math.round(f.ax), y: 12 };
+    $('inAx').value = Math.round(gp.x);
+    $('inAy').value = Math.round(gp.y);
   } else {
     $('inAx').value = Math.round(f.ax);
     $('inAy').value = Math.round(f.ay);
   }
   $('inS').value = f.s.toFixed(2);
   $('inSRange').value = clamp(f.s, 0.02, 8);
-  $('btnClearGrab').style.display = act.grabPoint ? 'inline-block' : 'none';
+  $('btnClearGrab').style.display = effectiveGrabPoint(act) ? 'inline-block' : 'none';
   syncMicroInputs();
   updateExportBox();
 }
@@ -1777,14 +1821,36 @@ function currentFrameKey(act, frameIdx = curFrameIdx) {
   return act.id;
 }
 
-function effectiveEyeFixedList(act, frameIdx = curFrameIdx) {
-  if (!act || !act.blink || act.blink.mode === 'off') return null;
-  const userEdited = !!(act.userEdited || act.blink.userEdited);
-  const fk = currentFrameKey(act, frameIdx);
-  if (!userEdited && curSpec && curSpec.builtin && curSpec.id === 'dazhuang'
-    && fk && EYE_FIXED_BY_SKIN[fk] && EYE_FIXED_BY_SKIN[fk][curVariant]) {
-    return EYE_FIXED_BY_SKIN[fk][curVariant];
+function effectiveBlinkCfg(act) {
+  const ov = variantOverride(act);
+  if (ov && ov.blink && typeof ov.blink === 'object') {
+    return { ...(act.blink || {}), ...ov.blink };
   }
+  if (isBuiltinDazhuang() && act && isLegacySharedEdit(act) && !isFirstVariant()) {
+    // 旧版共享眨眼设定归首个变体,其余变体用默认时序+各自眼框表
+    const b = act.blink || {};
+    return { mode: b.mode === 'frame' ? 'frame' : 'auto', frameKeys: b.frameKeys, closedFile: b.closedFile };
+  }
+  return act.blink || {};
+}
+
+function effectiveEyeFixedList(act, frameIdx = curFrameIdx) {
+  if (!act || !act.blink) return null;
+  const ov = variantOverride(act);
+  const ovBlink = ov && ov.blink && typeof ov.blink === 'object' ? ov.blink : null;
+  if (ovBlink && ovBlink.mode === 'off') return null;
+  if (ovBlink) {
+    if (Array.isArray(ovBlink.eyeFixedList) && ovBlink.eyeFixedList[frameIdx]) {
+      return ovBlink.eyeFixedList[frameIdx];
+    }
+    if (Array.isArray(ovBlink.eyeFixed)) return ovBlink.eyeFixed;
+  }
+  const fk = currentFrameKey(act, frameIdx);
+  const table = (isBuiltinDazhuang() && fk && EYE_FIXED_BY_SKIN[fk])
+    ? EYE_FIXED_BY_SKIN[fk][curVariant] : null;
+  if (!legacySharedApplies(act)) return table || (fk ? EYE_FIXED[fk] : null) || null;
+  if (table && !isLegacySharedEdit(act)) return table;
+  if (act.blink.mode === 'off') return null;
   if (Array.isArray(act.blink.eyeFixedList) && act.blink.eyeFixedList[frameIdx]) {
     return act.blink.eyeFixedList[frameIdx];
   }
@@ -1792,54 +1858,82 @@ function effectiveEyeFixedList(act, frameIdx = curFrameIdx) {
 }
 
 function effectiveMicroMotionCfg(act, frameIdx = curFrameIdx) {
+  const ov = variantOverride(act);
+  const ovMicro = ov && ov.microMotion && typeof ov.microMotion === 'object' ? ov.microMotion : null;
+  if (ovMicro) {
+    if (Array.isArray(ovMicro.list) && ovMicro.list[frameIdx]) return ovMicro.list[frameIdx];
+    return ovMicro;
+  }
   const mm = act && act.effects && act.effects.microMotion;
-  if (!mm) return null;
-  if (!act.userEdited && curSpec && curSpec.builtin && curSpec.id === 'dazhuang') {
+  if (isBuiltinDazhuang()) {
     const fk = currentFrameKey(act, frameIdx);
-    if (fk && MICRO_MOTION_BY_SKIN[fk] && MICRO_MOTION_BY_SKIN[fk][curVariant]) {
-      return MICRO_MOTION_BY_SKIN[fk][curVariant];
-    }
+    const table = (fk && MICRO_MOTION_BY_SKIN[fk]) ? MICRO_MOTION_BY_SKIN[fk][curVariant] : null;
+    if (!legacySharedApplies(act)) return table || (fk ? MICRO_MOTION[fk] : null) || null;
+    if (table && !isLegacySharedEdit(act)) return table;
   }
-  if (Array.isArray(mm.list) && mm.list[frameIdx]) {
-    return mm.list[frameIdx];
-  }
+  if (!mm) return null;
+  if (Array.isArray(mm.list) && mm.list[frameIdx]) return mm.list[frameIdx];
   return mm;
 }
 
 function ensureEditableMicroCfg(act, frameIdx = curFrameIdx) {
-  if (!act.effects) act.effects = {};
   const eff = effectiveMicroMotionCfg(act, frameIdx) || {};
-  const base = act.effects.microMotion || {};
+  const ov = variantOverride(act, true);
   const next = {
-    enabled: eff.enabled !== undefined ? eff.enabled : (base.enabled !== undefined ? base.enabled : true),
-    mode: eff.mode || base.mode || 'sway',
-    amp: Number.isFinite(eff.amp) ? eff.amp : (Number.isFinite(base.amp) ? base.amp : 6),
-    period: Number.isFinite(eff.period) ? eff.period : (Number.isFinite(base.period) ? base.period : 3),
+    enabled: eff.enabled !== undefined ? eff.enabled : true,
+    mode: eff.mode || 'sway',
+    amp: Number.isFinite(eff.amp) ? eff.amp : 6,
+    period: Number.isFinite(eff.period) ? eff.period : 3,
     angle: Number.isFinite(Number(eff.angle)) ? Number(eff.angle) : 0,
     box: Array.isArray(eff.box) ? eff.box.slice() : [0.30, 0.55, 0.70, 0.98]
   };
-  if (Array.isArray(base.list)) {
-    const list = base.list.map(it => (it ? { ...it, box: Array.isArray(it.box) ? it.box.slice() : it.box } : it));
-    list[frameIdx] = next;
-    act.effects.microMotion = { ...base, ...next, list };
+  const shared = act.effects && act.effects.microMotion;
+  const perFrame = (ov.microMotion && Array.isArray(ov.microMotion.list))
+    || (shared && Array.isArray(shared.list))
+    || (act.blink && Array.isArray(act.blink.frameKeys));
+  if (perFrame && act.frames.length > 1) {
+    const list = act.frames.map((_, i) => {
+      if (i === frameIdx) return next;
+      const e = effectiveMicroMotionCfg(act, i);
+      return e ? { ...e, box: Array.isArray(e.box) ? e.box.slice() : e.box } : null;
+    });
+    ov.microMotion = { ...next, list };
     return list[frameIdx];
   }
-  act.effects.microMotion = next;
-  return act.effects.microMotion;
+  ov.microMotion = next;
+  return ov.microMotion;
 }
 
 function ensureEditableEyeList(act, frameIdx = curFrameIdx) {
-  const b = act.blink && act.blink.mode === 'off' ? {} : (act.blink || {});
   const curEff = effectiveEyeFixedList(act, frameIdx);
   const baseList = Array.isArray(curEff) ? curEff.map(it => it.slice()) : [];
-  if (Array.isArray(b.eyeFixedList)) {
-    const nextList = b.eyeFixedList.map(arr => (Array.isArray(arr) ? arr.map(it => it.slice()) : null));
-    nextList[frameIdx] = baseList;
-    act.blink = { ...b, mode: 'auto', eyeFixedList: nextList, userEdited: true };
+  const ov = variantOverride(act, true);
+  const prev = ov.blink && typeof ov.blink === 'object' ? ov.blink : {};
+  const settings = effectiveBlinkCfg(act);
+  const perFrame = Array.isArray(prev.eyeFixedList)
+    || (act.blink && Array.isArray(act.blink.eyeFixedList))
+    || (act.blink && Array.isArray(act.blink.frameKeys));
+  if (perFrame && act.frames.length > 1) {
+    const nextList = act.frames.map((_, i) => {
+      if (i === frameIdx) return baseList;
+      const e = effectiveEyeFixedList(act, i);
+      return Array.isArray(e) ? e.map(it => it.slice()) : null;
+    });
+    ov.blink = {
+      ...prev, mode: 'auto', userEdited: true, eyeFixedList: nextList,
+      ...(Array.isArray(settings.gap) ? { gap: settings.gap.slice() } : {}),
+      ...(Array.isArray(settings.dur) ? { dur: settings.dur.slice() } : {})
+    };
+    delete ov.blink.eyeFixed;
     return nextList[frameIdx];
   }
-  act.blink = { ...b, mode: 'auto', eyeFixed: baseList, userEdited: true };
-  return act.blink.eyeFixed;
+  ov.blink = {
+    ...prev, mode: 'auto', userEdited: true, eyeFixed: baseList,
+    ...(Array.isArray(settings.gap) ? { gap: settings.gap.slice() } : {}),
+    ...(Array.isArray(settings.dur) ? { dur: settings.dur.slice() } : {})
+  };
+  delete ov.blink.eyeFixedList;
+  return ov.blink.eyeFixed;
 }
 
 function getSelectedBoxOBB(act, mf, target = selectedBox) {
@@ -1882,10 +1976,6 @@ function writeBoxOBB(act, mf, target, obb) {
       Math.round((clamp(x1, 0, mf.w) / mf.w) * 1000) / 1000,
       Math.round((clamp(y1, 0, mf.h) / mf.h) * 1000) / 1000
     ];
-    if (Array.isArray(act.effects.microMotion?.list)) {
-      act.effects.microMotion.angle = deg;
-      act.effects.microMotion.box = slot.box.slice();
-    }
   } else if (target.kind === 'eye') {
     const list = ensureEditableEyeList(act, curFrameIdx);
     if (target.index < 0 || target.index >= list.length) return;
@@ -2061,7 +2151,7 @@ function syncMicroInputs() {
   $('microMode').value = mm.mode || 'sway';
   $('microAmp').value = Number.isFinite(mm.amp) ? mm.amp : 6;
   $('microPeriod').value = Number.isFinite(mm.period) ? mm.period : 3;
-  const b = act.blink || {};
+  const b = effectiveBlinkCfg(act);
   const fixed = effectiveEyeFixedList(act, curFrameIdx);
   $('chkBlinkOn').checked = b.mode === 'auto' && Array.isArray(fixed) && fixed.length >= 2;
   const gap = Array.isArray(b.gap) ? b.gap : [2, 6];
@@ -2082,18 +2172,13 @@ function applyMicroInputs() {
   slot.mode = $('microMode').value;
   slot.amp = Math.max(0.5, Number($('microAmp').value) || 6);
   slot.period = Math.max(0.4, Number($('microPeriod').value) || 3);
-  if (Array.isArray(act.effects.microMotion?.list)) {
-    act.effects.microMotion.enabled = slot.enabled;
-    act.effects.microMotion.mode = slot.mode;
-    act.effects.microMotion.amp = slot.amp;
-    act.effects.microMotion.period = slot.period;
-  }
-  const b = act.blink || {};
   const fixed = effectiveEyeFixedList(act, curFrameIdx);
+  const ov = variantOverride(act, true);
+  const prevBlink = ov.blink && typeof ov.blink === 'object' ? ov.blink : {};
   if ($('chkBlinkOn').checked && fixed && fixed.length >= 2) {
     ensureEditableEyeList(act, curFrameIdx);
-    act.blink = {
-      ...act.blink,
+    ov.blink = {
+      ...ov.blink,
       mode: 'auto',
       userEdited: true,
       gap: [Math.max(0.3, Number($('blinkGapMin').value) || 2),
@@ -2102,7 +2187,7 @@ function applyMicroInputs() {
         Math.max(0.06, Number($('blinkDurMax').value) || 0.30)]
     };
   } else {
-    act.blink = { ...b, mode: 'off', userEdited: true, gap: null, dur: null };
+    ov.blink = { ...prevBlink, mode: 'off', userEdited: true, gap: null, dur: null };
   }
   previewBlinkCache = { key: '', canvas: null };
   syncBoxAngleUI();
@@ -3020,10 +3105,6 @@ async function finishBoxCreate(drag) {
       Math.round((x0 / mf.w) * 1000) / 1000, Math.round((y0 / mf.h) * 1000) / 1000,
       Math.round((x1 / mf.w) * 1000) / 1000, Math.round((y1 / mf.h) * 1000) / 1000
     ];
-    if (Array.isArray(act.effects.microMotion?.list)) {
-      act.effects.microMotion.angle = 0;
-      act.effects.microMotion.box = slot.box.slice();
-    }
     selectedBox = { kind: 'micro' };
     setToast('已设置微动区域，可拖动角点缩放或顶部手柄旋转');
   } else {
@@ -3162,9 +3243,10 @@ $('btnAutoFitAll').onclick = async () => {
       const mf = media[Math.min(i, media.length - 1)];
       if (!mf) continue;
       const fit = computeAutoFit(mf.source, curSpec.canvas);
-      act.frames[i].ax = fit.ax;
-      act.frames[i].ay = fit.ay;
-      act.frames[i].s = fit.s;
+      const slot = ensureWritableFrameParams(act, i);
+      slot.ax = fit.ax;
+      slot.ay = fit.ay;
+      slot.s = fit.s;
     }
   }
   renderActionList(); await syncInputs(); await drawEditor(); drawPreviews();
@@ -3423,8 +3505,9 @@ $('btnSyncFrames').onclick = () => {
   const act = curSpec.actionMap.get(curActId);
   if (!act) return;
   const f = effectiveFrameParams(act, curFrameIdx);
-  for (const fr of act.frames) {
-    fr.ax = f.ax; fr.ay = f.ay; fr.s = f.s;
+  for (let i = 0; i < act.frames.length; i++) {
+    const slot = ensureWritableFrameParams(act, i);
+    slot.ax = f.ax; slot.ay = f.ay; slot.s = f.s;
   }
   markDirtyAndScheduleAutoSave();
   setToast('已把当前帧定位同步到本动作全部帧');
@@ -3449,7 +3532,6 @@ function setActiveBoxAngle(degVal) {
   if (target.kind === 'micro') {
     const slot = ensureEditableMicroCfg(act, curFrameIdx);
     slot.angle = deg;
-    if (Array.isArray(act.effects.microMotion?.list)) act.effects.microMotion.angle = deg;
   } else if (target.kind === 'eye') {
     const list = ensureEditableEyeList(act, curFrameIdx);
     if (!list || !list[target.index]) return;
@@ -3470,13 +3552,13 @@ function deleteSelectedBox() {
   if (!act || !selectedBox) return false;
   act.userEdited = true;
   if (selectedBox.kind === 'micro') {
-    if (act.effects && act.effects.microMotion) delete act.effects.microMotion;
+    variantOverride(act, true).microMotion = { enabled: false };
     setToast('已删除微动选区');
   } else if (selectedBox.kind === 'eye') {
     const list = ensureEditableEyeList(act, curFrameIdx);
     if (!Array.isArray(list)) return false;
     list.splice(selectedBox.index, 1);
-    if (!list.length && !Array.isArray(act.blink?.eyeFixedList)) act.blink = { mode: 'off', userEdited: true };
+    if (!list.length) variantOverride(act, true).blink = { mode: 'off', userEdited: true };
     previewBlinkCache = { key: '', canvas: null };
     setToast('已删除该眼睛选区');
   } else {
@@ -3530,8 +3612,7 @@ for (const id of ['chkMicroOn', 'microMode', 'microAmp', 'microPeriod',
 $('btnClearMicro').onclick = () => {
   const act = curSpec && curSpec.actionMap.get(curActId);
   if (!act || !act.effects) return;
-  act.userEdited = true;
-  delete act.effects.microMotion;
+  variantOverride(act, true).microMotion = { enabled: false };
   if (selectedBox && selectedBox.kind === 'micro') selectedBox = null;
   syncMicroInputs();
   updateExportBox();
@@ -3542,8 +3623,7 @@ $('btnClearMicro').onclick = () => {
 $('btnClearEyes').onclick = () => {
   const act = curSpec && curSpec.actionMap.get(curActId);
   if (!act) return;
-  act.userEdited = true;
-  act.blink = { mode: 'off', userEdited: true };
+  variantOverride(act, true).blink = { mode: 'off', userEdited: true };
   if (selectedBox && selectedBox.kind === 'eye') selectedBox = null;
   previewBlinkCache = { key: '', canvas: null };
   syncMicroInputs();
@@ -3852,6 +3932,9 @@ async function applyImportedJson(parsed) {
     if (Number.isFinite(inAct.frameDur)) curAct.frameDur = inAct.frameDur;
     if (Array.isArray(inAct.dwell) && inAct.dwell.length >= 2) curAct.dwell = inAct.dwell.slice();
     curAct.grabPoint = inAct.grabPoint ? { ...inAct.grabPoint } : null;
+    curAct.userEdited = !!inAct.userEdited;
+    curAct.skinOverrides = inAct.skinOverrides
+      ? JSON.parse(JSON.stringify(inAct.skinOverrides)) : null;
     if (inAct.effects && typeof inAct.effects === 'object') curAct.effects = { ...inAct.effects };
     if (inAct.blink && typeof inAct.blink === 'object') {
       curAct.blink = {
@@ -4510,7 +4593,7 @@ async function boot() {
         act.frames.length > 1
         || (act.frames[0] && /\.(gif|webp)$/i.test(act.frames[0].file))
         || (effectiveMicroMotionCfg(act, curFrameIdx)?.enabled && effectiveMicroMotionCfg(act, curFrameIdx)?.box)
-        || (act.blink && act.blink.mode === 'auto' && Array.isArray(effectiveEyeFixedList(act, curFrameIdx)) && effectiveEyeFixedList(act, curFrameIdx).length > 0)
+        || (effectiveBlinkCfg(act).mode === 'auto' && Array.isArray(effectiveEyeFixedList(act, curFrameIdx)) && effectiveEyeFixedList(act, curFrameIdx).length > 0)
       );
       if (hasAnim) {
         drawSeatPreview();
