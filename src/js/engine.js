@@ -1,7 +1,8 @@
 // 渲染引擎：多角色/多帧/动图合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
 import {
   HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, DWELL, DEFAULT_SKIN,
-  STRUGGLE_GRAB_BY_SKIN, EYE_FIXED_BY_SKIN, POSE_LAYOUT_BY_SKIN, MICRO_MOTION_BY_SKIN
+  STRUGGLE_GRAB_BY_SKIN, EYE_FIXED, EYE_FIXED_BY_SKIN, POSE_LAYOUT, POSE_LAYOUT_BY_SKIN,
+  MICRO_MOTION, MICRO_MOTION_BY_SKIN
 } from './config.js';
 import { BUILTIN_DAZHUANG, resolveAssetUrls, inferLegacyRefSize } from './character.js';
 import { loadMediaFrames } from './anim_decoder.js';
@@ -322,6 +323,46 @@ export class Engine {
       console.warn('[engine] 资产缺失', this.loadReport);
     }
 
+    // 变体设定隔离:skinOverrides[variantId] 优先,其次内置按皮肤表,
+    // 最后动作共享基础值;旧版共享编辑未记录变体,按首个变体归属,
+    // 其余变体回落各自按皮肤表,不继承首个变体的调整。
+    const firstVariantId = charSpec.variants && charSpec.variants[0]
+      ? charSpec.variants[0].id : null;
+    const isLegacySharedEdit = act => !!act.userEdited
+      && !Object.values(act.skinOverrides || {}).some(o => o && o.userEdited);
+    const legacySharedApplies = act => !isLegacySharedEdit(act) || variantId === firstVariantId;
+    const variantOv = act => (act.skinOverrides && act.skinOverrides[variantId]) || null;
+    const effBlinkCfg = act => {
+      const ov = variantOv(act);
+      if (ov && ov.blink && typeof ov.blink === 'object') {
+        return { ...(act.blink || {}), ...ov.blink };
+      }
+      if (charSpec.builtin && charSpec.id === 'dazhuang' && isLegacySharedEdit(act)
+        && variantId !== firstVariantId) {
+        const b = act.blink || {};
+        return { mode: b.mode === 'frame' ? 'frame' : 'auto', frameKeys: b.frameKeys, closedFile: b.closedFile };
+      }
+      return act.blink || {};
+    };
+    const effEyeBoxes = (act, idx) => {
+      const ov = variantOv(act);
+      const ovBlink = ov && ov.blink && typeof ov.blink === 'object' ? ov.blink : null;
+      if (ovBlink && ovBlink.mode === 'off') return null;
+      if (ovBlink) {
+        if (Array.isArray(ovBlink.eyeFixedList) && ovBlink.eyeFixedList[idx]) return ovBlink.eyeFixedList[idx];
+        if (Array.isArray(ovBlink.eyeFixed)) return ovBlink.eyeFixed;
+      }
+      const fk = (act.blink && Array.isArray(act.blink.frameKeys)) ? act.blink.frameKeys[idx] : act.id;
+      const table = (charSpec.builtin && charSpec.id === 'dazhuang' && fk && EYE_FIXED_BY_SKIN[fk])
+        ? EYE_FIXED_BY_SKIN[fk][variantId] : null;
+      if (!legacySharedApplies(act)) return table || (fk ? EYE_FIXED[fk] : null) || null;
+      if (table && !isLegacySharedEdit(act)) return table;
+      if (!act.blink || act.blink.mode === 'off') return null;
+      if (Array.isArray(act.blink.eyeFixedList) && act.blink.eyeFixedList[idx]) return act.blink.eyeFixedList[idx];
+      return act.blink.eyeFixed || null;
+    };
+    this._effBlinkCfg = effBlinkCfg;
+
     // 为开启 mode === 'auto' 的动作收集原始尺寸画布以合成闭眼帧
     const autoBlinkSprites = new Map();
     const eyeCoarseMap = {};
@@ -335,9 +376,12 @@ export class Engine {
     }
     for (const item of validActions) {
       const { act, frameEntries } = item;
-      if (act.blink && act.blink.mode === 'auto' && frameEntries[0]) {
+      if (effBlinkCfg(act).mode === 'auto' && frameEntries[0]) {
         // 多帧动作（戴耳机/扔袜子）逐帧合成闭眼帧，键为 act#idx；单帧沿用 act.id
-        const perFrame = Array.isArray(act.blink.eyeCoarseList) || Array.isArray(act.blink.eyeFixedList);
+        const ovBlink0 = variantOv(act) && variantOv(act).blink;
+        const perFrame = Array.isArray(act.blink.eyeCoarseList) || Array.isArray(act.blink.eyeFixedList)
+          || (ovBlink0 && Array.isArray(ovBlink0.eyeFixedList))
+          || (act.blink && Array.isArray(act.blink.frameKeys) && frameEntries.length > 1);
         const idxs = perFrame ? frameEntries.map((_, i) => i) : [0];
         for (const idx of idxs) {
           const src = frameEntries[idx] && frameEntries[idx].source;
@@ -352,12 +396,7 @@ export class Engine {
           const key = perFrame ? `${act.id}#${idx}` : act.id;
           autoBlinkSprites.set(key, rc);
           const coarse = normBoxes(src, perFrame ? (act.blink.eyeCoarseList || [])[idx] : act.blink.eyeCoarse);
-          // 个别皮肤眼位与通用表差一截时按皮肤覆盖固定框（EYE_FIXED_BY_SKIN）；若用户编辑过则以用户保存为准
-          const userEditedBlink = !!(act.userEdited || (act.blink && act.blink.userEdited));
-          const fk = perFrame ? (Array.isArray(act.blink.frameKeys) ? act.blink.frameKeys[idx] : null) : act.id;
-          const bySkin = (!userEditedBlink && fk && EYE_FIXED_BY_SKIN[fk])
-            ? EYE_FIXED_BY_SKIN[fk][variantId] : null;
-          const fixed = normBoxes(src, bySkin || (perFrame ? (act.blink.eyeFixedList || [])[idx] : act.blink.eyeFixed));
+          const fixed = normBoxes(src, effEyeBoxes(act, idx));
           if (coarse) eyeCoarseMap[key] = coarse;
           if (fixed) eyeFixedMap[key] = fixed;
         }
@@ -372,12 +411,8 @@ export class Engine {
     for (const item of validActions) {
       const { act, frameEntries } = item;
       const src0 = frameEntries[0] && frameEntries[0].source;
-      const userEditedBlink = !!(act.userEdited || (act.blink && act.blink.userEdited));
-      const fk0 = (act.blink && Array.isArray(act.blink.frameKeys)) ? act.blink.frameKeys[0] : act.id;
-      const bySkin = (!userEditedBlink && fk0 && EYE_FIXED_BY_SKIN[fk0]) ? EYE_FIXED_BY_SKIN[fk0][variantId] : null;
-      const boxes = normBoxes(src0, bySkin
-        || (act.blink && (act.blink.eyeFixed || act.blink.eyeCoarse
-          || (act.blink.eyeFixedList || [])[0] || (act.blink.eyeCoarseList || [])[0])));
+      const boxes = normBoxes(src0, effEyeBoxes(act, 0)
+        || (act.blink && (act.blink.eyeCoarse || (act.blink.eyeCoarseList || [])[0])));
       if (Array.isArray(boxes) && boxes.length) {
         let sx = 0, sy = 0, n = 0;
         for (const e of boxes) {
@@ -411,19 +446,26 @@ export class Engine {
       const { act, frameEntries, closedImg } = item;
       const compiledFrames = [];
 
-      const customSkinPose = act.skinOverrides && act.skinOverrides[variantId];
-      const skinPose = customSkinPose
-        || ((!act.userEdited && charSpec.builtin && charSpec.id === 'dazhuang' && POSE_LAYOUT_BY_SKIN[act.id])
-          ? POSE_LAYOUT_BY_SKIN[act.id][variantId]
-          : null);
+      const ovPose = variantOv(act);
+      const tablePose = (charSpec.builtin && charSpec.id === 'dazhuang'
+        && legacySharedApplies(act) === false)
+        ? ((POSE_LAYOUT_BY_SKIN[act.id] && POSE_LAYOUT_BY_SKIN[act.id][variantId])
+          || POSE_LAYOUT[act.id] || null)
+        : ((charSpec.builtin && charSpec.id === 'dazhuang' && POSE_LAYOUT_BY_SKIN[act.id]
+          && !isLegacySharedEdit(act))
+          ? POSE_LAYOUT_BY_SKIN[act.id][variantId] : null);
 
       for (let idx = 0; idx < frameEntries.length; idx++) {
         const fe = frameEntries[idx];
         const iw = sourceWidth(fe.source);
         const ih = sourceHeight(fe.source);
-        let s = (idx === 0 && skinPose && Number.isFinite(skinPose.s)) ? skinPose.s : fe.s;
-        let ax = (idx === 0 && skinPose && Number.isFinite(skinPose.ax)) ? skinPose.ax : fe.ax;
-        let ay = (idx === 0 && skinPose && Number.isFinite(skinPose.ay)) ? skinPose.ay : fe.ay;
+        const frameOv = idx === 0 ? ovPose
+          : (ovPose && Array.isArray(ovPose.frames) ? ovPose.frames[idx] : null);
+        const skinPose = (frameOv && (Number.isFinite(frameOv.ax) || Number.isFinite(frameOv.ay)
+          || Number.isFinite(frameOv.s))) ? frameOv : (idx === 0 ? tablePose : null);
+        let s = (skinPose && Number.isFinite(skinPose.s)) ? skinPose.s : fe.s;
+        let ax = (skinPose && Number.isFinite(skinPose.ax)) ? skinPose.ax : fe.ax;
+        let ay = (skinPose && Number.isFinite(skinPose.ay)) ? skinPose.ay : fe.ay;
         if (!Number.isFinite(s) || s <= 0 || !Number.isFinite(ax) || !Number.isFinite(ay)) {
           const fit = computeAutoFit(fe.source, { width: CW, height: CH, anchorY });
           if (!Number.isFinite(s) || s <= 0) {
@@ -759,11 +801,14 @@ export class Engine {
   // 拖拽抓点：优先使用用户覆盖的皮肤抓点，再按默认皮肤表，最后回退动作自带 grabPoint
   dragGrabPoint(dragAct) {
     if (!dragAct) return null;
-    const customGrab = dragAct.skinOverrides && dragAct.skinOverrides[this.variantId]
-      && dragAct.skinOverrides[this.variantId].grabPoint;
-    if (customGrab) return customGrab;
-    if (dragAct.userEdited) return dragAct.grabPoint || null;
-    if (dragAct.grabPoint && this.charSpec && this.charSpec.builtin && this.charSpec.id === 'dazhuang') {
+    const ov = dragAct.skinOverrides && dragAct.skinOverrides[this.variantId];
+    if (ov && 'grabPoint' in ov) return ov.grabPoint || null;
+    const firstId = this.charSpec && this.charSpec.variants && this.charSpec.variants[0]
+      ? this.charSpec.variants[0].id : null;
+    const legacyGrab = !!dragAct.userEdited
+      && !Object.values(dragAct.skinOverrides || {}).some(o => o && o.userEdited);
+    if (this.charSpec && this.charSpec.builtin && this.charSpec.id === 'dazhuang'
+      && (!legacyGrab || this.variantId !== firstId)) {
       const bySkin = STRUGGLE_GRAB_BY_SKIN[this.variantId];
       if (bySkin) return bySkin;
     }
@@ -1397,19 +1442,40 @@ export class Engine {
   }
 
   // ---------- 自定义微动（区域 / 旋转 / 缩放 / 方向 / 幅度 / 周期） ----------
+  _effMicroCfg(meta, cfg, frameIdx = 0) {
+    const base = cfg || (meta && meta.effects && meta.effects.microMotion) || {};
+    const firstId = this.charSpec && this.charSpec.variants && this.charSpec.variants[0]
+      ? this.charSpec.variants[0].id : null;
+    const legacyShared = !!(meta && meta.userEdited)
+      && !Object.values((meta && meta.skinOverrides) || {}).some(o => o && o.userEdited);
+    const userEdited = legacyShared;
+    const ovMicro = meta && meta.skinOverrides && meta.skinOverrides[this.variantId]
+      ? meta.skinOverrides[this.variantId].microMotion : null;
+    let effCfg = base;
+    if (ovMicro && typeof ovMicro === 'object') {
+      effCfg = (Array.isArray(ovMicro.list) && ovMicro.list[frameIdx])
+        ? ovMicro.list[frameIdx] : ovMicro;
+    } else if (!userEdited || this.variantId !== firstId) {
+      const fk = Array.isArray(base.frameKeys) ? base.frameKeys[frameIdx] : this.act;
+      const bySkin = (this.charSpec && this.charSpec.builtin && this.charSpec.id === 'dazhuang'
+        && fk && MICRO_MOTION_BY_SKIN[fk]) ? MICRO_MOTION_BY_SKIN[fk][this.variantId] : null;
+      if (bySkin && (!userEdited || this.variantId !== firstId)) effCfg = bySkin;
+      else if (userEdited && this.variantId !== firstId
+        && this.charSpec && this.charSpec.builtin && this.charSpec.id === 'dazhuang') {
+        effCfg = (fk ? MICRO_MOTION[fk] : null) || null;
+      }
+      else if (Array.isArray(base.list) && base.list[frameIdx]) effCfg = base.list[frameIdx];
+    } else if (Array.isArray(base.list) && base.list[frameIdx]) {
+      effCfg = base.list[frameIdx];
+    }
+    if (effCfg === base && !Object.keys(base).length) return null;
+    return effCfg;
+  }
+
   _microMotion(now, cfg, frame) {
     const frameIdx = frame ? frame.idx : 0;
     const meta = this.getActionMeta(this.act);
-    const userEdited = !!(meta && meta.userEdited);
-    let effCfg = cfg;
-    if (!userEdited) {
-      const fk = Array.isArray(cfg.frameKeys) ? cfg.frameKeys[frameIdx] : this.act;
-      const bySkin = (fk && MICRO_MOTION_BY_SKIN[fk]) ? MICRO_MOTION_BY_SKIN[fk][this.variantId] : null;
-      if (bySkin) effCfg = bySkin;
-      else if (Array.isArray(cfg.list) && cfg.list[frameIdx]) effCfg = cfg.list[frameIdx];
-    } else if (Array.isArray(cfg.list) && cfg.list[frameIdx]) {
-      effCfg = cfg.list[frameIdx];
-    }
+    const effCfg = this._effMicroCfg(meta, cfg, frameIdx);
     if (!effCfg || effCfg.enabled === false) return;
     const rawBox = Array.isArray(effCfg.box) && effCfg.box.length >= 4
       ? effCfg.box : [0.30, 0.52, 0.70, 0.98];
@@ -1669,7 +1735,8 @@ export class Engine {
     const eff = (meta && meta.effects) || {};
     if (eff.legSwing || eff.blush?.enabled || eff.hugSway?.enabled) return true;
     if (eff.shyScratch?.enabled) return true;
-    if (eff.microMotion && eff.microMotion.enabled !== false) return true;
+    const microCfg0 = this._effMicroCfg(meta, eff.microMotion, 0);
+    if (microCfg0 && microCfg0.enabled !== false) return true;
     if (eff.handTap?.enabled && now - this.handT0 < HAND_TAP_DUR && now >= this.handT0) return true;
     if (this.zzzEnabled && eff.zzz && eff.zzz.enabled !== false) return true;
     if (this.portal || this.dragShake > 0.001 || Math.abs(this.dragAngle) > 0.001) return true;
@@ -1711,7 +1778,7 @@ export class Engine {
     // 眨眼调度（仅对支持闭眼帧的动作生效）；切换淡化期顺延不吞：
     // 进行中的眨眼暂停计时、到期/外部请求的眨眼等淡化结束再触发
     if (this.blend && this.blinkT0) this.blinkT0 += dt;
-    const blinkCfg = (meta0 && meta0.blink) || {};
+    const blinkCfg = (meta0 && this._effBlinkCfg) ? this._effBlinkCfg(meta0) : ((meta0 && meta0.blink) || {});
     const blinkGap = Array.isArray(blinkCfg.gap) && blinkCfg.gap.length >= 2
       ? [Math.max(0.3, Number(blinkCfg.gap[0]) || BLINK_GAP[0]), Math.max(0.4, Number(blinkCfg.gap[1]) || BLINK_GAP[1])]
       : BLINK_GAP;
@@ -1842,7 +1909,8 @@ export class Engine {
     if (eff.handTap && eff.handTap.enabled) this._handTap(now, eff.handTap);
     if (eff.shyScratch && eff.shyScratch.enabled) this._shyExtras(now, eff.shyScratch, frame);
     if (eff.blush && eff.blush.enabled) this._blush(now, eff.blush);
-    if (eff.microMotion && eff.microMotion.enabled !== false
+    const microCfg = this._effMicroCfg(meta, eff.microMotion, frame ? frame.idx : 0);
+    if (microCfg && microCfg.enabled !== false
       && !this.dragging && !this.phys && !this.blend) {
       this._microMotion(now, eff.microMotion, frame);
     }
