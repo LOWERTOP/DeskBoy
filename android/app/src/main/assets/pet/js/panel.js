@@ -213,7 +213,11 @@ export async function initPanel(container, opts = {}) {
     if (!path) return;
     updateState = '下载完成，正在启动安装…';
     document.getElementById('up-status').textContent = updateState;
-    try { await bridge.installUpdate(path); } catch (e) { /* 安装 Intent 无法等待 */ }
+    try { await bridge.installUpdate(path); } catch (e) {
+      // 启动安装器失败必须让用户看见（此前吞掉错误，表现为点了升级没反应）
+      updateState = '启动安装失败：' + (e && e.message ? e.message : e) + '，请重试或手动运行安装包';
+      document.getElementById('up-status').textContent = updateState;
+    }
   });
   bridge.on('download-failed', p => {
     const msg = (p && p.msg) || '下载失败';
@@ -757,7 +761,7 @@ function renderActions() {
       <div class="section">
         <div class="row"><div class="grow"><div class="label">顺序播放</div>
           <div class="desc">按下面的顺序依次播放（当前角色：${esc(activeChar.name)}）</div></div>${switchHtml(!!cfg.pet.seq, 'seq')}</div>
-        <div class="hint">勾选参与循环的动作，按住左侧把手可拖动排序。</div>
+        <div class="hint">勾选参与循环的动作，按住左侧把手可拖动排序；鼠标划过（触屏长按）动作项可实时预览，移开恢复。</div>
         ${bridge.isDesktop() ? `
         <div class="btn-row" style="margin-top:8px">
           ${canEdit ? '<button class="btn primary" id="btn-add-action">+ 添加动作</button>' : ''}
@@ -858,6 +862,39 @@ function renderActions() {
           bridge.emit('panel-cmd', { cmd: 'preview', action: el.dataset.preview });
         });
       });
+      // 划过预览：悬停动作项桌宠实时预览该动作，移开列表恢复；触屏长按等价
+      {
+        const actList = scope.querySelector('#act-list');
+        let hoverTimer = null, longTimer = null, hoverKey = null;
+        const startHover = key => {
+          clearTimeout(hoverTimer);
+          hoverTimer = setTimeout(() => {
+            hoverKey = key;
+            bridge.emit('panel-cmd', { cmd: 'preview-hover', action: key });
+          }, 120);
+        };
+        const endHover = () => {
+          clearTimeout(hoverTimer); clearTimeout(longTimer);
+          if (hoverKey) { hoverKey = null; bridge.emit('panel-cmd', { cmd: 'preview-end' }); }
+        };
+        if (actList) {
+          actList.querySelectorAll('.list-item').forEach(item => {
+            item.addEventListener('mouseenter', () => startHover(item.dataset.key));
+            item.addEventListener('pointerdown', ev => {
+              if (ev.pointerType === 'mouse') return;
+              if (ev.target.closest('input,button,.grip')) return;
+              clearTimeout(longTimer);
+              longTimer = setTimeout(() => {
+                hoverKey = item.dataset.key;
+                bridge.emit('panel-cmd', { cmd: 'preview-hover', action: hoverKey });
+              }, 350);
+            });
+            item.addEventListener('pointerup', endHover);
+            item.addEventListener('pointercancel', endHover);
+          });
+          actList.addEventListener('mouseleave', endHover);
+        }
+      }
       const list = scope.querySelector('#act-list');
       if (!list) return;
       let dragEl = null;

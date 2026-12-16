@@ -15,20 +15,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # 版本一致性校验：tag v2.2.6.16 须与 Cargo/tauri.conf/package.json
-      # 的 2.2.6-16 及 character.js/PetBridge.kt 的 2.2.6.16 一致，
+      # 版本一致性校验：tag v2.2.6.20 须与 Cargo/tauri.conf/package.json
+      # 的 2.2.6-20 及 character.js/PetBridge.kt 的 2.2.6.20 一致，
       # 防发版漏改某处导致更新后仍显示旧版本（2.2.6.10 曾因此显示 09）
       - name: Verify version consistency
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          hyphen="$(echo "$tag" | sed 's/\.\([0-9]*\)$/-\1/')"
+          core="${tag%-dev}"; core="${core%-Dev}"
+          display="$core"; case "$tag" in *-dev|*-Dev) display="$core-Dev";; esac
+          hyphen="$(echo "$core" | sed 's/\.\([0-9]*\)$/-\1/')"
           fail=0
           grep -q "^version = \"$hyphen\"" src-tauri/Cargo.toml || { echo "Cargo.toml != $hyphen"; fail=1; }
           grep -q "\"version\": \"$hyphen\"" src-tauri/tauri.conf.json || { echo "tauri.conf.json != $hyphen"; fail=1; }
-          grep -q "version: '$tag'" src/js/character.js || { echo "character.js != $tag"; fail=1; }
-          grep -q "VERSION = \"$tag\"" android/app/src/main/java/com/dazhuang/pet/PetBridge.kt || { echo "PetBridge.kt != $tag"; fail=1; }
+          grep -q "version: '$display'" src/js/character.js || { echo "character.js != $display"; fail=1; }
+          grep -q "VERSION = \"$display\"" android/app/src/main/java/com/dazhuang/pet/PetBridge.kt || { echo "PetBridge.kt != $display"; fail=1; }
           exit $fail
 
       - uses: actions/setup-java@v4
@@ -63,13 +65,13 @@ jobs:
           mkdir -p dist-assets
           APK=$(find android/app/build/outputs/apk -name "*.apk" | head -1)
           echo "APK: $APK"
-          cp "$APK" "dist-assets/DeskBoy-Android.apk"
+          cp "$APK" "dist-assets/DaZhuang.apk"  # 资产命名遵循原作者
           ls -lh dist-assets
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DeskBoy-Android
+          name: DaZhuang-Android
           path: dist-assets
           retention-days: 14
 
@@ -79,10 +81,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          PRE_FLAG=""
-          if [[ "$TAG" == *-* ]]; then
-            PRE_FLAG="--prerelease"
+          # 本仓库所有版本（含 -dev 后缀）一律发正式发行版，不标 Pre-release
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --prerelease=false --title "DaZhuang $TAG"
+          else
+            gh release create "$TAG" --title "DaZhuang $TAG" --notes "DaZhuang $TAG Windows + Android release"
           fi
-          gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" --title "DeskBoy $TAG$([ -n "$PRE_FLAG" ] && echo ' Pre-Release')" --notes "DeskBoy $TAG Windows + Android release" $PRE_FLAG
-          gh release upload "$TAG" dist-assets/DeskBoy-Android.apk --clobber
+          gh release upload "$TAG" dist-assets/DaZhuang.apk --clobber

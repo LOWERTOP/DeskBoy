@@ -73,7 +73,14 @@ pub fn newer(remote: &str, local: &str) -> bool {
             return x > y;
         }
     }
-    false
+    // 数字段相同：正式版 > Dev/预发布后缀版（如 2.2.6.21 > 2.2.6.21-Dev），
+    // Dev 版不覆盖同号正式版。LOWERTOP 仓库以 -Dev 标识开发版，
+    // 上游接受 PR 后自行定正式版本号。
+    let pre = |v: &str| {
+        let l = v.to_ascii_lowercase();
+        l.contains("-dev") || l.contains("-beta") || l.contains("-alpha") || l.contains("-rc")
+    };
+    !pre(remote) && pre(local)
 }
 
 pub fn fetch(url: &str) -> Result<Manifest, String> {
@@ -170,6 +177,114 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
     Ok(path)
 }
 
+/// Windows 更新助手：以 `--dazhuang-update-helper <安装器> <旧进程PID> <重拉exe>`
+/// 启动的自复制副本走这里，在 run() 最前面拦截，不初始化 Tauri/WebView2。
+/// GUI 子系统 exe 本身无控制台，全程不弹任何命令行窗口。
+#[cfg(target_os = "windows")]
+pub fn maybe_run_update_helper() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) != Some("--dazhuang-update-helper") {
+        return false;
+    }
+    let installer = args.get(2).cloned().unwrap_or_default();
+    let parent_pid: u32 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(0);
+    let relaunch = args.get(4).cloned().unwrap_or_default();
+    // 等旧进程真正退出（最长 30 秒），而不是靠 ping 猜延迟：
+    // 旧进程没退干净就启动安装器会触发 NSIS 的运行检查报错。
+    wait_process_exit(parent_pid, Duration::from_secs(30));
+    // 直接启动安装器并等它结束（用户取消安装也算结束，随后重拉旧版）
+    // /P /UPDATE：被动覆盖升级，跳过重装选择页与完成页（完成页默认勾选
+    // 运行会与助手重拉叠加成双进程）；装完由助手唯一重拉新版。
+    let _ = std::process::Command::new(&installer)
+        .args(["/P", "/UPDATE"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    if !relaunch.is_empty() && std::path::Path::new(&relaunch).is_file() {
+        let _ = std::process::Command::new(&relaunch)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    true
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn maybe_run_update_helper() -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn wait_process_exit(pid: u32, timeout: Duration) {
+    if pid == 0 {
+        std::thread::sleep(Duration::from_millis(800));
+        return;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn WaitForSingleObject(handle: isize, ms: u32) -> u32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    unsafe {
+        let h = OpenProcess(SYNCHRONIZE, 0, pid);
+        if h == 0 {
+            // 进程已退出或无权限打开：短暂等待文件句柄释放即可
+            std::thread::sleep(Duration::from_millis(800));
+            return;
+        }
+        WaitForSingleObject(h, timeout.as_millis() as u32);
+        CloseHandle(h);
+    }
+    // 进程退出后 exe 文件锁释放还有一瞬延迟，留一点余量给 NSIS 覆盖
+    std::thread::sleep(Duration::from_millis(300));
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_update_helper(installer: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    // 只用 CREATE_NO_WINDOW，绝不能叠加 DETACHED_PROCESS（叠加后前者失效弹窗）
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = std::env::temp_dir().join("dazhuang-update");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let helper = dir.join("dazhuang-update-helper.exe");
+    // 复制失败常见于上次助手还没退出占用文件：换带 PID 的名字再试
+    let helper = if std::fs::copy(&exe, &helper).is_ok() {
+        helper
+    } else {
+        let alt = dir.join(format!("dazhuang-update-helper-{}.exe", std::process::id()));
+        std::fs::copy(&exe, &alt).map_err(|e| e.to_string())?;
+        alt
+    };
+    // 只有安装版（同目录有 uninstall.exe）装完才重拉本 exe 路径的新版；
+    // 便携版运行 setup 后重拉便携旧版会让用户以为没升级，故不重拉。
+    let relaunch = if exe
+        .parent()
+        .map(|d| d.join("uninstall.exe").is_file())
+        .unwrap_or(false)
+    {
+        exe.to_string_lossy().to_string()
+    } else {
+        String::new()
+    };
+    std::process::Command::new(&helper)
+        .arg("--dazhuang-update-helper")
+        .arg(installer)
+        .arg(std::process::id().to_string())
+        .arg(relaunch)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 pub fn install(app: &AppHandle, path: &str) -> Result<(), String> {
     if path.is_empty() {
         return Err("安装包不存在".into());
@@ -179,23 +294,29 @@ pub fn install(app: &AppHandle, path: &str) -> Result<(), String> {
         // 不能先拉起安装器再退出：NSIS 启动即检查 DaZhuang.exe 是否运行，
         // 旧进程还在（尤其以管理员运行时普通权限安装器 taskkill 被拒）
         // 会报 "Insufficient permissions to close DaZhuang"。
-        // 改由独立 cmd 助手等本进程退出后再启动安装器；助手继承本进程
-        // 权限令牌，旧版若管理员运行，安装器同为管理员权限。
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let script = format!(
-            "ping -n 3 127.0.0.1 >nul & start \"\" \"{}\"",
-            path.replace('"', "")
-        );
-        // raw_arg 绕过 Rust 对参数的 MSVC 转义：普通 .args 会把脚本里的引号转成 \"，
-        // cmd.exe 无法识别，安装器将永不启动。
-        std::process::Command::new("cmd")
-            .raw_arg("/C")
-            .raw_arg(&script)
-            .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        // 旧实现用 cmd /C "ping ... & start ..." 延迟拉起，有三个坑：
+        // 1) DETACHED_PROCESS 与 CREATE_NO_WINDOW 同用时后者被系统忽略，
+        //    cmd 必然弹出可见控制台窗口；
+        // 2) 用户关掉该窗口（或 ping/start 被安全软件拦截）整条链就断了，
+        //    安装器根本没启动，本进程却已退出，表现为升级失败；
+        // 3) 路径经 cmd 引号解析，含空格/特殊字符时 start 容易失败。
+        // 改为自复制助手：把本 exe 复制到临时目录改名后以隐藏参数启动，
+        // 助手等本进程真正退出后直接 CreateProcess 安装器（不经任何 shell），
+        // 装完再拉起新版。改名是必须的：助手若仍叫 DaZhuang.exe，
+        // NSIS 的运行检查与 hooks 里的 taskkill 会把助手一起误杀。
+        // 助手继承本进程权限令牌，旧版若管理员运行，安装器同为管理员权限。
+        if !std::path::Path::new(path).is_file() {
+            return Err("安装包不存在，请重新下载".into());
+        }
+        spawn_update_helper(path).or_else(|_| {
+            // 助手拉起失败时兜底直接启动安装器（NSIS hooks 会强杀旧进程），
+            // 仍失败则报错且不退出本进程，用户可重试，不会升级到一半消失。
+            std::process::Command::new(path)
+                .args(["/P", "/UPDATE"])
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("启动安装器失败：{}", e))
+        })?;
     }
     #[cfg(target_os = "macos")]
     {

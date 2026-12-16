@@ -26,7 +26,7 @@ class PetBridge(
 ) {
 
     companion object {
-        const val VERSION = "2.3.0-5"
+        const val VERSION = "2.3.0-5-Dev.01"
         // 在线更新地址固定内置，不再暴露给用户配置
         const val UPDATE_URL = "https://kejiruanku.cc.cd/dazhuang/latest.json"
 
@@ -346,6 +346,11 @@ class PetBridge(
             val y = b.getOrElse(i) { 0 }
             if (x != y) return x > y
         }
-        return false
+        // 数字段相同：正式版 > Dev/预发布后缀版（与桌面 updater.rs 一致）
+        fun pre(v: String): Boolean {
+            val l = v.lowercase()
+            return l.contains("-dev") || l.contains("-beta") || l.contains("-alpha") || l.contains("-rc")
+        }
+        return !pre(remote) && pre(local)
     }
 }

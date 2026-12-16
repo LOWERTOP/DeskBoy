@@ -75,7 +75,7 @@ function buildBuiltinDazhuangRaw() {
         frameDur: 0.24,
         dwell: DWELL.slice(),
         frames: mFrames,
-        blink: { mode: 'auto', eyeCoarseList: [EYE_COARSE.music, EYE_COARSE.music2, EYE_COARSE.music3, EYE_COARSE.music2] },
+        blink: { mode: 'auto', eyeCoarseList: [null, EYE_COARSE.music2, EYE_COARSE.music3, EYE_COARSE.music2], eyeFixedList: [EYE_FIXED.music, null, null, null] },
         effects: {
           legSwing: true,
           notes: {
@@ -132,9 +132,9 @@ function buildBuiltinDazhuangRaw() {
       ? { mode: 'auto', eyeFixed: EYE_FIXED[id] }
       : (EYE_COARSE[id] ? { mode: 'auto', eyeCoarse: EYE_COARSE[id] } : { mode: 'none' });
 
-    const effects = { legSwing: id !== 'tumble' && id !== 'huglegs' };
-    if (id === 'huglegs') effects.hugSway = { enabled: true };
-    if (id === 'doze' || id === 'sad') effects.zzz = { enabled: true, origin: [0.62, 0.15] };
+    const effects = { legSwing: !['tumble', 'huglegs', 'sniff', 'sitgrieve', 'scratch', 'footup', 'liechin', 'liehead', 'lieknee'].includes(id) }; // 侧卧不摆腿
+    if (['huglegs', 'sniff', 'sitgrieve', 'scratch', 'footup'].includes(id)) effects.hugSway = { enabled: true }; // 委屈类：轻晃+抽泣微颤
+    if (id === 'doze' || id === 'sad') effects.zzz = { enabled: true, origin: [0.62, 0.15] }; // 上游2.3.0: 睡觉Zzz
     if (id === 'typing') {
       effects.handTap = {
         enabled: true,
@@ -170,7 +170,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '2.3.0-5',
+    version: '2.3.0-5-Dev.01',
     builtin: true,
     avatar: 'avatar_shy.png',
     defaultScale: DEFAULT_SCALE,

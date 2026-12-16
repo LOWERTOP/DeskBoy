@@ -15,20 +15,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # 版本一致性校验：tag v2.2.6.16 须与 Cargo/tauri.conf/package.json
-      # 的 2.2.6-16 及 character.js/PetBridge.kt 的 2.2.6.16 一致，
+      # 版本一致性校验：tag v2.2.6.20 须与 Cargo/tauri.conf/package.json
+      # 的 2.2.6-20 及 character.js/PetBridge.kt 的 2.2.6.20 一致，
       # 防发版漏改某处导致更新后仍显示旧版本（2.2.6.10 曾因此显示 09）
       - name: Verify version consistency
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          hyphen="$(echo "$tag" | sed 's/\.\([0-9]*\)$/-\1/')"
+          core="${tag%-dev}"; core="${core%-Dev}"
+          display="$core"; case "$tag" in *-dev|*-Dev) display="$core-Dev";; esac
+          hyphen="$(echo "$core" | sed 's/\.\([0-9]*\)$/-\1/')"
           fail=0
           grep -q "^version = \"$hyphen\"" src-tauri/Cargo.toml || { echo "Cargo.toml != $hyphen"; fail=1; }
           grep -q "\"version\": \"$hyphen\"" src-tauri/tauri.conf.json || { echo "tauri.conf.json != $hyphen"; fail=1; }
-          grep -q "version: '$tag'" src/js/character.js || { echo "character.js != $tag"; fail=1; }
-          grep -q "VERSION = \"$tag\"" android/app/src/main/java/com/dazhuang/pet/PetBridge.kt || { echo "PetBridge.kt != $tag"; fail=1; }
+          grep -q "version: '$display'" src/js/character.js || { echo "character.js != $display"; fail=1; }
+          grep -q "VERSION = \"$display\"" android/app/src/main/java/com/dazhuang/pet/PetBridge.kt || { echo "PetBridge.kt != $display"; fail=1; }
           exit $fail
 
       - uses: actions/setup-node@v4
@@ -45,25 +47,31 @@ jobs:
         run: npm install --no-audit --no-fund
 
       - name: Build Tauri (Windows MSVC)
-        run: npx tauri build
+        run: npx tauri build --bundles nsis  # 本仓库只打 NSIS；MSI 配置保留，上游正式版可去掉此参数打 MSI
 
       - name: Package release assets
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-assets | Out-Null
+          # 资产命名遵循原作者：DaZhuang.exe / DaZhuang-Setup.exe /
+          # DaZhuang-Portable.zip / DaZhuang_<版本>.msi（与上游 release/ 一致）
           Copy-Item "src-tauri/target/release/dazhuang.exe" "dist-assets/DaZhuang.exe" -Force
-          Compress-Archive -Path "dist-assets/DaZhuang.exe" -DestinationPath "dist-assets/DeskBoy-Portable.zip" -Force
-          Move-Item "dist-assets/DaZhuang.exe" "dist-assets/DeskBoy.exe" -Force
+          Compress-Archive -Path "dist-assets/DaZhuang.exe" -DestinationPath "dist-assets/DaZhuang-Portable.zip" -Force
           $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if ($nsis) {
-            Copy-Item $nsis.FullName "dist-assets/DeskBoy-Setup.exe" -Force
+            Copy-Item $nsis.FullName "dist-assets/DaZhuang-Setup.exe" -Force
+          }
+          $msi = Get-ChildItem "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if ($msi) {
+            $ver = ("${{ github.ref_name }}" -replace '^v','' -replace '-dev$','' -replace '\.(\d+)$','-$1')
+            Copy-Item $msi.FullName "dist-assets/DaZhuang_$ver.msi" -Force
           }
           Get-ChildItem dist-assets
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DeskBoy-Windows
+          name: DaZhuang-Windows
           path: dist-assets
           retention-days: 14
 
@@ -74,14 +82,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "${{ github.ref_name }}"
-          $isPre = ($tag -match '-')  # 仅带后缀的 tag（如 -beta）为预发布，四段版本号为正式版
+          # 本仓库所有版本（含 -dev 后缀）一律发正式发行版，不标 Pre-release
           $files = Get-ChildItem dist-assets/* | ForEach-Object { $_.FullName }
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @files --clobber
-            if ($isPre) { gh release edit $tag --prerelease }
+            gh release edit $tag --prerelease=false --title "DaZhuang $tag"
           } else {
-            $args = @($tag) + $files + @('--title', $(if ($isPre) { "DeskBoy $tag Pre-Release" } else { "DeskBoy $tag" }), '--notes', "DeskBoy $tag Windows MSVC release")
-            if ($isPre) { $args += '--prerelease' }
-            gh release create @args
+            gh release create $tag @files --title "DaZhuang $tag" --notes "DaZhuang $tag Windows MSVC release"
           }

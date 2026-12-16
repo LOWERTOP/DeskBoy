@@ -5,6 +5,7 @@ on:
   push:
     tags:
       - 'v*'
+      - '!v*-dev'  # Dev 版不触发 macOS 构建（保留配置供上游正式版使用）
 
 permissions:
   contents: write
@@ -41,7 +42,9 @@ jobs:
       - name: Collect artifacts
         run: |
           mkdir -p out
-          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg out/ || true
+          for dmg in src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg; do
+            [ -f "$dmg" ] && cp "$dmg" out/DaZhuang-macos-universal.dmg  # 资产命名遵循原作者
+          done
           cd src-tauri/target/universal-apple-darwin/release/bundle/macos
           zip -qry "$GITHUB_WORKSPACE/out/DaZhuang.app.zip" *.app
           ls -lh "$GITHUB_WORKSPACE/out"

@@ -332,13 +332,22 @@ fn apply_rect_on_window(
     }
 }
 
-// 版本号从 Cargo.toml 自动派生（2.2.6-16 → 2.2.6.16），不再手写：
-// 2.2.6.10 发布时曾漏改此处写死值，导致更新后设置里仍显示旧版本、
-// 更新检查反复提示有新版。发版只需改 Cargo.toml/tauri.conf.json 等
-// 带连字符的版本号，本处自动跟随。
+// 版本号跟随上游并加开发号：上游 2.3.0-5 → 本仓 2.3.0-5-Dev.01。
+// Cargo/tauri/package 内部 semver 写 2.3.0-5-Dev.1（.01 前导零不合
+// semver），此处派生显示版时把开发号补零到两位；不再手写死版本号，
+// 避免漏改导致设置里显示旧版本、更新检查反复提示。
 fn app_version() -> &'static str {
     static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    V.get_or_init(|| env!("CARGO_PKG_VERSION").replacen('-', ".", 1))
+    V.get_or_init(|| {
+        let v = env!("CARGO_PKG_VERSION");
+        match v.rsplit_once("-Dev.") {
+            Some((base, n)) => match n.parse::<u32>() {
+                Ok(n) => format!("{base}-Dev.{n:02}"),
+                Err(_) => v.to_string(),
+            },
+            None => format!("{}-Dev", v.replacen('-', ".", 1)),
+        }
+    })
 }
 
 #[tauri::command]
@@ -552,7 +561,7 @@ fn cursor_pos() -> Option<(f64, f64)> {
     platform::cursor_desktop()
 }
 
-const SOCK_BOX: f64 = 120.0;
+const SOCK_BOX: f64 = 180.0; // 与 sock.js BOX 同步,命中特效大窗
 
 #[tauri::command]
 fn sock_start(
@@ -2029,6 +2038,11 @@ fn spawn_summon_watch(app: AppHandle, config_path: PathBuf) {
 }
 
 pub fn run() {
+    // 更新助手副本（自复制改名）只负责等旧进程退出后拉起安装器，
+    // 必须在任何初始化之前拦截，否则会多开一个桌宠实例。
+    if updater::maybe_run_update_helper() {
+        return;
+    }
     // 没有 WebView2 运行库的电脑先给中文提示并自动安装，避免弹出 Tauri 的英文报错
     #[cfg(windows)]
     platform::ensure_webview2();
@@ -2079,6 +2093,14 @@ pub fn run() {
             let state = ctx.app_handle().state::<AppState>();
             characters::serve_protocol(&state.characters_dir, req)
         })
+        // 单实例兜底：第二实例直接退出并唤起已有实例（更新助手副本已在
+        // run() 最前面拦截，不受影响）
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(pet) = app.get_webview_window("pet") {
+                let _ = pet.show();
+                let _ = pet.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(

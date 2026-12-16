@@ -3,6 +3,10 @@
 export const POSE_CANVAS = { W: 600, H: 712, anchorX: 284, anchorY: 496 };
 // 被拎起（struggle）时白衣捏起尖端在原图中的精确坐标，拖拽时锁定跟随鼠标
 export const STRUGGLE_GRAB = { x: 169, y: 4 };
+// 个别皮肤 struggle 捏起尖端位置不同（如白内为内裤后腰捏起），按皮肤覆盖抓点；未列出的皮肤用 STRUGGLE_GRAB
+export const STRUGGLE_GRAB_BY_SKIN = {
+  summer_white_inner: { x: 105, y: 82 }
+};
 export const HIP_RATIO = POSE_CANVAS.anchorY / POSE_CANVAS.H;
 export const DEFAULT_SCALE = 0.3;
 export const SCALE_MIN = 0.15;
@@ -37,7 +41,16 @@ export const POSE_LAYOUT = {
   music:    { ax: 199, ay: 408, s: 0.98 },
   music2:   { ax: 199, ay: 409, s: 0.98 },
   music3:   { ax: 200, ay: 410, s: 0.98 },
-  huglegs:  { ax: 244, ay: 442, s: 0.88 } // 锚点=裆部下方（先生示例图蓝色十字换算，426x525基准）
+  huglegs:  { ax: 244, ay: 442, s: 0.88 }, // 锚点=裆部下方（先生示例图蓝色十字换算，426x525基准）
+  // 新增委屈四动作（426x525基准）：锚点=裆部下方/短裤下缘，坐任务栏时臀部贴边、双脚自然垂下不悬空
+  sniff:    { ax: 248, ay: 416, s: 1.00 },
+  sitgrieve:{ ax: 212, ay: 398, s: 1.00 },
+  scratch:  { ax: 212, ay: 398, s: 1.00 },
+  footup:   { ax: 207, ay: 383, s: 1.08 },
+  // 新增侧卧三动作（640x400基准）：托腮/撑头锚点上移至内裤与上身交接下边缘（先生2026-12-15），下侧大腿/手臂垂到任务栏前；扶膝锚点在内裤与大腿交接下边缘（先生2026-12-15补充）
+  liechin:  { ax: 332, ay: 363, s: 0.88 },
+  liehead:  { ax: 332, ay: 359, s: 0.88 },
+  lieknee:  { ax: 332, ay: 370, s: 0.88 }
 };
 
 // 动作：键名 → 素材前缀
@@ -51,17 +64,23 @@ export const FILES = [
   ['sock1', 'sock1'], ['sock2', 'sock2'], ['sock3', 'sock3'],
   ['sock4', 'sock4'], ['sock5', 'sock5'],
   ['music', 'hp1'], ['music2', 'hp2'], ['music3', 'hp3'],
-  ['huglegs', 'huglegs']
+  ['huglegs', 'huglegs'], ['sniff', 'sniff'], ['sitgrieve', 'sitgrieve'],
+  ['scratch', 'scratch'], ['footup', 'footup'],
+  ['liechin', 'liechin'], ['liehead', 'liehead'], ['lieknee', 'lieknee']
 ];
 
+// 动作顺序：常规动作在前，触发动作（NO_LOOP）统一排在最后
 export const ACTIONS = [
   ['glance', '张望'], ['doze', '犯困托腮'], ['sad', '睡着'],
   ['phone', '玩手机'], ['bored', '刺眼'], ['blank', '发呆'],
   ['surprise', '惊讶'], ['stretch', '伸懒腰'], ['yawn', '打哈欠'],
-  ['laugh', '开心大笑'], ['laugh2', '开心大笑 B'], ['typing', '敲键盘'],
-  ['shy', '害羞挠头'], ['struggle', '被拎起挣扎'], ['fall', '松手飞出'],
-  ['tumble', '落地翻滚'], ['sign', '举牌提醒'], ['sock', '扔袜子'],
-  ['music', '戴耳机听歌'], ['huglegs', '委屈抱腿']
+  ['laugh', '开心大笑'], ['laugh2', '开心大笑 B'],
+  ['huglegs', '委屈抱腿'], ['sniff', '闻袜委屈'],
+  ['sitgrieve', '委屈静坐'], ['scratch', '挠头委屈'], ['footup', '抬脚委屈'],
+  ['liechin', '侧卧托腮'], ['liehead', '侧卧撑头'], ['lieknee', '侧卧扶膝'],
+  ['typing', '敲键盘'], ['shy', '害羞挠头'], ['struggle', '被拎起挣扎'],
+  ['fall', '松手飞出'], ['tumble', '落地翻滚'], ['sign', '举牌提醒'],
+  ['sock', '扔袜子'], ['music', '戴耳机听歌']
 ];
 
 export const NO_LOOP = ['typing', 'shy', 'struggle', 'fall', 'tumble', 'sign',
@@ -72,8 +91,8 @@ export const SKINS = [
   ['std_black', '正装 · 黑袜'], ['std_white', '正装 · 白袜'],
   ['vest_black', '背心 · 黑袜'], ['vest_white', '背心 · 白袜'],
   ['summer_black_socks', '清凉 · 黑袜'], ['summer_white_socks', '清凉 · 白袜'],
-  ['summer_black_inner', '清凉版·黑内'], ['summer_white_inner', '清凉版·白内'],
-  ['summer_barefoot', '清凉版·光脚']
+  ['summer_black_inner', '清凉 · 黑内'], ['summer_white_inner', '清凉 · 白内'],
+  ['summer_barefoot', '清凉 · 光脚']
 ];
 export const SKIN_DIRS = {
   std_black: 'standard/black_socks',
@@ -99,39 +118,64 @@ export const POSE_REF = {
   sock1: [426, 517], sock2: [426, 517], sock3: [426, 517],
   sock4: [394, 525], sock5: [394, 525],
   music: [412, 525], music2: [412, 525], music3: [412, 525],
-  huglegs: [426, 525]
+  huglegs: [426, 525], sniff: [426, 525], sitgrieve: [426, 525],
+  scratch: [426, 525], footup: [426, 525],
+  liechin: [640, 400], liehead: [640, 400], lieknee: [640, 400]
 };
 
-// 睁眼动作的粗略眼位（原图像素坐标），用于合成闭眼帧
+// 睁眼动作的粗略眼位（原帧像素坐标，与 POSE_REF 同坐标系），用于合成闭眼帧。
+// 注意：旧动作眼位原先按 472×525 填充画布标定，2026-12-15 已减去填充偏移统一到原帧坐标；
+// 新增动作（委屈四动作/侧卧）本就是原帧坐标。合成在原帧画布上做，勿再加偏移。
 export const EYE_COARSE = {
-  phone: [[139, 132, 204, 187], [189, 127, 259, 182]],
-  blank: [[214, 96, 276, 150], [260, 104, 330, 170]],
-  surprise: [[168, 105, 218, 158], [222, 108, 278, 160]],
-  typing: [[138, 176, 196, 212], [240, 172, 296, 208]],
-  doze: [[186, 145, 243, 179], [253, 143, 306, 177]],
-  fall: [[157, 110, 197, 150], [192, 105, 232, 145]],
-  music: [[142, 108, 180, 148], [180, 122, 230, 162]],
-  music2: [[174, 124, 226, 160], [240, 126, 288, 162]],
-  music3: [[210, 120, 264, 156], [274, 120, 306, 152]],
-  sock1: [[205, 132, 247, 166], [255, 130, 301, 162]],
-  sock2: [[201, 98, 245, 132], [251, 100, 297, 134]],
-  sock3: [[225, 114, 263, 148], [271, 110, 308, 144]],
-  sock5: [[121, 66, 179, 102], [179, 68, 221, 102]]
+  phone: [[75, 125, 140, 180], [125, 120, 195, 175]],
+  blank: [[147, 89, 209, 143], [193, 97, 263, 163]],
+  surprise: [[124, 98, 174, 151], [178, 101, 234, 153]],
+  typing: [[80, 145, 140, 195], [135, 140, 205, 195]], // 精修定位：各皮肤眼位差约5px，粗框须罩住全部皮肤的双眼
+  doze: [[115, 138, 172, 172], [182, 136, 235, 170]],
+  fall: [[70, 105, 110, 145], [105, 100, 145, 140]],
+  music2: [[144, 124, 196, 160], [210, 126, 258, 162]],
+  music3: [[180, 120, 234, 156], [244, 120, 276, 152]],
+  sock1: [[182, 124, 224, 158], [232, 122, 278, 154]],
+  sock2: [[178, 90, 222, 124], [228, 92, 274, 126]],
+  sock3: [[202, 106, 240, 140], [248, 102, 285, 136]],
+  sock5: [[82, 66, 140, 102], [140, 68, 182, 102]],
+  liechin: [[490, 110, 545, 165], [545, 125, 595, 175]],
+  liehead: [[490, 165, 545, 220], [545, 180, 595, 230]],
+  lieknee: [[470, 65, 525, 120], [525, 80, 580, 135]]
 };
 export const EYE_FIXED = {
-  typing: [[159, 167, 189, 190], [211, 164, 250, 187]],
-  shy: [[238, 137, 277, 163], [298, 136, 321, 162]],
-  glance: [[241, 127, 276, 155], [296, 127, 313, 154]],
-  huglegs: [[161, 192, 198, 215], [221, 188, 269, 210]],
-  sock4: [[209, 119, 231, 132], [246, 110, 275, 125]]
+  shy: [[187, 125, 230, 158], [247, 124, 277, 157]],
+  glance: [[183, 120, 218, 148], [238, 120, 255, 147]],
+  huglegs: [[138, 192, 175, 215], [198, 188, 246, 210]],
+  sock4: [[170, 119, 192, 132], [207, 110, 236, 125]],
+  sniff: [[191, 147, 221, 166], [237, 155, 259, 175]],
+  sitgrieve: [[219, 163, 253, 180], [262, 164, 288, 180]],
+  scratch: [[219, 164, 254, 181], [260, 165, 286, 181]],
+  footup: [[134, 110, 170, 136], [188, 108, 222, 141]],
+  music: [[114, 114, 133, 144], [156, 132, 197, 162]] // 听歌第1帧：近侧眼贴耳机，精修易误抓，改固定框
+};
+// 个别皮肤同一动作眼位与通用表差一截（如正装抱腿头抬得高、清凉张望整体左移约10px），
+// 按皮肤覆盖固定框；未列出的皮肤用 EYE_FIXED 通用表
+export const EYE_FIXED_BY_SKIN = {
+  huglegs: {
+    std_black: [[180, 155, 224, 181], [242, 159, 275, 186]],
+    std_white: [[180, 155, 224, 181], [242, 159, 275, 186]]
+  },
+  glance: {
+    summer_black_socks: [[172, 118, 214, 151], [227, 118, 250, 150]],
+    summer_white_socks: [[172, 118, 214, 151], [227, 118, 250, 150]],
+    summer_black_inner: [[172, 118, 214, 151], [227, 118, 250, 150]],
+    summer_white_inner: [[172, 118, 214, 151], [227, 118, 250, 150]],
+    summer_barefoot: [[172, 118, 214, 151], [227, 118, 250, 150]]
+  }
 };
 
-export const DEFAULT_LOOP = ['glance', 'doze', 'sad', 'phone', 'bored', 'blank',
-  'surprise', 'stretch', 'yawn', 'laugh', 'laugh2', 'huglegs'];
+// 默认激活全部非触发动作（idle+oneshot，含新增委屈四动作）；触发动作（NO_LOOP）默认不进循环
+export const DEFAULT_LOOP = ACTIONS.map(a => a[0]).filter(k => !NO_LOOP.includes(k));
 
 export const DEFAULTS = {
   pet: {
-    ver: 4, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
+    ver: 7, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
     character: 'dazhuang',
     follow: 0, pin: 0, seq: 0, key_log: 1, pin_topmost: 0,
     loop: DEFAULT_LOOP.slice(),
@@ -238,6 +282,21 @@ export function loadConfig(text, availableKeys) {
   order = order.concat(avail.filter(k => !order.includes(k)));
   cfg.pet.action_order = order;
   let loop = (cfg.pet.loop || []).filter((k, i, a) => allowed.has(k) && a.indexOf(k) === i);
+  // ver<6 迁移：默认激活全部非触发动作，已有用户配置补入缺失的非触发动作（仅一次，保存后 ver=6 不再补）
+  const migrateLoopV5 = (cfg.pet.ver || 0) < 6;
+  const migrateOrderV7 = (cfg.pet.ver || 0) < 7;
+  if (migrateLoopV5) {
+    for (const k of DEFAULT_LOOP) if (allowed.has(k) && !loop.includes(k)) loop.push(k);
+    cfg.pet.ver = 6;
+  }
+  // ver<7 迁移：触发动作统一移到动作顺序最后（组内相对顺序不变，仅一次）
+  if (migrateOrderV7) {
+    cfg.pet.action_order = [
+      ...cfg.pet.action_order.filter(k => !NO_LOOP.includes(k)),
+      ...cfg.pet.action_order.filter(k => NO_LOOP.includes(k))
+    ];
+    cfg.pet.ver = 7;
+  }
   if (!loop.length) {
     loop = DEFAULT_LOOP.filter(k => allowed.has(k));
     if (!loop.length) loop = order.slice(0, 1);
@@ -292,6 +351,18 @@ export function loadConfig(text, availableKeys) {
       summer_white_shorts: 'summer_white_inner'
     };
     dz.variant = dzLegacy[dz.variant] || (SKIN_DIRS[dz.variant] ? dz.variant : cfg.pet.skin || DEFAULT_SKIN);
+    // ver<6 迁移同步补入角色级 loop（pet.loop 已在上方补齐并置 ver=5，此处以补齐后的为准合并）
+    if (migrateOrderV7 && Array.isArray(dz.action_order)) {
+      dz.action_order = [
+        ...dz.action_order.filter(k => !NO_LOOP.includes(k)),
+        ...dz.action_order.filter(k => NO_LOOP.includes(k))
+      ];
+    }
+    if (migrateLoopV5) {
+      if (Array.isArray(dz.loop)) {
+        for (const k of cfg.pet.loop) if (!dz.loop.includes(k)) dz.loop.push(k);
+      } else dz.loop = cfg.pet.loop.slice();
+    }
   } else {
     cfg.chars.dazhuang = {
       variant: cfg.pet.skin || DEFAULT_SKIN,
@@ -405,7 +476,7 @@ export function serializeConfig(cfg) {
     '[pet]'
   ];
   const push = (k, v) => lines.push(`${k} = ${v}`);
-  push('ver', Math.max(4, p.ver || 4));
+  push('ver', Math.max(6, p.ver || 6));
   push('character', p.character || 'dazhuang');
   push('x', p.x);
   push('y', p.y);

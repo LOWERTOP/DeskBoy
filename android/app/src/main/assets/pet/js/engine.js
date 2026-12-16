@@ -1,6 +1,7 @@
 // 渲染引擎：多角色/多帧/动图合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
 import {
-  HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, DWELL, DEFAULT_SKIN
+  HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, DWELL, DEFAULT_SKIN,
+  STRUGGLE_GRAB_BY_SKIN, EYE_FIXED_BY_SKIN
 } from './config.js';
 import { BUILTIN_DAZHUANG, resolveAssetUrls, inferLegacyRefSize } from './character.js';
 import { loadMediaFrames } from './anim_decoder.js';
@@ -21,6 +22,9 @@ const SCRATCH_GAP = [1.8, 3.2];
 const SCRATCH_DUR = 1.0;
 // 真人每分钟眨眼 15~20 次，对应 3.0~7.5s 的随机间隔
 const BLINK_GAP = [2.0, 6.0]; // 真人约10~20次/分，随机间隔
+// 单次眨眼总时长：配合 blinkCurve 半闭过渡，闭眼图 alpha>=0.5 的显示时长约 0.65 倍总时长，
+// 下限 0.22s 保证闭眼至少显示约 140ms，不再闪一下就没
+const BLINK_DUR = [0.22, 0.34];
 // 打字时也不该每敲一下眨一次：两次眨眼之间至少隔这么久
 const BLINK_TYPING_GAP = 2.6;
 const KEY_ROWS = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
@@ -41,10 +45,11 @@ const SIGN_PHRASES = [
 ];
 const SIGN_PHRASE_DUR = 5;
 
+// 眨眼开合曲线：返回值作闭眼图叠加 alpha，0=睁眼 1=全闭，中间值即半闭过渡
 export function blinkCurve(p) {
-  if (p < 0.30) return p / 0.30;
-  if (p < 0.46) return 1;
-  return Math.max(0, 1 - (p - 0.46) / 0.54);
+  if (p < 0.25) return p / 0.25;
+  if (p < 0.55) return 1;
+  return Math.max(0, 1 - (p - 0.55) / 0.45);
 }
 
 export function keyPos(ch) {
@@ -182,7 +187,8 @@ export class Engine {
     this.actT0 = 0;
     this.dwellUntil = 0;
     this.blinkT0 = 0;
-    this.blinkDur = 0.2;
+    this.blinkDur = 0.26;
+    this.pendingBlink = false; // 淡化期内请求的眨眼顺延到淡化结束，不被吞
     this.lastBlinkFire = 0;
     this.nextBlink = nowSec() + rand(2.2, 6.2);
   }
@@ -282,13 +288,19 @@ export class Engine {
           const src = frameEntries[idx] && frameEntries[idx].source;
           if (!src) continue;
           const iw = sourceWidth(src), ih = sourceHeight(src);
-          const rc = makeCanvas(rawCW, rawCH);
+          // 闭眼合成必须在原帧尺寸画布上做：眼位标定是原帧坐标。
+          // 旧版把帧居中填充到全动作最大画布（rawCW×rawCH）再合成，眼位未加填充偏移；
+          // 侧卧宽帧（640）加入后偏移涨到上百像素，眨眼几乎全部失效。
+          const rc = makeCanvas(iw, ih);
           const rx = rc.getContext('2d', { willReadFrequently: true });
-          rx.drawImage(src, Math.floor((rawCW - iw) / 2), rawCH - ih);
+          rx.drawImage(src, 0, 0);
           const key = perFrame ? `${act.id}#${idx}` : act.id;
           autoBlinkSprites.set(key, rc);
           const coarse = perFrame ? (act.blink.eyeCoarseList || [])[idx] : act.blink.eyeCoarse;
-          const fixed = perFrame ? (act.blink.eyeFixedList || [])[idx] : act.blink.eyeFixed;
+          // 个别皮肤眼位与通用表差一截时按皮肤覆盖固定框（EYE_FIXED_BY_SKIN）
+          const bySkin = !perFrame && EYE_FIXED_BY_SKIN[act.id]
+            ? EYE_FIXED_BY_SKIN[act.id][variantId] : null;
+          const fixed = bySkin || (perFrame ? (act.blink.eyeFixedList || [])[idx] : act.blink.eyeFixed);
           if (coarse) eyeCoarseMap[key] = coarse;
           if (fixed) eyeFixedMap[key] = fixed;
         }
@@ -364,7 +376,7 @@ export class Engine {
           const ccx = closedCanvas.getContext('2d', { willReadFrequently: true });
           ccx.imageSmoothingEnabled = true;
           ccx.imageSmoothingQuality = 'high';
-          ccx.drawImage(rc, rawOffX, rawOffY, iw, ih, dx, dy, dw, dh);
+          ccx.drawImage(rc, 0, 0, iw, ih, dx, dy, dw, dh);
         }
 
         const tr = { dx, dy, s, rawOffX, rawOffY, rawCW, rawCH, iw, ih };
@@ -539,6 +551,9 @@ export class Engine {
     this.blendBuf = makeCanvas(W, petH);
     this.blendBufCtx = this.blendBuf.getContext('2d');
     this.blendBufCtx.imageSmoothingQuality = 'high';
+    this.blinkBuf = makeCanvas(W, petH); // 半闭过渡：睁眼图上按 alpha 叠闭眼图
+    this.blinkBufCtx = this.blinkBuf.getContext('2d');
+    this.blinkBufCtx.imageSmoothingQuality = 'high';
     this.scratch = makeCanvas(W, petH);
     this.scratchCtx = this.scratch.getContext('2d');
     this.scratchCtx.imageSmoothingQuality = 'high';
@@ -600,13 +615,24 @@ export class Engine {
     return [this.W * (this.anchorX / this.CW), this.headroom + this.petH * this.hip];
   }
 
+  // 拖拽抓点：内置大壮按当前皮肤（variantId）取覆盖值，未覆盖时用动作自带 grabPoint
+  dragGrabPoint(dragAct) {
+    if (!dragAct || !dragAct.grabPoint) return null;
+    if (this.charSpec && this.charSpec.builtin && this.charSpec.id === 'dazhuang') {
+      const bySkin = STRUGGLE_GRAB_BY_SKIN[this.variantId];
+      if (bySkin) return bySkin;
+    }
+    return dragAct.grabPoint;
+  }
+
   grabPointStage() {
     const dragId = this.resolveBinding('drag');
     const dragAct = dragId && this.charSpec && this.charSpec.actionMap.get(dragId);
     const tr = dragId ? this.poseTransform.get(dragId) : null;
-    if (dragAct && dragAct.grabPoint && tr) {
-      const gx = (tr.dx + dragAct.grabPoint.x * tr.s) / this.CW;
-      const gy = (tr.dy + dragAct.grabPoint.y * tr.s) / this.CH;
+    const grab = this.dragGrabPoint(dragAct);
+    if (grab && tr) {
+      const gx = (tr.dx + grab.x * tr.s) / this.CW;
+      const gy = (tr.dy + grab.y * tr.s) / this.CH;
       return [gx * this.W, gy * this.petH];
     }
     return [this.W * 0.5, this.petH * 0.25];
@@ -618,11 +644,12 @@ export class Engine {
     const dragId = this.resolveBinding('drag');
     const dragAct = dragId && this.charSpec && this.charSpec.actionMap.get(dragId);
     const tr = dragId ? this.poseTransform.get(dragId) : null;
-    const grabX = (dragAct && dragAct.grabPoint && tr)
-      ? ((tr.dx + dragAct.grabPoint.x * tr.s) / this.CW) * this.Wc
+    const grab = this.dragGrabPoint(dragAct);
+    const grabX = (grab && tr)
+      ? ((tr.dx + grab.x * tr.s) / this.CW) * this.Wc
       : this.Wc * 0.5;
-    const grabY = (dragAct && dragAct.grabPoint && tr)
-      ? this.headroomC + ((tr.dy + dragAct.grabPoint.y * tr.s) / this.CH) * this.petHc
+    const grabY = (grab && tr)
+      ? this.headroomC + ((tr.dy + grab.y * tr.s) / this.CH) * this.petHc
       : this.headroomC + this.petHc * 0.25;
     return {
       W: this.Wc, H: this.Hc, petH: this.petHc, headroom: this.headroomC,
@@ -710,13 +737,17 @@ export class Engine {
     return f ? `${this.act}#${f.idx}` : this.act;
   }
 
-  tryBlink(now = nowSec(), minGap = BLINK_TYPING_GAP, dur = 0.15) {
-    if (this.blinkT0) return false;
+  // 外部触发眨眼（打字）：当前帧无闭眼图时不消耗眨眼计时；切换淡化期内顺延到淡化结束
+  tryBlink(now = nowSec(), minGap = BLINK_TYPING_GAP, dur = 0.26) {
+    if (this.blinkT0 || this.pendingBlink) return false;
     if (now - this.lastBlinkFire < minGap) return false;
-    this.blinkT0 = now;
+    const frame = this.currentFrame(now);
+    if (!frame || !frame.closedCanvas) return false;
     this.lastBlinkFire = now;
-    this.blinkDur = dur;
+    this.blinkDur = Math.max(dur, BLINK_DUR[0]);
     this.nextBlink = now + rand(BLINK_GAP[0], BLINK_GAP[1]);
+    if (this.blend) this.pendingBlink = true;
+    else this.blinkT0 = now;
     return true;
   }
 
@@ -1261,32 +1292,53 @@ export class Engine {
 
     const frame = this.currentFrame(now);
     if (!frame) return;
-    const hasClosed = !!(frame && frame.closedCanvas) || this.closed.has(this.act);
+    // 只用当前帧自己的闭眼图：多帧动作某帧合成失败时该帧不眨，不闪现第1帧闭眼图
+    const hasClosed = !!(frame && frame.closedCanvas);
     const meta0 = this.getActionMeta(this.act);
 
-    // 眨眼调度（仅对支持闭眼帧的动作生效）
+    // 眨眼调度（仅对支持闭眼帧的动作生效）；切换淡化期顺延不吞：
+    // 进行中的眨眼暂停计时、到期/外部请求的眨眼等淡化结束再触发
+    if (this.blend && this.blinkT0) this.blinkT0 += dt;
     const blinkCfg = (meta0 && meta0.blink) || {};
     const blinkGap = Array.isArray(blinkCfg.gap) && blinkCfg.gap.length >= 2
       ? [Math.max(0.3, Number(blinkCfg.gap[0]) || BLINK_GAP[0]), Math.max(0.4, Number(blinkCfg.gap[1]) || BLINK_GAP[1])]
       : BLINK_GAP;
     const blinkDur = Array.isArray(blinkCfg.dur) && blinkCfg.dur.length >= 2
       ? [Math.max(0.05, Number(blinkCfg.dur[0]) || 0.12), Math.max(0.06, Number(blinkCfg.dur[1]) || 0.30)]
-      : [0.12, 0.30];
+      : BLINK_DUR; // 默认沿用先生修复的闭眼时长
     if (this.blinkT0) {
       if (now - this.blinkT0 >= this.blinkDur) this.blinkT0 = 0;
-    } else if (!this.dragging && !this.phys && !this.remind && !this.blend &&
-      now >= this.nextBlink && hasClosed) {
+    } else if (!this.dragging && !this.phys && !this.remind && !this.blend && hasClosed &&
+      (this.pendingBlink || now >= this.nextBlink)) {
+      const queued = this.pendingBlink;
+      this.pendingBlink = false;
       this.blinkT0 = now;
       this.lastBlinkFire = now;
-      this.blinkDur = rand(blinkDur[0], blinkDur[1]);
-      this.nextBlink = now + (Math.random() < 0.12 ? 0.34 : rand(blinkGap[0], blinkGap[1]));
+      if (!queued) {
+        this.blinkDur = rand(blinkDur[0], blinkDur[1]);
+        this.nextBlink = now + (Math.random() < 0.12
+          ? this.blinkDur + rand(0.14, 0.22) : rand(blinkGap[0], blinkGap[1]));
+      }
+    } else if (this.pendingBlink && !this.blend && !hasClosed) {
+      this.pendingBlink = false; // 已切到无闭眼图动作，丢弃顺延请求
     }
 
     let img = this._sc(`${this.act}#${frame.idx}`, frame.canvas);
     if (this.blinkT0 && !this.blend && hasClosed) {
+      // 半闭过渡：闭眼图按曲线 alpha 叠在睁眼图上，不再阈值硬切换
       const c = blinkCurve(clamp((now - this.blinkT0) / this.blinkDur, 0, 1));
-      if (c >= 0.5) img = this._sc(`closed:${this.act}#${frame.idx}`,
-        frame.closedCanvas || this.closed.get(this.act)) || img;
+      const closedImg = this._sc(`closed:${this.act}#${frame.idx}`, frame.closedCanvas);
+      if (closedImg && c >= 0.99) img = closedImg;
+      else if (closedImg && c > 0.01 && this.blinkBuf) {
+        const bb = this.blinkBufCtx;
+        bb.clearRect(0, 0, W, petH);
+        bb.globalAlpha = 1;
+        bb.drawImage(img, 0, 0);
+        bb.globalAlpha = c;
+        bb.drawImage(closedImg, 0, 0);
+        bb.globalAlpha = 1;
+        img = this.blinkBuf;
+      }
     }
     const st = this.stageCtx;
     st.clearRect(0, 0, W, petH);
@@ -1619,22 +1671,39 @@ export class Engine {
     ctx.save();
     ctx.font = `600 ${px}px ${FONT_STACK}`;
     const headTop = this.headroom + Math.round(this.headTopY * (this.petH / this.CH));
-    const boardH = Math.max(headTop, Math.round(this.petH * 0.42));
-    const maxLines = Math.max(1, Math.floor((boardH - 24) / (px * 1.55)));
-    let lines = this._wrapText(ctx, b.text, 260);
+    const pad = Math.max(8, px * 0.8);
+    const lh = Math.round(px * 1.55);
+    // 举牌帧双手高举过头：牌面下沿锚定大拇指上边缘、左右边对齐双手，
+    // 牌子在手指前方、手指在牌子后面握持，而不是牌子悬在头顶。
+    // 锚点为 sign 原帧坐标（394x525：左手心约 (65,52)、右手心约 (322,52)；
+    // 左拇指上边缘 y≈38、右拇指尖 y≈33，两拇指不在同一水平线，
+    // 取更高的右拇指 y=33 为锚点，下沿贴住右拇指上边缘（9 皮肤实测一致），
+    // 经 poseTransform 映射到
+    // 当前画布，随缩放/皮肤自动对齐；不做独立摇摆、不做手指抠图重绘。
+    let grip = null;
+    const tr = this.act === 'sign' ? this.poseTransform.get('sign') : null;
+    if (tr) {
+      const toX = gx => (tr.dx + gx * tr.s) / this.CW * this.W;
+      const toY = gy => this.headroom + (tr.dy + gy * tr.s) / this.CH * this.petH;
+      grip = { lx: toX(65), rx: toX(322), bottom: toY(33) };
+    }
+    const boardH = grip ? Math.max(lh + pad * 1.6, grip.bottom - 4)
+      : Math.max(headTop, Math.round(this.petH * 0.42));
+    const maxLines = Math.max(1, Math.floor((boardH - pad * 1.6) / lh));
+    const wrapW = grip ? Math.max(60, (grip.rx - grip.lx) * 1.25 - pad * 2) : 260;
+    let lines = this._wrapText(ctx, b.text, wrapW);
     if (lines.length > maxLines) {
       lines = lines.slice(0, maxLines);
       lines[maxLines - 1] = lines[maxLines - 1].slice(0, -1) + '…';
     }
     const tw = Math.max(...lines.map(l => ctx.measureText(l).width), 0);
-    const pad = Math.max(8, px * 0.8);
-    const bw = Math.min(this.W - 8, Math.max(120, Math.min(300, tw) + pad * 2));
-    const lh = Math.round(px * 1.55);
+    const bw = grip
+      ? Math.min(this.W - 8, Math.max((grip.rx - grip.lx) * 1.25, Math.min(300, tw) + pad * 2))
+      : Math.min(this.W - 8, Math.max(120, Math.min(300, tw) + pad * 2));
     const bh = Math.round(lines.length * lh + pad * 1.6);
-    const amp = Math.max(2, 3.2 * this.ps);
-    const dx = amp * Math.sin(now * Math.PI * 2 * 1.2) * 0.85;
-    const x = clamp((this.W - bw) / 2 + dx, 4, Math.max(4, this.W - bw - 4));
-    const y = Math.max(4, headTop - 8 - bh);
+    const cx = grip ? (grip.lx + grip.rx) / 2 : this.W / 2;
+    const x = clamp(cx - bw / 2, 4, Math.max(4, this.W - bw - 4));
+    const y = grip ? Math.max(4, grip.bottom - bh) : Math.max(4, headTop - 8 - bh);
     ctx.fillStyle = 'rgba(253,254,255,0.98)';
     ctx.strokeStyle = 'rgba(70,84,110,1)';
     ctx.lineWidth = Math.max(1, px * 0.14);

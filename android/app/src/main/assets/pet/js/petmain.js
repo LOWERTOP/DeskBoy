@@ -48,6 +48,7 @@ const S = {
   panelOpen: false, volAt: 0, lastVolume: null,
   fullscreen: false,
   holdStartAt: 0, holdX: 0, holdY: 0, holdRing: null, lastPtrAt: 0,
+  hoverPreview: null, // 动作界面划过预览: {restore, remain} 移开恢复原动作
   lastTapAt: 0,
   // 圆环快捷菜单
   ring: null, ringInfo: null, ringOpening: false,
@@ -1743,7 +1744,6 @@ function onKey(p) {
   S.cfg.stat.keys = (S.cfg.stat.keys || 0) + 1;
   S.dirty = true;
   engine.addBubble(p.ch, t);
-  engine.tryBlink(t);
   S.typingUntil = t + TYPING_HOLD;
   const typingAct = engine.resolveBinding('typing');
   if (!S.phys && !S.remind && !S.dragging && typingAct) {
@@ -1753,6 +1753,8 @@ function onKey(p) {
       S.typingActive = true;
       engine.setAction(typingAct, t, { dwell: 1e9 });
     }
+    // 先切到敲键盘动作再触发眨眼：从无眨眼动作敲键时不把眨眼耗在切换淡化期
+    if (engine.act === typingAct) engine.tryBlink(t);
   }
 }
 
@@ -1858,7 +1860,7 @@ function endRemind(cancelled) {
 // 原图手朝左：鼠标在右侧 -> 镜像朝右抛；左侧保持原样。飞袜本就朝鼠标飞。
 let throwMirrorCycle = '';
 let throwLaunchedCycle = '';
-let throwLastElapsed = -1;
+let throwLastElapsed = -1; // 上游 2.2.6-17 修复：动作重入时重置发射去重
 function updateThrowMirror(t) {
   const meta = engine.getActionMeta(engine.act);
   if (!meta || !meta.projectile) {
@@ -1872,7 +1874,7 @@ function updateThrowMirror(t) {
   const total = Math.max(0.5, frames.reduce((a, f) => a + Math.max(0.05, f.dur || meta.frameDur || 0.45), 0));
   const elapsed = Math.max(0, t - engine.actT0);
   // 动作重入（再次预览同一动作）时 actT0 归零，cycle 回到 0，
-  // 不清空去重记录会导致首轮不发射飞袜。
+  // 不清空去重记录会导致首轮不发射飞袜（上游 2.2.6-17 修复）。
   if (elapsed < throwLastElapsed) { throwMirrorCycle = ''; throwLaunchedCycle = ''; }
   throwLastElapsed = elapsed;
   const cycleIdx = Math.floor(elapsed / total);
@@ -1993,6 +1995,30 @@ async function onPanelCmd(p) {
         S.shyActive = false;
         engine.setAction(p.action, now(), { dwell: 4 });
         // 手动预览投掷：飞袜发射由 tick 的 updateThrowMirror 在抛掷帧统一处理
+      }
+      break;
+    case 'preview-hover':
+      // 动作界面鼠标划过/长按预览：实时切到该动作并保持，移开(preview-end)恢复原动作
+      if (p.action && engine.hasAction(p.action) && !S.dragging && !S.phys && !S.remind) {
+        if (!S.hoverPreview) {
+          S.hoverPreview = { restore: engine.act, remain: Math.max(2, engine.dwellUntil - now()) };
+        }
+        if (engine.act !== p.action) {
+          S.typingActive = false;
+          S.shyActive = false;
+          engine.setAction(p.action, now(), { dwell: 3600 });
+        } else {
+          engine.dwellUntil = now() + 3600;
+        }
+      }
+      break;
+    case 'preview-end':
+      if (S.hoverPreview) {
+        const hp = S.hoverPreview;
+        S.hoverPreview = null;
+        if (!S.dragging && !S.phys && !S.remind && engine.hasAction(hp.restore)) {
+          engine.setAction(hp.restore, now(), { dwell: hp.remain });
+        }
       }
       break;
     case 'recall':
