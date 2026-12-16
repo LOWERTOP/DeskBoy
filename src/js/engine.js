@@ -161,13 +161,21 @@ export class Engine {
     this.board = null;
     this.osd = null;
     this.squashK = 1;
-    // 拖拽晃动强度（0~1，由指针速度驱动）：越晃挣扎越剧烈，并出现头晕星星
+    // 拖拽晃动强度（0~1，由指针速度驱动）：只在抓起→松开之间生效
     this.dragShake = 0;
-    // 鼠标摇晃驱动的物理晃动（0~1）+ 惯性摆动的位移/速度
-    this.mouseShake = 0;
+    // 甩动方向（-1~1 低通）：决定 360° 摆动朝向
+    this.dragDirX = 0;
+    this.dragDirY = 0;
+    // 窗口真实物理缩放（原生 set_window_rect 返回的显示器缩放）；0 表示按 WebView dpr
+    this.winScale = 0;
+    this._webDpr = 1;
+    // 犯困 / 睡着时头顶飘 Z（总开关，由 petmain 按配置设置）
+    this.zzzEnabled = true;
+    // 吸附屏幕边缘偷看时的头部倾角（弧度），朝向光标
+    this.peekTilt = 0;
+    // 传送门特效：{ t0, dur, dir: 'in' | 'out' }
+    this.portal = null;
     this.throwMirror = false; // 扔袜子末帧镜像：鼠标在右侧时朝右抛（原图手朝左）
-    this.swayX = 0;
-    this.swayVX = 0;
     // 打字流汗：最近按键时间戳 → 每秒按键数 → 汗量
     this.keyTimes = [];
     this.sweat = 0;
@@ -481,6 +489,21 @@ export class Engine {
     this.resize();
   }
 
+  /** 原生返回的窗口物理缩放：与 WebView dpr 不一致时据此重算画布，避免自己放大/被裁 */
+  setWinScale(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return false;
+    if (Math.abs(n - (this.winScale || 0)) < 1e-3) return false;
+    this.winScale = n;
+    this.resize(true);
+    return true;
+  }
+
+  /** 传送门特效：dir='out' 收缩消失，dir='in' 展开出现 */
+  setPortal(dir, dur = 0.45) {
+    this.portal = { t0: nowSec(), dur, dir: dir === 'in' ? 'in' : 'out' };
+  }
+
   setHip(hip) {
     const next = clamp(hip, 0.3, 0.9);
     if (Math.abs(next - this.hip) <= 1e-5) return false;
@@ -493,7 +516,15 @@ export class Engine {
   resize(preserveFx = false) {
     const oldDpr = this.dpr || 1;
     const oldHeadroom = this.headroom || 0;
-    const dpr = this.dpr = clamp(window.devicePixelRatio || 1, 1, 3);
+    // 画布后备尺寸按「窗口真实物理缩放」winScale 算，CSS 尺寸再按 WebView 的
+    // devicePixelRatio 反向补偿：窗口物理尺寸 = Wc*winScale，WebView 视口 = Wc*winScale/webDpr，
+    // 两者不一致时（跨屏 / 系统缩放切换瞬间）画布仍然正好铺满窗口且人物物理大小不变，
+    // 不会出现「桌宠自己变大 / 被裁掉一截」的问题
+    const webDpr = clamp(window.devicePixelRatio || 1, 1, 3);
+    const ws = clamp(this.winScale > 0 ? this.winScale : webDpr, 0.5, 4);
+    const cssK = ws / webDpr;
+    const dpr = this.dpr = ws;
+    this._webDpr = webDpr;
     const Wc = Math.max(1, Math.round(this.CW * this.scale));
     const petHc = Math.max(1, Math.round(this.CH * this.scale));
     const headroomC = this.headroomFlat ? 0
@@ -512,8 +543,8 @@ export class Engine {
     this.H = petH + headroom;
     this.canvas.width = W;
     this.canvas.height = this.H;
-    this.canvas.style.width = Wc + 'px';
-    this.canvas.style.height = this.Hc + 'px';
+    this.canvas.style.width = (Wc * cssK).toFixed(2) + 'px';
+    this.canvas.style.height = (this.Hc * cssK).toFixed(2) + 'px';
     this.stage = makeCanvas(W, petH);
     this.stageCtx = this.stage.getContext('2d');
     this.stageCtx.imageSmoothingQuality = 'high';
@@ -631,8 +662,37 @@ export class Engine {
     };
   }
 
-  _snapshotPet() {
-    if (!this.canvas || !this.W) return null;
+  /** 吸附边缘偷看用：眼睛线中心与头部半宽（窗口逻辑像素坐标系，原点=窗口左上角） */
+  peekMetrics() {
+    const tr = this.poseTransform.get(this.act);
+    const meta = this.getActionMeta(this.act);
+    const eyes = meta && meta.blink && (meta.blink.eyeFixed || meta.blink.eyeCoarse);
+    let hx = this.W * (this.anchorX / this.CW);
+    let hy = this.petH * 0.30;
+    if (tr && Array.isArray(eyes) && eyes.length) {
+      let sx = 0, sy = 0, n = 0;
+      for (const e of eyes) {
+        if (!Array.isArray(e) || e.length < 4) continue;
+        sx += (e[0] + e[2]) / 2 + tr.rawOffX;
+        sy += (e[1] + e[3]) / 2 + tr.rawOffY;
+        n += 1;
+      }
+      if (n) {
+        hx = ((tr.dx + (sx / n) * tr.s) / this.CW) * this.W;
+        hy = ((tr.dy + (sy / n) * tr.s) / this.CH) * this.petH;
+      }
+    }
+    const dpr = this.dpr || 1;
+    return {
+      cx: hx / dpr,
+      cy: this.headroomC + hy / dpr,
+      headHalf: Math.max(8, this.W * 0.22) / dpr,
+      W: this.Wc,
+      H: this.Hc
+    };
+  }
+
+  _snapshotPet() {    if (!this.canvas || !this.W) return null;
     const c = makeCanvas(this.W, this.petH);
     const cx = c.getContext('2d');
     cx.drawImage(this.canvas, 0, this.headroom, this.W, this.petH, 0, 0, this.W, this.petH);
@@ -1083,39 +1143,146 @@ export class Engine {
     return out;
   }
 
-  // 鼠标摇晃强度（0~1），由主进程按“光标来回晃动”的剧烈程度推送
-  setMouseShake(v) {
-    const n = clamp(Number(v) || 0, 0, 1);
-    if (n > this.mouseShake) this.mouseShake = n;
+  // ---------- 自定义微动（区域 / 方向 / 幅度 / 周期） ----------
+  _microMotion(now, cfg) {
+    const box = this._mapNormBox(this.act, Array.isArray(cfg.box) && cfg.box.length >= 4
+      ? cfg.box : [0.30, 0.52, 0.70, 0.98]);
+    const x0 = clamp(Math.floor(box[0] * this.W), 0, this.W - 2);
+    const y0 = clamp(Math.floor(box[1] * this.petH), 0, this.petH - 2);
+    const x1 = clamp(Math.ceil(box[2] * this.W), x0 + 2, this.W);
+    const y1 = clamp(Math.ceil(box[3] * this.petH), y0 + 2, this.petH);
+    const w = x1 - x0, h = y1 - y0;
+    if (w < 4 || h < 4) return;
+    const mode = ['sway', 'nod', 'rotate', 'breath'].includes(cfg.mode) ? cfg.mode : 'sway';
+    const amp = Math.max(0.5, (Number(cfg.amp) > 0 ? Number(cfg.amp) : 6) * this.ps);
+    const period = Math.max(0.4, Number(cfg.period) > 0 ? Number(cfg.period) : 3);
+    const ph = (now / period) * Math.PI * 2;
+    const s = Math.sin(ph);
+    const ctx = this.stageCtx;
+
+    if (mode === 'rotate' || mode === 'breath') {
+      // 旋转 / 呼吸：整块区域做刚体变换
+      const sx = this.scratchCtx;
+      sx.clearRect(0, 0, this.W, this.petH);
+      sx.drawImage(this.stage, 0, 0);
+      ctx.clearRect(x0, y0, w, h);
+      const cx = x0 + w / 2, cy = y0 + h / 2;
+      ctx.save();
+      ctx.translate(cx, cy);
+      if (mode === 'rotate') ctx.rotate((amp * s) * Math.PI / 180);
+      else ctx.scale(1 + 0.02 * s * Math.min(4, amp / 4), 1);
+      ctx.drawImage(this.scratch, x0, y0, w, h, -w / 2, -h / 2, w, h);
+      ctx.restore();
+      return;
+    }
+
+    // 左右摆 / 上下点头：带权重的双线性 warp，区域边缘平滑过渡
+    const dx = mode === 'sway' ? Math.round(amp * s) : 0;
+    const dy = mode === 'nod' ? Math.round(amp * s) : 0;
+    if (!dx && !dy) return;
+    const src = ctx.getImageData(x0, y0, w, h).data;
+    const out = new Uint8ClampedArray(src);
+    for (let y = 0; y < h; y++) {
+      // 左右摆：越靠下摆得越多（像腿）；上下点头：越靠上动得越多（像头）
+      const t = h > 1 ? y / (h - 1) : 0;
+      const wgt = mode === 'sway' ? t : (1 - t);
+      for (let x = 0; x < w; x++) {
+        const wx = w > 1 ? (1 - Math.cos((x / (w - 1)) * Math.PI)) * 0.5 : 1;
+        const k = wgt * wx;
+        const fx = clamp(x - dx * k, 0, w - 1);
+        const fy = clamp(y - dy * k, 0, h - 1);
+        const xa = Math.floor(fx), ya = Math.floor(fy);
+        const xb = Math.min(w - 1, xa + 1), yb = Math.min(h - 1, ya + 1);
+        const tx = fx - xa, ty = fy - ya;
+        const i00 = (ya * w + xa) * 4, i10 = (ya * w + xb) * 4;
+        const i01 = (yb * w + xa) * 4, i11 = (yb * w + xb) * 4;
+        const w00 = (1 - tx) * (1 - ty) * (src[i00 + 3] / 255);
+        const w10 = tx * (1 - ty) * (src[i10 + 3] / 255);
+        const w01 = (1 - tx) * ty * (src[i01 + 3] / 255);
+        const w11 = tx * ty * (src[i11 + 3] / 255);
+        const aSum = w00 + w10 + w01 + w11;
+        const di = (y * w + x) * 4;
+        if (aSum <= 1e-4) {
+          out[di] = out[di + 1] = out[di + 2] = out[di + 3] = 0;
+        } else {
+          out[di] = Math.round((src[i00] * w00 + src[i10] * w10 + src[i01] * w01 + src[i11] * w11) / aSum);
+          out[di + 1] = Math.round((src[i00 + 1] * w00 + src[i10 + 1] * w10 + src[i01 + 1] * w01 + src[i11 + 1] * w11) / aSum);
+          out[di + 2] = Math.round((src[i00 + 2] * w00 + src[i10 + 2] * w10 + src[i01 + 2] * w01 + src[i11 + 2] * w11) / aSum);
+          out[di + 3] = Math.round(clamp(aSum, 0, 1) * 255);
+        }
+      }
+    }
+    ctx.putImageData(new ImageData(out, w, h), x0, y0);
   }
 
-  // 物理晃动：欠阻尼弹簧跟随正弦驱动，幅度与摇晃强度成正比，停手后自然回正
-  _swayStep(now, dt) {
-    const v = this.mouseShake;
-    const maxAmp = Math.max(2.2, 9 * this.ps);
-    if (v <= 0.004 && Math.abs(this.swayX) < 0.2 && Math.abs(this.swayVX) < 2) {
-      this.swayX = 0;
-      this.swayVX = 0;
-      return 0;
+  // ---------- 犯困 Z ----------
+  _drawZzz(ctx, now, cfg) {
+    const origin = (cfg && Array.isArray(cfg.origin)) ? cfg.origin : [0.60, 0.16];
+    const [mx, my] = this._mapNormPt(this.act, origin[0], origin[1]);
+    const bx = this.W * mx;
+    const by = this.headroom + this.petH * my;
+    const k = Math.max(0.6, this.ps * 1.5);
+    const period = 2.6;
+    ctx.save();
+    for (let i = 0; i < 3; i++) {
+      const p = ((now / period) + i / 3) % 1;
+      const alpha = p < 0.15 ? p / 0.15 : (p > 0.7 ? (1 - p) / 0.3 : 1);
+      if (alpha <= 0.01) continue;
+      const px = Math.round((12 + 22 * p + 6 * Math.sin(p * 6.0 + i)) * k);
+      const size = Math.round((13 + 15 * p) * k);
+      ctx.globalAlpha = clamp(alpha * 0.92, 0, 1);
+      ctx.font = `800 ${size}px ${FONT_STACK}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const x = bx + px;
+      const y = by - p * 34 * k;
+      ctx.lineWidth = Math.max(2, size * 0.18);
+      ctx.strokeStyle = 'rgba(38,48,66,0.9)';
+      ctx.strokeText('Z', x, y);
+      ctx.fillStyle = 'rgb(190,225,255)';
+      ctx.fillText('Z', x, y);
     }
-    const amp = maxAmp * v;
-    const om = Math.PI * 2 * (3.0 + 3.6 * v);
-    const steps = Math.min(8, Math.max(1, Math.ceil(dt / 0.012)));
-    const h = dt / steps;
-    for (let i = 0; i < steps; i++) {
-      const target = Math.sin((now - dt + h * (i + 1)) * om) * amp;
-      const acc = (target - this.swayX) * 1600 - this.swayVX * 42;
-      this.swayVX = clamp(this.swayVX + acc * h, -maxAmp * 90, maxAmp * 90);
-      this.swayX = clamp(this.swayX + this.swayVX * h, -maxAmp * 1.6, maxAmp * 1.6);
-    }
-    return this.swayX;
+    ctx.restore();
+  }
+
+  // ---------- 传送门 ----------
+  _drawPortal(ctx, now) {
+    const p = this.portal;
+    if (!p) return;
+    const t = (now - p.t0) / p.dur;
+    if (t >= 1 || t < 0) { this.portal = null; return; }
+    const k = p.dir === 'in' ? t : 1 - t; // 0=完全收拢 1=完全展开
+    const pm = this.peekMetrics();
+    const cx = pm.cx * (this.dpr || 1);
+    const cy = (this.headroom + this.petH * 0.42);
+    const rx = Math.max(10, this.W * 0.34) * (0.25 + 0.75 * k);
+    const ry = Math.max(14, this.petH * 0.44) * (0.25 + 0.75 * k);
+    ctx.save();
+    ctx.globalAlpha = clamp(1 - Math.abs(k - 0.5) * 1.2, 0.25, 1);
+    const g = ctx.createRadialGradient(cx, cy, Math.max(1, rx * 0.2), cx, cy, Math.max(2, ry));
+    g.addColorStop(0, 'rgba(120,220,255,0.85)');
+    g.addColorStop(0.55, 'rgba(96,150,255,0.45)');
+    g.addColorStop(1, 'rgba(40,60,140,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = Math.max(2, 3 * this.ps);
+    ctx.strokeStyle = 'rgba(200,240,255,0.95)';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx * 0.82, ry * 0.9, now * 3, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
   }
 
   // ---------- 每帧合成 ----------
   render(now) {
     const ctx = this.ctx;
-    const dpr = clamp(window.devicePixelRatio || 1, 1, 3);
-    if (Math.abs(dpr - this.dpr) > 0.01) this.resize(true);
+    const webDpr = clamp(window.devicePixelRatio || 1, 1, 3);
+    const ws = clamp(this.winScale > 0 ? this.winScale : webDpr, 0.5, 4);
+    if (Math.abs(ws - this.dpr) > 0.01 || Math.abs(webDpr - (this._webDpr || webDpr)) > 0.01) {
+      this.resize(true);
+    }
     const dt = this._lastFrameNow
       ? clamp(now - this._lastFrameNow, 0.001, 0.1) : 0.016;
     this._lastFrameNow = now;
@@ -1132,6 +1299,13 @@ export class Engine {
     // 眨眼调度（仅对支持闭眼帧的动作生效）；切换淡化期顺延不吞：
     // 进行中的眨眼暂停计时、到期/外部请求的眨眼等淡化结束再触发
     if (this.blend && this.blinkT0) this.blinkT0 += dt;
+    const blinkCfg = (meta0 && meta0.blink) || {};
+    const blinkGap = Array.isArray(blinkCfg.gap) && blinkCfg.gap.length >= 2
+      ? [Math.max(0.3, Number(blinkCfg.gap[0]) || BLINK_GAP[0]), Math.max(0.4, Number(blinkCfg.gap[1]) || BLINK_GAP[1])]
+      : BLINK_GAP;
+    const blinkDur = Array.isArray(blinkCfg.dur) && blinkCfg.dur.length >= 2
+      ? [Math.max(0.05, Number(blinkCfg.dur[0]) || 0.12), Math.max(0.06, Number(blinkCfg.dur[1]) || 0.30)]
+      : BLINK_DUR; // 默认沿用先生修复的闭眼时长
     if (this.blinkT0) {
       if (now - this.blinkT0 >= this.blinkDur) this.blinkT0 = 0;
     } else if (!this.dragging && !this.phys && !this.remind && !this.blend && hasClosed &&
@@ -1141,9 +1315,9 @@ export class Engine {
       this.blinkT0 = now;
       this.lastBlinkFire = now;
       if (!queued) {
-        this.blinkDur = rand(BLINK_DUR[0], BLINK_DUR[1]);
+        this.blinkDur = rand(blinkDur[0], blinkDur[1]);
         this.nextBlink = now + (Math.random() < 0.12
-          ? this.blinkDur + rand(0.14, 0.22) : rand(BLINK_GAP[0], BLINK_GAP[1]));
+          ? this.blinkDur + rand(0.14, 0.22) : rand(blinkGap[0], blinkGap[1]));
       }
     } else if (this.pendingBlink && !this.blend && !hasClosed) {
       this.pendingBlink = false; // 已切到无闭眼图动作，丢弃顺延请求
@@ -1170,16 +1344,26 @@ export class Engine {
     st.clearRect(0, 0, W, petH);
 
     if (this.dragging) {
+      // 拖拽甩动：只在「抓起 → 松开」这段生效，且完全由甩动速度驱动。
+      // 按住不动 / 慢慢移动时不摇；朝任意方向甩，图片绕抓取点朝甩动方向摆（360°）
       const [gx, gy] = this.grabPointStage();
-      const s = this.dragShake;
-      const amp = Math.max(1.6, 4.5 * this.ps) * (0.55 + 1.05 * s);
-      const freq = 0.95 + 1.7 * s;
-      const shear = (amp * Math.sin(now * Math.PI * 2 * freq)) / Math.max(1, petH - gy);
-      st.save();
-      st.translate(gx, gy);
-      st.transform(1, 0, shear, 1, 0, 0);
-      st.drawImage(img, -gx, -gy);
-      st.restore();
+      const s = clamp(this.dragShake, 0, 1);
+      const dx = clamp(this.dragDirX || 0, -1, 1);
+      const dy = clamp(this.dragDirY || 0, -1, 1);
+      if (s > 0.02) {
+        const ph = Math.sin(now * Math.PI * 2 * (1.2 + 1.6 * s));
+        const amp = 18 * s;
+        const ox = amp * ph * dx;
+        const oy = amp * 0.8 * ph * dy;
+        const ang = ((12 * s * (dx >= 0 ? 1 : -1)) * ph) * Math.PI / 180;
+        st.save();
+        st.translate(gx + ox, gy + oy);
+        st.rotate(ang);
+        st.drawImage(img, -gx, -gy);
+        st.restore();
+      } else {
+        st.drawImage(img, 0, 0);
+      }
     } else if (this.squashK < 0.995) {
       const ay = Math.round(this.hip * petH);
       st.save();
@@ -1205,7 +1389,7 @@ export class Engine {
       const bb = this.blendBufCtx;
       bb.clearRect(0, 0, W, petH);
       bb.globalAlpha = 1 - t;
-      bb.drawImage(this.blend.snap, 0, 0);
+      bb.drawImage(this.blend.snap, 0, 0, W, petH);
       bb.globalAlpha = t;
       bb.drawImage(this.stage, 0, 0);
       bb.globalAlpha = 1;
@@ -1222,11 +1406,16 @@ export class Engine {
     if (eff.handTap && eff.handTap.enabled) this._handTap(now, eff.handTap);
     if (eff.shyScratch && eff.shyScratch.enabled) this._shyExtras(now, eff.shyScratch);
     if (eff.blush && eff.blush.enabled) this._blush(now, eff.blush);
-    // 鼠标摇晃 → 身体左右摆动 + 轻微倾角；摇晃越剧烈幅度越大
-    this.mouseShake *= Math.exp(-dt * 2.6);
-    if (this.mouseShake < 0.004) this.mouseShake = 0;
-    let sway = this.dragging ? 0 : this._swayStep(now, dt);
-    if (eff.hugSway && eff.hugSway.enabled && !this.dragging && !this.phys) sway += Math.sin(now * 2.4) * 1.6 + Math.sin(now * 5.1) * 0.5; // 委屈抱腿：轻晃+抽泣微颤
+    if (eff.microMotion && eff.microMotion.enabled !== false
+      && !this.dragging && !this.phys && !this.blend) {
+      this._microMotion(now, eff.microMotion);
+    }
+    // 鼠标摇晃不再驱动身体抖动；只保留「委屈抱腿」自身的轻晃
+    let sway = 0;
+    if (eff.hugSway && eff.hugSway.enabled && !this.dragging && !this.phys) {
+      sway = Math.sin(now * 2.4) * 1.6 + Math.sin(now * 5.1) * 0.5;
+    }
+    const tilt = this.peekTilt || 0;
     if (Math.abs(sway) > 0.2) {
       const ay = this.hip * petH;
       ctx.save();
@@ -1234,18 +1423,35 @@ export class Engine {
       ctx.rotate(sway * 0.0028);
       ctx.drawImage(this.stage, -W * 0.5, -ay);
       ctx.restore();
+    } else if (Math.abs(tilt) > 0.002) {
+      // 吸附边缘偷看：以头部中心为轴朝光标方向歪头
+      const pm = this.peekMetrics();
+      const px = pm.cx * (this.dpr || 1);
+      const py = pm.cy * (this.dpr || 1);
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(tilt);
+      ctx.drawImage(this.stage, -px, -py + headroom);
+      ctx.restore();
     } else {
       ctx.drawImage(this.stage, 0, headroom);
+    }
+    this._drawPortal(ctx, now);
+    if (this.zzzEnabled && eff.zzz && eff.zzz.enabled !== false
+      && !this.dragging && !this.phys) {
+      this._drawZzz(ctx, now, eff.zzz);
     }
 
     // 拖拽晃动衰减 + 头晕星星
     if (this.dragging) {
-      this.dragShake *= Math.exp(-dt * 3.2);
+      this.dragShake *= Math.exp(-dt * 6.5);
       if (!eff.dizzy || eff.dizzy.enabled !== false) {
         this._drawDizzy(ctx, now, 0.35 + 0.65 * this.dragShake, eff.dizzy);
       }
     } else if (this.dragShake > 0.001) {
-      this.dragShake *= Math.exp(-dt * 8.0);
+      this.dragShake *= Math.exp(-dt * 12.0);
+      this.dragDirX *= Math.exp(-dt * 6.0);
+      this.dragDirY *= Math.exp(-dt * 6.0);
       if (this.dragShake < 0.01) this.dragShake = 0;
     }
 

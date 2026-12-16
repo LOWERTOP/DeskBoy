@@ -134,6 +134,7 @@ function buildBuiltinDazhuangRaw() {
 
     const effects = { legSwing: !['tumble', 'huglegs', 'sniff', 'sitgrieve', 'scratch', 'footup', 'liechin', 'liehead', 'lieknee'].includes(id) }; // 侧卧不摆腿
     if (['huglegs', 'sniff', 'sitgrieve', 'scratch', 'footup'].includes(id)) effects.hugSway = { enabled: true }; // 委屈类：轻晃+抽泣微颤
+    if (id === 'doze' || id === 'sad') effects.zzz = { enabled: true, origin: [0.62, 0.15] }; // 上游2.3.0: 睡觉Zzz
     if (id === 'typing') {
       effects.handTap = {
         enabled: true,
@@ -169,7 +170,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '2.2.6.26-Dev',
+    version: '2.3.0-5-Dev.01',
     builtin: true,
     avatar: 'avatar_shy.png',
     defaultScale: DEFAULT_SCALE,

@@ -30,7 +30,8 @@ let curVariant = DEFAULT_SKIN;
 let curActId = 'glance';
 let curFrameIdx = 0;
 let zoom = 1.5;
-let editMode = 'anchor'; // 'anchor' | 'grab' | 'eyedropper' | 'hole' | 'erase' | 'restore'
+let editMode = 'anchor'; // 'anchor' | 'grab' | 'eyedropper' | 'hole' | 'erase' | 'restore' | 'micro' | 'eyes'
+let boxDrag = null; // 微动区域 / 眼睛范围拖框中
 let previewTab = 'seat'; // 'seat' | 'grid'
 let ghostOn = true;
 let animOn = true;
@@ -1253,6 +1254,10 @@ function setEditMode(m) {
   $('modeHole').classList.toggle('active', m === 'hole');
   $('modeErase').classList.toggle('active', m === 'erase');
   $('modeRestore').classList.toggle('active', m === 'restore');
+  const microBtn = $('modeMicro');
+  if (microBtn) microBtn.classList.toggle('active', m === 'micro');
+  const eyesBtn = $('modeEyes');
+  if (eyesBtn) eyesBtn.classList.toggle('active', m === 'eyes');
   $('brushSizeWrap').style.display = (m === 'erase' || m === 'restore') ? 'flex' : 'none';
   const c = $('editCanvas');
   c.classList.toggle('eyedropper', m === 'eyedropper');
@@ -1295,6 +1300,7 @@ async function syncInputs() {
   $('inS').value = f.s.toFixed(2);
   $('inSRange').value = clamp(f.s, 0.02, 8);
   $('btnClearGrab').style.display = act.grabPoint ? 'inline-block' : 'none';
+  syncMicroInputs();
   updateExportBox();
 }
 
@@ -1387,6 +1393,95 @@ async function drawEditor() {
     ctx.stroke();
     ctx.restore();
   }
+  drawMicroOverlays(ctx, mf);
+}
+
+// 微动区域（黄）与眼睛范围（品红）覆盖层
+function drawMicroOverlays(ctx, mf) {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act || !mf) return;
+  const boxOf = (b) => {
+    if (!Array.isArray(b) || b.length < 4) return null;
+    return [b[0] * mf.w * zoom, b[1] * mf.h * zoom, b[2] * mf.w * zoom, b[3] * mf.h * zoom];
+  };
+  const stroke = (r, color, label) => {
+    if (!r) return;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(r[0], r[1], r[2] - r[0], r[3] - r[1]);
+    ctx.fillStyle = color;
+    ctx.font = '600 12px "Microsoft YaHei UI", sans-serif';
+    ctx.fillText(label, r[0] + 4, Math.max(12, r[1] - 5));
+    ctx.restore();
+  };
+  const mm = act.effects && act.effects.microMotion;
+  if (mm && Array.isArray(mm.box)) {
+    stroke(boxOf(mm.box), '#fbbf24', `微动 ${mm.mode || 'sway'}`);
+  }
+  const fixed = act.blink && act.blink.eyeFixed;
+  if (Array.isArray(fixed)) {
+    fixed.forEach((b, i) => stroke(
+      [b[0] * zoom, b[1] * zoom, b[2] * zoom, b[3] * zoom], '#f472b6', `眼 ${i + 1}`));
+  }
+  if (boxDrag) {
+    const r = [Math.min(boxDrag.x0, boxDrag.x1) * zoom, Math.min(boxDrag.y0, boxDrag.y1) * zoom,
+      Math.max(boxDrag.x0, boxDrag.x1) * zoom, Math.max(boxDrag.y0, boxDrag.y1) * zoom];
+    stroke(r, '#ffffff', '拖动中');
+  }
+}
+
+// 把当前动作的微动 / 眨眼参数同步到工具栏控件
+function syncMicroInputs() {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act) return;
+  const mm = (act.effects && act.effects.microMotion) || {};
+  $('chkMicroOn').checked = !!mm.enabled;
+  $('microMode').value = mm.mode || 'sway';
+  $('microAmp').value = Number.isFinite(mm.amp) ? mm.amp : 6;
+  $('microPeriod').value = Number.isFinite(mm.period) ? mm.period : 3;
+  const b = act.blink || {};
+  $('chkBlinkOn').checked = b.mode === 'auto' && Array.isArray(b.eyeFixed) && b.eyeFixed.length >= 2;
+  const gap = Array.isArray(b.gap) ? b.gap : [2, 6];
+  const dur = Array.isArray(b.dur) ? b.dur : [0.12, 0.30];
+  $('blinkGapMin').value = gap[0];
+  $('blinkGapMax').value = gap[1];
+  $('blinkDurMin').value = dur[0];
+  $('blinkDurMax').value = dur[1];
+}
+
+function applyMicroInputs() {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act) return;
+  if (!act.effects) act.effects = {};
+  const prev = act.effects.microMotion || {};
+  const box = Array.isArray(prev.box) ? prev.box : [0.30, 0.55, 0.70, 0.98];
+  act.effects.microMotion = {
+    enabled: $('chkMicroOn').checked,
+    box,
+    mode: $('microMode').value,
+    amp: Math.max(0.5, Number($('microAmp').value) || 6),
+    period: Math.max(0.4, Number($('microPeriod').value) || 3)
+  };
+  const b = act.blink || {};
+  const fixed = Array.isArray(b.eyeFixed) ? b.eyeFixed : null;
+  if ($('chkBlinkOn').checked && fixed && fixed.length >= 2) {
+    act.blink = {
+      ...b,
+      mode: 'auto',
+      gap: [Math.max(0.3, Number($('blinkGapMin').value) || 2),
+        Math.max(0.4, Number($('blinkGapMax').value) || 6)],
+      dur: [Math.max(0.05, Number($('blinkDurMin').value) || 0.12),
+        Math.max(0.06, Number($('blinkDurMax').value) || 0.30)]
+    };
+  } else {
+    act.blink = { ...b, mode: 'off', gap: null, dur: null };
+  }
+  updateExportBox();
+  drawEditor();
+  drawPreviews();
+  markDirtyAndScheduleAutoSave();
 }
 
 function pickAnimFrame(media, act, tSec) {
@@ -1847,6 +1942,18 @@ async function applyPointClick(px, py, isDown) {
   const act = curSpec && curSpec.actionMap.get(curActId);
   if (!act) return;
 
+  // 微动区域 / 眼睛范围：在画布上拖框
+  if (editMode === 'micro' || editMode === 'eyes') {
+    if (isDown) {
+      boxDrag = { mode: editMode, x0: px, y0: py, x1: px, y1: py };
+    } else if (boxDrag) {
+      boxDrag.x1 = px;
+      boxDrag.y1 = py;
+    }
+    drawEditor();
+    return;
+  }
+
   if (editMode === 'eyedropper') {
     if (!isDown) return;
     const sample = await getRawSampleForCurrentFrame();
@@ -1986,14 +2093,65 @@ $('editCanvas').addEventListener('contextmenu', ev => {
   }
 });
 
-window.addEventListener('pointerup', () => {
+window.addEventListener('pointerup', async () => {
   const wasDragging = draggingPt;
   draggingPt = false;
   curStroke = null;
+  if (boxDrag) {
+    await finishBoxDrag();
+  }
   if (wasDragging && ['anchor', 'grab'].includes(editMode) && autoSaveEnabled && canAutoSaveNow() && isDirty()) {
     saveAllChanges({ manual: false, silent: true });
   }
 });
+
+// 拖框结束：写入微动区域 / 眼睛范围
+async function finishBoxDrag() {
+  const drag = boxDrag;
+  boxDrag = null;
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act || !drag) return;
+  const media = await getActionMedia(curSpec, curVariant, act);
+  const mf = media[Math.min(curFrameIdx, media.length - 1)];
+  if (!mf) return;
+  const x0 = Math.min(drag.x0, drag.x1), y0 = Math.min(drag.y0, drag.y1);
+  const x1 = Math.max(drag.x0, drag.x1), y1 = Math.max(drag.y0, drag.y1);
+  if (x1 - x0 < 4 || y1 - y0 < 4) {
+    setToast('框太小了，请重新拖一个范围', true);
+    drawEditor();
+    return;
+  }
+  if (drag.mode === 'micro') {
+    if (!act.effects) act.effects = {};
+    const prev = act.effects.microMotion || {};
+    act.effects.microMotion = {
+      enabled: prev.enabled !== undefined ? prev.enabled : true,
+      mode: prev.mode || 'sway',
+      amp: Number.isFinite(prev.amp) ? prev.amp : 6,
+      period: Number.isFinite(prev.period) ? prev.period : 3,
+      box: [
+        Math.round((x0 / mf.w) * 1000) / 1000, Math.round((y0 / mf.h) * 1000) / 1000,
+        Math.round((x1 / mf.w) * 1000) / 1000, Math.round((y1 / mf.h) * 1000) / 1000
+      ]
+    };
+    setToast('已设置微动区域，可在工具栏选择方向 / 幅度 / 周期');
+  } else {
+    const b = act.blink && act.blink.mode === 'off' ? {} : (act.blink || {});
+    const list = Array.isArray(b.eyeFixed) ? b.eyeFixed.slice() : [];
+    const rect = [Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1)];
+    if (list.length >= 2) list.shift();
+    list.push(rect);
+    act.blink = { ...b, mode: 'auto', eyeFixed: list };
+    setToast(list.length >= 2
+      ? '已设置两只眼睛的范围（多帧动作只对当前帧生效）'
+      : '已设置第 1 只眼睛，请再拖出第 2 只');
+  }
+  syncMicroInputs();
+  updateExportBox();
+  drawEditor();
+  drawPreviews();
+  markDirtyAndScheduleAutoSave();
+}
 
 $('canvasWrap').addEventListener('wheel', ev => {
   if (!curSpec) return;
@@ -2385,6 +2543,32 @@ $('btnSyncFrames').onclick = () => {
 
 $('modeAnchor').onclick = () => setEditMode('anchor');
 $('modeGrab').onclick = () => setEditMode('grab');
+$('modeMicro').onclick = () => setEditMode('micro');
+$('modeEyes').onclick = () => setEditMode('eyes');
+for (const id of ['chkMicroOn', 'microMode', 'microAmp', 'microPeriod',
+  'chkBlinkOn', 'blinkGapMin', 'blinkGapMax', 'blinkDurMin', 'blinkDurMax']) {
+  $(id).addEventListener('change', () => applyMicroInputs());
+}
+$('btnClearMicro').onclick = () => {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act || !act.effects) return;
+  delete act.effects.microMotion;
+  syncMicroInputs();
+  updateExportBox();
+  drawEditor();
+  markDirtyAndScheduleAutoSave();
+  setToast('已清除微动区域');
+};
+$('btnClearEyes').onclick = () => {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act) return;
+  act.blink = { mode: 'off' };
+  syncMicroInputs();
+  updateExportBox();
+  drawEditor();
+  markDirtyAndScheduleAutoSave();
+  setToast('已清除眼睛范围，恢复自动找眼');
+};
 $('btnClearGrab').onclick = () => {
   const act = curSpec.actionMap.get(curActId);
   if (act) {

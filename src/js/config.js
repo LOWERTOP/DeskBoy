@@ -183,16 +183,35 @@ export const DEFAULTS = {
     hide_key: 'Ctrl+Alt+H', clip: 1, music: 1, remember: 1, right_click: 1,
     music_peak: 0.003, skin: DEFAULT_SKIN, sock_black: 1,
     action: 'glance', backlight: 30,
-    autostart: 1, beta_update: 0
+    autostart: 1, beta_update: 0,
+    // 任务栏遮挡保护：桌宠与任务栏重叠时强制抬到任务栏之上
+    taskbar_guard: 1,
+    // 犯困 / 睡着时头顶飘 Z
+    zzz: 1,
+    // 吸附屏幕边缘偷看（漏出半个头）
+    snap_edge: 0,
+    // 新建文件夹时偷偷传送过来围观
+    peek_folder: 0,
+    // 按住鼠标出现圆环快捷菜单
+    ring_menu: 1,
+    // 截图快捷键
+    shot_key: 'Ctrl+Alt+S',
+    // 桌面右键菜单「召唤大壮」
+    summon_menu: 0,
+    // 额外的大壮数量（0~5）
+    instances: 0
   },
   stat: { date: '', touch: 0, keys: 0, secs: 0, total: 0 },
-  chars: {}
+  chars: {},
+  ring: [],
+  inst: {}
 };
 
 const BOOL_KEYS = new Set(['follow', 'pin', 'seq', 'clip', 'music', 'remember',
-  'sock_black', 'autostart', 'right_click', 'key_log', 'pin_topmost', 'beta_update']);
+  'sock_black', 'autostart', 'right_click', 'key_log', 'pin_topmost', 'beta_update',
+  'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'summon_menu']);
 const NUM_KEYS = new Set(['ver', 'x', 'y', 'scale', 'hip', 'music_peak',
-  'backlight']);
+  'backlight', 'instances']);
 const LIST_KEYS = new Set(['loop', 'action_order']);
 
 export function parseIni(text) {
@@ -355,6 +374,36 @@ export function loadConfig(text, availableKeys) {
       action_order: cfg.pet.action_order.slice()
     };
   }
+  // 圆环快捷菜单：[ringN] kind=file|dir|url path=... name=...
+  cfg.ring = [];
+  for (const name of ini.order) {
+    if (!/^ring\d+$/.test(name)) continue;
+    const s = ini.sections[name] || {};
+    if (!s.path) continue;
+    cfg.ring.push({
+      kind: ['file', 'dir', 'url'].includes(s.kind) ? s.kind : 'file',
+      path: s.path,
+      name: s.name || ''
+    });
+  }
+  // 多只大壮：[inst:N] variant/action/scale/x/y
+  cfg.inst = {};
+  for (const name of ini.order) {
+    const m = name.match(/^inst:(\d+)$/);
+    if (!m) continue;
+    const s = ini.sections[name] || {};
+    const sc = parseFloat(s.scale);
+    cfg.inst[m[1]] = {
+      variant: s.variant || '',
+      action: s.action || '',
+      scale: Number.isFinite(sc) ? Math.min(SCALE_MAX, Math.max(SCALE_MIN, sc)) : undefined,
+      x: Number.isFinite(parseInt(s.x, 10)) ? parseInt(s.x, 10) : undefined,
+      y: Number.isFinite(parseInt(s.y, 10)) ? parseInt(s.y, 10) : undefined
+    };
+  }
+  const instN = Math.round(Number(cfg.pet.instances) || 0);
+  cfg.pet.instances = Math.min(5, Math.max(0, instN));
+  cfg.pet.shot_key = cfg.pet.shot_key || 'Ctrl+Alt+S';
   cfg.pet.character = cfg.pet.character || 'dazhuang';
   return cfg;
 }
@@ -451,6 +500,14 @@ export function serializeConfig(cfg) {
   push('action', p.action || 'glance');
   push('autostart', p.autostart ? '1' : '0');
   push('beta_update', p.beta_update ? '1' : '0');
+  push('taskbar_guard', p.taskbar_guard ? '1' : '0');
+  push('zzz', p.zzz ? '1' : '0');
+  push('snap_edge', p.snap_edge ? '1' : '0');
+  push('peek_folder', p.peek_folder ? '1' : '0');
+  push('ring_menu', p.ring_menu ? '1' : '0');
+  push('shot_key', p.shot_key || 'Ctrl+Alt+S');
+  push('summon_menu', p.summon_menu ? '1' : '0');
+  push('instances', Math.min(5, Math.max(0, Math.round(Number(p.instances) || 0))));
   lines.push('', '[stat]');
   lines.push(`date = ${cfg.stat.date || ''}`);
   lines.push(`touch = ${cfg.stat.touch | 0}`);
@@ -474,6 +531,27 @@ export function serializeConfig(cfg) {
     lines.push(`due = ${Number(r.due).toFixed(3)}`);
     lines.push(`text = ${r.text}`);
     lines.push(`daily = ${r.daily ? '1' : '0'}`);
+  }
+  const ring = Array.isArray(cfg.ring) ? cfg.ring : [];
+  if (ring.length) {
+    lines.push('', '[ring]');
+    lines.push(`n = ${ring.length}`);
+    ring.forEach((it, i) => {
+      lines.push('', `[ring${i + 1}]`);
+      lines.push(`kind = ${it.kind || 'file'}`);
+      lines.push(`path = ${it.path || ''}`);
+      if (it.name) lines.push(`name = ${it.name}`);
+    });
+  }
+  const inst = cfg.inst && typeof cfg.inst === 'object' ? cfg.inst : {};
+  for (const k of Object.keys(inst)) {
+    const it = inst[k] || {};
+    lines.push('', `[inst:${k}]`);
+    if (it.variant) lines.push(`variant = ${it.variant}`);
+    if (it.action) lines.push(`action = ${it.action}`);
+    if (Number.isFinite(it.scale)) lines.push(`scale = ${Number(it.scale).toFixed(3)}`);
+    if (Number.isFinite(it.x)) lines.push(`x = ${Math.round(it.x)}`);
+    if (Number.isFinite(it.y)) lines.push(`y = ${Math.round(it.y)}`);
   }
   return lines.join('\n') + '\n';
 }

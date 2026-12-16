@@ -383,6 +383,37 @@
         <button id="modeGrab">绿色: 拎起抓点</button>
         <button id="btnClearGrab" title="移除当前动作的拎起抓点" style="display:none">清除抓点</button>
       </div>
+      <div class="field">
+        <span>微动 / 眨眼</span>
+        <button id="modeMicro" title="在画布上拖出微动区域（腿部、头部等），再在下方选择方向与幅度">黄色: 微动区域</button>
+        <button id="modeEyes" title="在画布上依次拖出左右两只眼睛的范围（需要两个框）">品红: 眼睛范围</button>
+        <button id="btnClearMicro" title="清除当前动作的微动区域">清除微动</button>
+        <button id="btnClearEyes" title="清除当前动作的眼睛范围（恢复自动找眼）">清除眼睛</button>
+      </div>
+      <div class="field">
+        <label class="field" title="关闭后当前动作不做微动"><input type="checkbox" id="chkMicroOn"> 微动</label>
+        <select id="microMode" title="微动方向">
+          <option value="sway">左右摆</option>
+          <option value="nod">上下点头</option>
+          <option value="rotate">旋转</option>
+          <option value="breath">呼吸</option>
+        </select>
+        <span>幅度</span><input type="number" id="microAmp" min="0.5" max="60" step="0.5" value="6">
+        <span>周期</span><input type="number" id="microPeriod" min="0.4" max="20" step="0.1" value="3">
+        <span>秒</span>
+      </div>
+      <div class="field">
+        <label class="field" title="开启后按下面的频率自动眨眼"><input type="checkbox" id="chkBlinkOn"> 眨眼</label>
+        <span>间隔</span>
+        <input type="number" id="blinkGapMin" min="0.3" max="30" step="0.1" value="2" style="width:56px">
+        <span>~</span>
+        <input type="number" id="blinkGapMax" min="0.4" max="60" step="0.1" value="6" style="width:56px">
+        <span>秒 · 时长</span>
+        <input type="number" id="blinkDurMin" min="0.05" max="2" step="0.01" value="0.12" style="width:62px">
+        <span>~</span>
+        <input type="number" id="blinkDurMax" min="0.06" max="3" step="0.01" value="0.30" style="width:62px">
+        <span>秒</span>
+      </div>
       <div class="field">ax <input type="number" id="inAx" step="1"></div>
       <div class="field">ay <input type="number" id="inAy" step="1"></div>
       <div class="field">

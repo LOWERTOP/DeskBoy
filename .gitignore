@@ -30,3 +30,7 @@ release/*/pet.ini
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# 本地临时测试目录（不进仓库）
+/testrun/
+/testrun2/

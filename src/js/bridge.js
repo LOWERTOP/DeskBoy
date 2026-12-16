@@ -58,9 +58,10 @@ export const bridge = {
       this.info = await TAURI.core.invoke('get_env');
       for (const ev of ['seat', 'hover', 'key', 'volume', 'audio', 'clip',
         'fullscreen', 'panel-open', 'panel-close', 'update-progress',
-        'panel-cmd', 'hotkey', 'drag-state', 'window-sync', 'mouse-shake',
+        'panel-cmd', 'hotkey', 'drag-state', 'window-sync',
         'tray-open-panel', 'download-done', 'download-failed',
-        'characters-changed', 'calibrator-open', 'calibrator-hide']) {
+        'characters-changed', 'calibrator-open', 'calibrator-hide',
+        'folder-new', 'summon', 'shot-hotkey', 'shot-open', 'shot-close']) {
         await TAURI.event.listen(ev, e => dispatch(ev, e.payload));
       }
     } else if (platform === 'android') {
@@ -138,6 +139,106 @@ export const bridge = {
     if (hasAndroid && window.PetBridge.setWindowRect) {
       window.PetBridge.setWindowRect(x | 0, y | 0, w | 0, h | 0);
     }
+    return null;
+  },
+
+  // ---------- 圆环快捷菜单 / 特效覆盖层 ----------
+  async fxShow() {
+    if (!hasTauri) return null;
+    try { return await TAURI.core.invoke('fx_show'); } catch (e) { return { error: String(e) }; }
+  },
+
+  async fxHide() {
+    if (!hasTauri) return;
+    try { await TAURI.core.invoke('fx_hide'); } catch (e) { /* 忽略 */ }
+  },
+
+  async fxSend(payload) {
+    if (!hasTauri) return;
+    try { await TAURI.core.invoke('fx_send', { payload }); } catch (e) { /* 忽略 */ }
+  },
+
+  async lbuttonDown() {
+    if (!hasTauri) return false;
+    try { return !!await TAURI.core.invoke('lbutton_down'); } catch (e) { return false; }
+  },
+
+  async openPath(path) {
+    if (!hasTauri) return false;
+    try { await TAURI.core.invoke('open_path', { path }); return true; } catch (e) {
+      try { console.warn('open_path failed', path, e); } catch (_) { /* 忽略 */ }
+      return false;
+    }
+  },
+
+  async pickPath(kind = 'file') {
+    if (!hasTauri) return null;
+    try { return await TAURI.core.invoke('pick_path', { kind }); } catch (e) { return null; }
+  },
+
+  // ---------- 截图 ----------
+  async startShot() {
+    if (!hasTauri) return false;
+    try { return await TAURI.core.invoke('start_shot'); } catch (e) { return false; }
+  },
+
+  async takeShotData() {
+    if (!hasTauri) return null;
+    try { return await TAURI.core.invoke('take_shot_data'); } catch (e) { return null; }
+  },
+
+  async saveShotFile(bytes) {
+    if (!hasTauri) return null;
+    const arr = bytes instanceof Uint8Array ? Array.from(bytes) : Array.from(new Uint8Array(bytes));
+    try { return await TAURI.core.invoke('save_shot_file', { bytes: arr }); } catch (e) { return null; }
+  },
+
+  async copyImage(w, h, rgba) {
+    if (!hasTauri) return false;
+    const arr = rgba instanceof Uint8Array ? Array.from(rgba) : Array.from(new Uint8Array(rgba));
+    try { await TAURI.core.invoke('copy_image', { w, h, rgba: arr }); return true; } catch (e) { return false; }
+  },
+
+  async closeShot() {
+    if (!hasTauri) return;
+    try { await TAURI.core.invoke('close_shot'); } catch (e) { /* 忽略 */ }
+  },
+
+  async registerShotHotkey(accel) {
+    if (!hasTauri) return false;
+    try { return await TAURI.core.invoke('register_shot_hotkey', { accel }); } catch (e) { return false; }
+  },
+
+  // ---------- 右键召唤 / 回收站 ----------
+  async trashFile(path) {
+    if (!hasTauri) return '当前平台不支持';
+    try { await TAURI.core.invoke('trash_file', { path }); return ''; } catch (e) { return String(e); }
+  },
+
+  async setSummonMenu(on) {
+    if (!hasTauri) return false;
+    try { await TAURI.core.invoke('set_summon_menu', { on: !!on }); return true; } catch (e) { return false; }
+  },
+
+  async setTaskbarGuard(on) {
+    if (!hasTauri) return;
+    try { await TAURI.core.invoke('set_taskbar_guard', { on: !!on }); } catch (e) { /* 忽略 */ }
+  },
+
+  // ---------- 多只大壮 ----------
+  async instReport(x, y, w, h, vx, vy) {
+    if (!hasTauri) return;
+    try { await TAURI.core.invoke('inst_report', { x, y, w, h, vx, vy }); } catch (e) { /* 忽略 */ }
+  },
+
+  async instPeers() {
+    if (!hasTauri) return [];
+    try { return await TAURI.core.invoke('inst_peers'); } catch (e) { return []; }
+  },
+
+  async setInstances(n) {
+    if (!hasTauri) return 0;
+    try { return await TAURI.core.invoke('set_instances', { n: Number(n) || 0 }); } catch (e) { return 0; }
   },
 
   async getLayout() {
@@ -190,6 +291,11 @@ export const bridge = {
   async showPet(show) {
     if (hasTauri) return await TAURI.core.invoke('show_pet', { show });
     if (hasAndroid && window.PetBridge.showPet) window.PetBridge.showPet(!!show);
+  },
+
+  async setPetsHidden(hidden) {
+    if (!hasTauri) return;
+    try { await TAURI.core.invoke('set_pets_hidden', { hidden: !!hidden }); } catch (e) { /* 忽略 */ }
   },
 
   async snapTarget(x0, x1, y, tol) {
