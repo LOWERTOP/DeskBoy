@@ -193,7 +193,10 @@ pub fn maybe_run_update_helper() -> bool {
     // 旧进程没退干净就启动安装器会触发 NSIS 的运行检查报错。
     wait_process_exit(parent_pid, Duration::from_secs(30));
     // 直接启动安装器并等它结束（用户取消安装也算结束，随后重拉旧版）
+    // /P /UPDATE：被动覆盖升级，跳过重装选择页与完成页（完成页默认勾选
+    // 运行会与助手重拉叠加成双进程）；装完由助手唯一重拉新版。
     let _ = std::process::Command::new(&installer)
+        .args(["/P", "/UPDATE"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -309,6 +312,7 @@ pub fn install(app: &AppHandle, path: &str) -> Result<(), String> {
             // 助手拉起失败时兜底直接启动安装器（NSIS hooks 会强杀旧进程），
             // 仍失败则报错且不退出本进程，用户可重试，不会升级到一半消失。
             std::process::Command::new(path)
+                .args(["/P", "/UPDATE"])
                 .spawn()
                 .map(|_| ())
                 .map_err(|e| format!("启动安装器失败：{}", e))

@@ -1465,22 +1465,39 @@ export class Engine {
     ctx.save();
     ctx.font = `600 ${px}px ${FONT_STACK}`;
     const headTop = this.headroom + Math.round(this.headTopY * (this.petH / this.CH));
-    const boardH = Math.max(headTop, Math.round(this.petH * 0.42));
-    const maxLines = Math.max(1, Math.floor((boardH - 24) / (px * 1.55)));
-    let lines = this._wrapText(ctx, b.text, 260);
+    const pad = Math.max(8, px * 0.8);
+    const lh = Math.round(px * 1.55);
+    // 举牌帧双手高举过头：牌面下沿锚定大拇指上边缘、左右边对齐双手，
+    // 牌子在手指前方、手指在牌子后面握持，而不是牌子悬在头顶。
+    // 锚点为 sign 原帧坐标（394x525：左手心约 (65,52)、右手心约 (322,52)；
+    // 左拇指上边缘 y≈38、右拇指尖 y≈33，两拇指不在同一水平线，
+    // 取更高的右拇指 y=33 为锚点，下沿贴住右拇指上边缘（9 皮肤实测一致），
+    // 经 poseTransform 映射到
+    // 当前画布，随缩放/皮肤自动对齐；不做独立摇摆、不做手指抠图重绘。
+    let grip = null;
+    const tr = this.act === 'sign' ? this.poseTransform.get('sign') : null;
+    if (tr) {
+      const toX = gx => (tr.dx + gx * tr.s) / this.CW * this.W;
+      const toY = gy => this.headroom + (tr.dy + gy * tr.s) / this.CH * this.petH;
+      grip = { lx: toX(65), rx: toX(322), bottom: toY(33) };
+    }
+    const boardH = grip ? Math.max(lh + pad * 1.6, grip.bottom - 4)
+      : Math.max(headTop, Math.round(this.petH * 0.42));
+    const maxLines = Math.max(1, Math.floor((boardH - pad * 1.6) / lh));
+    const wrapW = grip ? Math.max(60, (grip.rx - grip.lx) * 1.25 - pad * 2) : 260;
+    let lines = this._wrapText(ctx, b.text, wrapW);
     if (lines.length > maxLines) {
       lines = lines.slice(0, maxLines);
       lines[maxLines - 1] = lines[maxLines - 1].slice(0, -1) + '…';
     }
     const tw = Math.max(...lines.map(l => ctx.measureText(l).width), 0);
-    const pad = Math.max(8, px * 0.8);
-    const bw = Math.min(this.W - 8, Math.max(120, Math.min(300, tw) + pad * 2));
-    const lh = Math.round(px * 1.55);
+    const bw = grip
+      ? Math.min(this.W - 8, Math.max((grip.rx - grip.lx) * 1.25, Math.min(300, tw) + pad * 2))
+      : Math.min(this.W - 8, Math.max(120, Math.min(300, tw) + pad * 2));
     const bh = Math.round(lines.length * lh + pad * 1.6);
-    const amp = Math.max(2, 3.2 * this.ps);
-    const dx = amp * Math.sin(now * Math.PI * 2 * 1.2) * 0.85;
-    const x = clamp((this.W - bw) / 2 + dx, 4, Math.max(4, this.W - bw - 4));
-    const y = Math.max(4, headTop - 8 - bh);
+    const cx = grip ? (grip.lx + grip.rx) / 2 : this.W / 2;
+    const x = clamp(cx - bw / 2, 4, Math.max(4, this.W - bw - 4));
+    const y = grip ? Math.max(4, grip.bottom - bh) : Math.max(4, headTop - 8 - bh);
     ctx.fillStyle = 'rgba(253,254,255,0.98)';
     ctx.strokeStyle = 'rgba(70,84,110,1)';
     ctx.lineWidth = Math.max(1, px * 0.14);

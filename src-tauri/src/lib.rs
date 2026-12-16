@@ -1482,6 +1482,14 @@ pub fn run() {
             let state = ctx.app_handle().state::<AppState>();
             characters::serve_protocol(&state.characters_dir, req)
         })
+        // 单实例兜底：第二实例直接退出并唤起已有实例（更新助手副本已在
+        // run() 最前面拦截，不受影响）
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(pet) = app.get_webview_window("pet") {
+                let _ = pet.show();
+                let _ = pet.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(

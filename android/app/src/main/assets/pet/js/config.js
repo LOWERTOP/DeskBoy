@@ -69,17 +69,18 @@ export const FILES = [
   ['liechin', 'liechin'], ['liehead', 'liehead'], ['lieknee', 'lieknee']
 ];
 
+// 动作顺序：常规动作在前，触发动作（NO_LOOP）统一排在最后
 export const ACTIONS = [
   ['glance', '张望'], ['doze', '犯困托腮'], ['sad', '睡着'],
   ['phone', '玩手机'], ['bored', '刺眼'], ['blank', '发呆'],
   ['surprise', '惊讶'], ['stretch', '伸懒腰'], ['yawn', '打哈欠'],
-  ['laugh', '开心大笑'], ['laugh2', '开心大笑 B'], ['typing', '敲键盘'],
-  ['shy', '害羞挠头'], ['struggle', '被拎起挣扎'], ['fall', '松手飞出'],
-  ['tumble', '落地翻滚'], ['sign', '举牌提醒'], ['sock', '扔袜子'],
-  ['music', '戴耳机听歌'], ['huglegs', '委屈抱腿'],
-  ['sniff', '闻袜委屈'], ['sitgrieve', '委屈静坐'],
-  ['scratch', '挠头委屈'], ['footup', '抬脚委屈'],
-  ['liechin', '侧卧托腮'], ['liehead', '侧卧撑头'], ['lieknee', '侧卧扶膝']
+  ['laugh', '开心大笑'], ['laugh2', '开心大笑 B'],
+  ['huglegs', '委屈抱腿'], ['sniff', '闻袜委屈'],
+  ['sitgrieve', '委屈静坐'], ['scratch', '挠头委屈'], ['footup', '抬脚委屈'],
+  ['liechin', '侧卧托腮'], ['liehead', '侧卧撑头'], ['lieknee', '侧卧扶膝'],
+  ['typing', '敲键盘'], ['shy', '害羞挠头'], ['struggle', '被拎起挣扎'],
+  ['fall', '松手飞出'], ['tumble', '落地翻滚'], ['sign', '举牌提醒'],
+  ['sock', '扔袜子'], ['music', '戴耳机听歌']
 ];
 
 export const NO_LOOP = ['typing', 'shy', 'struggle', 'fall', 'tumble', 'sign',
@@ -174,7 +175,7 @@ export const DEFAULT_LOOP = ACTIONS.map(a => a[0]).filter(k => !NO_LOOP.includes
 
 export const DEFAULTS = {
   pet: {
-    ver: 6, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
+    ver: 7, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
     character: 'dazhuang',
     follow: 0, pin: 0, seq: 0, key_log: 1, pin_topmost: 0,
     loop: DEFAULT_LOOP.slice(),
@@ -264,9 +265,18 @@ export function loadConfig(text, availableKeys) {
   let loop = (cfg.pet.loop || []).filter((k, i, a) => allowed.has(k) && a.indexOf(k) === i);
   // ver<6 迁移：默认激活全部非触发动作，已有用户配置补入缺失的非触发动作（仅一次，保存后 ver=6 不再补）
   const migrateLoopV5 = (cfg.pet.ver || 0) < 6;
+  const migrateOrderV7 = (cfg.pet.ver || 0) < 7;
   if (migrateLoopV5) {
     for (const k of DEFAULT_LOOP) if (allowed.has(k) && !loop.includes(k)) loop.push(k);
     cfg.pet.ver = 6;
+  }
+  // ver<7 迁移：触发动作统一移到动作顺序最后（组内相对顺序不变，仅一次）
+  if (migrateOrderV7) {
+    cfg.pet.action_order = [
+      ...cfg.pet.action_order.filter(k => !NO_LOOP.includes(k)),
+      ...cfg.pet.action_order.filter(k => NO_LOOP.includes(k))
+    ];
+    cfg.pet.ver = 7;
   }
   if (!loop.length) {
     loop = DEFAULT_LOOP.filter(k => allowed.has(k));
@@ -323,6 +333,12 @@ export function loadConfig(text, availableKeys) {
     };
     dz.variant = dzLegacy[dz.variant] || (SKIN_DIRS[dz.variant] ? dz.variant : cfg.pet.skin || DEFAULT_SKIN);
     // ver<6 迁移同步补入角色级 loop（pet.loop 已在上方补齐并置 ver=5，此处以补齐后的为准合并）
+    if (migrateOrderV7 && Array.isArray(dz.action_order)) {
+      dz.action_order = [
+        ...dz.action_order.filter(k => !NO_LOOP.includes(k)),
+        ...dz.action_order.filter(k => NO_LOOP.includes(k))
+      ];
+    }
     if (migrateLoopV5) {
       if (Array.isArray(dz.loop)) {
         for (const k of cfg.pet.loop) if (!dz.loop.includes(k)) dz.loop.push(k);
