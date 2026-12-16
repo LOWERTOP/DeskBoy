@@ -865,7 +865,7 @@ fn sock_hide(
 }
 
 #[tauri::command]
-async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) {
+async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) -> Result<(), String> {
     while PANEL_BUILD_BUSY
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
@@ -961,7 +961,7 @@ async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) {
             .inner_size(pw_log, ph_log)
             .build()
         else {
-            return;
+            return Ok(());
         };
         let _ = built.set_ignore_cursor_events(false);
         built
@@ -975,6 +975,7 @@ async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) {
     apply_rect_on_window(&panel, Some(&state), px, py, pw_log, ph_log);
     let _ = panel.set_focus();
     let _ = app.emit("panel-open", serde_json::json!({ "page": page }));
+    Ok(())
 }
 
 #[tauri::command]
@@ -1443,7 +1444,7 @@ async fn save_export_file(
 }
 
 #[tauri::command]
-async fn open_calibrator(app: AppHandle, state: State<'_, AppState>, char_id: Option<String>) {
+async fn open_calibrator(app: AppHandle, state: State<'_, AppState>, char_id: Option<String>) -> Result<(), String> {
     state.calibrator_closing.store(false, Ordering::SeqCst);
     while CALIBRATOR_BUILD_BUSY
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -1463,7 +1464,7 @@ async fn open_calibrator(app: AppHandle, state: State<'_, AppState>, char_id: Op
         let _ = win.unminimize();
         let _ = win.set_focus();
         let _ = app.emit("calibrator-open", serde_json::json!({ "charId": char_id }));
-        return;
+        return Ok(());
     }
     let url = match char_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) => format!("calibrator.html?char={}", encode_query_val(id)),
@@ -1485,6 +1486,7 @@ async fn open_calibrator(app: AppHandle, state: State<'_, AppState>, char_id: Op
         let _ = win.set_focus();
     }
     let _ = app.emit("calibrator-open", serde_json::json!({ "charId": char_id }));
+    Ok(())
 }
 
 #[tauri::command]
