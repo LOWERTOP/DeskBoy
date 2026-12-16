@@ -1573,7 +1573,10 @@ fn spawn_poller(app: AppHandle) {
     std::thread::spawn(move || {
         let mut last_ignore: HashMap<String, bool> = HashMap::new();
         let mut lbtn_prev = false;
-        let mut press_inside = false;
+        // 每只桌宠各自记录「按下这一刻是否压在人物本体上」：
+        // 旧实现是循环外一个共享布尔，多窗口/多显示器时会被后一个窗口覆盖，
+        // 主窗口明明点到人了也被判成「按在窗口外」，随后整段拖拽都穿透掉，表现为拖不动
+        let mut press_inside: HashMap<String, bool> = HashMap::new();
         let mut z_tick: u32 = 0;
         loop {
             std::thread::sleep(Duration::from_millis(33));
@@ -1620,6 +1623,10 @@ fn spawn_poller(app: AppHandle) {
                 .ok()
                 .map(|m| m.clone())
                 .unwrap_or_default();
+            #[cfg(windows)]
+            let lbtn_now = platform::lbutton_down();
+            #[cfg(not(windows))]
+            let lbtn_now = false;
             for win in wins.iter() {
                 let label = win.label().to_string();
                 if !win.is_visible().unwrap_or(false) {
@@ -1677,14 +1684,18 @@ fn spawn_poller(app: AppHandle) {
                     }
                 }
                 #[cfg(windows)]
-                let lbtn = platform::lbutton_down();
+                let lbtn = lbtn_now;
                 #[cfg(not(windows))]
                 let lbtn = false;
-                if lbtn && !lbtn_prev {
-                    press_inside = opaque;
+                let pressed_now = lbtn && !lbtn_prev;
+                if pressed_now {
+                    press_inside.insert(label.clone(), opaque);
                 }
-                lbtn_prev = lbtn;
-                let ignore = (lbtn && !press_inside) || !opaque;
+                let held_inside = press_inside.get(&label).copied().unwrap_or(false);
+                // 按住期间只认「按下那一刻是否压在人物上」：拖拽时窗口跟着光标跑，
+                // 光标必然会有几帧落在人物轮廓外，若这时按当前像素判穿透，
+                // 窗口立刻变成点击穿透，前端收不到 pointermove/pointerup，人就彻底拖不动了
+                let ignore = if lbtn { !held_inside } else { !opaque };
                 if last_ignore.get(&label) != Some(&ignore) {
                     let _ = win.set_ignore_cursor_events(ignore);
                     let _ = app.emit(
@@ -1693,6 +1704,10 @@ fn spawn_poller(app: AppHandle) {
                     );
                     last_ignore.insert(label.clone(), ignore);
                 }
+            }
+            lbtn_prev = lbtn_now;
+            if !lbtn_now {
+                press_inside.clear();
             }
         }
     });
@@ -2208,10 +2223,11 @@ pub fn run() {
             }
             // 系统托盘（桌面版）
             {
+                let recall_item = MenuItem::with_id(app, "recall", "叫回大壮", true, None::<&str>)?;
                 let open_settings = MenuItem::with_id(app, "open-panel-home", "设置", true, None::<&str>)?;
                 let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
                 let separator = PredefinedMenuItem::separator(app)?;
-                let menu = Menu::with_items(app, &[&open_settings, &separator, &quit_item])?;
+                let menu = Menu::with_items(app, &[&recall_item, &open_settings, &separator, &quit_item])?;
                 let mut tray_builder = TrayIconBuilder::with_id("main");
                 if let Some(icon) = app.default_window_icon().cloned() {
                     tray_builder = tray_builder.icon(icon);
@@ -2221,6 +2237,10 @@ pub fn run() {
                     .show_menu_on_left_click(true)
                     .tooltip("大壮桌宠")
                     .on_menu_event(|app, event| match event.id.as_ref() {
+                        "recall" => {
+                            // 托盘「叫回大壮」：被别的程序挡住 / 自己跑到屏幕外时一键拉回最前
+                            let _ = app.emit("panel-cmd", serde_json::json!({ "cmd": "recall" }));
+                        }
                         "open-panel-home" => {
                             let _ = app.emit("tray-open-panel", serde_json::json!({}));
                         }

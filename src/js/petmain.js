@@ -306,9 +306,23 @@ function recallPet(reason) {
   return true;
 }
 
-// 任务栏/屏幕底部落坐 Y：无论缩放多大，始终严格让「脚底」(BODY_Y1) 踩在工作区底边（任务栏上沿）
+// 落座锚点线（窗口顶到「用户设定锚点」的物理像素距离）。
+// 角色助手里的锚点是用户对「坐在哪儿」的定义，落座 / 抛飞落地 / 窗口吸附
+// 都必须按它对齐，不能再拿固定的本体底边（BODY_Y1）代替，否则改锚点没有任何效果。
+function seatAnchorY(lay, s) {
+  const sc = Number.isFinite(s) ? s : (S.coordScale || 1);
+  const L = lay || layoutNow();
+  const anchor = L.anchorY * sc;
+  const body = L.H * sc * BODY_Y1;
+  // 用户设定的锚点优先，但夹在本体底边 ±8%H 内：
+  // 既不让人整条腿压进任务栏，也不让人悬空一截
+  const pad = 0.08 * L.H * sc;
+  return Math.min(Math.max(anchor, body - pad), body + pad);
+}
+
+// 任务栏/屏幕底部落坐 Y：让用户设定的锚点贴在工作区底边（任务栏上沿）
 function seatBottomY(work, lay, s) {
-  return Math.round(work.y + work.h - footLine(lay, s));
+  return Math.round(work.y + work.h - seatAnchorY(lay, s));
 }
 
 function applyResizeKeepAnchor(oldLay, oldScale) {
@@ -317,9 +331,9 @@ function applyResizeKeepAnchor(oldLay, oldScale) {
   const newScale = mon.scale || oldScale || 1;
   S.coordScale = newScale;
   const oldW = oldLay.W * oldScale;
-  const oldAnchorY = footLine(oldLay, oldScale);
+  const oldAnchorY = seatAnchorY(oldLay, oldScale);
   const newW = newLay.W * newScale;
-  const newAnchorY = footLine(newLay, newScale);
+  const newAnchorY = seatAnchorY(newLay, newScale);
   const cx = S.x + oldW * 0.5;
   const anchorY = S.y + oldAnchorY;
   const [nx, ny] = clampToVisibleMonitors(cx - newW * 0.5, anchorY - newAnchorY, newLay);
@@ -476,6 +490,11 @@ async function boot() {
   if (IS_MAIN) {
     await bridge.registerHotkey(S.cfg.pet.hide_key).catch(() => false);
     if (S.cfg.pet.shot_key) bridge.registerShotHotkey(S.cfg.pet.shot_key).catch(() => false);
+    // 启动时按配置补齐额外的大壮：旧实现只在面板下发 patch 时创建，
+    // pet.ini 里 instances=2 重启后一只都不会多出来
+    if (bridge.isDesktop() && S.cfg.pet.instances > 0) {
+      bridge.setInstances(S.cfg.pet.instances).catch(() => 0);
+    }
   }
   if (bridge.isAndroid()) {
     try {
@@ -623,10 +642,38 @@ function showFatal(err) {
 }
 
 function bindEvents() {
-  canvas.addEventListener('pointerdown', onPointerDown);
-  canvas.addEventListener('pointermove', onPointerMove);
-  canvas.addEventListener('pointerup', onPointerUp);
-  canvas.addEventListener('pointercancel', onPointerUp);
+  // WebView2 在部分窗口配置（无边框/不激活/透明）下只派发兼容的 Mouse Events，
+  // 不派发 Pointer Events，桌宠就会「点不动、长按也没反应」。
+  // 两套都绑，用拖拽状态去重：谁先真正进入拖拽谁生效，另一条路自动跳过。
+  // 注意不能用时间戳去重 —— 实测会收到 button=-1 的 pointerdown，
+  // 它在 onPointerDown 里被判成非左键直接返回，却把时间戳刷新了，兜底也被跳过。
+  const ptrDown = e => { onPointerDown(e); };
+  const mouseDown = e => { if (!S.dragging) onPointerDown(e); };
+  const ptrMove = e => { onPointerMove(e); };
+  const mouseMove = e => { if (S.dragging) onPointerMove(e); };
+  const ptrUp = e => { onPointerUp(e); };
+  const mouseUp = e => { if (S.dragging) onPointerUp(e); };
+  canvas.addEventListener('pointerdown', ptrDown);
+  // Mouse 事件兜底绑在 document 捕获阶段：实测 WebView2 只把 mousedown 送到文档，
+  // 绑在 canvas 上收不到；捕获阶段先拿到，直接当 pointerdown 用
+  document.addEventListener('mousedown', e => {
+    if (e.button > 0 || S.dragging) return;
+    const t = e.target;
+    if (t && t.id === 'panel-root') return;
+    mouseDown(e);
+  }, true);
+  canvas.addEventListener('pointermove', ptrMove);
+  document.addEventListener('mousemove', e => {
+    if (S.dragging) mouseMove(e);
+  }, true);
+  canvas.addEventListener('pointerup', ptrUp);
+  document.addEventListener('mouseup', e => {
+    if (!S.dragging) return;
+    const t = e.target;
+    if (t && t.id === 'panel-root') return;
+    mouseUp(e);
+  }, true);
+  canvas.addEventListener('pointercancel', ptrUp);
   canvas.addEventListener('lostpointercapture', abortDrag);
   window.addEventListener('blur', abortDrag);
   document.addEventListener('visibilitychange', () => { if (document.hidden) abortDrag(); });
@@ -805,7 +852,7 @@ function applySeat() {
   const cross = petMon.x !== mon.x || petMon.y !== mon.y;
   S.coordScale = s;
   const W = Math.round(lay.W * s);
-  const anchorY = Math.round(footLine(lay, s));
+  const anchorY = Math.round(seatAnchorY(lay, s));
   const headTopY = Math.round(lay.H * s * BODY_Y0);
   const work = rect.work || { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h };
   const bottom = seatBottomY(work, lay, s);
@@ -1210,13 +1257,13 @@ async function updateCollide(t) {
 const SNAP_PX = 24;
 function snapDrag(nx, ny, lay, s) {
   // 返回 [x,y,snapped]：屁股锚点靠近任务栏顶/窗口顶时磁吸
-  const anchorY = ny + footLine(lay, s);
+  const anchorY = ny + seatAnchorY(lay, s);
   const mon = monitorAt(nx + lay.W * s / 2, anchorY);
   const workBottom = mon.work_y + mon.work_h;
   if (Math.abs(anchorY - workBottom) <= SNAP_PX * s) {
     S.snap = { kind: 'taskbar' };
     return [clamp(nx, mon.work_x, Math.max(mon.work_x, mon.work_x + mon.work_w - lay.W * s)),
-      Math.round(workBottom - footLine(lay, s)), true];
+      Math.round(workBottom - seatAnchorY(lay, s)), true];
   }
   const r = S.snapRect;
   if (r && !r.is_taskbar && Math.abs(anchorY - r.y) <= SNAP_PX * s &&
@@ -1224,7 +1271,7 @@ function snapDrag(nx, ny, lay, s) {
     S.snap = { kind: 'window', rect: r };
     const pad = 8 * s;
     return [clamp(nx, r.x + pad, Math.max(r.x + pad, r.x + r.w - lay.W * s - pad)),
-      Math.round(r.y - footLine(lay, s)), true];
+      Math.round(r.y - seatAnchorY(lay, s)), true];
   }
   S.snap = null;
   return [nx, ny, false];
@@ -1235,7 +1282,7 @@ function pollSnapRect(nx, ny, lay, s) {
   S.snapAt = t; S.snapPolling = true;
   // 按屁股锚点探测顶边邻近窗口，不能用光标点：抓取点在头部，
   // 锚点贴近窗口顶边时光标还在窗口外，旧实现窗口吸附从不触发
-  const anchorY = ny + footLine(lay, s);
+  const anchorY = ny + seatAnchorY(lay, s);
   bridge.snapTarget(nx, nx + lay.W * s, anchorY, SNAP_PX * s)
     .then(r => { S.snapPolling = false; S.snapRect = r; })
     .catch(() => { S.snapPolling = false; });
@@ -1243,7 +1290,9 @@ function pollSnapRect(nx, ny, lay, s) {
 
 // ---------- 拖拽 / 抛飞 ----------
 function onPointerDown(e) {
-  if (e.button !== 0) return;
+  // 只排除右键/中键：WebView2 偶尔给出 button=-1 的 pointerdown，
+  // 用 e.button !== 0 会把正常按下也挡掉（表现为完全点不动）
+  if (e.button > 0) return;
   if (S.ring) closeRing();
   // 贴边偷看状态下点一下：先整个人回到偷看前的位置（true = 回位），再按普通拖拽处理。
   // 旧实现 exitPeek(false) 只清状态不回位，看着就像「点了没反应、拉不回来」。
@@ -1326,8 +1375,13 @@ function onPointerMove(e) {
   const last = S.dragSamples[S.dragSamples.length - 1];
   if (last) {
     const dtp = Math.max(0.008, t - last.t);
-    const speed = Math.hypot(e.screenX - last.x, e.screenY - last.y) / dtp;
+    const mdx = e.screenX - last.x, mdy = e.screenY - last.y;
+    const speed = Math.hypot(mdx, mdy) / dtp;
     engine.dragShake = Math.min(1, Math.max(engine.dragShake * 0.72, speed / 2400));
+    // 甩动方向（低通）：决定 360° 摇晃的朝向，静止时速度衰减到 0 自然停摆
+    const mag = Math.hypot(mdx, mdy) || 1;
+    engine.dragDirX = engine.dragDirX * 0.6 + (mdx / mag) * 0.4;
+    engine.dragDirY = engine.dragDirY * 0.6 + (mdy / mag) * 0.4;
   }
   if (!S.dragGrab.moved && Math.hypot(e.screenX - S.dragGrab.screenX, e.screenY - S.dragGrab.screenY) >= 6) {
     S.dragGrab.moved = true;
@@ -1357,8 +1411,12 @@ function pollDragCursor() {
     const last = S.dragSamples[S.dragSamples.length - 1];
     if (last) {
       const dtp = Math.max(0.008, t - last.t);
-      const speed = Math.hypot(cur[0] - last.x, cur[1] - last.y) / (dtp * Math.max(1, s));
+      const mdx = cur[0] - last.x, mdy = cur[1] - last.y;
+      const speed = Math.hypot(mdx, mdy) / (dtp * Math.max(1, s));
       engine.dragShake = Math.min(1, Math.max(engine.dragShake * 0.72, speed / 2400));
+      const mag = Math.hypot(mdx, mdy) || 1;
+      engine.dragDirX = engine.dragDirX * 0.6 + (mdx / mag) * 0.4;
+      engine.dragDirY = engine.dragDirY * 0.6 + (mdy / mag) * 0.4;
     }
     if (S.holdStartAt && Math.hypot(cur[0] - S.dragGrab.startCurX, cur[1] - S.dragGrab.startCurY) >= 10 * s) {
       cancelHold();
@@ -2064,6 +2122,15 @@ function tickInner() {
 
   if (S.dragging && bridge.isDesktop()) {
     pollDragCursor();
+  }
+  // 松手兜底：mouseup/pointerup 在窗口不激活时可能收不到，
+  // 靠系统左键状态把拖拽收尾，否则窗口会一直黏在鼠标上
+  if (S.dragging && bridge.isDesktop() && !S.ring && !S.ringOpening
+    && t - (S.upPollAt || 0) > 0.08) {
+    S.upPollAt = t;
+    bridge.lbuttonDown().then(down => {
+      if (S.dragging && !S.ring && !down) onPointerUp();
+    }).catch(() => {});
   }
   if (S.dragging && t - (S.lastPtrAt || 0) > 8) abortDrag();
 

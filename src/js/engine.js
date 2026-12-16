@@ -156,8 +156,11 @@ export class Engine {
     this.board = null;
     this.osd = null;
     this.squashK = 1;
-    // 拖拽晃动强度（0~1，由指针速度驱动）：越晃挣扎越剧烈，并出现头晕星星
+    // 拖拽晃动强度（0~1，由指针速度驱动）：只在抓起→松开之间生效
     this.dragShake = 0;
+    // 甩动方向（-1~1 低通）：决定 360° 摆动朝向
+    this.dragDirX = 0;
+    this.dragDirY = 0;
     // 窗口真实物理缩放（原生 set_window_rect 返回的显示器缩放）；0 表示按 WebView dpr
     this.winScale = 0;
     this._webDpr = 1;
@@ -1289,15 +1292,26 @@ export class Engine {
     st.clearRect(0, 0, W, petH);
 
     if (this.dragging) {
-      // 拖拽：图片绕「抓取点」左右摇晃。移动越快摇得越明显，慢速拖动只是轻微晃动
+      // 拖拽甩动：只在「抓起 → 松开」这段生效，且完全由甩动速度驱动。
+      // 按住不动 / 慢慢移动时不摇；朝任意方向甩，图片绕抓取点朝甩动方向摆（360°）
       const [gx, gy] = this.grabPointStage();
       const s = clamp(this.dragShake, 0, 1);
-      const ang = ((2.2 + 10.5 * s) * Math.PI / 180) * Math.sin(now * Math.PI * 2 * (1.0 + 1.3 * s));
-      st.save();
-      st.translate(gx, gy);
-      st.rotate(ang);
-      st.drawImage(img, -gx, -gy);
-      st.restore();
+      const dx = clamp(this.dragDirX || 0, -1, 1);
+      const dy = clamp(this.dragDirY || 0, -1, 1);
+      if (s > 0.02) {
+        const ph = Math.sin(now * Math.PI * 2 * (1.2 + 1.6 * s));
+        const amp = 18 * s;
+        const ox = amp * ph * dx;
+        const oy = amp * 0.8 * ph * dy;
+        const ang = ((12 * s * (dx >= 0 ? 1 : -1)) * ph) * Math.PI / 180;
+        st.save();
+        st.translate(gx + ox, gy + oy);
+        st.rotate(ang);
+        st.drawImage(img, -gx, -gy);
+        st.restore();
+      } else {
+        st.drawImage(img, 0, 0);
+      }
     } else if (this.squashK < 0.995) {
       const ay = Math.round(this.hip * petH);
       st.save();
@@ -1378,12 +1392,14 @@ export class Engine {
 
     // 拖拽晃动衰减 + 头晕星星
     if (this.dragging) {
-      this.dragShake *= Math.exp(-dt * 3.2);
+      this.dragShake *= Math.exp(-dt * 6.5);
       if (!eff.dizzy || eff.dizzy.enabled !== false) {
         this._drawDizzy(ctx, now, 0.35 + 0.65 * this.dragShake, eff.dizzy);
       }
     } else if (this.dragShake > 0.001) {
-      this.dragShake *= Math.exp(-dt * 8.0);
+      this.dragShake *= Math.exp(-dt * 12.0);
+      this.dragDirX *= Math.exp(-dt * 6.0);
+      this.dragDirY *= Math.exp(-dt * 6.0);
       if (this.dragShake < 0.01) this.dragShake = 0;
     }
 

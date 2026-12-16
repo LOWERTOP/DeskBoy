@@ -429,12 +429,17 @@ pub fn foreground_info() -> Option<ForegroundInfo> {
         && r.top <= m.top + 2
         && r.right >= m.right - 2
         && r.bottom >= m.bottom - 2;
-    let is_fullscreen = if covers && wa == m {
+    // 全屏判定必须同时满足「铺满整块显示器」+「没有标题栏」。
+    // 旧实现在任务栏不是自动隐藏时只要铺满屏幕就算全屏，
+    // 某些最大化窗口（无边框 IDE / 播放器暖场页）会被误判，
+    // 桌宠随即被自动隐藏，用户看到的就是「大壮莫名其妙不见了」
+    let is_fullscreen = if covers {
         let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) };
         (style & WS_CAPTION) != WS_CAPTION
     } else {
-        covers
+        false
     };
+    let _ = wa;
     Some(ForegroundInfo {
         rect: (
             r.left as f64,
@@ -573,9 +578,13 @@ pub fn ensure_above_taskbar(pet_hwnd: isize, panel_hwnd: Option<isize>, guard: b
                     let cls = class_of(cur);
                     if is_taskbar_or_preview_class(&cls) {
                         behind_taskbar = true;
-                    } else {
-                        // 右键菜单或其它应用自己的置顶弹窗在最前，不抢 Z 序
+                    } else if cls == "#32768" {
+                        // 只有系统右键菜单这类临时弹窗允许压在上面
                         other_topmost_above = true;
+                    } else {
+                        // 其它应用的常驻置顶窗口（播放器悬浮、输入法条、远程工具条…）
+                        // 不能把桌宠永久压在后面，否则用户就「看不见大壮，只能叫回」
+                        behind_taskbar = true;
                     }
                     break;
                 }
