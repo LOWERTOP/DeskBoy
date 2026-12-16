@@ -56,31 +56,62 @@ pub fn platform_key() -> &'static str {
     "unknown"
 }
 
-fn parse_ver(v: &str) -> Vec<u64> {
-    v.trim_start_matches('v')
-        .split(['.', '-', '+'])
+/// 版本拆分：第一个 '-' 前为核心段，其后为预发布段（再按 '.'/'-' 切分）。
+/// 如 2.3.0-5-Dev.01 -> core=[2,3,0], pre=[5,"Dev",1]；
+/// 2.3.0-5 -> core=[2,3,0], pre=[5]；2.2.6.22-Dev -> core=[2,2,6,22], pre=["Dev"]。
+fn split_ver(v: &str) -> (Vec<u64>, Vec<String>) {
+    let v = v.trim().trim_start_matches('v').split('+').next().unwrap_or("");
+    let (core, pre) = match v.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (v, None),
+    };
+    let core = core
+        .split('.')
         .map(|p| p.parse::<u64>().unwrap_or(0))
-        .collect()
+        .collect();
+    let pre = pre
+        .map(|p| {
+            p.split(['.', '-'])
+                .filter(|x| !x.is_empty())
+                .map(|x| x.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    (core, pre)
 }
 
 pub fn newer(remote: &str, local: &str) -> bool {
-    let a = parse_ver(remote);
-    let b = parse_ver(local);
-    for i in 0..a.len().max(b.len()) {
-        let x = *a.get(i).unwrap_or(&0);
-        let y = *b.get(i).unwrap_or(&0);
+    let (ac, ap) = split_ver(remote);
+    let (bc, bp) = split_ver(local);
+    for i in 0..ac.len().max(bc.len()) {
+        let x = *ac.get(i).unwrap_or(&0);
+        let y = *bc.get(i).unwrap_or(&0);
         if x != y {
             return x > y;
         }
     }
-    // 数字段相同：正式版 > Dev/预发布后缀版（如 2.2.6.21 > 2.2.6.21-Dev），
-    // Dev 版不覆盖同号正式版。LOWERTOP 仓库以 -Dev 标识开发版，
-    // 上游接受 PR 后自行定正式版本号。
-    let pre = |v: &str| {
-        let l = v.to_ascii_lowercase();
-        l.contains("-dev") || l.contains("-beta") || l.contains("-alpha") || l.contains("-rc")
-    };
-    !pre(remote) && pre(local)
+    // 核心段相同：无预发布段（正式版）> 有预发布段，如 2.2.6.21 > 2.2.6.21-Dev。
+    if ap.is_empty() || bp.is_empty() {
+        return ap.is_empty() && !bp.is_empty();
+    }
+    // 预发布段逐段比较：数字段按数值、数字段 < 字母段、字母段按字典序；
+    // 前缀全等时段数少者更大（2.3.0-5 的 [5] > 2.3.0-5-Dev.01 的 [5,Dev,1]，
+    // 正式通道可从 Dev.01 回到同号正式版；Dev.02 > Dev.01 亦成立）。
+    for i in 0..ap.len().max(bp.len()) {
+        let (Some(x), Some(y)) = (ap.get(i), bp.get(i)) else {
+            return ap.len() < bp.len();
+        };
+        let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
+            (Ok(a), Ok(b)) => a.cmp(&b),
+            (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+            (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+            (Err(_), Err(_)) => x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase()),
+        };
+        if ord != std::cmp::Ordering::Equal {
+            return ord == std::cmp::Ordering::Greater;
+        }
+    }
+    false
 }
 
 pub fn fetch(url: &str) -> Result<Manifest, String> {
@@ -117,7 +148,30 @@ pub fn check(url: &str, current: &str) -> Result<Option<UpdateInfo>, String> {
     }))
 }
 
+/// 下载单飞锁：重复点击/并发调用只允许一个在跑，
+/// 否则两个下载写同一临时文件会互相截断、校验必然失败。
+static DOWNLOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct DownloadGuard;
+impl Drop for DownloadGuard {
+    fn drop(&mut self) {
+        DOWNLOADING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 pub fn download(app: &AppHandle, info: &UpdateInfo) -> Result<PathBuf, String> {
+    if DOWNLOADING
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        )
+        .is_err()
+    {
+        return Err("更新正在下载中，请勿重复点击".into());
+    }
+    let _guard = DownloadGuard;
     // 测试版资产在 GitHub 上：直连失败（网络问题/非 2xx）自动切中国内地
     // CDN 加速地址重试；正式通道地址不在 github.com 下，只尝试直连一次。
     let mut last_err = String::new();
@@ -127,6 +181,13 @@ pub fn download(app: &AppHandle, info: &UpdateInfo) -> Result<PathBuf, String> {
             Err(e) => last_err = e,
         }
     }
+    // 桌面端此前只发 download-done、失败靠 invoke rejection，
+    // 前端未 await 时状态永远停在「正在下载…」。与 Android 对齐补
+    // download-failed 事件，前端事件驱动即可显示失败并允许重试。
+    let _ = app.emit(
+        "download-failed",
+        serde_json::json!({ "msg": last_err.clone() }),
+    );
     Err(last_err)
 }
 
@@ -149,23 +210,52 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
         "bin"
     };
     let dir = std::env::temp_dir().join("dazhuang-update");
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join(format!("DaZhuang-{}.{}", info.version, ext));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // version 来自远程清单，拼进文件名时只保留安全字符，防 ../ 穿越临时目录
+    let safe_ver: String = info
+        .version
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let path = dir.join(format!("DaZhuang-{}.{}", safe_ver, ext));
     let mut file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut received: u64 = 0;
     loop {
-        let n = resp.read(&mut buf).map_err(|e| e.to_string())?;
+        let n = match resp.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) => {
+                drop(file);
+                let _ = std::fs::remove_file(&path);
+                return Err(e.to_string());
+            }
+        };
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
-        file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        if let Err(e) = file.write_all(&buf[..n]) {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(e.to_string());
+        }
         received += n as u64;
         let _ = app.emit("update-progress", Progress { received, total });
     }
     drop(file);
+    // 连接中途断开时 read 返回 0 也会走到这里：已知总长却没收满即截断，
+    // 无 SHA256 的清单靠这条兜底，避免拿残缺安装包去安装。
+    if total > 0 && received < total {
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("下载不完整（{}/{} 字节），请重试", received, total));
+    }
     let digest = hex::encode(hasher.finalize());
     if !info.sha256.is_empty() && !digest.eq_ignore_ascii_case(&info.sha256) {
         let _ = std::fs::remove_file(&path);
@@ -320,6 +410,9 @@ pub fn install(app: &AppHandle, path: &str) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     {
+        if !std::path::Path::new(path).is_file() {
+            return Err("安装包不存在，请重新下载".into());
+        }
         std::process::Command::new("open")
             .arg(path)
             .spawn()
@@ -389,8 +482,10 @@ fn beta_url_candidates(url: &str) -> Vec<String> {
 }
 
 fn beta_pick_asset<'a>(assets: &'a [GhAsset]) -> Option<&'a GhAsset> {
+    // Windows 只认 Setup 安装包：便携 DaZhuang.exe 被 /P /UPDATE 拉起
+    // 只会再启动一只桌宠而非安装，宁可回退上一版/报资产未就绪。
     let prefs: &[&str] = if cfg!(windows) {
-        &["setup.exe", ".exe"]
+        &["setup.exe"]
     } else if cfg!(target_os = "macos") {
         &[".dmg", ".app.zip"]
     } else {
@@ -431,17 +526,44 @@ pub fn check_beta(current: &str) -> Result<Option<UpdateInfo>, String> {
         }
     }
     let releases = releases.ok_or_else(|| format!("测试版更新检查失败：{}", last_err))?;
-    // 列表按发布时间倒序，最新一条非草稿即目标（发行版/预发行版都算）
-    let rel = releases
-        .iter()
-        .find(|r| !r.draft)
-        .ok_or_else(|| "仓库暂无发行版本".to_string())?;
-    let version = rel.tag_name.trim_start_matches('v').to_string();
-    if !newer(&version, current) {
-        return Ok(None);
+    if releases.iter().all(|r| r.draft) {
+        return Err("仓库暂无发行版本".to_string());
     }
-    let asset = beta_pick_asset(&rel.assets)
-        .ok_or_else(|| format!("该版本没有 {} 安装包", platform_key()))?;
+    // 列表按发布时间倒序：取第一个「版本比当前新且目标资产已上传」的
+    // 发行版/预发行版。最新一条还在 CI 上传资产时回退上一条可用版本，
+    // 不因资产未就绪直接报错或错过更新。
+    let mut newer_without_asset: Option<String> = None;
+    let mut picked: Option<(&GhRelease, &GhAsset, String)> = None;
+    for rel in releases.iter().filter(|r| !r.draft) {
+        let version = rel.tag_name.trim_start_matches('v').to_string();
+        if !newer(&version, current) {
+            continue;
+        }
+        match beta_pick_asset(&rel.assets) {
+            Some(asset) => {
+                picked = Some((rel, asset, version));
+                break;
+            }
+            None => {
+                if newer_without_asset.is_none() {
+                    newer_without_asset = Some(version);
+                }
+            }
+        }
+    }
+    let (rel, asset, version) = match picked {
+        Some(p) => p,
+        None => {
+            return match newer_without_asset {
+                Some(v) => Err(format!(
+                    "新版本 v{} 的 {} 安装包尚未上传完成，请稍后再试",
+                    v,
+                    platform_key()
+                )),
+                None => Ok(None),
+            }
+        }
+    };
     let sha256 = asset
         .digest
         .as_deref()

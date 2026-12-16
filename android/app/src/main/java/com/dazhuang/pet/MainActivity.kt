@@ -124,8 +124,10 @@ class MainActivity : Activity() {
             ActivityCompat.requestPermissions(this,
                 arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
-        if (Settings.canDrawOverlays(this)) {
-            // 打开 APP 首页即确保桌宠在显示状态（之前可能被「隐藏桌宠」收起来了）
+        if (Settings.canDrawOverlays(this) &&
+            !prefs.getBoolean("user_closed", false)) {
+            // 打开 APP 首页即确保桌宠在显示状态（之前可能被「隐藏桌宠」收起来了）；
+            // 但用户主动关闭过桌宠时不复活，须点「启动悬浮桌宠」才再开
             ContextCompat.startForegroundService(this,
                 Intent(this, PetOverlayService::class.java)
                     .setAction(PetOverlayService.ACTION_SHOW_PET))
@@ -249,6 +251,13 @@ class MainActivity : Activity() {
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
         w.webViewClient = object : WebViewClient() {
+            // 带 PetBridge 的 WebView 只允许停留在本地 assets 页，
+            // 页面内外部链接不得在桥内导航到远程页
+            override fun shouldOverrideUrlLoading(
+                view: WebView,
+                request: WebResourceRequest
+            ): Boolean = request.url.host != "appassets.androidplatform.net"
+
             override fun shouldInterceptRequest(
                 view: WebView,
                 request: WebResourceRequest
@@ -363,6 +372,7 @@ class MainActivity : Activity() {
                 startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:$packageName")))
             } else {
+                prefs.edit().putBoolean("user_closed", false).apply()
                 // 带动作启动：已经在运行时会顺手把被隐藏的桌宠显示回来
                 ContextCompat.startForegroundService(this,
                     Intent(this, PetOverlayService::class.java)
@@ -370,6 +380,7 @@ class MainActivity : Activity() {
             }
         })
         act.addView(button("关闭悬浮桌宠", false) {
+            prefs.edit().putBoolean("user_closed", true).apply()
             stopService(Intent(this, PetOverlayService::class.java))
         })
         configHost.addView(act)
@@ -470,7 +481,10 @@ class MainActivity : Activity() {
 
     private fun readPet(): PetValues {
         val v = PetValues()
-        val scale = iniGet(iniText(), "pet", "scale")?.toFloatOrNull()
+        // 前端 reload 以 [char:dazhuang] 的 scale 为准、覆盖 [pet]，
+        // 首页读/写都必须以 char 段为准（旧版只写 [pet]，滑杆首次 persist 后失效）
+        val scale = (iniGet(iniText(), "char:dazhuang", "scale")
+            ?: iniGet(iniText(), "pet", "scale"))?.toFloatOrNull()
         if (scale != null) v.scalePct = Math.round(scale * 100).coerceIn(15, 400)
         v.seq = iniGet(iniText(), "pet", "seq") == "1"
         v.rightClick = iniGet(iniText(), "pet", "right_click") != "0"
@@ -481,7 +495,11 @@ class MainActivity : Activity() {
     }
 
     private fun writePet(key: String, value: String) {
-        val next = iniSet(iniText(), "pet", key, value)
+        var next = iniSet(iniText(), "pet", key, value)
+        if (key == "scale") {
+            // 与 panel 缩放一致双写：[char:dazhuang] 才是 reload 实际采用的值
+            next = iniSet(next, "char:dazhuang", key, value)
+        }
         prefs.edit().putString("ini", next).commit()
         PetOverlayService.requestReload(this)
     }

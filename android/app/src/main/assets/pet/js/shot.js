@@ -90,7 +90,43 @@ function clampPt(p) {
   return [Math.max(0, Math.min(shot.w, p[0])), Math.max(0, Math.min(shot.h, p[1]))];
 }
 
-function drawShape(c, s) {
+// 马赛克结果缓存：redraw 每帧重算 getImageData+逐像素循环会卡（M13）
+const mosaicCache = new WeakMap();
+function mosaicCanvas(s) {
+  const x = Math.round(Math.min(s.x0, s.x1)), y = Math.round(Math.min(s.y0, s.y1));
+  const w = Math.round(Math.abs(s.x1 - s.x0)), h = Math.round(Math.abs(s.y1 - s.y0));
+  if (w <= 2 || h <= 2) return null;
+  const cell = Math.max(8, s.size * 3);
+  const key = `${x},${y},${w},${h},${cell}`;
+  const hit = mosaicCache.get(s);
+  if (hit && hit.key === key) return hit;
+  const src = base.getContext('2d').getImageData(x, y, w, h);
+  const out = ctx.createImageData(w, h);
+  for (let by = 0; by < h; by += cell) {
+    for (let bx = 0; bx < w; bx += cell) {
+      const i = (Math.min(h - 1, by) * w + Math.min(w - 1, bx)) * 4;
+      for (let yy = by; yy < Math.min(h, by + cell); yy++) {
+        for (let xx = bx; xx < Math.min(w, bx + cell); xx++) {
+          const o = (yy * w + xx) * 4;
+          out.data[o] = src.data[i];
+          out.data[o + 1] = src.data[i + 1];
+          out.data[o + 2] = src.data[i + 2];
+          out.data[o + 3] = 255;
+        }
+      }
+    }
+  }
+  const cvs = document.createElement('canvas');
+  cvs.width = w; cvs.height = h;
+  cvs.getContext('2d').putImageData(out, 0, 0);
+  const entry = { key, x, y, canvas: cvs };
+  mosaicCache.set(s, entry);
+  return entry;
+}
+
+// ox/oy 为合成偏移（选区裁剪）：马赛克用 drawImage 绘制以服从偏移，
+// 不能用 putImageData（不受 transform 影响，选区不在原点时错位，M13）
+function drawShape(c, s, ox = 0, oy = 0) {
   c.save();
   c.strokeStyle = s.color;
   c.fillStyle = s.color;
@@ -121,28 +157,8 @@ function drawShape(c, s) {
     c.textBaseline = 'top';
     c.fillText(s.text, s.x0, s.y0);
   } else if (s.type === 'mosaic') {
-    const x = Math.min(s.x0, s.x1), y = Math.min(s.y0, s.y1);
-    const w = Math.abs(s.x1 - s.x0), h = Math.abs(s.y1 - s.y0);
-    if (w > 2 && h > 2) {
-      const cell = Math.max(8, s.size * 3);
-      const src = base.getContext('2d').getImageData(x, y, w, h);
-      const out = ctx.createImageData(w, h);
-      for (let by = 0; by < h; by += cell) {
-        for (let bx = 0; bx < w; bx += cell) {
-          const i = (Math.min(h - 1, by) * w + Math.min(w - 1, bx)) * 4;
-          for (let yy = by; yy < Math.min(h, by + cell); yy++) {
-            for (let xx = bx; xx < Math.min(w, bx + cell); xx++) {
-              const o = (yy * w + xx) * 4;
-              out.data[o] = src.data[i];
-              out.data[o + 1] = src.data[i + 1];
-              out.data[o + 2] = src.data[i + 2];
-              out.data[o + 3] = 255;
-            }
-          }
-        }
-      }
-      c.putImageData(out, x, y);
-    }
+    const m = mosaicCanvas(s);
+    if (m) c.drawImage(m.canvas, m.x + ox, m.y + oy);
   }
   c.restore();
 }
@@ -189,15 +205,12 @@ function compose() {
   c.save();
   c.translate(-r.x0, -r.y0);
   for (const s of shapes) {
-    // 马赛克需要从原图取色，这里在合成画布上直接重画
     if (s.type === 'mosaic') {
-      const tmp = document.createElement('canvas');
-      tmp.width = out.width; tmp.height = out.height;
-      const tc = tmp.getContext('2d');
-      tc.drawImage(base, -r.x0, -r.y0);
-      tc.translate(-r.x0, -r.y0);
-      drawShape(tc, s);
-      c.drawImage(tmp, r.x0, r.y0);
+      // 马赛克在 translate 之外按裁剪坐标直接合成，与预览位置一致（M13）
+      c.save();
+      c.setTransform(1, 0, 0, 1, 0, 0);
+      drawShape(c, s, -r.x0, -r.y0);
+      c.restore();
     } else {
       drawShape(c, s);
     }
@@ -237,6 +250,7 @@ function askTextInline() {
     ok.addEventListener('click', () => finish(input.value));
     cancel.addEventListener('click', () => finish(''));
     input.addEventListener('keydown', e => {
+      e.stopPropagation(); // 输入框内的 Esc/Ctrl+C 不触发截图全局快捷键（M13）
       if (e.key === 'Enter') { e.preventDefault(); finish(input.value); }
       else if (e.key === 'Escape') { e.preventDefault(); finish(''); }
     });
@@ -276,8 +290,14 @@ view.addEventListener('pointermove', ev => {
     sel = { x0: selDrag.x0, y0: selDrag.y0, x1: p[0], y1: p[1] };
     redraw();
   } else if (shape) {
-    if (shape.type === 'pen') shape.points.push(p);
-    else { shape.x1 = p[0]; shape.y1 = p[1]; }
+    if (shape.type === 'pen') {
+      // 点数上限 + 最小间距，防全量重绘 O(n²) 卡顿（M13）
+      const last = shape.points[shape.points.length - 1];
+      if (shape.points.length < 5000
+        && (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) >= 2)) {
+        shape.points.push(p);
+      }
+    } else { shape.x1 = p[0]; shape.y1 = p[1]; }
     redraw();
   }
 });
@@ -338,6 +358,9 @@ document.getElementById('copy').addEventListener('click', async () => {
 });
 
 window.addEventListener('keydown', ev => {
+  const t = ev.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA'
+    || t.tagName === 'SELECT' || t.isContentEditable)) return;
   if (ev.key === 'Escape') bridge.closeShot();
   else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
     ev.preventDefault();

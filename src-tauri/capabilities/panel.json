@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "panel",
+  "description": "设置面板：事件订阅/广播 + 标题栏拖拽区（data-tauri-drag-region）。其余功能走自定义命令（S4 收窄）",
+  "windows": ["panel"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-emit",
+    "core:window:allow-start-dragging"
+  ]
+}

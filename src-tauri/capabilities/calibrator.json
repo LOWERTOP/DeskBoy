@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "calibrator",
+  "description": "角色标定窗口：只订阅事件，不广播（防角色包注入脚本借 panel-cmd 指挥桌宠，S4 收窄）",
+  "windows": ["calibrator"],
+  "permissions": [
+    "core:event:allow-listen"
+  ]
+}

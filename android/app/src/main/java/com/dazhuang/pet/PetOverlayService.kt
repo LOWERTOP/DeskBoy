@@ -112,6 +112,11 @@ class PetOverlayService : Service() {
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
         web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView,
+                request: android.webkit.WebResourceRequest
+            ): Boolean = request.url.host != "appassets.androidplatform.net"
+
             override fun shouldInterceptRequest(
                 view: WebView,
                 request: android.webkit.WebResourceRequest
@@ -122,7 +127,15 @@ class PetOverlayService : Service() {
         web.addJavascriptInterface(PetBridge(this, web, closeAction = null), "PetBridge")
         installImeWatcher()
         web.loadUrl("https://appassets.androidplatform.net/assets/pet/pet.html")
-        wm.addView(web, params)
+        try {
+            wm.addView(web, params)
+        } catch (e: Exception) {
+            // 无悬浮窗权限等情况下 addView 抛错：停掉自己而不是崩溃，
+            // 用户授权后从首页「启动悬浮桌宠」再拉起
+            running = false
+            stopSelf()
+            return
+        }
         audio = getSystemService(AUDIO_SERVICE) as AudioManager
         main.postDelayed(audioTick, AUDIO_POLL_MS)
     }
@@ -187,6 +200,8 @@ class PetOverlayService : Service() {
             }
             ACTION_OPEN_PANEL -> setPanel(true, intent.getStringExtra("page") ?: "home")
             ACTION_SHOW_PET -> {
+                getSharedPreferences("pet", Context.MODE_PRIVATE)
+                    .edit().putBoolean("user_closed", false).apply()
                 showPet(true)
                 PetBridge.emit(web, "panel-cmd", "{\"cmd\":\"set-hidden\",\"hidden\":false}")
             }
@@ -351,19 +366,27 @@ class PetOverlayService : Service() {
         PetBridge.emit(web, event, payload)
     }
 
-    fun installApk(path: String) {
-        val file = java.io.File(path)
-        if (!file.exists()) return
-        val uri = androidx.core.content.FileProvider.getUriForFile(
-            this, "$packageName.fileprovider", file)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    fun installApk(path: String): Boolean {
+        return try {
+            val file = java.io.File(path)
+            if (!file.isFile) return false
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                this, "$packageName.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        } catch (e: Exception) {
+            false
         }
-        startActivity(intent)
     }
 
     fun quit() {
+        // 用户主动退出：记下状态，打开 APP 首页时不自动复活
+        getSharedPreferences("pet", Context.MODE_PRIVATE)
+            .edit().putBoolean("user_closed", true).apply()
         stopSelf()
     }
 

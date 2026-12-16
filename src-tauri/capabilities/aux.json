@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "aux",
+  "description": "辅助窗口（飞袜/特效/截图）：只订阅事件，其余走自定义命令（S4 收窄）",
+  "windows": ["sock", "fx", "shot"],
+  "permissions": [
+    "core:event:allow-listen"
+  ]
+}

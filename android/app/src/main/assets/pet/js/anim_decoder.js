@@ -21,17 +21,35 @@ function makeFrameCanvas(src, w, h) {
   return c;
 }
 
-function loadImageElement(url) {
+// 资源上限（M19）：恶意/超大动图不得耗尽内存，请求挂起不得堵死换肤队列
+const LOAD_TIMEOUT_MS = 15000;
+const FETCH_TIMEOUT_MS = 20000;
+const MAX_FRAMES = 300;
+const MAX_DIM = 4096;
+const MAX_TOTAL_PIXELS = 48 * 1024 * 1024; // 全部帧像素总和
+const MAX_BLOB_BYTES = 64 * 1024 * 1024;
+const MAX_CANVAS_DIM = 2048; // 静图落 canvas 时的边长上限（等比缩小）
+
+function loadImageElement(url, timeoutMs = LOAD_TIMEOUT_MS) {
   return new Promise(resolve => {
     const img = new Image();
+    let settled = false;
+    const done = v => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      img.onload = img.onerror = null;
+      resolve(v);
+    };
+    const timer = setTimeout(() => done(null), timeoutMs); // 挂起超时按加载失败处理
     try {
       const resolved = new URL(url, location.href);
       if (resolved.protocol !== 'file:' && resolved.origin !== location.origin) {
         img.crossOrigin = 'anonymous';
       }
     } catch (_) { /* 忽略非法 URL */ }
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
+    img.onload = () => done(img);
+    img.onerror = () => done(null);
     img.src = url;
   });
 }
@@ -40,6 +58,7 @@ function loadImageElement(url) {
  * 解码单个 Blob（用于浏览器内本地选文件 / 解压 ZIP）
  */
 export async function decodeBlobMedia(blob, fileName = '') {
+  if (!blob || blob.size > MAX_BLOB_BYTES) return null;
   const mime = (blob && blob.type && blob.type !== 'application/octet-stream')
     ? blob.type
     : (ANIM_EXT_MIME[extOf(fileName)] || '');
@@ -49,30 +68,40 @@ export async function decodeBlobMedia(blob, fileName = '') {
       if (supported) {
         const buf = await blob.arrayBuffer();
         const decoder = new ImageDecoder({ data: buf, type: mime });
-        await decoder.tracks.ready;
-        const track = decoder.tracks.selectedTrack;
-        const count = track ? track.frameCount : 0;
-        if (count > 1) {
-          const frames = [];
-          let w = 0, h = 0;
-          for (let i = 0; i < count; i++) {
-            const res = await decoder.decode({ frameIndex: i });
-            const vf = res.image;
-            const fw = vf.displayWidth || vf.codedWidth;
-            const fh = vf.displayHeight || vf.codedHeight;
-            w = w || fw;
-            h = h || fh;
-            const canvas = makeFrameCanvas(vf, fw, fh);
-            const dur = Math.max(0.02, (vf.duration || 100000) / 1e6);
-            vf.close();
-            frames.push({ source: canvas, dur });
+        try {
+          await decoder.tracks.ready;
+          const track = decoder.tracks.selectedTrack;
+          const count = track ? track.frameCount : 0;
+          if (count > 1 && count <= MAX_FRAMES) {
+            const frames = [];
+            let w = 0, h = 0, totalPixels = 0, overLimit = false;
+            for (let i = 0; i < count; i++) {
+              const res = await decoder.decode({ frameIndex: i });
+              const vf = res.image;
+              try {
+                const fw = vf.displayWidth || vf.codedWidth;
+                const fh = vf.displayHeight || vf.codedHeight;
+                totalPixels += fw * fh;
+                if (fw > MAX_DIM || fh > MAX_DIM || totalPixels > MAX_TOTAL_PIXELS) {
+                  overLimit = true;
+                  break;
+                }
+                w = w || fw;
+                h = h || fh;
+                const canvas = makeFrameCanvas(vf, fw, fh);
+                const dur = Math.max(0.02, (vf.duration || 100000) / 1e6);
+                frames.push({ source: canvas, dur });
+              } finally {
+                vf.close(); // 异常路径也释放帧（M19）
+              }
+            }
+            if (!overLimit && frames.length) {
+              return { animated: true, mime, width: w, height: h, frames };
+            }
+            // 超限/无帧：落到下方静图路径，至少显示首帧
           }
-          decoder.close();
-          if (frames.length) {
-            return { animated: true, mime, width: w, height: h, frames };
-          }
-        } else {
-          decoder.close();
+        } finally {
+          decoder.close(); // 所有路径关闭解码器（M19）
         }
       }
     } catch (_) {
@@ -86,7 +115,10 @@ export async function decodeBlobMedia(blob, fileName = '') {
     URL.revokeObjectURL(objUrl);
     return null;
   }
-  const canvas = makeFrameCanvas(img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+  // 静图落 canvas 前等比压到上限内，防超大图一张吃掉数百 MB
+  const nw = img.naturalWidth || img.width, nh = img.naturalHeight || img.height;
+  const k = Math.min(1, MAX_CANVAS_DIM / Math.max(1, nw), MAX_CANVAS_DIM / Math.max(1, nh));
+  const canvas = makeFrameCanvas(img, Math.round(nw * k), Math.round(nh * k));
   URL.revokeObjectURL(objUrl);
   return {
     animated: false,
@@ -110,7 +142,14 @@ export async function loadMediaFrames(urls, hintName = '', opts = {}) {
     // 只有对 .gif / .webp / .apng 且支持 ImageDecoder（且非静态资源）时尝试 fetch 多帧解码
     if (!staticOnly && animMime && typeof ImageDecoder !== 'undefined' && !url.startsWith('file:')) {
       try {
-        const resp = await fetch(url);
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS) : 0;
+        let resp;
+        try {
+          resp = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
         if (resp.ok) {
           const blob = await resp.blob();
           const decoded = await decodeBlobMedia(blob, hintName || url);
@@ -124,13 +163,17 @@ export async function loadMediaFrames(urls, hintName = '', opts = {}) {
     }
     const img = await loadImageElement(url);
     if (img) {
+      const nw = img.naturalWidth || img.width, nh = img.naturalHeight || img.height;
+      // 超大静图等比压进 canvas，避免原图解码位图常驻（M19）
+      const k = Math.min(1, MAX_CANVAS_DIM / Math.max(1, nw), MAX_CANVAS_DIM / Math.max(1, nh));
+      const source = k < 1 ? makeFrameCanvas(img, Math.round(nw * k), Math.round(nh * k)) : img;
       return {
         animated: false,
         mime: animMime || 'image/png',
-        width: img.naturalWidth || img.width,
-        height: img.naturalHeight || img.height,
+        width: source.width || nw,
+        height: source.height || nh,
         url,
-        frames: [{ source: img, dur: null }]
+        frames: [{ source, dur: null }]
       };
     }
   }

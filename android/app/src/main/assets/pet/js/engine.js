@@ -99,8 +99,28 @@ function normalizeRefCanvas(src, refSize) {
   const cx = c.getContext('2d', { willReadFrequently: true });
   cx.imageSmoothingEnabled = true;
   cx.imageSmoothingQuality = 'high';
-  cx.drawImage(src, 0, 0, iw, ih, Math.round((rw - dw) / 2), Math.round((rh - dh) / 2), dw, dh);
+  const dx = Math.round((rw - dw) / 2), dy = Math.round((rh - dh) / 2);
+  cx.drawImage(src, 0, 0, iw, ih, dx, dy, dw, dh);
+  // 宽高比不一致时内容被 letterbox 居中缩小：锚点/眼位标定是 ref 坐标系，
+  // 必须按同一变换映射到新画布，否则锚点与眨眼框整体偏移（M18）
+  c._norm = { dx, dy, dw, dh, rw, rh };
   return c;
+}
+
+// ref 坐标 -> letterbox 后画布坐标；无 _norm（尺寸一致）时原样返回
+function normPt(src, x, y) {
+  const n = src && src._norm;
+  if (!n) return [x, y];
+  return [n.dx + x * n.dw / n.rw, n.dy + y * n.dh / n.rh];
+}
+function normBox(src, box) {
+  if (!Array.isArray(box) || box.length < 4) return box;
+  const [x0, y0] = normPt(src, box[0], box[1]);
+  const [x1, y1] = normPt(src, box[2], box[3]);
+  return [x0, y0, x1, y1];
+}
+function normBoxes(src, boxes) {
+  return Array.isArray(boxes) ? boxes.map(b => normBox(src, b)) : boxes;
 }
 
 export class Engine {
@@ -232,21 +252,25 @@ export class Engine {
     const feetY = Number.isFinite(Number(canvasCfg.feetY)) ? Number(canvasCfg.feetY) : Math.round(CH * 0.9);
     const staticOnly = !!charSpec.builtin;
 
+    const missingFrames = [];
     const loadedActions = await Promise.all(charSpec.actions.map(async act => {
       const frameEntries = [];
       for (const f of act.frames) {
         const urls = resolveAssetUrls(charSpec, variantId, f.file, urlOpts);
         const media = await loadMediaFrames(urls, f.file, { staticOnly });
-        if (!media || !media.frames.length) continue;
+        if (!media || !media.frames.length) { missingFrames.push(`${act.id}:${f.file}`); continue; }
         for (const mf of media.frames) {
           const rawW = sourceWidth(mf.source);
           const rawH = sourceHeight(mf.source);
           const effRef = inferLegacyRefSize(f.file, rawW, rawH, f);
+          const source = normalizeRefCanvas(mf.source, effRef);
+          const [ax, ay] = (Number.isFinite(f.ax) && Number.isFinite(f.ay))
+            ? normPt(source, f.ax, f.ay) : [f.ax, f.ay];
           frameEntries.push({
-            source: normalizeRefCanvas(mf.source, effRef),
+            source,
             dur: mf.dur ?? f.dur ?? act.frameDur ?? 0.24,
-            ax: f.ax,
-            ay: f.ay,
+            ax,
+            ay,
             s: f.s
           });
         }
@@ -265,6 +289,16 @@ export class Engine {
     const validActions = loadedActions.filter(Boolean);
     if (!validActions.length) {
       throw new Error(`角色「${charSpec.name || charSpec.id}」没有可用的动作图片`);
+    }
+    // 缺失动作/帧不再静默吞掉（M18）：记录报告供上层提示，绑定指向缺失动作也列出
+    const loadedIds = new Set(validActions.map(v => v.act.id));
+    const missingActions = charSpec.actions.map(a => a.id).filter(id => !loadedIds.has(id));
+    const missingBindings = Object.entries(charSpec.bindings || {})
+      .filter(([, target]) => target && !loadedIds.has(target))
+      .map(([slot, target]) => `${slot}->${target}`);
+    this.loadReport = { missingActions, missingFrames, missingBindings };
+    if (missingActions.length || missingFrames.length) {
+      console.warn('[engine] 资产缺失', this.loadReport);
     }
 
     // 为开启 mode === 'auto' 的动作收集原始尺寸画布以合成闭眼帧
@@ -296,11 +330,11 @@ export class Engine {
           rx.drawImage(src, 0, 0);
           const key = perFrame ? `${act.id}#${idx}` : act.id;
           autoBlinkSprites.set(key, rc);
-          const coarse = perFrame ? (act.blink.eyeCoarseList || [])[idx] : act.blink.eyeCoarse;
+          const coarse = normBoxes(src, perFrame ? (act.blink.eyeCoarseList || [])[idx] : act.blink.eyeCoarse);
           // 个别皮肤眼位与通用表差一截时按皮肤覆盖固定框（EYE_FIXED_BY_SKIN）
           const bySkin = !perFrame && EYE_FIXED_BY_SKIN[act.id]
             ? EYE_FIXED_BY_SKIN[act.id][variantId] : null;
-          const fixed = bySkin || (perFrame ? (act.blink.eyeFixedList || [])[idx] : act.blink.eyeFixed);
+          const fixed = normBoxes(src, bySkin || (perFrame ? (act.blink.eyeFixedList || [])[idx] : act.blink.eyeFixed));
           if (coarse) eyeCoarseMap[key] = coarse;
           if (fixed) eyeFixedMap[key] = fixed;
         }
@@ -309,6 +343,26 @@ export class Engine {
     const autoClosedRaw = autoBlinkSprites.size
       ? buildClosedMap(autoBlinkSprites, eyeCoarseMap, eyeFixedMap)
       : new Map();
+
+    // 眼位中心（已做 letterbox 变换的原帧坐标）供 peekMetrics 使用
+    this.eyeCenterNorm = new Map();
+    for (const item of validActions) {
+      const { act, frameEntries } = item;
+      const src0 = frameEntries[0] && frameEntries[0].source;
+      const bySkin = EYE_FIXED_BY_SKIN[act.id] ? EYE_FIXED_BY_SKIN[act.id][variantId] : null;
+      const boxes = normBoxes(src0, bySkin
+        || (act.blink && (act.blink.eyeFixed || act.blink.eyeCoarse
+          || (act.blink.eyeFixedList || [])[0] || (act.blink.eyeCoarseList || [])[0])));
+      if (Array.isArray(boxes) && boxes.length) {
+        let sx = 0, sy = 0, n = 0;
+        for (const e of boxes) {
+          if (!Array.isArray(e) || e.length < 4) continue;
+          sx += (e[0] + e[2]) / 2; sy += (e[1] + e[3]) / 2; n += 1;
+        }
+        if (n) this.eyeCenterNorm.set(act.id, [sx / n, sy / n]);
+      }
+    }
+    this._frameSeqCache = new Map();
 
     this.charSpec = charSpec;
     this.charId = charSpec.id;
@@ -665,22 +719,15 @@ export class Engine {
   /** 吸附边缘偷看用：眼睛线中心与头部半宽（窗口逻辑像素坐标系，原点=窗口左上角） */
   peekMetrics() {
     const tr = this.poseTransform.get(this.act);
-    const meta = this.getActionMeta(this.act);
-    const eyes = meta && meta.blink && (meta.blink.eyeFixed || meta.blink.eyeCoarse);
     let hx = this.W * (this.anchorX / this.CW);
     let hy = this.petH * 0.30;
-    if (tr && Array.isArray(eyes) && eyes.length) {
-      let sx = 0, sy = 0, n = 0;
-      for (const e of eyes) {
-        if (!Array.isArray(e) || e.length < 4) continue;
-        sx += (e[0] + e[2]) / 2 + tr.rawOffX;
-        sy += (e[1] + e[3]) / 2 + tr.rawOffY;
-        n += 1;
-      }
-      if (n) {
-        hx = ((tr.dx + (sx / n) * tr.s) / this.CW) * this.W;
-        hy = ((tr.dy + (sy / n) * tr.s) / this.CH) * this.petH;
-      }
+    // EYE 坐标已是原帧坐标（blink 合成同口径），不能再加全动作最大画布的
+    // rawOff 填充偏移，否则眼位右偏、左右贴边露出不对称（M10）。
+    // eyeCenterNorm 已含 letterbox 变换（M18），直接套 pose transform。
+    const ec = this.eyeCenterNorm && this.eyeCenterNorm.get(this.act);
+    if (tr && ec) {
+      hx = ((tr.dx + ec[0] * tr.s) / this.CW) * this.W;
+      hy = ((tr.dy + ec[1] * tr.s) / this.CH) * this.petH;
     }
     const dpr = this.dpr || 1;
     return {
@@ -716,12 +763,20 @@ export class Engine {
     const mode = (meta && meta.playback) || 'loop';
     const elapsed = Math.max(0, now - (this.actT0 || 0));
 
-    let seq = frames.map((_, i) => i);
-    if (mode === 'pingpong' && frames.length >= 2) {
-      for (let i = frames.length - 2; i >= 1; i--) seq.push(i);
+    // seq/durs/total 按动作缓存，避免 30fps 每帧分配数组（轻微#2）
+    if (!this._frameSeqCache) this._frameSeqCache = new Map();
+    const cacheKey = `${this.act}|${mode}|${frames.length}`;
+    let cached = this._frameSeqCache.get(cacheKey);
+    if (!cached || cached.frames !== frames) {
+      const seq = frames.map((_, i) => i);
+      if (mode === 'pingpong' && frames.length >= 2) {
+        for (let i = frames.length - 2; i >= 1; i--) seq.push(i);
+      }
+      const durs = seq.map(i => Math.max(0.02, frames[i].dur || (meta && meta.frameDur) || 0.24));
+      cached = { frames, seq, durs, total: durs.reduce((a, b) => a + b, 0) };
+      this._frameSeqCache.set(cacheKey, cached);
     }
-    const durs = seq.map(i => Math.max(0.02, frames[i].dur || (meta && meta.frameDur) || 0.24));
-    const total = durs.reduce((a, b) => a + b, 0);
+    const { seq, durs, total } = cached;
     let t = mode === 'once' ? Math.min(elapsed, Math.max(0, total - 1e-4)) : (elapsed % total);
     for (let i = 0; i < seq.length; i++) {
       if (t < durs[i] || i === seq.length - 1) {
@@ -801,17 +856,22 @@ export class Engine {
     // 保证覆盖。旧逻辑按 poseDiff 取最小+小噪声，姿势差异大的动作
     // （被拎起/飞出/翻滚/举牌/扔袜子等）几乎永远落选，oneshot 也被
     // 18% 总概率稀释，勾选了也极少自动播放。
-    this.shuffleBag = this.shuffleBag.filter(k => poolAll.includes(k) && k !== this.act);
-    if (!this.shuffleBag.length) {
+    // 当前动作若是手动预览/打字返回等路径进入的，它在本轮还没被自动播到，
+    // 不能从袋里删掉破坏覆盖保证；只是本次不选它（避免立刻重复）
+    this.shuffleBag = this.shuffleBag.filter(k => poolAll.includes(k));
+    if (!this.shuffleBag.some(k => k !== this.act)) {
+      const keepCurrent = this.shuffleBag.includes(this.act);
       this.shuffleBag = poolAll.filter(k => k !== this.act);
       for (let i = this.shuffleBag.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         [this.shuffleBag[i], this.shuffleBag[j]] = [this.shuffleBag[j], this.shuffleBag[i]];
       }
+      if (keepCurrent) this.shuffleBag.push(this.act);
     }
     // 袋内优先避开最近播过的（不破坏覆盖：只是本轮内先后次序）
     const recent = this.history.slice(-Math.min(3, poolAll.length - 1));
-    let idx = this.shuffleBag.findIndex(k => !recent.includes(k));
+    let idx = this.shuffleBag.findIndex(k => k !== this.act && !recent.includes(k));
+    if (idx < 0) idx = this.shuffleBag.findIndex(k => k !== this.act);
     if (idx < 0) idx = 0;
     return this.shuffleBag.splice(idx, 1)[0];
   }
@@ -823,11 +883,8 @@ export class Engine {
     this.seqMode = !!seqMode;
     // 新勾选的动作立即入袋（排在袋首附近尽快播到），取消勾选的移出袋
     this.shuffleBag = this.shuffleBag.filter(k => this.loopOrder.includes(k));
-    for (const k of this.loopOrder) {
-      if (!prev.has(k) && k !== this.act && !this.shuffleBag.includes(k)) {
-        this.shuffleBag.unshift(k);
-      }
-    }
+    const fresh = this.loopOrder.filter(k => !prev.has(k) && k !== this.act && !this.shuffleBag.includes(k));
+    this.shuffleBag = fresh.concat(this.shuffleBag);
     // 顺序播放时取消勾选当前动作：立即结束停留，下一帧切到列表中的下一个
     // （dwellUntil=1e9 量级为拖拽/打字等事件锁定，不打断）
     if (this.seqMode && this.loopOrder.length && !this.loopOrder.includes(this.act)
@@ -1321,6 +1378,9 @@ export class Engine {
       }
     } else if (this.pendingBlink && !this.blend && !hasClosed) {
       this.pendingBlink = false; // 已切到无闭眼图动作，丢弃顺延请求
+    } else if (!hasClosed && now >= this.nextBlink) {
+      // 无闭眼动作期间眨眼计时过期：顺延到稍后，切回有闭眼动作时不立刻眨（轻微#3）
+      this.nextBlink = now + rand(1.2, 3.5);
     }
 
     let img = this._sc(`${this.act}#${frame.idx}`, frame.canvas);
@@ -1762,16 +1822,14 @@ export class Engine {
   hitMask(cols = 96, rows = 144) {
     const m = new Uint8Array(cols * rows);
     if (!this.canvas.width || !this.stage) return { w: cols, h: rows, data: m };
-    let src = this.canvas;
-    if (!this.board && !this.osd) {
-      if (!this._hitSrc || this._hitSrc.width !== this.W || this._hitSrc.height !== this.H) {
-        this._hitSrc = makeCanvas(this.W, this.H);
-        this._hitSrcCtx = this._hitSrc.getContext('2d');
-      }
-      this._hitSrcCtx.clearRect(0, 0, this.W, this.H);
-      this._hitSrcCtx.drawImage(this.stage, 0, this.headroom);
-      src = this._hitSrc;
+    // 只按人物本体算命中：举牌/OSD/气泡/音符/Zzz 等特效不参与点击区域（轻微#4）
+    if (!this._hitSrc || this._hitSrc.width !== this.W || this._hitSrc.height !== this.H) {
+      this._hitSrc = makeCanvas(this.W, this.H);
+      this._hitSrcCtx = this._hitSrc.getContext('2d');
     }
+    this._hitSrcCtx.clearRect(0, 0, this.W, this.H);
+    this._hitSrcCtx.drawImage(this.stage, 0, this.headroom);
+    const src = this._hitSrc;
     const small = this._scaleTo(src, cols, rows);
     const sx = small.getContext('2d', { willReadFrequently: true });
     const d = sx.getImageData(0, 0, cols, rows).data;

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -46,6 +47,11 @@ class PanelActivity : Activity() {
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
         web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView,
+                request: android.webkit.WebResourceRequest
+            ): Boolean = request.url.host != "appassets.androidplatform.net"
+
             override fun shouldInterceptRequest(
                 view: WebView,
                 request: android.webkit.WebResourceRequest
@@ -67,8 +73,9 @@ class PanelActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        // 如果 Service 还没启动（首次装完 APP 直接点"设置"），尝试拉起
-        if (!PetOverlayService.running) {
+        // 如果 Service 还没启动（首次装完 APP 直接点"设置"），尝试拉起；
+        // 无悬浮窗权限时不启动（service 里 addView 会抛错），设置页本身可独立用
+        if (!PetOverlayService.running && Settings.canDrawOverlays(this)) {
             try {
                 startForegroundService(Intent(this, PetOverlayService::class.java))
             } catch (_: Exception) { /* Service 没声明 foregroundType 或已运行 */ }
