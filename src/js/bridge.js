@@ -73,7 +73,8 @@ export const bridge = {
         'fullscreen', 'panel-open', 'panel-close', 'update-progress',
         'panel-cmd', 'hotkey', 'drag-state', 'window-sync',
         'tray-open-panel', 'download-done', 'download-failed',
-        'characters-changed', 'calibrator-open', 'calibrator-hide', 'pet-hidden', 'pet-show',
+        'characters-changed', 'calibrator-open', 'calibrator-hide', 'calibrator-close-req',
+        'pet-hidden', 'pet-show',
         'folder-new', 'summon', 'shot-hotkey', 'shot-open', 'shot-close',
         'fx-cmd', 'sock-fly']) {
         // 重试时跳过已订阅事件，防同一事件双 dispatch（M20）
@@ -177,6 +178,11 @@ export const bridge = {
     try { await TAURI.core.invoke('fx_send', { payload }); } catch (e) { /* 忽略 */ }
   },
 
+  async fxTakePending() {
+    if (!hasTauri) return [];
+    try { return await TAURI.core.invoke('fx_take_pending'); } catch (e) { return []; }
+  },
+
   async lbuttonDown() {
     if (!hasTauri) return false;
     try { return !!await TAURI.core.invoke('lbutton_down'); } catch (e) { return false; }
@@ -206,16 +212,28 @@ export const bridge = {
     try { return await TAURI.core.invoke('take_shot_data'); } catch (e) { return null; }
   },
 
+  async releaseShotRaw() {
+    if (!hasTauri) return;
+    try { await TAURI.core.invoke('release_shot_raw'); } catch (e) { /* 忽略 */ }
+  },
+
   async saveShotFile(bytes) {
     if (!hasTauri) return null;
     const arr = bytes instanceof Uint8Array ? Array.from(bytes) : Array.from(new Uint8Array(bytes));
-    try { return await TAURI.core.invoke('save_shot_file', { bytes: arr }); } catch (e) { return null; }
+    return await TAURI.core.invoke('save_shot_file', { bytes: arr });
   },
 
   async copyImage(w, h, rgba) {
-    if (!hasTauri) return false;
-    const arr = rgba instanceof Uint8Array ? Array.from(rgba) : Array.from(new Uint8Array(rgba));
-    try { await TAURI.core.invoke('copy_image', { w, h, rgba: arr }); return true; } catch (e) { return false; }
+    if (!hasTauri) return { ok: false, error: '当前平台不支持' };
+    const buf = rgba instanceof Uint8Array ? rgba : new Uint8Array(rgba);
+    try {
+      await TAURI.core.invoke('copy_image', buf, {
+        headers: { 'x-w': String(w), 'x-h': String(h) }
+      });
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
   },
 
   async closeShot() {
@@ -228,12 +246,7 @@ export const bridge = {
     try { return await TAURI.core.invoke('register_shot_hotkey', { accel }); } catch (e) { return false; }
   },
 
-  // ---------- 右键召唤 / 回收站 ----------
-  async trashFile(path) {
-    if (!hasTauri) return '当前平台不支持';
-    try { await TAURI.core.invoke('trash_file', { path }); return ''; } catch (e) { return String(e); }
-  },
-
+  // ---------- 桌面右键菜单 ----------
   async setSummonMenu(on) {
     if (!hasTauri) return false;
     try { await TAURI.core.invoke('set_summon_menu', { on: !!on }); return true; } catch (e) { return false; }
@@ -506,6 +519,10 @@ export const bridge = {
 
   async openCalibrator(charId = null) {
     if (hasTauri) return await TAURI.core.invoke('open_calibrator', { charId });
+  },
+
+  async destroyCalibrator() {
+    if (hasTauri) return await TAURI.core.invoke('destroy_calibrator');
   },
 
   async quit() {

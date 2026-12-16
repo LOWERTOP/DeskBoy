@@ -105,6 +105,7 @@ extern "system" {
     fn DispatchMessageW(msg: *const Msg) -> isize;
     fn SetForegroundWindow(hwnd: isize) -> i32;
     fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
+    fn MonitorFromPoint(pt: Point, flags: u32) -> isize;
     fn GetMonitorInfoW(hmon: isize, info: *mut MonitorInfo) -> i32;
     fn SetWindowPos(
         hwnd: isize,
@@ -178,7 +179,6 @@ extern "system" {
 
 #[link(name = "shell32")]
 extern "system" {
-    fn SHFileOperationW(op: *mut ShFileOpStructW) -> i32;
     fn ShellExecuteW(
         hwnd: isize,
         op: *const u16,
@@ -233,18 +233,6 @@ struct BitmapInfo {
     colors: [u32; 3],
 }
 
-#[repr(C)]
-struct ShFileOpStructW {
-    hwnd: isize,
-    w_func: u32,
-    p_from: *const u16,
-    p_to: *const u16,
-    f_flags: u16,
-    f_any_operations_aborted: i32,
-    h_name_mappings: isize,
-    lpsz_progress_title: *const u16,
-}
-
 const SRCCOPY: u32 = 0x00CC_0020;
 const CAPTUREBLT: u32 = 0x4000_0000;
 const DIB_RGB_COLORS: u32 = 0;
@@ -252,11 +240,6 @@ const SM_XVIRTUALSCREEN: i32 = 76;
 const SM_YVIRTUALSCREEN: i32 = 77;
 const SM_CXVIRTUALSCREEN: i32 = 78;
 const SM_CYVIRTUALSCREEN: i32 = 79;
-const FO_DELETE: u32 = 0x0003;
-const FOF_ALLOWUNDO: u16 = 0x0040;
-const FOF_NOCONFIRMATION: u16 = 0x0010;
-const FOF_SILENT: u16 = 0x0004;
-const FOF_NOERRORUI: u16 = 0x0400;
 
 const WH_KEYBOARD_LL: i32 = 13;
 const WM_KEYDOWN: u32 = 0x0100;
@@ -290,11 +273,9 @@ const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
 
 static KEY_TX: OnceLock<mpsc::Sender<(u32, u32, isize)>> = OnceLock::new();
 static PET_HWND: AtomicIsize = AtomicIsize::new(0);
-static PANEL_HWND: AtomicIsize = AtomicIsize::new(0);
+static FX_HWND: AtomicIsize = AtomicIsize::new(0);
+static SHOT_HWND: AtomicIsize = AtomicIsize::new(0);
 static TASKBAR_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-/// 设置面板打开期间为 true：这段时间桌宠不能抢到面板之上，否则置顶的桌宠会
-/// 盖住面板、把按钮点击吃掉（"多只大壮"按钮点不动就是这个原因）
-static PANEL_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static Z_EPOCH: OnceLock<Instant> = OnceLock::new();
 /// 每只桌宠各自的抬升节流（旧实现全局共享，多只时同一轮只有第一只被抬）
 static Z_LAST_RAISE: OnceLock<std::sync::Mutex<std::collections::HashMap<isize, u64>>> =
@@ -564,24 +545,30 @@ pub fn lbutton_down() -> bool {
     unsafe { (GetAsyncKeyState(0x01) as i16) < 0 }
 }
 
-/// 设置面板打开/关闭：打开期间桌宠不再抢 Z 序（面板盖住桌宠，点击先给面板）
-pub fn set_panel_open(open: bool) {
-    PANEL_OPEN.store(open, Ordering::Relaxed);
+pub fn set_fx_hwnd(hwnd: isize) {
+    FX_HWND.store(hwnd, Ordering::Relaxed);
 }
 
-pub fn panel_open() -> bool {
-    PANEL_OPEN.load(Ordering::Relaxed)
+pub fn set_shot_hwnd(hwnd: isize) {
+    SHOT_HWND.store(hwnd, Ordering::Relaxed);
+}
+
+pub fn bring_topmost_no_activate(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    unsafe {
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+    }
 }
 
 /// 防止鼠标悬停任务栏图标时任务栏把自身 Z-order 提到桌宠之上导致遮挡或闪烁。
 /// guard=true（任务栏遮挡保护）时，只要桌宠矩形与任务栏矩形相交就强制抬到任务栏之上，
 /// 不再因为「有其它置顶窗口在最前」而放弃抬升 —— 那个判断会让任务栏压住桌宠的腿。
-pub fn ensure_above_taskbar(pet_hwnd: isize, panel_hwnd: Option<isize>, guard: bool) {
+/// 桌宠始终保持置顶，不再因设置面板打开而降级。
+pub fn ensure_above_taskbar(pet_hwnd: isize, _panel_hwnd: Option<isize>, guard: bool) {
     if pet_hwnd == 0 || unsafe { IsWindowVisible(pet_hwnd) } == 0 {
-        return;
-    }
-    // 设置面板开着：不去抢 Z 序，面板必须在桌宠之上
-    if PANEL_OPEN.load(Ordering::Relaxed) {
         return;
     }
     let ex_style = unsafe { GetWindowLongW(pet_hwnd, GWL_EXSTYLE) };
@@ -621,16 +608,13 @@ pub fn ensure_above_taskbar(pet_hwnd: isize, panel_hwnd: Option<isize>, guard: b
     }
     // guard 关闭时只恢复丢失的置顶/任务栏压盖，不做重叠强制抬升
     if !menu_above && (lost_topmost || behind_taskbar || overlaps_taskbar) {
-        raise_topmost_pair(pet_hwnd, panel_hwnd, 10);
+        raise_topmost_pair(pet_hwnd, None, 10);
     }
 }
 
 /// 开启「全屏置顶」时：在避免抢夺系统右键菜单的前提下，定期将桌宠保持在最顶层
-pub fn ensure_pin_topmost(pet_hwnd: isize, panel_hwnd: Option<isize>) {
+pub fn ensure_pin_topmost(pet_hwnd: isize, _panel_hwnd: Option<isize>) {
     if pet_hwnd == 0 || unsafe { IsWindowVisible(pet_hwnd) } == 0 {
-        return;
-    }
-    if PANEL_OPEN.load(Ordering::Relaxed) {
         return;
     }
     // 全屏置顶是用户显式开启的语义：除系统右键菜单外，
@@ -649,10 +633,10 @@ pub fn ensure_pin_topmost(pet_hwnd: isize, panel_hwnd: Option<isize>) {
         cur = unsafe { GetWindow(cur, GW_HWNDPREV) };
         steps += 1;
     }
-    raise_topmost_pair(pet_hwnd, panel_hwnd, 150);
+    raise_topmost_pair(pet_hwnd, None, 150);
 }
 
-fn raise_topmost_pair(pet_hwnd: isize, panel_hwnd: Option<isize>, throttle_ms: u64) {
+fn raise_topmost_pair(pet_hwnd: isize, _panel_hwnd: Option<isize>, throttle_ms: u64) {
     let epoch = Z_EPOCH.get_or_init(Instant::now);
     let now_ms = epoch.elapsed().as_millis() as u64 + 1;
     {
@@ -668,10 +652,14 @@ fn raise_topmost_pair(pet_hwnd: isize, panel_hwnd: Option<isize>, throttle_ms: u
         map.insert(pet_hwnd, now_ms);
     }
     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-    // 设置窗口已取消置顶：只抬桌宠本体，不再连带 panel
-    let _ = panel_hwnd;
     unsafe {
         SetWindowPos(pet_hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        // 特效层（圆环菜单）与截图覆盖层必须保持在桌宠之上，不能被抬升的桌宠盖住
+        for overlay in [FX_HWND.load(Ordering::Relaxed), SHOT_HWND.load(Ordering::Relaxed)] {
+            if overlay != 0 && IsWindow(overlay) != 0 && IsWindowVisible(overlay) != 0 {
+                SetWindowPos(overlay, HWND_TOPMOST, 0, 0, 0, 0, flags);
+            }
+        }
     }
 }
 
@@ -698,15 +686,12 @@ unsafe extern "system" fn z_event_proc(
     if pet == 0 {
         return;
     }
-    let ph = PANEL_HWND.load(Ordering::Relaxed);
-    let panel_opt = if ph != 0 { Some(ph) } else { None };
-    ensure_above_taskbar(pet, panel_opt, TASKBAR_GUARD.load(Ordering::Relaxed));
+    ensure_above_taskbar(pet, None, TASKBAR_GUARD.load(Ordering::Relaxed));
 }
 
 /// 通过 WinEventHook 实时监听任务栏 Z-order 重排与缩略图弹出，毫秒级将桌宠拉回任务栏之上
-pub fn start_zorder_guard(pet_hwnd: isize, panel_hwnd: isize) {
+pub fn start_zorder_guard(pet_hwnd: isize, _panel_hwnd: isize) {
     PET_HWND.store(pet_hwnd, Ordering::Relaxed);
-    PANEL_HWND.store(panel_hwnd, Ordering::Relaxed);
     std::thread::spawn(|| unsafe {
         let hook = SetWinEventHook(
             EVENT_OBJECT_SHOW,
@@ -1220,6 +1205,36 @@ pub struct ScreenShot {
     pub y: i32,
 }
 
+/// 光标所在显示器的物理矩形（截图工具条/弹窗居中定位用）
+pub fn cursor_monitor_rect() -> Option<(i32, i32, i32, i32)> {
+    let mut pt = Point::default();
+    unsafe {
+        if GetCursorPos(&mut pt) == 0 {
+            return virtual_screen();
+        }
+        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if hmon == 0 {
+            return virtual_screen();
+        }
+        let mut mi = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            rc_monitor: Rect::default(),
+            rc_work: Rect::default(),
+            dw_flags: 0,
+        };
+        if GetMonitorInfoW(hmon, &mut mi) == 0 {
+            return virtual_screen();
+        }
+        let m = mi.rc_monitor;
+        let w = m.right - m.left;
+        let h = m.bottom - m.top;
+        if w <= 0 || h <= 0 {
+            return virtual_screen();
+        }
+        Some((m.left, m.top, w, h))
+    }
+}
+
 /// 虚拟屏幕（所有显示器合并）的物理矩形：特效 / 截图覆盖层用
 pub fn virtual_screen() -> Option<(i32, i32, i32, i32)> {
     unsafe {
@@ -1332,47 +1347,6 @@ pub fn capture_screen() -> Option<ScreenShot> {    unsafe {
         out.extend_from_slice(&pixels);
         Some(ScreenShot { bmp: out, w, h, x, y })
     }
-}
-
-// ---------- 丢进回收站 ----------
-pub fn trash_file(path: &str) -> Result<(), String> {
-    if path.contains('*') || path.contains('?') {
-        return Err("路径含通配符，已拒绝".to_string());
-    }
-    let canon = std::path::Path::new(path)
-        .canonicalize()
-        .map_err(|_| "文件不存在或已被移动".to_string())?;
-    if canon.parent().is_none() {
-        return Err("不能删除根目录".to_string());
-    }
-    // canonicalize 给出 \\?\ 前缀，SHFileOperation 不认，剥掉
-    let canon_str = canon.to_string_lossy().to_string();
-    let clean = canon_str
-        .strip_prefix(r"\\?\UNC\")
-        .map(|r| format!(r"\\{}", r))
-        .or_else(|| canon_str.strip_prefix(r"\\?\").map(|r| r.to_string()))
-        .unwrap_or(canon_str);
-    let mut from: Vec<u16> = clean.encode_utf16().collect();
-    from.push(0);
-    from.push(0);
-    let mut op = ShFileOpStructW {
-        hwnd: 0,
-        w_func: FO_DELETE,
-        p_from: from.as_ptr(),
-        p_to: std::ptr::null(),
-        f_flags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
-        f_any_operations_aborted: 0,
-        h_name_mappings: 0,
-        lpsz_progress_title: std::ptr::null(),
-    };
-    let rc = unsafe { SHFileOperationW(&mut op) };
-    if rc != 0 {
-        return Err(format!("删除失败（错误码 {}）", rc));
-    }
-    if op.f_any_operations_aborted != 0 {
-        return Err("删除被取消或中止".to_string());
-    }
-    Ok(())
 }
 
 // ---------- 桌面右键菜单「召唤大壮」 ----------

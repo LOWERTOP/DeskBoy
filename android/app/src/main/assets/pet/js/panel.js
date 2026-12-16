@@ -196,6 +196,12 @@ export async function initPanel(container, opts = {}) {
   embedded = !!opts.embedded;
   rootEl.classList.toggle('embedded', embedded);
   if (embedded) rootEl.hidden = true;
+  if (!embedded) {
+    try {
+      const qPage = new URLSearchParams(location.search).get('page');
+      if (qPage && PAGES.some(x => x[0] === qPage)) page = qPage;
+    } catch (_) { /* 忽略 */ }
+  }
   const env = await bridge.init();
   await registry.refresh();
   const text = env && env.config !== undefined ? env.config : await bridge.loadConfig();
@@ -366,7 +372,7 @@ function save() {
     'music', 'remember', 'skin', 'hide_key',
     'autostart', 'backlight', 'music_peak', 'right_click',
     'key_log', 'pin_topmost', 'beta_update',
-    'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_key',
+    'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_enabled', 'shot_key',
     'summon_menu', 'instances'];
   const pet = {};
   for (const k of keep) pet[k] = Array.isArray(cfg.pet[k]) ? cfg.pet[k].slice() : cfg.pet[k];
@@ -1370,12 +1376,13 @@ function renderRing() {
             <div class="label">${esc(it.name || it.path)}</div>
             <div class="desc">${esc(KIND_LABEL[it.kind] || '文件')} · ${esc(it.path)}</div>
           </div>
+          <button class="icon-btn" data-rename="${i}" title="自定义名称">✎</button>
           <button class="icon-btn" data-del="${i}" title="删除">✕</button>
         </div>`).join('') : '<div class="hint">还没有快捷方式。点下面的按钮添加，按住桌宠后在圆环里选中即可打开。</div>';
       return `
       <div class="section">
         <div class="section-title">圆环快捷菜单</div>
-        <div class="row"><div class="grow"><div class="label">按住出现圆环菜单</div><div class="desc">按住角色约 0.35 秒出现圆环，拖到扇区松手即打开；拖到中心或「添加」打开本页；按住 3 秒照旧打开设置面板</div></div>${switchHtml(cfg.pet.ring_menu !== 0, 'ring_menu')}</div>
+        <div class="row"><div class="grow"><div class="label">按住出现圆环菜单</div><div class="desc">按住角色约 0.35 秒出现圆环，拖到扇区松手即打开；拖到中心或「添加」打开本页；按住 3 秒照旧打开设置面板</div></div>${switchHtml(!!cfg.pet.ring_menu, 'ring_menu')}</div>
         ${rows}
         <div class="btn-row">
           <button class="btn" id="ring-add-file">＋ 文件</button>
@@ -1416,19 +1423,51 @@ function renderRing() {
           path = picked;
           name = picked.replace(/^.*[\\/]/, '');
         }
+        const customName = await askText({
+          title: '自定义显示名称',
+          label: '圆环扇区上显示的名称（留空则使用默认名）',
+          placeholder: name || '快捷方式',
+          value: name || ''
+        });
+        if (customName === null) return;
+        const finalName = customName.trim() || name;
         if (!cfg.ring) cfg.ring = [];
         if (cfg.ring.length >= 7) {
           toast('最多 7 个快捷方式');
           return;
         }
         // 路径/名称剔除控制字符（含换行），防写坏 ini（S13，serialize 另有转义兜底）
-        cfg.ring.push({ kind, path: path.replace(/[\u0000-\u001f\u007f]/g, ''), name: name.replace(/[\u0000-\u001f\u007f]/g, '') });
+        cfg.ring.push({
+          kind,
+          path: path.replace(/[\u0000-\u001f\u007f]/g, ''),
+          name: finalName.replace(/[\u0000-\u001f\u007f]/g, '')
+        });
         await save();
         render();
       };
       scope.querySelector('#ring-add-file').addEventListener('click', () => add('file'));
       scope.querySelector('#ring-add-dir').addEventListener('click', () => add('dir'));
       scope.querySelector('#ring-add-url').addEventListener('click', () => add('url'));
+      scope.querySelectorAll('[data-rename]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const i = Number(btn.dataset.rename);
+          const item = cfg.ring && cfg.ring[i];
+          if (!item) return;
+          const next = await askText({
+            title: '修改快捷方式名称',
+            label: `路径：${item.path}`,
+            placeholder: '输入圆环上显示的自定义名称',
+            value: item.name || ''
+          });
+          if (next === null) return;
+          const clean = next.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+          item.name = clean || (item.kind === 'url'
+            ? item.path.replace(/^https?:\/\//i, '').replace(/\/.*$/, '')
+            : item.path.replace(/^.*[\\/]/, '')) || item.path;
+          await save();
+          render();
+        });
+      });
       scope.querySelectorAll('[data-del]').forEach(btn => {
         btn.addEventListener('click', async () => {
           const i = Number(btn.dataset.del);
@@ -1471,17 +1510,19 @@ function renderSetup() {
           <input class="input" id="hotkey" readonly value="${esc(p.hide_key)}" style="width:130px">
           <button class="btn" id="hotkey-cap">${captureHotkey ? '请按组合键' : '修改'}</button>
         </div>
-        <div class="row"><div class="grow"><div class="label">截图</div>
-          <div class="desc">按下后进入截图编辑器：框选、矩形 / 箭头 / 画笔 / 文字 / 马赛克，保存到「图片 / 大壮截图」</div></div>
+        <div class="row"><div class="grow"><div class="label">启用截图功能</div>
+          <div class="desc">默认关闭；开启后可使用全局截图快捷键与「立即截图」</div></div>${switchHtml(!!p.shot_enabled, 'shot_enabled')}</div>
+        <div class="row" id="shot-key-row" style="opacity:${p.shot_enabled ? 1 : 0.52}"><div class="grow"><div class="label">截图</div>
+          <div class="desc">按下后进入截图编辑器：框选、矩形 / 箭头 / 画笔 / 文字 / 马赛克，支持自定义保存路径</div></div>
           <input class="input" id="shotkey" readonly value="${esc(p.shot_key || 'Ctrl+Alt+S')}" style="width:130px">
-          <button class="btn" id="shotkey-cap">修改</button>
-          <button class="btn primary" id="shot-now">立即截图</button>
+          <button class="btn" id="shotkey-cap" ${p.shot_enabled ? '' : 'disabled'}>修改</button>
+          <button class="btn primary" id="shot-now" ${p.shot_enabled ? '' : 'disabled'}>立即截图</button>
         </div>
       </div>
       <div class="section">
         <div class="section-title">桌面右键菜单</div>
-        <div class="row"><div class="grow"><div class="label">召唤大壮删除文件</div>
-          <div class="desc">在文件 / 文件夹 / 桌面空白处右键出现「召唤大壮」：纸飞机飞到文件处 → 文件团成废纸 → 大壮脱袜子把废纸扔出 → 传送门回原位 → 文件进回收站</div></div>${switchHtml(!!p.summon_menu, 'summon_menu')}</div>
+        <div class="row"><div class="grow"><div class="label">召唤大壮扔文件（纯互动动画）</div>
+          <div class="desc">在文件 / 文件夹 / 桌面空白处右键出现「召唤大壮」：纸飞机飞到文件处 → 文件团成废纸 → 大壮脱袜子把废纸扔出 → 传送门回原位（纯趣味互动，不会真的删除文件）</div></div>${switchHtml(!!p.summon_menu, 'summon_menu')}</div>
       </div>`}
       <div class="section">
         <div class="section-title">配置文件</div>
@@ -1489,7 +1530,23 @@ function renderSetup() {
       </div>`;
     },
     bind(scope) {
-      bindSwitches(scope, (tag, val) => { cfg.pet[tag] = val ? 1 : 0; scheduleSave(); });
+      bindSwitches(scope, (tag, val) => {
+        cfg.pet[tag] = val ? 1 : 0;
+        if (tag === 'shot_enabled') {
+          const on = !!cfg.pet.shot_enabled;
+          const row = scope.querySelector('#shot-key-row');
+          const capBtn = scope.querySelector('#shotkey-cap');
+          const shotBtn = scope.querySelector('#shot-now');
+          if (row) row.style.opacity = on ? '1' : '0.52';
+          if (capBtn) capBtn.disabled = !on;
+          if (shotBtn) shotBtn.disabled = !on;
+          if (!on && captureHotkey) {
+            cancelHotkeyCapture();
+            if (capBtn) capBtn.textContent = '修改';
+          }
+        }
+        scheduleSave();
+      });
       scope.querySelector('#up-check').addEventListener('click', async () => {
         if (updateBusy) return; // 单飞：检查/下载中重复点击直接忽略（S8）
         setUpdateBusy(true);
@@ -1602,6 +1659,7 @@ function renderSetup() {
       const scap = scope.querySelector('#shotkey-cap');
       const nowBtn = scope.querySelector('#shot-now');
       if (nowBtn) nowBtn.addEventListener('click', () => {
+        if (!cfg.pet.shot_enabled) return;
         bridge.closePanel();
         setTimeout(() => bridge.startShot(), 260);
       });

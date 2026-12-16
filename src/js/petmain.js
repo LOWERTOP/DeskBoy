@@ -513,7 +513,11 @@ async function boot() {
   watchViewport();
   if (IS_MAIN) {
     await bridge.registerHotkey(S.cfg.pet.hide_key).catch(() => false);
-    if (S.cfg.pet.shot_key) bridge.registerShotHotkey(S.cfg.pet.shot_key).catch(() => false);
+    if (S.cfg.pet.shot_enabled && S.cfg.pet.shot_key) {
+      bridge.registerShotHotkey(S.cfg.pet.shot_key).catch(() => false);
+    } else {
+      bridge.registerShotHotkey('').catch(() => false);
+    }
     // 启动时按配置补齐额外的大壮：旧实现只在面板下发 patch 时创建，
     // pet.ini 里 instances=2 重启后一只都不会多出来
     if (bridge.isDesktop() && S.cfg.pet.instances > 0) {
@@ -743,7 +747,9 @@ function bindEvents() {
   bridge.on('clip', p => { if (IS_MAIN) onClip(p); });
   bridge.on('folder-new', p => { if (IS_MAIN) onFolderNew(p); });
   bridge.on('summon', p => { if (IS_MAIN) onSummon(p); });
-  bridge.on('shot-hotkey', () => { if (IS_MAIN) bridge.startShot(); });
+  bridge.on('shot-hotkey', () => {
+    if (IS_MAIN && S.cfg && S.cfg.pet && S.cfg.pet.shot_enabled) bridge.startShot();
+  });
   bridge.on('window-sync', p => {
     if (!p) return;
     if (p.label && p.label !== LABEL) return;
@@ -1082,9 +1088,14 @@ async function openRing(cx, cy) {
       return false;
     }
     S.ringInfo = info;
-    // 半径按光标所在显示器 scale 放大，高 DPI 下不再偏小（M11）
-    const ringScale = monitorAt(cx, cy).scale || S.coordScale || 1;
-    S.ring = { cx, cy, items: ringItems(), active: -1, id: 'ring' + Date.now(), r: RING_R * ringScale };
+    // 半径按光标所在显示器 scale 放大，并将圆心限制在当前显示器边界内，避免跨拓展屏被切半
+    const mon = monitorAt(cx, cy);
+    const ringScale = mon.scale || S.coordScale || 1;
+    const r = RING_R * ringScale;
+    const pad = r + 12 * ringScale;
+    const rcx = (mon.w > pad * 2) ? clamp(cx, mon.x + pad, mon.x + mon.w - pad) : mon.x + mon.w * 0.5;
+    const rcy = (mon.h > pad * 2) ? clamp(cy, mon.y + pad, mon.y + mon.h - pad) : mon.y + mon.h * 0.5;
+    S.ring = { cx: rcx, cy: rcy, items: ringItems(), active: -1, id: 'ring' + Date.now(), r };
     sendRing();
     cancelHold(); // 圆环已出现，3 秒长按开面板不再计时
     return true;
@@ -1162,6 +1173,7 @@ function finishRingDrag(grab) {
   S.dragGrab = null;
   S.dragPolling = false;
   engine.dragging = false;
+  engine.resetDragPendulum();
   bridge.setDragging(false);
   S.snap = null;
   S.snapRect = null;
@@ -1346,11 +1358,9 @@ async function onSummon(p) {
       bridge.sockHide();
     }
     if (info) bridge.fxSend({ type: 'clear', layer: 'fx' });
-    // 4) 开传送门回原位
+    // 4) 开传送门回原位（仅互动演出，不实际删除任何文件）
     await teleportTo(home.x, home.y);
-    // 5) 文件丢进回收站
-    const err = await bridge.trashFile(p.path);
-    engine.setOSD('info', err ? ('删除失败：' + err) : '已丢进回收站', 0, 2.4);
+    engine.setOSD('info', '废纸扔飞啦（原文件完好无损）', 0, 2.4);
   } finally {
     if (info) bridge.fxHide();
     S.show = null;
@@ -1482,7 +1492,7 @@ function onPointerDown(e) {
   S.lastPtrAt = now();
   S.dragPrev = isLoopAction(engine.act) ? engine.act : (engine.resolveBinding('default') || 'glance');
   engine.dragging = true;
-  engine.dragShake = 0;
+  engine.resetDragPendulum();
   bridge.setDragging(true);
   // 提醒展示中（举牌 / 扔袜子）按住不切成挣扎姿势：动作和点击区域保持稳定，
   // 否则两次点击之间人物轮廓变了，第二次点击可能落到透明区，双击就收不到
@@ -1539,12 +1549,7 @@ function onPointerMove(e) {
   if (last) {
     const dtp = Math.max(0.008, t - last.t);
     const mdx = e.screenX - last.x, mdy = e.screenY - last.y;
-    const speed = Math.hypot(mdx, mdy) / dtp;
-    engine.dragShake = Math.min(1, Math.max(engine.dragShake * 0.72, speed / 2400));
-    // 甩动方向（低通）：决定 360° 摇晃的朝向，静止时速度衰减到 0 自然停摆
-    const mag = Math.hypot(mdx, mdy) || 1;
-    engine.dragDirX = engine.dragDirX * 0.6 + (mdx / mag) * 0.4;
-    engine.dragDirY = engine.dragDirY * 0.6 + (mdy / mag) * 0.4;
+    engine.pushDragMotion(mdx / dtp, mdy / dtp, dtp);
   }
   if (!S.dragGrab.moved && Math.hypot(e.screenX - S.dragGrab.screenX, e.screenY - S.dragGrab.screenY) >= 6) {
     S.dragGrab.moved = true;
@@ -1575,11 +1580,8 @@ function pollDragCursor() {
     if (last) {
       const dtp = Math.max(0.008, t - last.t);
       const mdx = cur[0] - last.x, mdy = cur[1] - last.y;
-      const speed = Math.hypot(mdx, mdy) / (dtp * Math.max(1, s));
-      engine.dragShake = Math.min(1, Math.max(engine.dragShake * 0.72, speed / 2400));
-      const mag = Math.hypot(mdx, mdy) || 1;
-      engine.dragDirX = engine.dragDirX * 0.6 + (mdx / mag) * 0.4;
-      engine.dragDirY = engine.dragDirY * 0.6 + (mdy / mag) * 0.4;
+      const sc = Math.max(1, s);
+      engine.pushDragMotion(mdx / (dtp * sc), mdy / (dtp * sc), dtp);
     }
     if (S.holdStartAt && Math.hypot(cur[0] - S.dragGrab.startCurX, cur[1] - S.dragGrab.startCurY) >= 10 * s) {
       cancelHold();
@@ -1619,6 +1621,7 @@ function onPointerUp(e) {
   S.dragGrab = null;
   S.dragPolling = false;
   engine.dragging = false;
+  engine.resetDragPendulum();
   bridge.setDragging(false);
   const snapped = !!(S.snap && grab && grab.moved);
   if (snapped) {
@@ -1690,6 +1693,7 @@ function abortDrag() {
   S.dragGrab = null;
   S.dragPolling = false;
   engine.dragging = false;
+  engine.resetDragPendulum();
   bridge.setDragging(false);
   S.dragSamples = [];
   S.snap = null; S.snapRect = null;
@@ -2335,8 +2339,9 @@ async function onPanelCmd(p) {
       if (patch.pet && patch.pet.hide_key) {
         bridge.registerHotkey(patch.pet.hide_key).catch(() => false);
       }
-      if (patch.pet && 'shot_key' in patch.pet) {
-        bridge.registerShotHotkey(patch.pet.shot_key || '').catch(() => false);
+      if (patch.pet && ('shot_enabled' in patch.pet || 'shot_key' in patch.pet)) {
+        const accel = S.cfg.pet.shot_enabled ? (S.cfg.pet.shot_key || 'Ctrl+Alt+S') : '';
+        bridge.registerShotHotkey(accel).catch(() => false);
       }
       if (patch.pet && 'autostart' in patch.pet) {
         bridge.setAutostart(!!patch.pet.autostart).catch(() => false);

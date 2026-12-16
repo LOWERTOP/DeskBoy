@@ -267,11 +267,20 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
     Ok(path)
 }
 
-/// Windows 更新助手：以 `--dazhuang-update-helper <安装器> <旧进程PID> <重拉exe>`
+#[cfg(target_os = "windows")]
+fn clean_nsis_dir(dir: &std::path::Path) -> String {
+    let s = dir.to_string_lossy();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    s.trim_end_matches(['\\', '/'])
+        .replace('"', "")
+}
+
+/// Windows 更新助手：以 `--dazhuang-update-helper <安装器> <旧进程PID> <重拉exe> <安装目录>`
 /// 启动的自复制副本走这里，在 run() 最前面拦截，不初始化 Tauri/WebView2。
 /// GUI 子系统 exe 本身无控制台，全程不弹任何命令行窗口。
 #[cfg(target_os = "windows")]
 pub fn maybe_run_update_helper() -> bool {
+    use std::os::windows::process::CommandExt;
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) != Some("--dazhuang-update-helper") {
         return false;
@@ -279,14 +288,32 @@ pub fn maybe_run_update_helper() -> bool {
     let installer = args.get(2).cloned().unwrap_or_default();
     let parent_pid: u32 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(0);
     let relaunch = args.get(4).cloned().unwrap_or_default();
+    let install_dir = args
+        .get(5)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| {
+            std::path::Path::new(&relaunch)
+                .parent()
+                .map(clean_nsis_dir)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_default();
     // 等旧进程真正退出（最长 30 秒），而不是靠 ping 猜延迟：
     // 旧进程没退干净就启动安装器会触发 NSIS 的运行检查报错。
     wait_process_exit(parent_pid, Duration::from_secs(30));
     // 直接启动安装器并等它结束（用户取消安装也算结束，随后重拉旧版）
     // /P /UPDATE：被动覆盖升级，跳过重装选择页与完成页（完成页默认勾选
     // 运行会与助手重拉叠加成双进程）；装完由助手唯一重拉新版。
-    let _ = std::process::Command::new(&installer)
-        .args(["/P", "/UPDATE"])
+    // /D=<目录> 必须作为最后一个参数且不能加引号（NSIS 规范），否则会多套一层 \DaZhuang。
+    let mut cmd = std::process::Command::new(&installer);
+    cmd.args(["/P", "/UPDATE"]);
+    if !install_dir.is_empty() {
+        cmd.raw_arg(format!("/D={}", install_dir));
+    }
+    let _ = cmd
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -350,13 +377,21 @@ fn spawn_update_helper(installer: &str) -> Result<(), String> {
         std::fs::copy(&exe, &alt).map_err(|e| e.to_string())?;
         alt
     };
-    // 只有安装版（同目录有 uninstall.exe）装完才重拉本 exe 路径的新版；
-    // 便携版运行 setup 后重拉便携旧版会让用户以为没升级，故不重拉。
-    let relaunch = if exe
+    let install_dir = exe
+        .parent()
+        .map(clean_nsis_dir)
+        .unwrap_or_default();
+    // 原位覆盖更新：同目录有 uninstall.exe 或当前本身就是 DaZhuang.exe 时，装完重拉原路径新版。
+    let is_dazhuang_exe = exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.eq_ignore_ascii_case("DaZhuang.exe"))
+        .unwrap_or(false);
+    let has_uninstaller = exe
         .parent()
         .map(|d| d.join("uninstall.exe").is_file())
-        .unwrap_or(false)
-    {
+        .unwrap_or(false);
+    let relaunch = if has_uninstaller || is_dazhuang_exe {
         exe.to_string_lossy().to_string()
     } else {
         String::new()
@@ -366,6 +401,7 @@ fn spawn_update_helper(installer: &str) -> Result<(), String> {
         .arg(installer)
         .arg(std::process::id().to_string())
         .arg(relaunch)
+        .arg(install_dir)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -381,6 +417,7 @@ pub fn install(app: &AppHandle, path: &str) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         // 不能先拉起安装器再退出：NSIS 启动即检查 DaZhuang.exe 是否运行，
         // 旧进程还在（尤其以管理员运行时普通权限安装器 taskkill 被拒）
         // 会报 "Insufficient permissions to close DaZhuang"。
@@ -401,9 +438,16 @@ pub fn install(app: &AppHandle, path: &str) -> Result<(), String> {
         spawn_update_helper(path).or_else(|_| {
             // 助手拉起失败时兜底直接启动安装器（NSIS hooks 会强杀旧进程），
             // 仍失败则报错且不退出本进程，用户可重试，不会升级到一半消失。
-            std::process::Command::new(path)
-                .args(["/P", "/UPDATE"])
-                .spawn()
+            let install_dir = std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(clean_nsis_dir))
+                .unwrap_or_default();
+            let mut cmd = std::process::Command::new(path);
+            cmd.args(["/P", "/UPDATE"]);
+            if !install_dir.is_empty() {
+                cmd.raw_arg(format!("/D={}", install_dir));
+            }
+            cmd.spawn()
                 .map(|_| ())
                 .map_err(|e| format!("启动安装器失败：{}", e))
         })?;

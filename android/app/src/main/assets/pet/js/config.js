@@ -1,11 +1,33 @@
 // 配置与动作定义：与旧版 pet.ini 完全兼容（单文件、可迁移）
 // 统一动作画布与“着地/屁股”定位基准（所有动作切换、拖拽放手均以 (anchorX, anchorY) 落坐对齐）
 export const POSE_CANVAS = { W: 600, H: 712, anchorX: 284, anchorY: 496 };
-// 被拎起（struggle）时白衣捏起尖端在原图中的精确坐标，拖拽时锁定跟随鼠标
-export const STRUGGLE_GRAB = { x: 169, y: 4 };
-// 个别皮肤 struggle 捏起尖端位置不同（如白内为内裤后腰捏起），按皮肤覆盖抓点；未列出的皮肤用 STRUGGLE_GRAB
+// 被拎起（struggle）时捏起尖端/抓点在原图中的精确坐标，拖拽时锁定跟随鼠标
+export const STRUGGLE_GRAB = { x: 169, y: 6 };
+// 全部 9 套皮肤 struggle 抓取点（正装衣领、背心尖端、白内后腰、清凉头顶发梢）
 export const STRUGGLE_GRAB_BY_SKIN = {
-  summer_white_inner: { x: 105, y: 82 }
+  std_black: { x: 169, y: 6 },
+  std_white: { x: 169, y: 6 },
+  vest_black: { x: 166, y: 5 },
+  vest_white: { x: 166, y: 5 },
+  summer_black_socks: { x: 196, y: 12 },
+  summer_white_socks: { x: 196, y: 12 },
+  summer_black_inner: { x: 196, y: 12 },
+  summer_white_inner: { x: 105, y: 82 },
+  summer_barefoot: { x: 196, y: 12 }
+};
+// 按皮肤覆盖落位锚点：清凉系 struggle 为正面直立姿态，裆部下缘与正装/背心斜身姿态不同
+export const POSE_LAYOUT_BY_SKIN = {
+  struggle: {
+    std_black: { ax: 152, ay: 298, s: 1.10 },
+    std_white: { ax: 152, ay: 298, s: 1.10 },
+    vest_black: { ax: 152, ay: 298, s: 1.10 },
+    vest_white: { ax: 152, ay: 298, s: 1.10 },
+    summer_black_socks: { ax: 192, ay: 325, s: 1.05 },
+    summer_white_socks: { ax: 195, ay: 325, s: 1.05 },
+    summer_black_inner: { ax: 196, ay: 333, s: 1.05 },
+    summer_white_inner: { ax: 198, ay: 329, s: 1.05 },
+    summer_barefoot: { ax: 198, ay: 329, s: 1.05 }
+  }
 };
 export const HIP_RATIO = POSE_CANVAS.anchorY / POSE_CANVAS.H;
 export const DEFAULT_SCALE = 0.3;
@@ -29,7 +51,7 @@ export const POSE_LAYOUT = {
   laugh2:   { ax: 175, ay: 385, s: 1.00 },
   typing:   { ax: 165, ay: 370, s: 1.00 },
   shy:      { ax: 203, ay: 392, s: 1.00 },
-  struggle: { ax: 144, ay: 283, s: 1.10 },
+  struggle: { ax: 152, ay: 298, s: 1.10 },
   fall:     { ax: 160, ay: 352, s: 1.05 },
   tumble:   { ax: 215, ay: 166, s: 1.05 },
   sign:     { ax: 195, ay: 383, s: 1.00 },
@@ -192,9 +214,10 @@ export const DEFAULTS = {
     snap_edge: 0,
     // 新建文件夹时偷偷传送过来围观
     peek_folder: 0,
-    // 按住鼠标出现圆环快捷菜单
-    ring_menu: 1,
-    // 截图快捷键
+    // 按住鼠标出现圆环快捷菜单（默认关闭）
+    ring_menu: 0,
+    // 截图功能开关（默认关闭）与快捷键
+    shot_enabled: 0,
     shot_key: 'Ctrl+Alt+S',
     // 桌面右键菜单「召唤大壮」
     summon_menu: 0,
@@ -209,7 +232,7 @@ export const DEFAULTS = {
 
 const BOOL_KEYS = new Set(['follow', 'pin', 'seq', 'clip', 'music', 'remember',
   'sock_black', 'autostart', 'right_click', 'key_log', 'pin_topmost', 'beta_update',
-  'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'summon_menu']);
+  'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_enabled', 'summon_menu']);
 const NUM_KEYS = new Set(['ver', 'x', 'y', 'scale', 'hip', 'music_peak',
   'backlight', 'instances']);
 const LIST_KEYS = new Set(['loop', 'action_order']);
@@ -530,6 +553,7 @@ export function serializeConfig(cfg) {
   push('snap_edge', p.snap_edge ? '1' : '0');
   push('peek_folder', p.peek_folder ? '1' : '0');
   push('ring_menu', p.ring_menu ? '1' : '0');
+  push('shot_enabled', p.shot_enabled ? '1' : '0');
   push('shot_key', p.shot_key || 'Ctrl+Alt+S');
   push('summon_menu', p.summon_menu ? '1' : '0');
   push('instances', Math.min(5, Math.max(0, Math.round(Number(p.instances) || 0))));

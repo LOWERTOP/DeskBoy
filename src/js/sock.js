@@ -285,3 +285,8 @@ if (TAURI && TAURI.event) {
   TAURI.event.listen('sock-fly', e => onFly(e.payload || {}))
     .catch(e => invoke('debug_log', { msg: 'sock listen fail ' + e }).catch(() => {}));
 }
+if (TAURI && TAURI.core) {
+  invoke('sock_take_pending')
+    .then(p => { if (p) onFly(p); })
+    .catch(() => {});
+}

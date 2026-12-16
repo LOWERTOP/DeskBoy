@@ -269,6 +269,12 @@ async function boot() {
   if (TAURI && TAURI.event) {
     await TAURI.event.listen('fx-cmd', e => apply(e.payload));
   }
+  if (TAURI && TAURI.core) {
+    try {
+      const pending = await TAURI.core.invoke('fx_take_pending');
+      if (Array.isArray(pending)) pending.forEach(apply);
+    } catch (_) { /* 忽略 */ }
+  }
 }
 
 boot();

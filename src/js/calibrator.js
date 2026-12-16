@@ -1,6 +1,6 @@
 // 角色助手：自由视图缩放、宽范围体型适配、非破坏性智能抠图与羽化
 import { bridge } from './bridge.js';
-import { DEFAULT_SKIN } from './config.js';
+import { DEFAULT_SKIN, POSE_LAYOUT_BY_SKIN, STRUGGLE_GRAB_BY_SKIN } from './config.js';
 import {
   BUILTIN_DAZHUANG, BINDING_SLOTS, CharacterRegistry,
   normalizeManifest, resolveAssetUrls, inferLegacyRefSize
@@ -733,7 +733,21 @@ async function getActionMedia(spec, variantId, act, allowLiveMatte = true) {
 }
 
 function effectiveFrameParams(act, frameIdx) {
-  return act.frames[Math.min(frameIdx, act.frames.length - 1)] || act.frames[0];
+  const f = act.frames[Math.min(frameIdx, act.frames.length - 1)] || act.frames[0];
+  if (f && frameIdx === 0 && !userTouchedSinceLoad && curSpec && curSpec.builtin && curSpec.id === 'dazhuang') {
+    const ov = POSE_LAYOUT_BY_SKIN[act.id] && POSE_LAYOUT_BY_SKIN[act.id][curVariant];
+    if (ov) return { ...f, ...ov };
+  }
+  return f;
+}
+
+function effectiveGrabPoint(act) {
+  if (!act || !act.grabPoint) return null;
+  if (!userTouchedSinceLoad && curSpec && curSpec.builtin && curSpec.id === 'dazhuang' && act.id === 'struggle') {
+    const ov = STRUGGLE_GRAB_BY_SKIN[curVariant];
+    if (ov) return ov;
+  }
+  return act.grabPoint;
 }
 
 // ---------------- 视图自由缩放 ----------------
@@ -1375,9 +1389,10 @@ async function drawEditor() {
   const ax = Number.isFinite(f.ax) ? f.ax : Math.round(mf.w * 0.5);
   const ay = Number.isFinite(f.ay) ? f.ay : Math.round(mf.h * 0.85);
   drawCrosshair(ctx, ax * zoom, ay * zoom, '#00f0ff', `锚点 (${ax}, ${ay})`);
-  if (act.grabPoint) {
-    drawCrosshair(ctx, act.grabPoint.x * zoom, act.grabPoint.y * zoom, '#39ff14',
-      `抓点 (${act.grabPoint.x}, ${act.grabPoint.y})`);
+  const gp = effectiveGrabPoint(act);
+  if (gp) {
+    drawCrosshair(ctx, gp.x * zoom, gp.y * zoom, '#39ff14',
+      `抓点 (${gp.x}, ${gp.y})`);
   }
   if (matteOpen && matteState.seeds.length) {
     ctx.save();
@@ -1554,7 +1569,7 @@ async function drawSeatPreview() {
     const picked = pickAnimFrame(media, act, performance.now() / 1000);
     if (picked && picked.item) {
       const mf = picked.item;
-      const f = mf.frameCfg || effectiveFrameParams(act, picked.idx);
+      const f = effectiveFrameParams(act, picked.idx);
       const fax = Number.isFinite(f.ax) ? f.ax : mf.w * 0.5;
       const fay = Number.isFinite(f.ay) ? f.ay : mf.h * 0.85;
       const fs = Number.isFinite(f.s) ? f.s : 1;
@@ -2047,7 +2062,9 @@ async function applyPointClick(px, py, isDown) {
 function eventToImgPt(ev) {
   const c = $('editCanvas');
   const r = c.getBoundingClientRect();
-  return [(ev.clientX - r.left) / zoom, (ev.clientY - r.top) / zoom];
+  const sx = (c.width || 1) / Math.max(1, r.width);
+  const sy = (c.height || 1) / Math.max(1, r.height);
+  return [((ev.clientX - r.left) * sx) / zoom, ((ev.clientY - r.top) * sy) / zoom];
 }
 
 $('editCanvas').addEventListener('pointerdown', ev => {
@@ -2125,8 +2142,10 @@ async function finishBoxDrag() {
   const media = await getActionMedia(curSpec, curVariant, act);
   const mf = media[Math.min(curFrameIdx, media.length - 1)];
   if (!mf) return;
-  const x0 = Math.min(drag.x0, drag.x1), y0 = Math.min(drag.y0, drag.y1);
-  const x1 = Math.max(drag.x0, drag.x1), y1 = Math.max(drag.y0, drag.y1);
+  const x0 = clamp(Math.min(drag.x0, drag.x1), 0, mf.w);
+  const y0 = clamp(Math.min(drag.y0, drag.y1), 0, mf.h);
+  const x1 = clamp(Math.max(drag.x0, drag.x1), 0, mf.w);
+  const y1 = clamp(Math.max(drag.y0, drag.y1), 0, mf.h);
   if (x1 - x0 < 4 || y1 - y0 < 4) {
     setToast('框太小了，请重新拖一个范围', true);
     drawEditor();
@@ -3449,6 +3468,12 @@ async function boot() {
     if (isDirty() && canAutoSaveNow()) {
       saveAllChanges({ manual: false, silent: true });
     }
+  });
+  bridge.on('calibrator-close-req', async () => {
+    if (isDirty() && canAutoSaveNow()) {
+      try { await saveAllChanges({ manual: false, silent: true }); } catch (_) {}
+    }
+    await bridge.destroyCalibrator().catch(() => {});
   });
   bridge.on('characters-changed', async () => {
     await registry.refresh();

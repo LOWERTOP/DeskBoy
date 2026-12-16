@@ -1,7 +1,7 @@
 // 渲染引擎：多角色/多帧/动图合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
 import {
   HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, DWELL, DEFAULT_SKIN,
-  STRUGGLE_GRAB_BY_SKIN, EYE_FIXED_BY_SKIN
+  STRUGGLE_GRAB_BY_SKIN, EYE_FIXED_BY_SKIN, POSE_LAYOUT_BY_SKIN
 } from './config.js';
 import { BUILTIN_DAZHUANG, resolveAssetUrls, inferLegacyRefSize } from './character.js';
 import { loadMediaFrames } from './anim_decoder.js';
@@ -163,6 +163,7 @@ export class Engine {
     this.poseTransform = new Map();
     this.sig = new Map();
     this.legBoxCache = new Map();
+    this.legSwingCache = new Map();
     this.history = [];
     this.shuffleBag = []; // 随机模式公平轮播袋：勾选动作每轮各播一次再洗牌
     this.seqMode = false;
@@ -181,11 +182,15 @@ export class Engine {
     this.board = null;
     this.osd = null;
     this.squashK = 1;
-    // 拖拽晃动强度（0~1，由指针速度驱动）：只在抓起→松开之间生效
+    // 拖拽阻尼单摆物理状态（绕抓取锚点旋转，零平移偏移）
+    this.dragAngle = 0;
+    this.dragOmega = 0;
+    this.dragVelX = 0;
+    this.dragVelY = 0;
+    this.dragAccX = 0;
+    this.dragAccY = 0;
+    this.dragLastPushT = 0;
     this.dragShake = 0;
-    // 甩动方向（-1~1 低通）：决定 360° 摆动朝向
-    this.dragDirX = 0;
-    this.dragDirY = 0;
     // 窗口真实物理缩放（原生 set_window_rect 返回的显示器缩放）；0 表示按 WebView dpr
     this.winScale = 0;
     this._webDpr = 1;
@@ -386,13 +391,17 @@ export class Engine {
       const { act, frameEntries, closedImg } = item;
       const compiledFrames = [];
 
+      const skinPose = (charSpec.builtin && charSpec.id === 'dazhuang' && POSE_LAYOUT_BY_SKIN[act.id])
+        ? POSE_LAYOUT_BY_SKIN[act.id][variantId]
+        : null;
+
       for (let idx = 0; idx < frameEntries.length; idx++) {
         const fe = frameEntries[idx];
         const iw = sourceWidth(fe.source);
         const ih = sourceHeight(fe.source);
-        let s = fe.s;
-        let ax = fe.ax;
-        let ay = fe.ay;
+        let s = (idx === 0 && skinPose && Number.isFinite(skinPose.s)) ? skinPose.s : fe.s;
+        let ax = (idx === 0 && skinPose && Number.isFinite(skinPose.ax)) ? skinPose.ax : fe.ax;
+        let ay = (idx === 0 && skinPose && Number.isFinite(skinPose.ay)) ? skinPose.ay : fe.ay;
         if (!Number.isFinite(s) || s <= 0 || !Number.isFinite(ax) || !Number.isFinite(ay)) {
           const fit = computeAutoFit(fe.source, { width: CW, height: CH, anchorY });
           if (!Number.isFinite(s) || s <= 0) {
@@ -453,6 +462,7 @@ export class Engine {
 
     this._buildSig();
     this.legBoxCache.clear();
+    this.legSwingCache.clear();
     this.resize();
     if (kept) {
       this.act = this.hasAction(kept.act) ? kept.act : this.defaultActionId();
@@ -538,6 +548,42 @@ export class Engine {
     return [nx0, ny0, nx1, ny1];
   }
 
+  // 自定义微动框按当前帧原图 (iw x ih) 归一化保存，直接用该帧 tr.iw / tr.ih 映射回主画布
+  _mapImageNormBox(key, frameIdx, [x0, y0, x1, y1]) {
+    const frames = this.actionFrames.get(key);
+    const tr = (frames && frames[frameIdx] && frames[frameIdx].transform) || this.poseTransform.get(key);
+    if (!tr || !tr.iw || !tr.ih) return [x0, y0, x1, y1];
+    const mx0 = (tr.dx + clamp(x0, 0, 1) * tr.iw * tr.s) / this.CW;
+    const my0 = (tr.dy + clamp(y0, 0, 1) * tr.ih * tr.s) / this.CH;
+    const mx1 = (tr.dx + clamp(x1, 0, 1) * tr.iw * tr.s) / this.CW;
+    const my1 = (tr.dy + clamp(y1, 0, 1) * tr.ih * tr.s) / this.CH;
+    return [Math.min(mx0, mx1), Math.min(my0, my1), Math.max(mx0, mx1), Math.max(my0, my1)];
+  }
+
+  resetDragPendulum() {
+    this.dragAngle = 0;
+    this.dragOmega = 0;
+    this.dragVelX = 0;
+    this.dragVelY = 0;
+    this.dragAccX = 0;
+    this.dragAccY = 0;
+    this.dragLastPushT = nowSec();
+    this.dragShake = 0;
+  }
+
+  pushDragMotion(vx, vy, dt) {
+    const dtp = clamp(dt || 0.016, 0.008, 0.08);
+    const ax = clamp((vx - this.dragVelX) / dtp, -24000, 24000);
+    const ay = clamp((vy - this.dragVelY) / dtp, -24000, 24000);
+    this.dragVelX = this.dragVelX * 0.45 + vx * 0.55;
+    this.dragVelY = this.dragVelY * 0.45 + vy * 0.55;
+    this.dragAccX = this.dragAccX * 0.4 + ax * 0.6;
+    this.dragAccY = this.dragAccY * 0.4 + ay * 0.6;
+    this.dragLastPushT = nowSec();
+    const speed = Math.hypot(vx, vy);
+    this.dragShake = clamp(Math.max(this.dragShake * 0.85, speed / 2200), 0, 1);
+  }
+
   setScale(scale) {
     this.scale = clamp(scale, SCALE_MIN, Math.min(SCALE_MAX, this.maxScale || SCALE_MAX));
     this.resize();
@@ -614,6 +660,7 @@ export class Engine {
     this.ctx.imageSmoothingQuality = 'high';
     this.scaleCache.clear();
     this.legBoxCache.clear();
+    this.legSwingCache.clear();
     this.blend = null;
     if (preserveFx && oldDpr > 0) {
       const ratio = dpr / oldDpr;
@@ -925,21 +972,32 @@ export class Engine {
     return box;
   }
 
-  // ---------- 微动 ----------
+  // ---------- 微动（16 档相位离屏缓存，避免每帧 GPU->CPU getImageData 回读） ----------
   _legSwing(now, frame) {
     const y0 = Math.min(this.petH, Math.round(this.hip * this.petH));
     if (this.petH - y0 <= 4) return;
-    const box = this.legBox(this.act, frame ? frame.idx : 0, frame ? frame.canvas : null);
+    const frameIdx = frame ? frame.idx : 0;
+    const box = this.legBox(this.act, frameIdx, frame ? frame.canvas : null);
     if (!box || box.heff <= 4 || box.x1 - box.x0 <= 2) return;
     const bx0 = box.x0, bx1 = box.x1, heff = box.heff;
     const bw = bx1 - bx0;
-    const ph = (now / LEG_PERIOD) * Math.PI * 2;
+    const normPh = (((now / LEG_PERIOD) % 1) + 1) % 1;
+    const step = Math.floor(normPh * 16) % 16;
+    const cacheKey = `${this.act}#${frameIdx}@${this.W}x${this.petH}@${this.hip.toFixed(4)}#${step}`;
+    const ctx = this.stageCtx;
+    const hit = this.legSwingCache.get(cacheKey);
+    if (hit) {
+      ctx.clearRect(bx0, y0, bw, heff);
+      ctx.drawImage(hit, bx0, y0);
+      return;
+    }
+
+    const ph = ((step + 0.5) / 16) * Math.PI * 2;
     const half = 0.5 + 0.5 * Math.sin(ph);
     const kL = 1 - LEG_SWING * half;
     const kR = 1 - LEG_SWING * (1 - half);
     const band = Math.max(2, this.W * 0.09);
     const cx = this.W * (this.anchorX / this.CW);
-    const ctx = this.stageCtx;
     const src = ctx.getImageData(bx0, y0, bw, heff).data;
     const out = new Uint8ClampedArray(bw * heff * 4);
     const tmp = new Float32Array(4), tmp2 = new Float32Array(4);
@@ -1009,7 +1067,12 @@ export class Engine {
         out[i + 2] = out[i + 2] * 255 / a;
       }
     }
-    ctx.putImageData(new ImageData(out, bw, heff), bx0, y0);
+    const tile = makeCanvas(bw, heff);
+    tile.getContext('2d').putImageData(new ImageData(out, bw, heff), 0, 0);
+    if (this.legSwingCache.size >= 64) this.legSwingCache.clear();
+    this.legSwingCache.set(cacheKey, tile);
+    ctx.clearRect(bx0, y0, bw, heff);
+    ctx.drawImage(tile, bx0, y0);
   }
 
   _handTap(now, cfg) {
@@ -1201,8 +1264,9 @@ export class Engine {
   }
 
   // ---------- 自定义微动（区域 / 方向 / 幅度 / 周期） ----------
-  _microMotion(now, cfg) {
-    const box = this._mapNormBox(this.act, Array.isArray(cfg.box) && cfg.box.length >= 4
+  _microMotion(now, cfg, frame) {
+    const frameIdx = frame ? frame.idx : 0;
+    const box = this._mapImageNormBox(this.act, frameIdx, Array.isArray(cfg.box) && cfg.box.length >= 4
       ? cfg.box : [0.30, 0.52, 0.70, 0.98]);
     const x0 = clamp(Math.floor(box[0] * this.W), 0, this.W - 2);
     const y0 = clamp(Math.floor(box[1] * this.petH), 0, this.petH - 2);
@@ -1218,13 +1282,16 @@ export class Engine {
     const ctx = this.stageCtx;
 
     if (mode === 'rotate' || mode === 'breath') {
-      // 旋转 / 呼吸：整块区域做刚体变换
+      // 旋转 / 呼吸：严格裁剪在框选区域 (x0, y0, w, h) 内做局部变换，绝不溢出影响全图
       const sx = this.scratchCtx;
       sx.clearRect(0, 0, this.W, this.petH);
       sx.drawImage(this.stage, 0, 0);
       ctx.clearRect(x0, y0, w, h);
       const cx = x0 + w / 2, cy = y0 + h / 2;
       ctx.save();
+      ctx.beginPath();
+      ctx.rect(x0, y0, w, h);
+      ctx.clip();
       ctx.translate(cx, cy);
       if (mode === 'rotate') ctx.rotate((amp * s) * Math.PI / 180);
       else ctx.scale(1 + 0.02 * s * Math.min(4, amp / 4), 1);
@@ -1233,7 +1300,7 @@ export class Engine {
       return;
     }
 
-    // 左右摆 / 上下点头：带权重的双线性 warp，区域边缘平滑过渡
+    // 左右摆 / 上下点头：带权重的双线性 warp，左右两侧用完整 2π 汉宁窗平滑归零
     const dx = mode === 'sway' ? Math.round(amp * s) : 0;
     const dy = mode === 'nod' ? Math.round(amp * s) : 0;
     if (!dx && !dy) return;
@@ -1244,7 +1311,7 @@ export class Engine {
       const t = h > 1 ? y / (h - 1) : 0;
       const wgt = mode === 'sway' ? t : (1 - t);
       for (let x = 0; x < w; x++) {
-        const wx = w > 1 ? (1 - Math.cos((x / (w - 1)) * Math.PI)) * 0.5 : 1;
+        const wx = w > 1 ? (1 - Math.cos((x / (w - 1)) * Math.PI * 2)) * 0.5 : 1;
         const k = wgt * wx;
         const fx = clamp(x - dx * k, 0, w - 1);
         const fy = clamp(y - dy * k, 0, h - 1);
@@ -1404,21 +1471,38 @@ export class Engine {
     st.clearRect(0, 0, W, petH);
 
     if (this.dragging) {
-      // 拖拽甩动：只在「抓起 → 松开」这段生效，且完全由甩动速度驱动。
-      // 按住不动 / 慢慢移动时不摇；朝任意方向甩，图片绕抓取点朝甩动方向摆（360°）
+      // 拖拽阻尼单摆：以鼠标抓取锚点 (gx, gy) 为固定圆心，零平移偏移，由水平/垂直加速度驱动真实摆荡
+      if (now - (this.dragLastPushT || 0) > 0.045) {
+        const stopAx = -this.dragVelX / 0.06;
+        this.dragAccX = this.dragAccX * 0.5 + stopAx * 0.5;
+        this.dragVelX *= Math.exp(-dt * 18);
+        this.dragVelY *= Math.exp(-dt * 18);
+      }
+      const gOverL = 52.0;
+      const damping = 2.8;
+      const gEff = clamp(1 + (this.dragAccY || 0) / 3600, 0.45, 2.2);
+      const subDt = dt * 0.5;
+      for (let k = 0; k < 2; k++) {
+        const alpha = -gOverL * gEff * Math.sin(this.dragAngle)
+          - damping * this.dragOmega
+          + clamp(this.dragAccX || 0, -24000, 24000) / 1050;
+        this.dragOmega += alpha * subDt;
+        this.dragAngle += this.dragOmega * subDt;
+        if (this.dragAngle > 1.15) {
+          this.dragAngle = 1.15;
+          if (this.dragOmega > 0) this.dragOmega *= -0.35;
+        } else if (this.dragAngle < -1.15) {
+          this.dragAngle = -1.15;
+          if (this.dragOmega < 0) this.dragOmega *= -0.35;
+        }
+      }
+      this.dragAccX *= Math.exp(-dt * 14);
+      this.dragAccY *= Math.exp(-dt * 14);
       const [gx, gy] = this.grabPointStage();
-      const s = clamp(this.dragShake, 0, 1);
-      const dx = clamp(this.dragDirX || 0, -1, 1);
-      const dy = clamp(this.dragDirY || 0, -1, 1);
-      if (s > 0.02) {
-        const ph = Math.sin(now * Math.PI * 2 * (1.2 + 1.6 * s));
-        const amp = 18 * s;
-        const ox = amp * ph * dx;
-        const oy = amp * 0.8 * ph * dy;
-        const ang = ((12 * s * (dx >= 0 ? 1 : -1)) * ph) * Math.PI / 180;
+      if (Math.abs(this.dragAngle) > 0.001) {
         st.save();
-        st.translate(gx + ox, gy + oy);
-        st.rotate(ang);
+        st.translate(gx, gy);
+        st.rotate(this.dragAngle);
         st.drawImage(img, -gx, -gy);
         st.restore();
       } else {
@@ -1468,7 +1552,7 @@ export class Engine {
     if (eff.blush && eff.blush.enabled) this._blush(now, eff.blush);
     if (eff.microMotion && eff.microMotion.enabled !== false
       && !this.dragging && !this.phys && !this.blend) {
-      this._microMotion(now, eff.microMotion);
+      this._microMotion(now, eff.microMotion, frame);
     }
     // 鼠标摇晃不再驱动身体抖动；只保留「委屈抱腿」自身的轻晃
     let sway = 0;
@@ -1504,15 +1588,17 @@ export class Engine {
 
     // 拖拽晃动衰减 + 头晕星星
     if (this.dragging) {
-      this.dragShake *= Math.exp(-dt * 6.5);
+      this.dragShake *= Math.exp(-dt * 4.5);
       if (!eff.dizzy || eff.dizzy.enabled !== false) {
-        this._drawDizzy(ctx, now, 0.35 + 0.65 * this.dragShake, eff.dizzy);
+        const swingRatio = clamp(Math.abs(this.dragAngle) / 0.7 + Math.abs(this.dragOmega) / 5.0, 0, 1);
+        this._drawDizzy(ctx, now, 0.35 + 0.65 * Math.max(this.dragShake, swingRatio), eff.dizzy);
       }
-    } else if (this.dragShake > 0.001) {
+    } else if (this.dragShake > 0.001 || Math.abs(this.dragAngle) > 0.001) {
       this.dragShake *= Math.exp(-dt * 12.0);
-      this.dragDirX *= Math.exp(-dt * 6.0);
-      this.dragDirY *= Math.exp(-dt * 6.0);
+      this.dragAngle *= Math.exp(-dt * 12.0);
+      this.dragOmega = 0;
       if (this.dragShake < 0.01) this.dragShake = 0;
+      if (Math.abs(this.dragAngle) < 0.001) this.dragAngle = 0;
     }
 
     // 打字流汗：按最近 1 秒按键频率平滑触发
