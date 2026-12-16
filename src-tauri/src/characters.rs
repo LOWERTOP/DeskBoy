@@ -1498,7 +1498,7 @@ pub fn save_asset_bytes(
         if seg.is_empty() || seg == "." {
             continue;
         }
-        if seg == ".." {
+        if seg == ".." || seg.contains(':') {
             return Err("非法素材路径".to_string());
         }
         clean_rel.push(seg);
@@ -1507,18 +1507,41 @@ pub fn save_asset_bytes(
         return Err("仅支持保存 PNG / GIF / WebP / JPG 图片".to_string());
     }
     let target = base.join(&clean_rel);
+    // 逐段建目录并在每段后校验未越界：父目录是 symlink 时不在外部建目录
     if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        let parent_can = parent.canonicalize().map_err(|e| e.to_string())?;
-        if !parent_can.starts_with(&base) {
-            return Err("路径越界被拦截".to_string());
+        let mut cur = base.clone();
+        if let Ok(rel_parent) = parent.strip_prefix(&base) {
+            for seg in rel_parent.components() {
+                cur.push(seg.as_os_str());
+                if fs::symlink_metadata(&cur)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false)
+                {
+                    return Err("素材路径含符号链接，已拒绝".to_string());
+                }
+                fs::create_dir_all(&cur).map_err(|e| e.to_string())?;
+                let can = cur.canonicalize().map_err(|e| e.to_string())?;
+                if !can.starts_with(&base) {
+                    return Err("路径越界被拦截".to_string());
+                }
+            }
         }
+    }
+    if fs::symlink_metadata(&target)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err("素材目标是符号链接，已拒绝".to_string());
     }
     let tmp = target.with_extension(format!("tmp.{}", now_millis()));
     fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     if fs::rename(&tmp, &target).is_err() {
-        fs::write(&target, bytes).map_err(|e| e.to_string())?;
-        let _ = fs::remove_file(&tmp);
+        // 不用跟随 symlink 的直写兜底：先删目标再 rename，仍失败报错
+        let _ = fs::remove_file(&target);
+        if let Err(e) = fs::rename(&tmp, &target) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
     }
     let rev = monotonic_rev(now_millis(), true);
     Ok(read_entry_with_rev(&base, char_id, Some(rev), None))

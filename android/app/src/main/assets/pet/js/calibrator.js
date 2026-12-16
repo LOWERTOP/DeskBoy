@@ -260,6 +260,7 @@ async function inflateRawBytes(bytes) {
 }
 
 async function parseZipBlob(blob) {
+  if (blob.size > 256 * 1024 * 1024) throw new Error('ZIP 文件过大（上限 256MB）');
   const buf = await blob.arrayBuffer();
   const view = new DataView(buf);
   const bytes = new Uint8Array(buf);
@@ -270,9 +271,12 @@ async function parseZipBlob(blob) {
   }
   if (eocd < 0) throw new Error('无效的 ZIP 文件（未找到中央目录）');
   const totalEntries = view.getUint16(eocd + 10, true);
+  if (totalEntries > 4096) throw new Error('ZIP 条目过多（上限 4096）');
   const cdOffset = view.getUint32(eocd + 16, true);
   const utf8Dec = new TextDecoder('utf-8');
   const entries = [];
+  const seenPaths = new Set();
+  let totalOut = 0;
   let ptr = cdOffset;
   for (let i = 0; i < totalEntries; i++) {
     if (view.getUint32(ptr, true) !== 0x02014b50) break;
@@ -282,9 +286,16 @@ async function parseZipBlob(blob) {
     const extraLen = view.getUint16(ptr + 30, true);
     const commentLen = view.getUint16(ptr + 32, true);
     const lfhOff = view.getUint32(ptr + 42, true);
+    const rawSize = view.getUint32(ptr + 24, true);
     const name = utf8Dec.decode(bytes.subarray(ptr + 46, ptr + 46 + nameLen)).replace(/\\/g, '/');
     ptr += 46 + nameLen + extraLen + commentLen;
     if (name.endsWith('/') || name.startsWith('__MACOSX/') || name.includes('..')) continue;
+    const lowName = name.toLowerCase();
+    if (seenPaths.has(lowName)) throw new Error('ZIP 含重复路径：' + name);
+    seenPaths.add(lowName);
+    if (rawSize > 64 * 1024 * 1024) throw new Error('ZIP 单文件过大：' + name);
+    totalOut += rawSize;
+    if (totalOut > 512 * 1024 * 1024) throw new Error('ZIP 解压总量过大（上限 512MB）');
     if (view.getUint32(lfhOff, true) !== 0x04034b50) continue;
     const lNameLen = view.getUint16(lfhOff + 26, true);
     const lExtraLen = view.getUint16(lfhOff + 28, true);
@@ -1207,8 +1218,11 @@ async function saveAllChanges({ manual = false, silent = false } = {}) {
           if (curSpec.builtin) curSpec.hasOverride = true;
           curSpec.rev = (entry && entry.rev) || (curSpec.rev + 1);
           curSessionKey = curSpec.id;
-          lastSavedManifestJson = JSON.stringify(buildExportManifest());
+          // 只把实际写入的快照记为已保存：保存期间的新编辑保持 dirty，
+          // 由 saveQueued/自动保存再落盘，不误标已保存
+          lastSavedManifestJson = JSON.stringify(manifest);
           initialSpecJson = lastSavedManifestJson;
+          if (JSON.stringify(buildExportManifest()) !== lastSavedManifestJson) saveQueued = true;
           mediaCache.clear();
           await registry.refresh();
           renderSourceSelectors();
@@ -4280,7 +4294,10 @@ async function saveFileWithDialog({ defaultName, filterName, filterExts, mimeTyp
 if ($('btnSetExportDir')) $('btnSetExportDir').onclick = pickDefaultExportDir;
 if ($('btnClearExportDir')) $('btnClearExportDir').onclick = clearDefaultExportDir;
 
+let exportInFlight = false;
 $('btnExportZip').onclick = async () => {
+  if (exportInFlight) return setToast('正在导出，请勿重复点击');
+  exportInFlight = true;
   try {
     const exportAllVariants = !!($('chkExportAllVariants') && $('chkExportAllVariants').checked);
     const variantIds = exportAllVariants
@@ -4299,8 +4316,10 @@ $('btnExportZip').onclick = async () => {
         const hit = editedAssets.get(assetKey(vid, relPath));
         if (hit) return hit;
       }
-      for (const item of editedAssets.values()) {
-        if (item && item.diskRelPath === relPath) return item;
+      // 只认导出变体的编辑图，不把未导出变体的图带进单变体包
+      for (const [key, item] of editedAssets.entries()) {
+        if (item && item.diskRelPath === relPath
+          && variantIds.some(vid => key.startsWith(vid + '::'))) return item;
       }
       return null;
     };
@@ -4329,15 +4348,15 @@ $('btnExportZip').onclick = async () => {
       const edited = editedAssets.get(assetKey(variantId, rel)) || findEdited(diskRel);
       const zipPath = zipPathOverride || (edited ? (edited.diskRelPath || diskRel) : diskRel);
       if (added.has(zipPath)) return;
-      added.add(zipPath);
-
+      // 成功加入 entries 后才标记，失败不堵死同路径后续重试
+      const markAdded = () => added.add(zipPath);
       if (edited) {
         const bytes = edited.pngBytes || await canvasToPngBytes(edited.canvas);
-        entries.push({ path: zipPath, data: bytes });
+        markAdded(); entries.push({ path: zipPath, data: bytes });
         return;
       }
       if (pendingRawBlobs.has(diskRel)) {
-        entries.push({ path: zipPath, data: pendingRawBlobs.get(diskRel) });
+        markAdded(); entries.push({ path: zipPath, data: pendingRawBlobs.get(diskRel) });
         return;
       }
       const urls = resolveAssetUrls(curSpec, variantId, rel, {
@@ -4345,15 +4364,18 @@ $('btnExportZip').onclick = async () => {
       });
       for (const u of urls) {
         try {
-          const resp = await fetch(u);
+          if (/^https?:\/\/(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|localhost|\[::1\])/i.test(u)) continue;
+          const resp = await fetch(u, { signal: AbortSignal.timeout(15000) });
           if (resp.ok) {
-            entries.push({ path: zipPath, data: new Uint8Array(await resp.arrayBuffer()) });
+            const buf = await resp.arrayBuffer();
+            if (buf.byteLength > 64 * 1024 * 1024) continue;
+            markAdded(); entries.push({ path: zipPath, data: new Uint8Array(buf) });
             return;
           }
         } catch (_) {}
       }
       if (canvasFallback) {
-        entries.push({ path: zipPath, data: await canvasToPngBytes(canvasFallback) });
+        markAdded(); entries.push({ path: zipPath, data: await canvasToPngBytes(canvasFallback) });
         return;
       }
       missingAssets.push(zipPath);
@@ -4391,6 +4413,8 @@ $('btnExportZip').onclick = async () => {
     setToast(`已导出${scopeLabel}角色包（${entries.length} 个文件${missingAssets.length ? `，缺 ${missingAssets.length} 个素材` : ''}）：${res.path}`, missingAssets.length > 0);
   } catch (err) {
     setToast('导出 ZIP 失败：' + err.message, true);
+  } finally {
+    exportInFlight = false;
   }
 };
 

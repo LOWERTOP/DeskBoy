@@ -352,11 +352,13 @@ export const bridge = {
   // 别的桌宠的飞袜在飞时，本窗口的取消/收尾不会误关它。
   async sockStart(x0, y0, tx, ty, scale, skin, spriteOrSockBlack = '', maybeSpriteUrl = '') {
     if (!hasTauri) return null;
-    const spriteUrl = typeof spriteOrSockBlack === 'string'
-      ? spriteOrSockBlack
-      : (typeof maybeSpriteUrl === 'string' ? maybeSpriteUrl : '');
+    const spriteUrls = (Array.isArray(spriteOrSockBlack) ? spriteOrSockBlack
+      : (typeof spriteOrSockBlack === 'string' && spriteOrSockBlack ? [spriteOrSockBlack]
+        : (Array.isArray(maybeSpriteUrl) ? maybeSpriteUrl
+          : (typeof maybeSpriteUrl === 'string' && maybeSpriteUrl ? [maybeSpriteUrl] : []))))
+      .filter(u => typeof u === 'string' && u);
     const req = TAURI.core.invoke('sock_start',
-      { x0, y0, tx, ty, scale, skin, spriteUrl: spriteUrl || null });
+      { x0, y0, tx, ty, scale, skin, spriteUrl: spriteUrls[0] || null, spriteUrls });
     this._sockStartReq = req; // sockHide 先等它落定，拿到本轮 gen 再 hide
     try {
       const gen = await req;

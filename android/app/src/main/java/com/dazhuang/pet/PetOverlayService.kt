@@ -285,7 +285,15 @@ class PetOverlayService : Service() {
         }
     }
 
-    fun setWindowRect(x: Int, y: Int, w: Int, h: Int) {
+    fun setWindowRect(xIn: Int, yIn: Int, wIn: Int, hIn: Int) {
+        val dm = resources.displayMetrics
+        val d0 = if (dm.density > 0f) dm.density else 1f
+        val sw = (dm.widthPixels / d0).toInt()
+        val sh = (dm.heightPixels / d0).toInt()
+        val w = wIn.coerceIn(16, maxOf(16, sw * 2))
+        val h = hIn.coerceIn(16, maxOf(16, sh * 2))
+        val x = xIn.coerceIn(-sw, sw * 2)
+        val y = yIn.coerceIn(-sh, sh * 2)
         // 面板打开期间前端算出来的仍是桌宠尺寸，先记下来，等面板关闭时按它还原
         lastPetRect[0] = x
         lastPetRect[1] = y

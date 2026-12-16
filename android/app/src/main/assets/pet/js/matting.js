@@ -634,6 +634,19 @@ function crc32(bytes) {
  * 零依赖 ZIP (Store) 打包器：entries = [{ path, data: Uint8Array | string }]
  */
 export function buildZipBlob(entries) {
+  if (entries.length > 65535) throw new Error('ZIP 条目过多');
+  const seen = new Set();
+  let totalSize = 0;
+  for (const item of entries) {
+    const path = String(item.path).replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!path || path.split('/').includes('..') || /^[a-zA-Z]:/.test(path)) {
+      throw new Error('ZIP 路径非法：' + item.path);
+    }
+    if (seen.has(path.toLowerCase())) throw new Error('ZIP 路径重复：' + path);
+    seen.add(path.toLowerCase());
+    totalSize += (item.data && item.data.length) || 0;
+    if (totalSize > 0xffffffff) throw new Error('ZIP 总大小超出格式上限');
+  }
   const enc = new TextEncoder();
   const parts = [];
   const centrals = [];

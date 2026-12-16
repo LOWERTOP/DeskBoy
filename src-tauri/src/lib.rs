@@ -755,6 +755,7 @@ async fn sock_start(
     skin: String,
     _sock_black: Option<bool>,
     sprite_url: Option<String>,
+    sprite_urls: Option<Vec<String>>,
 ) -> Result<u64, String> {
     // 来源仲裁（M17）：记录发起窗口与代次，后到者接管单 sock 窗口，
     // 先到者的 hide/move 带旧代次会被忽略，不误关接管者的飞袜
@@ -764,7 +765,7 @@ async fn sock_start(
     let payload = serde_json::json!({
         "x0": x0, "y0": y0, "tx": tx, "ty": ty,
         "scale": scale, "skin": skin,
-        "spriteUrl": sprite_url,
+        "spriteUrl": sprite_url, "spriteUrls": sprite_urls,
         "source": source, "gen": gen
     });
     if let Ok(mut owner) = state.sock_owner.lock() {
@@ -786,6 +787,7 @@ async fn sock_start(
         }
     }
     let _g = Guard(&SOCK_BUILD_BUSY);
+    let existed = app.get_webview_window("sock").is_some();
     let sock = if let Some(w) = app.get_webview_window("sock") {
         w
     } else {
@@ -816,6 +818,13 @@ async fn sock_start(
     let _ = sock.set_ignore_cursor_events(true);
     let _ = sock.show();
     let _ = sock.emit("sock-fly", payload);
+    if existed {
+        // 窗口已热、emit 已投递：清 pending，防窗口异常重载时重放旧飞袜；
+        // 冷建窗时保留 pending，等页面 boot 时 sock_take_pending 取走
+        if let Ok(mut pending) = state.pending_sock.lock() {
+            *pending = None;
+        }
+    }
     Ok(gen)
 }
 
@@ -884,7 +893,9 @@ fn sock_hide(
         let hide_gen = state.sock_hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let h = app.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(4));
+            // 热缓存 90 秒：4 秒销毁会让每次自动轮播首发都冷建 WebView，
+            // 飞行被页面加载延迟推入第二循环（观感为第一轮没扔）
+            std::thread::sleep(Duration::from_secs(90));
             let st = h.state::<AppState>();
             if st.sock_hide_gen.load(Ordering::SeqCst) == hide_gen {
                 if let Some(w) = h.get_webview_window("sock") {
@@ -1155,7 +1166,14 @@ fn download_update(app: AppHandle, state: State<AppState>) -> Result<String, Str
 
 #[tauri::command]
 fn install_update(app: AppHandle, path: String) -> Result<(), String> {
-    updater::install(&app, &path)
+    // 只接受本程序下载目录内的安装包，前端传入的任意路径不执行
+    let dir = std::env::temp_dir().join("dazhuang-update");
+    let canon = std::fs::canonicalize(&path).map_err(|_| "安装包不存在".to_string())?;
+    let dir_canon = std::fs::canonicalize(&dir).map_err(|_| "安装包不存在".to_string())?;
+    if !canon.starts_with(&dir_canon) {
+        return Err("安装包路径不在更新下载目录内，已拒绝".into());
+    }
+    updater::install(&app, &canon.to_string_lossy())
 }
 
 #[tauri::command]
@@ -2994,7 +3012,9 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "panel" {
-                    let _ = window.app_handle().emit("panel-close", serde_json::json!({}));
+                    // Alt+F4 与失焦/关闭按钮统一走隐藏+恢复 Z 序，不直接销毁
+                    api.prevent_close();
+                    hide_panel_restore(&window.app_handle());
                 } else if window.label() == "fx" {
                     platform::set_fx_hwnd(0);
                     if let Ok(mut pending) = window.app_handle().state::<AppState>().pending_fx.lock() {
@@ -3020,7 +3040,9 @@ pub fn run() {
                         let _ = window.app_handle().emit("calibrator-close-req", serde_json::json!({}));
                         let h = window.app_handle().clone();
                         std::thread::spawn(move || {
-                            std::thread::sleep(Duration::from_millis(1500));
+                            // 前端保存完成后主动 destroy；这里只是长超时兜底，
+                            // 1.5 秒会中断大素材保存形成不一致角色包
+                            std::thread::sleep(Duration::from_secs(20));
                             let st = h.state::<AppState>();
                             if st.calibrator_closing.swap(false, Ordering::SeqCst) {
                                 if let Some(w) = h.get_webview_window("calibrator") {

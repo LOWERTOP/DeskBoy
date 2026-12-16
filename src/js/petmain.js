@@ -510,6 +510,10 @@ async function boot() {
     engine.act = S.cfg.pet.action;
     engine.prevAct = engine.act;
     engine.actT0 = now();
+    // 恢复动作也要给停留时长，否则首 tick 立即自动切换（恢复成扔袜子永不发射）
+    const meta0 = engine.getActionMeta(engine.act);
+    const range0 = (meta0 && meta0.dwell) || [8, 20];
+    engine.dwellUntil = now() + Math.max(3.5, range0[0] + Math.random() * Math.max(0, range0[1] - range0[0]));
   }
   // 先绑事件/注册热键/启动 tick 再 show：旧顺序 show 在 bindEvents 前，
   // 窗口已可见但点不动、热键未注册（M9）
@@ -1407,7 +1411,7 @@ async function onSummon(p) {
       const meta = engine.getActionMeta(throwAct);
       const proj = meta && meta.projectile;
       const spriteUrl = (proj && proj.file)
-        ? (resolveAssetUrls(S.charSpec, engine.variantId, proj.file)[0] || '') : '';
+        ? resolveAssetUrls(S.charSpec, engine.variantId, proj.file) : '';
       const hx = S.x + lay.W * s * 0.26;
       const hy = S.y + lay.H * s * 0.28;
       const mon = monitorAt(p.x, p.y);
@@ -1420,7 +1424,7 @@ async function onSummon(p) {
           x0: p.x, y0: p.y, x1: p.x, y1: offY, dur: 520, size: 20
         });
       }
-      await sleep(650);
+      await sleep(1750); // 等飞袜+命中特效播完再隐藏，冷窗时不截断/不清 pending
       bridge.sockHide();
     }
     if (info) bridge.fxSend({ type: 'clear', layer: 'fx' });
@@ -1430,7 +1434,10 @@ async function onSummon(p) {
   } finally {
     if (info) bridge.fxHide();
     S.show = null;
-    engine.dwellUntil = now() + 1;
+    // 演出结束切走投掷动作，避免 updateThrowMirror 再朝光标补发一发
+    const throwAct2 = engine.resolveBinding('remindThrow');
+    if (throwAct2 && engine.act === throwAct2) engine.setAction(engine.pickNext(), now(), { dwell: 2.5 });
+    else engine.dwellUntil = now() + 1;
   }
 }
 
@@ -2189,6 +2196,7 @@ function endRemind(cancelled) {
 let throwMirrorCycle = '';
 let throwLaunchedCycle = '';
 let throwLastElapsed = -1; // 上游 2.2.6-17 修复：动作重入时重置发射去重
+let throwLastTryAt = -10; // 发射重试节流
 function updateThrowMirror(t) {
   const meta = engine.getActionMeta(engine.act);
   if (!meta || !meta.projectile) {
@@ -2209,16 +2217,26 @@ function updateThrowMirror(t) {
   if (elapsed < throwLastElapsed) { throwMirrorCycle = ''; throwLaunchedCycle = ''; }
   throwLastElapsed = elapsed;
   const cycleIdx = Math.floor(elapsed / total);
-  const cycle = engine.act + ':' + cycleIdx;
+  // 去重键必须含 actT0：经其它动作快速切回/恢复预览时，中间动作可能不足一帧
+  // tick，去重记录未被清空，旧键 sock:0 会吞掉重入后的第一轮发射
+  // （表现为第一轮不扔、第二轮才扔）。每次进入动作 actT0 不同，第一轮必发射。
+  const cycle = engine.act + ':' + engine.actT0.toFixed(3) + ':' + cycleIdx;
   // 真扔出袜子：所有激活路径（动作循环/手动预览）到抛掷帧每轮发射一次飞袜朝鼠标。
   // 提醒触发路径由 updateRemind 自行发射（带取消校验），此处跳过防双发。
   const launchIdx = Math.min(frames.length - 1, meta.projectile.launchFrame || 0);
   let launchAt = 0;
   for (let i = 0; i < launchIdx; i++) launchAt += Math.max(0.05, frames[i].dur || meta.frameDur || 0.45);
   const inCycle = elapsed - cycleIdx * total;
-  if (!(S.remind && S.remind.phase === 'sock') && throwLaunchedCycle !== cycle && inCycle >= launchAt) {
-    throwLaunchedCycle = cycle;
-    launchProjectile(meta, { preview: true, action: engine.act });
+  if (IS_MAIN && !S.hidden && !S.show && !S.peek && !S.ring
+      && !(S.remind && S.remind.phase === 'sock') && throwLaunchedCycle !== cycle
+      && inCycle >= launchAt && t - throwLastTryAt > 0.15) {
+    // 成功确认后才消费去重：取光标/IPC 失败时本轮帧窗内节流重试，
+    // 不再一失败整轮无袜、等第二循环才有可能激活
+    throwLastTryAt = t;
+    const cyc = cycle;
+    launchProjectile(meta, { preview: true, action: engine.act })
+      .then(ok => { if (ok) throwLaunchedCycle = cyc; })
+      .catch(() => {});
   }
   if (cycle === throwMirrorCycle) return;
   throwMirrorCycle = cycle;
@@ -2249,8 +2267,23 @@ function updateThrowMirror(t) {
   }).catch(() => {});
 }
 
-function launchProjectile(throwMeta, opts = {}) {
-  if (!bridge.isDesktop()) return;
+// 投掷动作保护期：进入后到抛掷帧发射+飞袜过场结束前，打字/听歌/悬停守卫
+// 不得抢走动作，否则自动切换到扔袜子后第一轮还没扔就被切走。
+function throwGuardActive(t) {
+  const meta = engine.getActionMeta(engine.act);
+  if (!meta || !meta.projectile || (S.remind && S.remind.phase === 'sock')) return false;
+  const frames = engine.actionFrames.get(engine.act) || [];
+  if (!frames.length) return false;
+  const launchIdx = Math.min(frames.length - 1, meta.projectile.launchFrame || 0);
+  let launchAt = 0;
+  for (let i = 0; i < launchIdx; i++) launchAt += Math.max(0.05, frames[i].dur || meta.frameDur || 0.45);
+  const total = Math.max(0.5, frames.reduce((a, f) => a + Math.max(0.05, f.dur || meta.frameDur || 0.45), 0));
+  const inCycle = Math.max(0, t - engine.actT0) % total;
+  return inCycle < launchAt + 0.65;
+}
+
+async function launchProjectile(throwMeta, opts = {}) {
+  if (!bridge.isDesktop()) return false;
   const rid = S.remind && S.remind.id;
   const proj = throwMeta && throwMeta.projectile;
   const origin = (proj && Array.isArray(proj.origin)) ? proj.origin : [0.26, 0.28];
@@ -2260,18 +2293,20 @@ function launchProjectile(throwMeta, opts = {}) {
     ? S.throwOriginX : origin[0];
   const x0 = S.x + lay.W * s * ox;
   const y0 = S.y + lay.H * s * origin[1];
+  // 候选 URL 全部下发：本地覆盖目录可能没有 sockfly，只取 [0] 会 404 导致整轮不飞
   const spriteUrl = (proj && proj.file)
-    ? (resolveAssetUrls(S.charSpec, engine.variantId, proj.file)[0] || '')
+    ? resolveAssetUrls(S.charSpec, engine.variantId, proj.file)
     : '';
-  bridge.cursorPos().then(cur => {
-    if (!cur) return;
-    // 取光标是异步的：期间提醒可能已被双击取消，取消后不再飞出一只
-    // 手动预览触发（opts.preview）不依赖提醒状态，动作仍在播放即飞
-    if (!opts.preview && (!S.remind || S.remind.id !== rid)) return;
-    if (opts.preview && engine.act !== opts.action) return;
-    bridge.sockStart(x0, y0, cur[0], cur[1], engine.scale,
-      engine.variantId || S.cfg.pet.skin, spriteUrl);
-  }).catch(() => { /* 取不到光标就不飞 */ });
+  let cur = null;
+  try { cur = await bridge.cursorPos(); } catch (_) { return false; }
+  if (!cur) return false;
+  // 取光标是异步的：期间提醒可能已被双击取消，取消后不再飞出一只
+  // 手动预览触发（opts.preview）不依赖提醒状态，动作仍在播放即飞
+  if (!opts.preview && (!S.remind || S.remind.id !== rid)) return false;
+  if (opts.preview && engine.act !== opts.action) return false;
+  const gen = await bridge.sockStart(x0, y0, cur[0], cur[1], engine.scale,
+    engine.variantId || S.cfg.pet.skin, spriteUrl);
+  return typeof gen === 'number';
 }
 
 function updateRemind(t) {
@@ -2309,15 +2344,20 @@ function updateRemind(t) {
   for (let i = 0; i < launchIdx; i++) launchAt += durs[i];
 
   const elapsed = t - r.cycleT0;
-  if (!r.launched && elapsed >= launchAt) {
-    r.launched = true;
+  if (!r.launched && !r.launching && elapsed >= launchAt && t - (r.lastTryAt || -10) > 0.15) {
     if ((meta && meta.projectile) || S.charSpec.id === 'dazhuang') {
-      launchProjectile(meta);
-    }
+      r.launching = true;
+      r.lastTryAt = t;
+      launchProjectile(meta).then(ok => {
+        r.launching = false;
+        if (ok) r.launched = true; // 成功才消费，失败本轮重试
+      }).catch(() => { r.launching = false; });
+    } else r.launched = true;
   }
   if (elapsed >= total) {
     r.cycleT0 = t;
     r.launched = false;
+    r.launching = false;
     engine.actT0 = t;
   }
 }
@@ -2368,6 +2408,9 @@ async function onPanelCmd(p) {
         if (engine.act !== p.action) {
           S.typingActive = false;
           S.shyActive = false;
+          engine.setAction(p.action, now(), { dwell: 3600 });
+        } else if (engine.getActionMeta(p.action)?.projectile) {
+          // 已在投掷动作时划过预览也要从头播并重新发射，不能只延长停留
           engine.setAction(p.action, now(), { dwell: 3600 });
         } else {
           engine.dwellUntil = now() + 3600;
@@ -2580,7 +2623,7 @@ function tickInner() {
     S.shyUntil = t + HOVER_KEEP;
     if (hoverAct && engine.act === hoverAct) {
       S.shyActive = true;
-    } else if (!busy && hoverAct) {
+    } else if (!busy && hoverAct && !throwGuardActive(t)) {
       S.shyActive = true;
       engine.setAction(hoverAct, t, { dwell: 1e9 });
     }
@@ -2591,7 +2634,7 @@ function tickInner() {
   if (t < S.typingUntil && !S.hidden && !S.phys && !S.remind && !S.dragging && !S.show && !S.peek
     && typingAct && engine.hasAction(typingAct)) {
     S.typingActive = true;
-    if (engine.act !== typingAct && !engine.blend) {
+    if (engine.act !== typingAct && !engine.blend && !throwGuardActive(t)) {
       S.shyActive = false;
       engine.setAction(typingAct, t, { dwell: 1e9 });
     }
@@ -2629,9 +2672,9 @@ function tickInner() {
         if (S.musicLoudT0 && t - S.musicLoudT0 >= MUSIC_START) {
           S.musicOn = true;
           S.noteAt = 0;
-          engine.setAction(musicAct, t, { dwell: 1e9 });
+          if (!throwGuardActive(t)) engine.setAction(musicAct, t, { dwell: 1e9 });
         }
-      } else if (engine.act !== musicAct && !engine.blend
+      } else if (engine.act !== musicAct && !engine.blend && !throwGuardActive(t)
         && !S.typingActive && !S.shyActive && t >= S.typingUntil) {
         engine.setAction(musicAct, t, { dwell: 1e9 });
         S.noteAt = 0;
@@ -2747,12 +2790,17 @@ function tickInner() {
   // 配置落盘
   if (S.dirty && t - S.saveAt > 1.2) {
     S.saveAt = t;
-    S.dirty = false;
-    persist();
+    persist(); // 成功后才清 dirty，失败自动重试（见 persist））
   }
 }
 
-async function persist() {
+let persistChain = Promise.resolve();
+function persist() {
+  // 串行化：并发 persist 的旧快照不得后完成覆盖新配置
+  persistChain = persistChain.then(() => persistOnce()).catch(() => {});
+  return persistChain;
+}
+async function persistOnce() {
   // 额外的大壮不写配置：它们的皮肤 / 动作 / 大小每次启动随机，
   // 写盘只会和主窗口互相覆盖
   if (!IS_MAIN) return;
@@ -2774,10 +2822,14 @@ async function persist() {
     }
   }
   S.cfg.stat.date = S.cfg.stat.date || todayStr();
+  const snapshot = serializeConfig(S.cfg);
   try {
-    await bridge.saveConfig(serializeConfig(S.cfg));
+    await bridge.saveConfig(snapshot);
+    if (serializeConfig(S.cfg) === snapshot) S.dirty = false;
   } catch (e) {
     log('SAVE FAIL ' + e);
+    S.dirty = true; // 失败保持 dirty，tick 退避后重试
+    S.saveAt = now();
   }
 }
 

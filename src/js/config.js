@@ -155,8 +155,8 @@ export const EYE_FIXED = {
   typing: [[96, 161, 125, 182, 7.2], [150, 157, 184, 178, -8.5]],
   shy: [[191, 131, 224, 154], [249, 128, 271, 153]],
   struggle: [[274, 68, 300, 86, 42], [303, 92, 330, 113, 42]],
-  fall: [[75, 112, 102, 135, -9], [111, 106, 139, 129, -9]],
-  tumble: [[381, 84, 405, 102, 15], [415, 93, 426, 108, 15]],
+  fall: [[74, 116, 100, 135, -28.3], [116, 107, 137, 127]],
+  tumble: [[386, 80, 410, 94, 37.5]],
   sock1: [[190, 130, 221, 152, -3], [241, 128, 272, 150, -3]],
   sock2: [[187, 94, 215, 119], [237, 95, 266, 121]],
   sock3: [[207, 111, 236, 134], [254, 108, 282, 132]],
@@ -195,11 +195,11 @@ export const BLINK_CONFIG = {
   footup: { mode: 'auto', gap: [2, 6], dur: [0.12, 0.3] },
   liechin: { mode: 'auto', gap: [2, 6], dur: [0.12, 0.3] },
   liehead: { mode: 'auto', gap: [2, 6], dur: [0.12, 0.3] },
-  lieknee: { mode: 'auto' },
+  lieknee: { mode: 'auto', gap: [2, 6], dur: [0.12, 0.3] },
   typing: { mode: 'auto' },
   shy: { mode: 'auto' },
   struggle: { mode: 'off' },
-  fall: { mode: 'off' },
+  fall: { mode: 'auto' },
   tumble: { mode: 'off' },
   sign: { mode: 'none' },
   sock: { mode: 'off' },
@@ -352,7 +352,9 @@ export const MICRO_MOTION = {
   huglegs: { enabled: true, box: [0.531, 0.856, 0.891, 0.996], angle: -12.1, mode: 'nod', amp: 3, period: 3.6 },
   liechin: { enabled: true, box: [0.105, 0.526, 0.309, 0.688], angle: -0.6, mode: 'sway', amp: 6, period: 3 },
   liehead: { enabled: true, box: [0.109, 0.577, 0.278, 0.728], angle: 0, mode: 'sway', amp: 4, period: 3 },
-  lieknee: { enabled: true, box: [0.63, 0.476, 0.707, 0.758], angle: 20, mode: 'sway', amp: 6, period: 3 }
+  lieknee: { enabled: true, box: [0.007, 0.536, 0.227, 1], angle: 0, mode: 'sway', amp: 6, period: 3 },
+  fall: { enabled: true, box: [0.156, 0.688, 0.683, 1], angle: 0, mode: 'sway', amp: 6, period: 3 },
+  tumble: { enabled: true, box: [0.002, 0.004, 0.386, 1], angle: 0, mode: 'nod', amp: 6, period: 3 }
 };
 
 export const MICRO_MOTION_BY_SKIN = {
@@ -406,7 +408,7 @@ const NUM_KEYS = new Set(['ver', 'x', 'y', 'scale', 'hip', 'music_peak',
 const LIST_KEYS = new Set(['loop', 'action_order']);
 
 export function parseIni(text) {
-  const sections = {};
+  const sections = Object.create(null);
   const order = [];
   let cur = null;
   for (const raw of String(text || '').split(/\r?\n/)) {
@@ -703,7 +705,7 @@ export function serializeConfig(cfg) {
   push('seq', p.seq ? '1' : '0');
   push('loop', p.loop.join(','));
   push('action_order', p.action_order.join(','));
-  push('hide_key', p.hide_key || 'Ctrl+Alt+H');
+  push('hide_key', p.hide_key === undefined || p.hide_key === null ? 'Ctrl+Alt+H' : p.hide_key);
   push('clip', p.clip ? '1' : '0');
   push('music', p.music ? '1' : '0');
   push('remember', p.remember ? '1' : '0');

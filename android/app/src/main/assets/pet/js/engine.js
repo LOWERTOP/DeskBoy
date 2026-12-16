@@ -328,9 +328,11 @@ export class Engine {
     // 其余变体回落各自按皮肤表,不继承首个变体的调整。
     const firstVariantId = charSpec.variants && charSpec.variants[0]
       ? charSpec.variants[0].id : null;
-    const isLegacySharedEdit = act => !!act.userEdited
-      && !Object.values(act.skinOverrides || {}).some(o => o && o.userEdited);
-    const legacySharedApplies = act => !isLegacySharedEdit(act) || variantId === firstVariantId;
+    const isLegacySharedEdit = act => !!act.legacyVariantId
+      || (!!act.userEdited
+        && !Object.values(act.skinOverrides || {}).some(o => o && o.userEdited));
+    const legacySharedApplies = act => !isLegacySharedEdit(act)
+      || variantId === (act.legacyVariantId || firstVariantId);
     const variantOv = act => (act.skinOverrides && act.skinOverrides[variantId]) || null;
     const effBlinkCfg = act => {
       const ov = variantOv(act);
@@ -349,7 +351,8 @@ export class Engine {
       const ovBlink = ov && ov.blink && typeof ov.blink === 'object' ? ov.blink : null;
       if (ovBlink && ovBlink.mode === 'off') return null;
       if (ovBlink) {
-        if (Array.isArray(ovBlink.eyeFixedList) && ovBlink.eyeFixedList[idx]) return ovBlink.eyeFixedList[idx];
+        // 逐帧清单存在时该槽位即最终结果，null 表示该帧明确无眼框，不回落复活
+        if (Array.isArray(ovBlink.eyeFixedList)) return ovBlink.eyeFixedList[idx] || null;
         if (Array.isArray(ovBlink.eyeFixed)) return ovBlink.eyeFixed;
       }
       const fk = (act.blink && Array.isArray(act.blink.frameKeys)) ? act.blink.frameKeys[idx] : act.id;
@@ -805,10 +808,11 @@ export class Engine {
     if (ov && 'grabPoint' in ov) return ov.grabPoint || null;
     const firstId = this.charSpec && this.charSpec.variants && this.charSpec.variants[0]
       ? this.charSpec.variants[0].id : null;
-    const legacyGrab = !!dragAct.userEdited
-      && !Object.values(dragAct.skinOverrides || {}).some(o => o && o.userEdited);
+    const legacyGrab = !!dragAct.legacyVariantId
+      || (!!dragAct.userEdited
+        && !Object.values(dragAct.skinOverrides || {}).some(o => o && o.userEdited));
     if (this.charSpec && this.charSpec.builtin && this.charSpec.id === 'dazhuang'
-      && (!legacyGrab || this.variantId !== firstId)) {
+      && (!legacyGrab || this.variantId !== (dragAct.legacyVariantId || firstId))) {
       const bySkin = STRUGGLE_GRAB_BY_SKIN[this.variantId];
       if (bySkin) return bySkin;
     }
@@ -1027,7 +1031,17 @@ export class Engine {
       if (snapshot) this.blend = { snap: snapshot, t0: now, dur };
     }
     const dflt = Math.max(3.5, rand(dwellRange[0], dwellRange[1]) * (isOne ? 0.4 : 1));
-    this.dwellUntil = now + (opts.dwell !== undefined ? opts.dwell : dflt);
+    let dwell = opts.dwell !== undefined ? opts.dwell : dflt;
+    // 投掷动作停留保底：至少播完一整轮并留出飞袜过场，否则短 dwell
+    // （如切回时给的 2.5s）会在抛掷帧/飞行途中被自动切换打断，表现为扔不出袜子。
+    // 1e9 量级的事件锁定 dwell 不受影响。
+    if (meta && meta.projectile && dwell < 3600) {
+      const fr = this.actionFrames.get(key) || [];
+      const cycle = fr.reduce((a, f) => a + Math.max(0.05, f.dur || meta.frameDur || 0.45), 0);
+      // 对齐到整轮边界+飞行余量：末轮不播半截就被切走
+      dwell = Math.max(cycle, Math.ceil(Math.max(0.1, dwell - 0.7) / cycle) * cycle) + 0.7;
+    }
+    this.dwellUntil = now + dwell;
     this.handT0 = -10;
     this._dirty = true;
     return true;
@@ -1446,15 +1460,20 @@ export class Engine {
     const base = cfg || (meta && meta.effects && meta.effects.microMotion) || {};
     const firstId = this.charSpec && this.charSpec.variants && this.charSpec.variants[0]
       ? this.charSpec.variants[0].id : null;
-    const legacyShared = !!(meta && meta.userEdited)
-      && !Object.values((meta && meta.skinOverrides) || {}).some(o => o && o.userEdited);
+    const legacyShared = !!(meta && meta.legacyVariantId)
+      || (!!(meta && meta.userEdited)
+        && !Object.values((meta && meta.skinOverrides) || {}).some(o => o && o.userEdited));
     const userEdited = legacyShared;
     const ovMicro = meta && meta.skinOverrides && meta.skinOverrides[this.variantId]
       ? meta.skinOverrides[this.variantId].microMotion : null;
     let effCfg = base;
     if (ovMicro && typeof ovMicro === 'object') {
-      effCfg = (Array.isArray(ovMicro.list) && ovMicro.list[frameIdx])
-        ? ovMicro.list[frameIdx] : ovMicro;
+      // 逐帧清单存在时 null 槽位表示该帧明确无微动，不回落到顶层/共享配置
+      if (Array.isArray(ovMicro.list)) {
+        const slot = ovMicro.list[frameIdx];
+        return (slot && typeof slot === 'object') ? slot : null;
+      }
+      effCfg = ovMicro;
     } else if (!userEdited || this.variantId !== firstId) {
       const fk = Array.isArray(base.frameKeys) ? base.frameKeys[frameIdx] : this.act;
       const bySkin = (this.charSpec && this.charSpec.builtin && this.charSpec.id === 'dazhuang'
