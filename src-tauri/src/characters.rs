@@ -80,14 +80,19 @@ fn sanitize_id(raw: &str, fallback: &str) -> String {
     out
 }
 
+fn path_taken(p: &Path) -> bool {
+    // 断裂 symlink 的 exists() 为 false，但 rename 过去仍会失败/覆盖，必须算占用
+    fs::symlink_metadata(p).is_ok()
+}
+
 fn unique_id(root: &Path, desired: &str) -> String {
     let base = sanitize_id(desired, "character");
-    if !root.join(&base).exists() && !is_reserved_id(&base) {
+    if !path_taken(&root.join(&base)) && !is_reserved_id(&base) {
         return base;
     }
     for idx in 2..=999 {
         let cand = format!("{}-{}", base, idx);
-        if !root.join(&cand).exists() && !is_reserved_id(&cand) {
+        if !path_taken(&root.join(&cand)) && !is_reserved_id(&cand) {
             return cand;
         }
     }
@@ -652,10 +657,34 @@ pub fn auto_generate_manifest(
     }))
 }
 
+struct CopyBudget {
+    files: usize,
+    bytes: u64,
+}
+
 fn copy_dir_filtered(src: &Path, dst: &Path) -> Result<(), String> {
+    let mut budget = CopyBudget { files: 0, bytes: 0 };
+    copy_dir_inner(src, dst, 0, &mut budget)
+}
+
+fn copy_dir_inner(
+    src: &Path,
+    dst: &Path,
+    depth: usize,
+    budget: &mut CopyBudget,
+) -> Result<(), String> {
+    if depth > 16 {
+        return Err("角色文件夹层级过深".to_string());
+    }
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     let rd = fs::read_dir(src).map_err(|e| e.to_string())?;
     for entry in rd.flatten() {
+        // 不跟随 symlink：符号链接环会无限递归，链接到目录外也会把外部文件带进来
+        match entry.file_type() {
+            Ok(ft) if ft.is_symlink() => continue,
+            Ok(_) => {}
+            Err(_) => continue,
+        }
         let sp = entry.path();
         let Some(name) = sp.file_name().and_then(|n| n.to_str()) else {
             continue;
@@ -665,8 +694,17 @@ fn copy_dir_filtered(src: &Path, dst: &Path) -> Result<(), String> {
         }
         let dp = dst.join(name);
         if sp.is_dir() {
-            copy_dir_filtered(&sp, &dp)?;
+            copy_dir_inner(&sp, &dp, depth + 1, budget)?;
         } else if sp.is_file() && has_allowed_ext(&sp, ALLOWED_EXTS) {
+            budget.files += 1;
+            if budget.files > MAX_ZIP_FILES {
+                return Err(format!("角色文件数量过多（上限 {}）", MAX_ZIP_FILES));
+            }
+            let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            budget.bytes = budget.bytes.saturating_add(len);
+            if budget.bytes > MAX_ZIP_BYTES {
+                return Err("角色文件夹体积超过 200MB 上限".to_string());
+            }
             fs::copy(&sp, &dp).map_err(|e| e.to_string())?;
         }
     }
@@ -678,10 +716,20 @@ fn collect_all_images_recursive(
     cur: &Path,
     out: &mut Vec<(String, String)>,
 ) {
+    collect_images_inner(base, cur, out, 0);
+}
+
+fn collect_images_inner(base: &Path, cur: &Path, out: &mut Vec<(String, String)>, depth: usize) {
+    if depth > 16 {
+        return;
+    }
     let Ok(rd) = fs::read_dir(cur) else {
         return;
     };
     for entry in rd.flatten() {
+        if entry.file_type().map(|ft| ft.is_symlink()).unwrap_or(true) {
+            continue;
+        }
         let p = entry.path();
         let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
             continue;
@@ -690,7 +738,7 @@ fn collect_all_images_recursive(
             continue;
         }
         if p.is_dir() {
-            collect_all_images_recursive(base, &p, out);
+            collect_images_inner(base, &p, out, depth + 1);
         } else if p.is_file() && has_allowed_ext(&p, IMAGE_EXTS) {
             if let Ok(rel) = p.strip_prefix(base) {
                 let rel_str = rel.to_string_lossy().replace('\\', "/");
@@ -717,14 +765,18 @@ fn sanitize_manifest_assets(stage_dir: &Path, manifest: &mut serde_json::Value) 
     let mut exact_set: HashSet<String> = HashSet::new();
     let mut lower_map: HashMap<String, String> = HashMap::new();
     let mut basename_map: HashMap<String, String> = HashMap::new();
+    let mut basename_dup: HashSet<String> = HashSet::new();
     for (rel, fname) in &all_images {
         exact_set.insert(rel.clone());
         lower_map
             .entry(rel.to_ascii_lowercase())
             .or_insert_with(|| rel.clone());
-        basename_map
-            .entry(fname.to_ascii_lowercase())
-            .or_insert_with(|| rel.clone());
+        let key = fname.to_ascii_lowercase();
+        if basename_map.contains_key(&key) {
+            basename_dup.insert(key);
+        } else {
+            basename_map.insert(key, rel.clone());
+        }
     }
 
     // 1. 过滤无效的 variants（避免引用不存在的 standard/summer 子目录导致缩略图 404）
@@ -792,6 +844,10 @@ fn sanitize_manifest_assets(stage_dir: &Path, manifest: &mut serde_json::Value) 
     let fallback_by_basename = |candidate: &str| -> Option<String> {
         let c = norm_rel_str(candidate);
         let fname = c.rsplit('/').next().unwrap_or(&c).to_ascii_lowercase();
+        // 同名图在多个 variant 里都有时不猜，避免选错 variant 的图
+        if basename_dup.contains(&fname) {
+            return None;
+        }
         basename_map.get(&fname).cloned()
     };
 
@@ -914,13 +970,66 @@ fn finalize_staged_import(
     }
 
     let repaired = sanitize_manifest_assets(staged, &mut manifest);
+    // actions 非空但帧全部指向不存在的文件时导入直接报错，
+    // 不留一个 registry 里无有效动作的角色
+    {
+        let mut images: Vec<(String, String)> = Vec::new();
+        collect_all_images_recursive(staged, staged, &mut images);
+        let basenames: HashSet<String> = images
+            .iter()
+            .map(|(_, f)| f.to_ascii_lowercase())
+            .collect();
+        let has_valid_frame = manifest
+            .get("actions")
+            .and_then(|v| v.as_array())
+            .map(|acts| {
+                acts.iter().any(|act| {
+                    act.get("frames")
+                        .and_then(|v| v.as_array())
+                        .map(|frames| {
+                            frames.iter().any(|f| {
+                                f.get("file")
+                                    .and_then(|v| v.as_str())
+                                    .map(|file| {
+                                        if file.starts_with("http://")
+                                            || file.starts_with("https://")
+                                            || file.starts_with("data:")
+                                            || file.starts_with("blob:")
+                                        {
+                                            return true;
+                                        }
+                                        let base = file
+                                            .replace('\\', "/")
+                                            .rsplit('/')
+                                            .next()
+                                            .unwrap_or(file)
+                                            .to_ascii_lowercase();
+                                        basenames.contains(&base)
+                                    })
+                                    .unwrap_or(false)
+                            })
+                        })
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+        if !has_valid_frame {
+            return Err("角色包里没有可用的动作图片".to_string());
+        }
+    }
     atomic_write_json(&manifest_path, &manifest)?;
 
     let final_dir = root.join(&final_id);
-    if let Err(e) = fs::rename(staged, &final_dir) {
-        copy_dir_filtered(staged, &final_dir)?;
+    if path_taken(&final_dir) {
+        return Err("目标角色目录已存在，导入已取消".to_string());
+    }
+    if fs::rename(staged, &final_dir).is_err() {
+        // 跨盘 rename 失败才走复制；复制失败清掉半成品，不合并覆盖已有角色
+        if let Err(e) = copy_dir_filtered(staged, &final_dir) {
+            let _ = fs::remove_dir_all(&final_dir);
+            return Err(e);
+        }
         let _ = fs::remove_dir_all(staged);
-        let _ = e;
     }
     let rev = monotonic_rev(now_millis(), true);
     let mut parts: Vec<String> = Vec::new();
@@ -941,12 +1050,33 @@ fn finalize_staged_import(
     Ok(read_entry_with_rev(&final_dir, &final_id, Some(rev), notice))
 }
 
+static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn unique_stage_dir(root: &Path, prefix: &str) -> Result<PathBuf, String> {
+    for _ in 0..100 {
+        let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let cand = root.join(format!(
+            ".tmp-{}-{}-{}-{}",
+            prefix,
+            now_millis(),
+            std::process::id(),
+            seq
+        ));
+        match fs::create_dir(&cand) {
+            Ok(()) => return Ok(cand),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("无法创建导入临时目录".to_string())
+}
+
 pub fn import_from_folder(root: &Path, src_dir: &Path) -> Result<CharacterEntry, String> {
     if !src_dir.is_dir() {
         return Err("所选路径不是有效文件夹".to_string());
     }
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    let staged = root.join(format!(".tmp-import-{}", now_millis()));
+    let staged = unique_stage_dir(root, "import")?;
     let res = (|| {
         copy_dir_filtered(src_dir, &staged)?;
         let fallback = src_dir
@@ -1000,8 +1130,7 @@ pub fn import_from_zip(root: &Path, zip_path: &Path) -> Result<CharacterEntry, S
         return Err(format!("ZIP 文件数量过多（上限 {}）", MAX_ZIP_FILES));
     }
 
-    let staged = root.join(format!(".tmp-zip-{}", now_millis()));
-    fs::create_dir_all(&staged).map_err(|e| e.to_string())?;
+    let staged = unique_stage_dir(root, "zip")?;
 
     let res = (|| {
         let mut total_bytes: u64 = 0;
@@ -1398,7 +1527,19 @@ pub fn delete_character(root: &Path, char_id: &str) -> Result<(), String> {
     let Ok(base) = root.canonicalize() else {
         return Err("角色目录不存在".to_string());
     };
-    let Ok(target) = base.join(char_id).canonicalize() else {
+    let link = base.join(char_id);
+    if fs::symlink_metadata(&link)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        // char 目录是 symlink 时只删链接本身，不能顺着删掉指向的另一个角色
+        #[cfg(windows)]
+        let res = fs::remove_dir(&link).or_else(|_| fs::remove_file(&link));
+        #[cfg(not(windows))]
+        let res = fs::remove_file(&link);
+        return res.map_err(|e| e.to_string());
+    }
+    let Ok(target) = link.canonicalize() else {
         return Err("目标角色不存在".to_string());
     };
     if !target.starts_with(&base) || target == base {

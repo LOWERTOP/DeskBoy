@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "pet",
+  "description": "桌宠窗口：仅事件订阅与广播。自定义命令不走 capability，dialog/autostart/快捷键/托盘均由 Rust 侧调用，前端无需插件权限（S4 收窄）",
+  "windows": ["pet", "pet2", "pet3", "pet4", "pet5", "pet6"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-emit"
+  ]
+}

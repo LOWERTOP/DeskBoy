@@ -170,7 +170,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '2.3.0-5-Dev.01',
+    version: '2.3.0-5-Dev.02',
     builtin: true,
     avatar: 'avatar_shy.png',
     defaultScale: DEFAULT_SCALE,
@@ -379,13 +379,12 @@ export function resolveAssetUrls(charSpec, variantId, relFile, opts = {}) {
   const clean = String(relFile).replace(/\\/g, '/').replace(/^\/+/, '');
   if (/^(https?:|blob:|data:)/i.test(clean)) return [clean];
 
-  // 内置大壮使用 v2.2.5 六套 WebP 服装目录并回退默认正装
+  // 内置大壮使用九套 WebP 服装目录。缺图不再静默回退正装黑袜（会混入错误服装
+  // 且掩盖资产问题，M18）：只给本皮肤路径，加载失败由 engine.loadReport 报告。
   if (charSpec && charSpec.builtin && charSpec.id === 'dazhuang') {
     const assetRoot = opts.assetRoot || 'assets';
     const dir = SKIN_DIRS[variantId] || SKIN_DIRS[DEFAULT_SKIN];
-    const primary = joinUrl(assetRoot, `${dir}/${clean}`);
-    const fallback = joinUrl(assetRoot, `${SKIN_DIRS[DEFAULT_SKIN]}/${clean}`);
-    return fallback !== primary ? [primary, fallback] : [primary];
+    return [joinUrl(assetRoot, `${dir}/${clean}`)];
   }
 
   const variant = (charSpec.variants || []).find(v => v.id === variantId);

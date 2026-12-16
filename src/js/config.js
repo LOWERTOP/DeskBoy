@@ -235,9 +235,34 @@ export function parseIni(text) {
   return { sections, order };
 }
 
+// ini 单行值编码（S13）：提醒/圆环文本含换行、制表或首尾空格时，
+// 直接写入会把第二行解析成新键/伪造 section。需要转义时写成带
+// \u0001 标记的 JSON 字符串，读取时识别标记还原；普通文本（尤其
+// Windows 路径的反斜杠）原样写入，旧 ini 完全兼容、不误解码。
+const INI_ENC_MARK = '\u0001';
+export function encodeIniText(v) {
+  const t = String(v == null ? '' : v);
+  if (!/[\r\n\t]/.test(t) && t === t.trim()) return t;
+  return JSON.stringify(INI_ENC_MARK + t);
+}
+export function decodeIniText(v) {
+  const t = String(v == null ? '' : v);
+  if (t.startsWith('"')) {
+    try {
+      const parsed = JSON.parse(t);
+      if (typeof parsed === 'string' && parsed.startsWith(INI_ENC_MARK)) {
+        return parsed.slice(INI_ENC_MARK.length);
+      }
+    } catch (_) { /* 非编码值，原样返回 */ }
+  }
+  return t;
+}
+// 枚举/id 类单行字段：剔除换行与 section 括号，防写坏 ini 结构
+const iniSingleLine = v => String(v == null ? '' : v).replace(/[\r\n\[\]]+/g, ' ').trim();
+
 function boolOf(v, dflt) {
   if (v === undefined) return dflt;
-  return !['0', 'false', 'False', 'off'].includes(String(v));
+  return !['', '0', 'false', 'no', 'off'].includes(String(v).trim().toLowerCase());
 }
 
 export function loadConfig(text, availableKeys) {
@@ -316,7 +341,7 @@ export function loadConfig(text, availableKeys) {
     const s = ini.sections[name];
     const due = parseFloat(s.due);
     if (!s.text || !Number.isFinite(due)) continue;
-    cfg.reminders.push({ id: name, due, text: s.text, daily: s.daily === '1' });
+    cfg.reminders.push({ id: name, due, text: decodeIniText(s.text), daily: s.daily === '1' });
   }
   cfg.reminders.sort((a, b) => a.due - b.due);
   cfg.nextRemindId = 1 + cfg.reminders.reduce((m, r) => {
@@ -382,8 +407,8 @@ export function loadConfig(text, availableKeys) {
     if (!s.path) continue;
     cfg.ring.push({
       kind: ['file', 'dir', 'url'].includes(s.kind) ? s.kind : 'file',
-      path: s.path,
-      name: s.name || ''
+      path: decodeIniText(s.path),
+      name: decodeIniText(s.name || '')
     });
   }
   // 多只大壮：[inst:N] variant/action/scale/x/y
@@ -475,7 +500,7 @@ export function serializeConfig(cfg) {
     '; 桌宠唯一配置文件：[pet] 常规设置，[stat] 陪伴统计，[char:<id>] 各角色配置，[rN] 提醒事项（due=到期时间戳，text=内容）',
     '[pet]'
   ];
-  const push = (k, v) => lines.push(`${k} = ${v}`);
+  const push = (k, v) => lines.push(`${k} = ${String(v == null ? '' : v).replace(/[\r\n]+/g, ' ')}`);
   push('ver', Math.max(6, p.ver || 6));
   push('character', p.character || 'dazhuang');
   push('x', p.x);
@@ -494,7 +519,7 @@ export function serializeConfig(cfg) {
   push('right_click', p.right_click ? '1' : '0');
   push('key_log', p.key_log ? '1' : '0');
   push('pin_topmost', p.pin_topmost ? '1' : '0');
-  push('music_peak', Number(p.music_peak || 0.003).toFixed(5));
+  push('music_peak', (Number.isFinite(Number(p.music_peak)) ? Number(p.music_peak) : 0.003).toFixed(5));
   push('skin', p.skin || DEFAULT_SKIN);
   push('backlight', p.backlight || 0);
   push('action', p.action || 'glance');
@@ -517,19 +542,19 @@ export function serializeConfig(cfg) {
   for (const cid of Object.keys(cfg.chars || {})) {
     const cs = cfg.chars[cid];
     if (!cs) continue;
-    lines.push('', `[char:${cid}]`);
-    if (cs.variant) lines.push(`variant = ${cs.variant}`);
+    lines.push('', `[char:${iniSingleLine(cid)}]`);
+    if (cs.variant) lines.push(`variant = ${iniSingleLine(cs.variant)}`);
     if (cs.sock_black !== undefined) lines.push(`sock_black = ${cs.sock_black ? '1' : '0'}`);
     if (Number.isFinite(cs.scale)) lines.push(`scale = ${Number(cs.scale).toFixed(3)}`);
     if (Number.isFinite(cs.hip)) lines.push(`hip = ${Number(cs.hip).toFixed(4)}`);
-    if (cs.action) lines.push(`action = ${cs.action}`);
-    if (Array.isArray(cs.loop)) lines.push(`loop = ${cs.loop.join(',')}`);
-    if (Array.isArray(cs.action_order)) lines.push(`action_order = ${cs.action_order.join(',')}`);
+    if (cs.action) lines.push(`action = ${iniSingleLine(cs.action)}`);
+    if (Array.isArray(cs.loop)) lines.push(`loop = ${cs.loop.map(iniSingleLine).join(',')}`);
+    if (Array.isArray(cs.action_order)) lines.push(`action_order = ${cs.action_order.map(iniSingleLine).join(',')}`);
   }
   for (const r of cfg.reminders || []) {
-    lines.push('', `[${r.id}]`);
+    lines.push('', `[${iniSingleLine(r.id)}]`);
     lines.push(`due = ${Number(r.due).toFixed(3)}`);
-    lines.push(`text = ${r.text}`);
+    lines.push(`text = ${encodeIniText(r.text)}`);
     lines.push(`daily = ${r.daily ? '1' : '0'}`);
   }
   const ring = Array.isArray(cfg.ring) ? cfg.ring : [];
@@ -538,17 +563,17 @@ export function serializeConfig(cfg) {
     lines.push(`n = ${ring.length}`);
     ring.forEach((it, i) => {
       lines.push('', `[ring${i + 1}]`);
-      lines.push(`kind = ${it.kind || 'file'}`);
-      lines.push(`path = ${it.path || ''}`);
-      if (it.name) lines.push(`name = ${it.name}`);
+      lines.push(`kind = ${iniSingleLine(it.kind || 'file')}`);
+      lines.push(`path = ${encodeIniText(it.path || '')}`);
+      if (it.name) lines.push(`name = ${encodeIniText(it.name)}`);
     });
   }
   const inst = cfg.inst && typeof cfg.inst === 'object' ? cfg.inst : {};
   for (const k of Object.keys(inst)) {
     const it = inst[k] || {};
-    lines.push('', `[inst:${k}]`);
-    if (it.variant) lines.push(`variant = ${it.variant}`);
-    if (it.action) lines.push(`action = ${it.action}`);
+    lines.push('', `[inst:${iniSingleLine(k)}]`);
+    if (it.variant) lines.push(`variant = ${iniSingleLine(it.variant)}`);
+    if (it.action) lines.push(`action = ${iniSingleLine(it.action)}`);
     if (Number.isFinite(it.scale)) lines.push(`scale = ${Number(it.scale).toFixed(3)}`);
     if (Number.isFinite(it.x)) lines.push(`x = ${Math.round(it.x)}`);
     if (Number.isFinite(it.y)) lines.push(`y = ${Math.round(it.y)}`);

@@ -75,6 +75,11 @@ let mattePreviewCache = { key: '', canvas: null };
 let matteScheduleTimer = 0;
 
 const $ = id => document.getElementById(id);
+// 角色包（导入/远程）的 name/label/id 都是不可信文本，拼 innerHTML 前必须转义，
+// 否则恶意 character.json 可注入脚本并触达 Tauri invoke（S4）
+const escHtml = s => String(s == null ? '' : s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 function setToast(msg, isErr = false) {
   const el = $('toast');
@@ -1127,7 +1132,13 @@ function renderSourceSelectors() {
   const vSel = $('varSelect');
   const vars = (curSpec && curSpec.variants && curSpec.variants.length)
     ? curSpec.variants : [{ id: 'default', name: '默认' }];
-  vSel.innerHTML = vars.map(v => `<option value="${v.id}">${v.name}</option>`).join('');
+  vSel.innerHTML = '';
+  for (const v of vars) {
+    const opt = document.createElement('option');
+    opt.value = v.id;
+    opt.textContent = v.name == null ? v.id : v.name;
+    vSel.appendChild(opt);
+  }
   if (!vars.some(v => v.id === curVariant)) curVariant = vars[0].id;
   vSel.value = curVariant;
 
@@ -1181,11 +1192,11 @@ function renderActionList() {
       <img alt="">
       <div class="pose-meta">
         <div class="pose-name">
-          <span>${act.label}</span>
-          <span style="color:var(--muted);font-weight:400;font-size:11px">${act.id}</span>
+          <span>${escHtml(act.label)}</span>
+          <span style="color:var(--muted);font-weight:400;font-size:11px">${escHtml(act.id)}</span>
           ${act.frames.length > 1 ? `<span class="tag">${act.frames.length}帧</span>` : ''}
           ${hasEdited ? '<span class="tag matte">已抠图</span>' : ''}
-          ${binds.map(b => `<span class="tag bind">${b}</span>`).join('')}
+          ${binds.map(b => `<span class="tag bind">${escHtml(b)}</span>`).join('')}
         </div>
         <div class="pose-coord">(${axStr}, ${ayStr}) · s=${sStr}</div>
       </div>`;
@@ -2726,8 +2737,8 @@ function deleteCurrentCharacter() {
   openConfirmDialog({
     title: '删除自定义角色',
     html: isDisk
-      ? `确定删除已安装角色「<b>${targetName}</b>」吗？该角色目录与素材将从磁盘永久移除。`
-      : `确定移除导入的临时角色「<b>${targetName}</b>」吗？将释放其本地缓存并切回内置大壮。`,
+      ? `确定删除已安装角色「<b>${escHtml(targetName)}</b>」吗？该角色目录与素材将从磁盘永久移除。`
+      : `确定移除导入的临时角色「<b>${escHtml(targetName)}</b>」吗？将释放其本地缓存并切回内置大壮。`,
     async onConfirm() {
       try {
         if (isDisk) {

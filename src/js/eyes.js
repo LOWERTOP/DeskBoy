@@ -51,8 +51,11 @@ function refineEye(a, W, H, coarse) {
       if (al > 200 && Math.min(r, g, b) > 85 && r - b < 32) white[idx] = 1;
     }
   }
-  let ws = comps(white, rw, rh).filter(c => c[4] >= 25);
-  if (!ws.some(c => c[4] >= 60)) {
+  // 面积阈值按粗框面积缩放：固定 25/60 对小尺寸自定义图过高、永不眨眼（轻微#3）
+  const minWhite = Math.max(4, Math.round(rw * rh * 0.007));
+  const strongWhite = Math.max(10, Math.round(rw * rh * 0.018));
+  let ws = comps(white, rw, rh).filter(c => c[4] >= minWhite);
+  if (!ws.some(c => c[4] >= strongWhite)) {
     // 阴影里的眼白更暖，重新用宽松阈值
     for (let y = 0; y < rh; y++) {
       for (let x = 0; x < rw; x++) {
@@ -63,7 +66,7 @@ function refineEye(a, W, H, coarse) {
           a[i] - a[i + 2] < 46) ? 1 : 0;
       }
     }
-    ws = comps(white, rw, rh).filter(c => c[4] >= 25);
+    ws = comps(white, rw, rh).filter(c => c[4] >= minWhite);
   }
   if (!ws.length) return null;
   ws.sort((p, q) => q[4] - p[4]);
@@ -72,7 +75,7 @@ function refineEye(a, W, H, coarse) {
   const ww = wx1 - wx0 + 1;
   let best = null;
   for (const c of comps(dark, rw, rh)) {
-    if (c[4] < 60) continue;
+    if (c[4] < strongWhite) continue;
     const [dx0, dy0, dx1, dy1] = c;
     const ox = Math.min(wx1, dx1) - Math.max(wx0, dx0);
     const cy = (dy0 + dy1) / 2;
@@ -167,6 +170,7 @@ export function synthClosed(sourceCanvas, coarseList, fixed = false) {
         for (let x = x0; x <= x1; x++) {
           const i = (y * W + x) * 4;
           a[i] = c[0]; a[i + 1] = c[1]; a[i + 2] = c[2];
+          a[i + 3] = Math.max(a[i + 3], 255);
         }
         continue;
       }
@@ -186,6 +190,8 @@ export function synthClosed(sourceCanvas, coarseList, fixed = false) {
         a[i] = a[i] * (1 - m) + (lcol[0] * (1 - t) + rcol[0] * t) * m;
         a[i + 1] = a[i + 1] * (1 - m) + (lcol[1] * (1 - t) + rcol[1] * t) * m;
         a[i + 2] = a[i + 2] * (1 - m) + (lcol[2] * (1 - t) + rcol[2] * t) * m;
+        // 透明边缘也要补 alpha，否则闭眼图边缘残留半透明原像素（轻微#3）
+        a[i + 3] = Math.max(a[i + 3], Math.round(255 * m));
       }
     }
     lashes.push({ x0, y0, x1, y1, w, h, iris });
@@ -227,8 +233,9 @@ export function detectEyeCoarse(canvas) {
   const dark=new Uint8Array(W*yMax);
   for(let y=0;y<yMax;y++)for(let x=0;x<W;x++){const i=(y*W+x)*4;
     if(a[i+3]>200&&a[i]+a[i+1]+a[i+2]<300)dark[y*W+x]=1;}
+  const minArea=Math.max(8,Math.round(W*H*0.0002));
   const cs=comps(dark,W,yMax).filter(c=>{const w=c[2]-c[0]+1,h=c[3]-c[1]+1;
-    return c[4]>=40&&w>=8&&w<=W*0.22&&h>=5&&h<=H*0.16&&w/h>0.5&&w/h<4;});
+    return c[4]>=minArea&&w>=Math.max(3,W*0.02)&&w<=W*0.22&&h>=Math.max(2,H*0.01)&&h<=H*0.16&&w/h>0.5&&w/h<4;});
   let best=null;
   for(const p of cs)for(const q of cs){if(p===q)continue;
     const pcx=(p[0]+p[2])/2,qcx=(q[0]+q[2])/2; if(pcx>=qcx)continue;

@@ -24,6 +24,34 @@ let embedded = false;
 let updateInfo = null;
 let updateState = '';
 let updateProgressPct = 0;
+let updateBusy = false; // 检查/下载单飞锁：忙时禁用按钮，防并发下载截断同一临时文件（S8）
+let installStartedFor = ''; // 已启动安装的包路径，防 download-done 事件与 await 返回双装
+function setUpdateStatus(text) {
+  updateState = text;
+  const el = document.getElementById('up-status'); // 切页/关面板后元素可能不存在，空守卫（S8）
+  if (el) el.textContent = text;
+}
+function setUpdateBusy(busy) {
+  updateBusy = busy;
+  for (const id of ['up-check', 'up-dl']) {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = busy;
+  }
+}
+async function handleDownloadDone(path) {
+  if (!path || installStartedFor === path) return;
+  installStartedFor = path;
+  setUpdateStatus('下载完成，正在启动安装…');
+  try {
+    await bridge.installUpdate(path);
+  } catch (e) {
+    // 启动安装器失败必须让用户看见（此前吞掉错误，表现为点了升级没反应）
+    installStartedFor = ''; // 允许重试
+    setUpdateStatus('启动安装失败：' + (e && e.message ? e.message : e) + '，请重试或手动运行安装包');
+  } finally {
+    setUpdateBusy(false);
+  }
+}
 let remindPrefill = '';
 let saveTimer = 0;
 let savePending = false;
@@ -31,7 +59,8 @@ let saveChain = Promise.resolve(); // 保存串行队列：防连续勾选的 ap
 let toastTimer = 0;
 let captureHotkey = false;
 let hotkeyHandler = null;
-let appliedWaiters = [];
+let appliedWaiters = new Map(); // reqId -> resolve，applied 带请求 id 对应（M21）
+let saveReqSeq = 0;
 
 function cancelHotkeyCapture() {
   if (hotkeyHandler) {
@@ -193,9 +222,15 @@ export async function initPanel(container, opts = {}) {
   bridge.on('panel-cmd', p => {
     if (!p) return;
     if (p.cmd === 'applied') {
-      const waiters = appliedWaiters;
-      appliedWaiters = [];
-      waiters.forEach(fn => fn());
+      if (p.reqId && appliedWaiters.has(p.reqId)) {
+        appliedWaiters.get(p.reqId)(true);
+        appliedWaiters.delete(p.reqId);
+      } else if (!p.reqId) {
+        // 旧版 applied 无 id：全部放行兼容
+        const waiters = Array.from(appliedWaiters.values());
+        appliedWaiters.clear();
+        waiters.forEach(fn => fn(true));
+      }
     } else if (p.cmd === 'prefill-remind') {
       remindPrefill = p.text || '';
       switchPage('remind');
@@ -207,23 +242,12 @@ export async function initPanel(container, opts = {}) {
     const bar = document.getElementById('up-bar');
     if (bar) bar.style.width = updateProgressPct.toFixed(1) + '%';
   });
-  // Android 异步下载回调（Kotlin 协程 IO 线程跑，JsInterface 立即返回）
-  bridge.on('download-done', async p => {
-    const path = p && p.path;
-    if (!path) return;
-    updateState = '下载完成，正在启动安装…';
-    document.getElementById('up-status').textContent = updateState;
-    try { await bridge.installUpdate(path); } catch (e) {
-      // 启动安装器失败必须让用户看见（此前吞掉错误，表现为点了升级没反应）
-      updateState = '启动安装失败：' + (e && e.message ? e.message : e) + '，请重试或手动运行安装包';
-      document.getElementById('up-status').textContent = updateState;
-    }
-  });
+  // 下载完成回调：桌面端 download_update 完成时 emit，Android 协程完成时 emit。
+  // 桌面端 await 返回值也会走 handleDownloadDone，靠 installStartedFor 去重。
+  bridge.on('download-done', p => { handleDownloadDone(p && p.path); });
   bridge.on('download-failed', p => {
-    const msg = (p && p.msg) || '下载失败';
-    updateState = '下载失败：' + msg;
-    const el = document.getElementById('up-status');
-    if (el) el.textContent = updateState;
+    setUpdateBusy(false);
+    setUpdateStatus('下载失败：' + ((p && p.msg) || '下载失败'));
   });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && !captureHotkey && !document.querySelector('dialog[open]')) {
@@ -296,11 +320,43 @@ function saveNow() {
   save();
 }
 
-function waitApplied(timeout = 2500) {
+function waitApplied(reqId, timeout = 2500) {
   return new Promise(resolve => {
-    appliedWaiters.push(resolve);
-    setTimeout(resolve, timeout);
+    appliedWaiters.set(reqId, resolve);
+    setTimeout(() => {
+      if (appliedWaiters.delete(reqId)) resolve(false); // 超时=未确认，不再当保存完成
+    }, timeout);
   });
+}
+
+// 热键名规范化（M21）：Space/Dead/Numpad/Meta/标点统一成 global-hotkey 可注册名
+function normalizeHotkey(e) {
+  const mods = [];
+  if (e.ctrlKey) mods.push('Ctrl');
+  if (e.altKey) mods.push('Alt');
+  if (e.shiftKey) mods.push('Shift');
+  if (e.metaKey) mods.push('Super');
+  const k = e.key;
+  if (['Control', 'Alt', 'Shift', 'Meta', 'OS'].includes(k)) return { mods, name: '' };
+  let name = '';
+  if (k === ' ' || k === 'Spacebar') name = 'Space';
+  else if (/^Numpad\d$/.test(e.code || '')) name = e.code;
+  else if (e.code === 'NumpadAdd') name = 'NumpadAdd';
+  else if (e.code === 'NumpadSubtract') name = 'NumpadSubtract';
+  else if (e.code === 'NumpadMultiply') name = 'NumpadMultiply';
+  else if (e.code === 'NumpadDivide') name = 'NumpadDivide';
+  else if (e.code === 'NumpadDecimal') name = 'NumpadDecimal';
+  else if (k === 'Dead' || k === 'Process' || k === 'Unidentified') {
+    // 死键/输入法组合键：用物理键位 code 还原
+    const m = /^Key([A-Z])$/.exec(e.code || '') || /^Digit(\d)$/.exec(e.code || '');
+    name = m ? m[1] : '';
+  } else if (k.length === 1) {
+    const punct = { '+': 'Plus', '-': 'Minus', '=': 'Equal', ',': 'Comma', '.': 'Period',
+      '/': 'Slash', '\\': 'Backslash', ';': 'Semicolon', "'": 'Quote',
+      '[': 'BracketLeft', ']': 'BracketRight', '`': 'Backquote' };
+    name = punct[k] || k.toUpperCase();
+  } else name = k;
+  return { mods, name };
 }
 
 function save() {
@@ -321,11 +377,13 @@ function save() {
     ring: (cfg.ring || []).map(it => ({ kind: it.kind, path: it.path, name: it.name || '' }))
   };
   savePending = true;
+  const reqId = 'save' + (++saveReqSeq) + '-' + Date.now();
   const run = async () => {
     try {
-      const wait = waitApplied();
-      await bridge.emit('panel-cmd', { cmd: 'apply', patch });
-      await wait;
+      const wait = waitApplied(reqId);
+      await bridge.emit('panel-cmd', { cmd: 'apply', patch, reqId });
+      const ok = await wait;
+      if (!ok) toast('保存未确认：桌宠窗口无响应，设置可能未生效');
     } catch (e) {
       toast('保存失败：' + e);
     }
@@ -347,7 +405,7 @@ async function render() {
   if (!cfg) return;
   syncActiveChar();
   const v = bridge.version();
-  const verText = `全平台版 v${v}`;
+  const verText = `全平台版 v${esc(v)}`;
   const avatarUrls = resolveAvatarUrls(activeChar, charState.variant);
   const avatarUrl = avatarUrls[0] || resolveAvatarUrl(activeChar, charState.variant);
   rootEl.innerHTML = `
@@ -494,12 +552,8 @@ function renderHome() {
     },
     bind(scope) {
       bindSwitches(scope, (tag, val) => {
-        if (tag === 'autostart') {
-          cfg.pet.autostart = val ? 1 : 0;
-          bridge.setAutostart(val);
-        } else {
-          cfg.pet[tag] = val ? 1 : 0;
-        }
+        // autostart 只由 petmain 在 apply 时 setAutostart 一次，面板不再重复调用（M21）
+        cfg.pet[tag] = val ? 1 : 0;
         scheduleSave();
       });
       bindScaleRow(scope, 'mob-scale');
@@ -1296,8 +1350,10 @@ function parseTimeText(s) {
 }
 
 function addReminder(text, due, daily) {
+  // 换行保留（serializeConfig 负责 ini 转义，S13），只统一 CRLF 并截断
+  const clean = String(text).replace(/\r\n?/g, '\n').slice(0, 200);
   cfg.reminders.push({
-    id: 'r' + cfg.nextRemindId++, due, text: String(text).slice(0, 200), daily: !!daily
+    id: 'r' + cfg.nextRemindId++, due, text: clean, daily: !!daily
   });
   cfg.reminders.sort((a, b) => a.due - b.due);
 }
@@ -1365,7 +1421,8 @@ function renderRing() {
           toast('最多 7 个快捷方式');
           return;
         }
-        cfg.ring.push({ kind, path, name });
+        // 路径/名称剔除控制字符（含换行），防写坏 ini（S13，serialize 另有转义兜底）
+        cfg.ring.push({ kind, path: path.replace(/[\u0000-\u001f\u007f]/g, ''), name: name.replace(/[\u0000-\u001f\u007f]/g, '') });
         await save();
         render();
       };
@@ -1394,10 +1451,10 @@ function renderSetup() {
       <div class="section">
         <div class="section-title">在线更新</div>
         <div class="row"><div class="grow">
-          <div class="label">当前版本 v${v}</div>
-          <div class="desc" id="up-status">${updateState || '点击右侧按钮检查是否有新版本'}</div>
+          <div class="label">当前版本 v${esc(v)}</div>
+          <div class="desc" id="up-status">${esc(updateState || '点击右侧按钮检查是否有新版本')}</div>
         </div>
-          <button class="btn primary" id="up-check">检查更新</button>
+          <button class="btn primary" id="up-check" ${updateBusy ? 'disabled' : ''}>检查更新</button>
         </div>
         <div class="progress" id="up-progress" style="display:${updateState ? 'block' : 'none'}">
           <i id="up-bar" style="width:${updateProgressPct}%"></i>
@@ -1433,47 +1490,70 @@ function renderSetup() {
     },
     bind(scope) {
       bindSwitches(scope, (tag, val) => { cfg.pet[tag] = val ? 1 : 0; scheduleSave(); });
-      const status = scope.querySelector('#up-status');
-      const actions = scope.querySelector('#up-actions');
-      const bar = scope.querySelector('#up-progress');
       scope.querySelector('#up-check').addEventListener('click', async () => {
-        updateState = '正在检查更新…';
-        updateProgressPct = 0;
-        status.textContent = updateState;
-        bar.style.display = 'block';
-        actions.innerHTML = '';
+        if (updateBusy) return; // 单飞：检查/下载中重复点击直接忽略（S8）
+        setUpdateBusy(true);
         try {
+          // 先落盘再检查：beta_update 等开关还在 350ms 防抖里时不能走旧通道（M21）
+          if (savePending) await save(); else await saveChain;
+          updateProgressPct = 0;
+          setUpdateStatus('正在检查更新…');
+          const barEl = document.getElementById('up-progress');
+          if (barEl) barEl.style.display = 'block';
+          const actEl = document.getElementById('up-actions');
+          if (actEl) actEl.innerHTML = '';
           const info = await bridge.checkUpdate();
+          // Android 检查失败返回 {error}（M25）：当检查失败显示，不得误报最新/新版本
+          if (info && info.error) throw new Error(info.error);
           updateInfo = info;
           if (!info) {
-            updateState = '已是最新版本';
-            status.textContent = updateState;
-            bar.style.display = 'none';
+            setUpdateStatus('已是最新版本');
+            const b = document.getElementById('up-progress');
+            if (b) b.style.display = 'none';
             return;
           }
-          updateState = `发现新版本 v${info.version}`;
-          status.textContent = updateState;
-          actions.innerHTML = `
+          setUpdateStatus(`发现新版本 v${info.version}`);
+          const act = document.getElementById('up-actions');
+          if (!act) return; // 已切页：状态已记 updateState，回设置页可见
+          act.innerHTML = `
             <button class="btn primary" id="up-dl">下载并安装</button>
             <button class="btn ghost" id="up-note">更新说明</button>`;
           const note = (info.notes || '').trim();
-          scope.querySelector('#up-note').addEventListener('click', () => {
+          act.querySelector('#up-note').addEventListener('click', () => {
             toast(note || '该版本没有更新说明');
           });
-          scope.querySelector('#up-dl').addEventListener('click', () => {
-            updateState = '正在下载…';
-            status.textContent = updateState;
-            // Android 侧 downloadUpdate 立即返回（IO 线程异步跑），
-            // 进度靠 update-progress 事件推进，完成/失败分别触发 download-done / download-failed
-            try { bridge.downloadUpdate(); } catch (e) {
-              updateState = '下载失败：' + e;
-              status.textContent = updateState;
+          act.querySelector('#up-dl').addEventListener('click', async () => {
+            if (updateBusy) return;
+            setUpdateBusy(true);
+            installStartedFor = '';
+            setUpdateStatus('正在下载…');
+            try {
+              // 必须 await：桌面端下载失败走 invoke rejection，不 await 时
+              // try/catch 抓不到、状态永远停在「正在下载…」（S8）。
+              // Android 立即返回（IO 线程异步跑），完成/失败靠
+              // download-done / download-failed 事件，busy 由事件清。
+              const res = await bridge.downloadUpdate();
+              if (typeof res === 'string' && /[\\/]/.test(res)) {
+                await handleDownloadDone(res); // 桌面端返回安装包路径
+              } else if (res === 'busy') {
+                setUpdateStatus('更新正在下载中，请勿重复点击');
+                // 原生侧已有下载在跑，保持 busy 等 download-done/failed 事件清
+              }
+              // Android 正常启动下载时 res 非路径，保持 busy 等事件
+            } catch (e) {
+              // 桌面端失败同时 emit download-failed，setUpdateBusy(false) 幂等
+              setUpdateBusy(false);
+              setUpdateStatus('下载失败：' + (e && e.message ? e.message : e));
             }
           });
         } catch (e) {
-          updateState = '检查失败：' + e;
-          status.textContent = updateState;
-          bar.style.display = 'none';
+          setUpdateStatus('检查失败：' + (e && e.message ? e.message : e));
+          const b = document.getElementById('up-progress');
+          if (b) b.style.display = 'none';
+        } finally {
+          // 检查流程结束即解锁；下载的 busy 由下载按钮点击时另行置位，
+          // 本 finally 在用户能点下载之前已执行，不会误清下载锁
+          setUpdateBusy(false);
         }
       });
       const hk = scope.querySelector('#hotkey');
@@ -1490,20 +1570,17 @@ function renderSetup() {
             cap.textContent = '修改';
             return;
           }
-          const mods = [];
-          if (e.ctrlKey) mods.push('Ctrl');
-          if (e.altKey) mods.push('Alt');
-          if (e.shiftKey) mods.push('Shift');
-          if (e.metaKey) mods.push('Meta');
-          const k = e.key;
-          const isModOnly = ['Control', 'Alt', 'Shift', 'Meta'].includes(k);
-          if (isModOnly) return;
-          let name = k.length === 1 ? k.toUpperCase() : k;
+          const { mods, name } = normalizeHotkey(e);
+          if (!name) return;
           if (!mods.length) {
             toast('请至少包含一个修饰键');
             return;
           }
           const accel = [...mods, name].join('+');
+          if (accel === cfg.pet.shot_key) {
+            toast('与截图快捷键相同，请换一个组合');
+            return;
+          }
           cancelHotkeyCapture();
           cap.textContent = '修改';
           const prev = cfg.pet.hide_key;
@@ -1540,18 +1617,17 @@ function renderSetup() {
             scap.textContent = '修改';
             return;
           }
-          const mods = [];
-          if (e.ctrlKey) mods.push('Ctrl');
-          if (e.altKey) mods.push('Alt');
-          if (e.shiftKey) mods.push('Shift');
-          if (e.metaKey) mods.push('Meta');
-          const k = e.key;
-          if (['Control', 'Alt', 'Shift', 'Meta'].includes(k)) return;
+          const { mods, name } = normalizeHotkey(e);
+          if (!name) return;
           if (!mods.length) {
             toast('请至少包含一个修饰键');
             return;
           }
-          const accel = [...mods, k.length === 1 ? k.toUpperCase() : k].join('+');
+          const accel = [...mods, name].join('+');
+          if (accel === cfg.pet.hide_key) {
+            toast('与显示/隐藏快捷键相同，请换一个组合');
+            return;
+          }
           cancelHotkeyCapture();
           scap.textContent = '修改';
           const prev = cfg.pet.shot_key;
@@ -1599,7 +1675,7 @@ function renderHelp() {
       </div>
       <div class="section">
         <div class="section-title">在线更新</div>
-        <div class="hint">在「设置」页填写自建服务器的 latest.json 地址即可检查更新。更新包会校验 SHA256，下载完成后自动启动安装程序。</div>
+        <div class="hint">在「设置」页点击「检查更新」即可检查更新；打开「检查测试版更新」可获取测试版。更新包会校验 SHA256，下载完成后自动启动安装程序。</div>
       </div>`;
     },
     bind() {}

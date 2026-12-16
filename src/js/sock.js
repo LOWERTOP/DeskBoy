@@ -27,8 +27,29 @@ setupCanvas();
 
 let spriteFrames = null;
 let spriteKey = '';
+let spriteReqKey = ''; // 最近一次请求的 key，过期加载不覆盖缓存（M12）
 let fly = null;
 let fx = null;
+let flySeq = 0; // 单飞序号：并发 onFly 只认最后一次
+let rafId = 0;
+let lastMoveAt = 0;
+let lastMoveX = NaN, lastMoveY = NaN;
+let curGen = null; // 当前飞袜代次（M17 来源仲裁）：过期动画的 move/hide 带旧 gen，Rust 侧忽略
+
+function scheduleFrame() {
+  if (!rafId) rafId = requestAnimationFrame(frame);
+}
+function sockMove(cx, cy, force = false) {
+  const t = performance.now();
+  // IPC 节流：位置几乎没变且距上次 <16ms 就跳过；失败不抛未捕获 rejection
+  if (!force && t - lastMoveAt < 16
+    && Math.abs(cx - lastMoveX) < 0.5 && Math.abs(cy - lastMoveY) < 0.5) return;
+  lastMoveAt = t; lastMoveX = cx; lastMoveY = cy;
+  invoke('sock_move', { cx, cy, gen: curGen }).catch(() => {});
+}
+function sockHide() {
+  invoke('sock_hide', { gen: curGen }).catch(() => {});
+}
 
 invoke('debug_log', { msg: 'sock boot ' + (TAURI ? 'tauri' : 'no-tauri') }).catch(() => {});
 window.addEventListener('error', e => {
@@ -38,6 +59,7 @@ window.addEventListener('error', e => {
 async function getSpriteFrames(skin, spriteUrl) {
   const dir = SKIN_DIRS[skin] || SKIN_DIRS[DEFAULT_SKIN];
   const key = spriteUrl ? ('url|' + spriteUrl) : ('skin|' + dir);
+  spriteReqKey = key;
   if (spriteFrames && spriteKey === key) return spriteFrames;
 
   const urls = spriteUrl
@@ -49,7 +71,7 @@ async function getSpriteFrames(skin, spriteUrl) {
 
   const media = await loadMediaFrames(urls, '', { staticOnly: !spriteUrl });
   if (!media || !media.frames.length) return null;
-  spriteFrames = media.frames.map(f => {
+  const frames = media.frames.map(f => {
     const c = document.createElement('canvas');
     const src = f.source;
     c.width = src.naturalWidth || src.width || 64;
@@ -57,25 +79,27 @@ async function getSpriteFrames(skin, spriteUrl) {
     c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
     return { canvas: c, dur: f.dur || 0.12 };
   });
-  spriteKey = key;
-  return spriteFrames;
+  // 只有仍是最近一次请求时才写缓存，过期加载不覆盖新皮肤（M12）
+  if (spriteReqKey === key) { spriteFrames = frames; spriteKey = key; }
+  return frames;
 }
 
-function activeSprite(elapsed) {
-  if (!spriteFrames || !spriteFrames.length) return null;
-  if (spriteFrames.length === 1) return spriteFrames[0].canvas;
-  const total = spriteFrames.reduce((a, f) => a + f.dur, 0);
+function activeSprite(elapsed, frames) {
+  const list = frames || spriteFrames;
+  if (!list || !list.length) return null;
+  if (list.length === 1) return list[0].canvas;
+  const total = list.reduce((a, f) => a + f.dur, 0);
   let t = elapsed % Math.max(0.05, total);
-  for (const f of spriteFrames) {
+  for (const f of list) {
     if (t < f.dur) return f.canvas;
     t -= f.dur;
   }
-  return spriteFrames[0].canvas;
+  return list[0].canvas;
 }
 
-function drawSock(scale, elapsed) {
+function drawSock(scale, elapsed, frames) {
   ctx.clearRect(0, 0, BOX, BOX);
-  const sp = activeSprite(elapsed);
+  const sp = activeSprite(elapsed, frames);
   if (!sp) return;
   const w = Math.max(2, sp.width * scale);
   const h = Math.max(2, sp.height * scale);
@@ -136,7 +160,7 @@ function drawImpact(t, elapsed) {
   }
   // 4) 袜子拍扁回弹(前 45%):横向拉宽、纵向压扁后弹回消失
   if (t < 0.45) {
-    const sp = activeSprite(elapsed);
+    const sp = activeSprite(elapsed, fx.frames);
     if (sp) {
       const sq = Math.sin(Math.min(1, t / 0.45) * Math.PI);
       const w = sp.width * fx.scale * 0.8 * (1 + 0.55 * sq);
@@ -191,54 +215,70 @@ function drawImpact(t, elapsed) {
 }
 
 function frame() {
+  rafId = 0;
   const t = performance.now() / 1000;
   if (fly) {
     const p = (t - fly.t0) / SOCK_FLY_DUR;
     if (p < 1) {
       const x = fly.x0 + (fly.tx - fly.x0) * p;
       const y = fly.y0 + (fly.ty - fly.y0) * p - 4 * fly.arc * p * (1 - p);
-      drawSock(fly.scale, t - fly.t0);
-      invoke('sock_move', { cx: x, cy: y });
-      requestAnimationFrame(frame);
+      drawSock(fly.scale, t - fly.t0, fly.frames);
+      sockMove(x, y);
+      scheduleFrame();
       return;
     }
-    const { tx, ty, scale } = fly;
+    const { tx, ty, scale, frames } = fly;
     fly = null;
-    invoke('sock_move', { cx: tx, cy: ty });
-    fx = { t0: t, scale, tx, ty };
+    sockMove(tx, ty, true);
+    fx = { t0: t, scale, tx, ty, frames };
   }
   if (fx) {
     const age = t - fx.t0;
     if (age >= FX_DUR) {
       fx = null;
       ctx.clearRect(0, 0, BOX, BOX);
-      invoke('sock_hide');
+      sockHide();
       return;
     }
     // 震屏:命中后 0.3 秒窗口抖动衰减
     const shake = age < 0.3 ? (1 - age / 0.3) * 7 : 0;
-    invoke('sock_move', {
-      cx: fx.tx + (Math.random() * 2 - 1) * shake,
-      cy: fx.ty + (Math.random() * 2 - 1) * shake
-    });
+    sockMove(fx.tx + (Math.random() * 2 - 1) * shake,
+      fx.ty + (Math.random() * 2 - 1) * shake);
     drawImpact(age / FX_DUR, age);
-    requestAnimationFrame(frame);
+    scheduleFrame();
   }
 }
 
 async function onFly(p) {
+  // 代次仲裁：比当前代次旧的 sock-fly（乱序到达）直接丢弃（M17）
+  if (typeof p.gen === 'number') {
+    if (curGen !== null && p.gen < curGen) return;
+    curGen = p.gen;
+  }
+  const seq = ++flySeq;
   if (Math.abs((window.devicePixelRatio || 1) - dpr) > 0.01) setupCanvas();
-  const sp = await getSpriteFrames(p.skin || DEFAULT_SKIN, p.spriteUrl || '');
-  if (!sp) return;
+  let sp = null;
+  try {
+    sp = await getSpriteFrames(p.skin || DEFAULT_SKIN, p.spriteUrl || '');
+  } catch (_) { sp = null; }
+  if (seq !== flySeq) return; // 已被更新的 onFly 取代，过期结果丢弃
+  if (!sp) {
+    // sprite 加载失败必须 hide，否则空白窗常驻起点（M12）
+    fly = null; fx = null;
+    ctx.clearRect(0, 0, BOX, BOX);
+    sockHide();
+    return;
+  }
   const y0 = p.y0, ty = p.ty;
   fly = {
     t0: performance.now() / 1000,
     x0: p.x0, y0, tx: p.tx, ty,
     scale: p.scale || 0.4,
+    frames: sp,
     arc: Math.max(40, 90 * (p.scale || 0.4)) * dpr
   };
   fx = null;
-  requestAnimationFrame(frame);
+  scheduleFrame();
 }
 
 if (TAURI && TAURI.event) {

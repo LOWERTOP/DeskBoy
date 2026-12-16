@@ -31,6 +31,7 @@ mod platform {
     pub fn virtual_screen() -> Option<(i32, i32, i32, i32)> { None }
     pub fn set_panel_open(_open: bool) {}
     pub fn panel_open() -> bool { false }
+    pub fn local_timestamp() -> Option<String> { None }
 }
 
 use serde::Serialize;
@@ -61,6 +62,11 @@ pub struct AppState {
     /// Focused(false) 不得隐藏 panel，否则 modal 被关、已选图片丢失
     pub dialog_grace_until_ms: AtomicU64,
     pub pin_topmost: AtomicBool,
+    /// 采集开关下沉 Rust：关掉时后台线程不采集/不上报（见 S5/M4）
+    pub key_log: AtomicBool,
+    pub clip_on: AtomicBool,
+    pub music_on: AtomicBool,
+    pub peek_folder: AtomicBool,
     /// 每只桌宠窗口一份命中掩膜（多只大壮互不干扰）
     pub hit: Mutex<HashMap<String, HitMask>>,
     /// 每只桌宠窗口一份拖拽状态
@@ -71,6 +77,9 @@ pub struct AppState {
     pub desired_rects: Mutex<HashMap<String, (i32, i32, f64, f64)>>,
     pub hotkey: Mutex<String>,
     pub shot_hotkey: Mutex<String>,
+    /// 飞袜窗口来源仲裁（M17）：单 sock 窗口多只桌宠共用，记录当前
+    /// owner 窗口 label 与代次；非 owner 的 hide/move 不得干扰在飞的袜子
+    pub sock_owner: Mutex<Option<(String, u64)>>,
     pub shot: Mutex<Option<serde_json::Value>>,
 }
 
@@ -350,6 +359,85 @@ fn app_version() -> &'static str {
     })
 }
 
+/// 把配置里的采集开关同步到 Rust 状态与 Windows 钩子
+fn apply_switches(state: &AppState, text: &str) {
+    let key = ini_bool(text, "key_log", true);
+    let clip = ini_bool(text, "clip", true);
+    state.key_log.store(key, Ordering::Relaxed);
+    state.clip_on.store(clip, Ordering::Relaxed);
+    state.music_on.store(ini_bool(text, "music", true), Ordering::Relaxed);
+    state
+        .peek_folder
+        .store(ini_bool(text, "peek_folder", false), Ordering::Relaxed);
+    #[cfg(windows)]
+    {
+        platform::set_key_enabled(key);
+        platform::set_clip_enabled(clip);
+    }
+}
+
+/// 统一的面板隐藏路径：失焦/Alt+F4/close_panel 都走这里，
+/// 保证 PANEL_OPEN 复位、桌宠恢复置顶（旧实现失焦路径漏复位，Z 序守护停摆）
+fn hide_panel_restore(app: &AppHandle) {
+    if let Some(panel) = app.get_webview_window("panel") {
+        let _ = panel.hide();
+    }
+    platform::set_panel_open(false);
+    let _ = app.emit("panel-close", serde_json::json!({}));
+    for (label, w) in app.webview_windows() {
+        if label.starts_with("pet") {
+            let _ = w.set_always_on_top(true);
+            #[cfg(windows)]
+            if let Ok(hwnd) = w.hwnd() {
+                platform::ensure_above_taskbar(hwnd.0 as isize, None, platform::taskbar_guard());
+            }
+        }
+    }
+}
+
+/// 召唤目标校验：拒绝通配符/控制字符/根目录，必须是真实存在的路径，返回规范化路径
+fn validate_summon_path(raw: &str) -> Option<String> {
+    let p = raw.trim().trim_matches('"');
+    if p.is_empty()
+        || p.contains('*')
+        || p.contains('?')
+        || p.chars().any(|c| c.is_control())
+    {
+        return None;
+    }
+    let canon = Path::new(p).canonicalize().ok()?;
+    if canon.parent().is_none() {
+        return None;
+    }
+    let s = canon.to_string_lossy().to_string();
+    // Windows canonicalize 的 \\?\ 前缀前端/回收站都不认，剥掉
+    let clean = s
+        .strip_prefix(r"\\?\UNC\")
+        .map(|r| format!(r"\\{}", r))
+        .or_else(|| s.strip_prefix(r"\\?\").map(|r| r.to_string()))
+        .unwrap_or(s);
+    Some(clean)
+}
+
+/// 把召唤事件只发给主宠（走单实例参数传递，不再用可伪造的 summon.cmd 文件轮询）
+fn emit_summon(app: &AppHandle, raw: &str) {
+    let Some(path) = validate_summon_path(raw) else {
+        return;
+    };
+    let cur = platform::cursor_desktop().unwrap_or((0.0, 0.0));
+    if let Some(pet) = app.get_webview_window("pet") {
+        let _ = pet.emit(
+            "summon",
+            serde_json::json!({ "path": path, "x": cur.0, "y": cur.1 }),
+        );
+    }
+}
+
+fn summon_arg(args: &[String]) -> Option<String> {
+    let i = args.iter().position(|a| a == "--summon")?;
+    args.get(i + 1).cloned()
+}
+
 #[tauri::command]
 fn get_env(state: State<AppState>) -> EnvInfo {
     let char_protocol_base = if cfg!(windows) {
@@ -378,11 +466,13 @@ fn ini_bool(text: &str, key: &str, default: bool) -> bool {
 }
 
 #[tauri::command]
-fn save_config(state: State<AppState>, text: String) {
+fn save_config(state: State<AppState>, text: String) -> Result<(), String> {
     state
         .pin_topmost
         .store(ini_bool(&text, "pin_topmost", false), Ordering::Relaxed);
-    config::write(&state.config_path, &text);
+    apply_switches(&state, &text);
+    // 保存失败回传前端，不再静默吞掉（只读/杀软拦截时用户能看到提示）
+    config::write(&state.config_path, &text)
 }
 
 #[tauri::command]
@@ -563,10 +653,13 @@ fn cursor_pos() -> Option<(f64, f64)> {
 
 const SOCK_BOX: f64 = 180.0; // 与 sock.js BOX 同步,命中特效大窗
 
+static SOCK_GEN: AtomicU64 = AtomicU64::new(0);
+
 #[tauri::command]
 fn sock_start(
     app: AppHandle,
     state: State<AppState>,
+    window: WebviewWindow,
     x0: f64,
     y0: f64,
     tx: f64,
@@ -575,9 +668,16 @@ fn sock_start(
     skin: String,
     _sock_black: Option<bool>,
     sprite_url: Option<String>,
-) {
+) -> u64 {
+    // 来源仲裁（M17）：记录发起窗口与代次，后到者接管单 sock 窗口，
+    // 先到者的 hide/move 带旧代次会被忽略，不误关接管者的飞袜
+    let gen = SOCK_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let source = window.label().to_string();
+    if let Ok(mut owner) = state.sock_owner.lock() {
+        *owner = Some((source.clone(), gen));
+    }
     let Some(sock) = app.get_webview_window("sock") else {
-        return;
+        return gen;
     };
     let mons = collect_monitors(&sock);
     let mon_scale = monitor_for_point(&mons, x0, y0)
@@ -594,13 +694,34 @@ fn sock_start(
         serde_json::json!({
             "x0": x0, "y0": y0, "tx": tx, "ty": ty,
             "scale": scale, "skin": skin,
-            "spriteUrl": sprite_url
+            "spriteUrl": sprite_url,
+            "source": source, "gen": gen
         }),
     );
+    gen
 }
 
 #[tauri::command]
-fn sock_move(app: AppHandle, state: State<AppState>, cx: f64, cy: f64) {
+fn sock_move(
+    app: AppHandle,
+    state: State<AppState>,
+    window: WebviewWindow,
+    cx: f64,
+    cy: f64,
+    gen: Option<u64>,
+) {
+    // 仲裁：sock 窗口自身带当前代次才可移动；桌宠窗口只有 owner 可移动
+    if let Ok(owner) = state.sock_owner.lock() {
+        if let Some((label, cur_gen)) = owner.as_ref() {
+            let is_sock = window.label() == "sock";
+            if gen.map_or(false, |g| g != *cur_gen) {
+                return;
+            }
+            if !is_sock && window.label() != label {
+                return;
+            }
+        }
+    }
     if let Some(sock) = app.get_webview_window("sock") {
         let mons = collect_monitors(&sock);
         let mon_scale = monitor_for_point(&mons, cx, cy)
@@ -612,7 +733,26 @@ fn sock_move(app: AppHandle, state: State<AppState>, cx: f64, cy: f64) {
 }
 
 #[tauri::command]
-fn sock_hide(app: AppHandle) {
+fn sock_hide(
+    app: AppHandle,
+    state: State<AppState>,
+    window: WebviewWindow,
+    gen: Option<u64>,
+) {
+    // 仲裁（M17）：只有 owner 桌宠或 sock 窗口自身（代次匹配时）可隐藏；
+    // 一只大壮提醒取消的 sockHide 不再关掉另一只正在飞的袜子。
+    // 无 owner 记录时放行（兼容旧调用/异常残留清理）。
+    if let Ok(mut owner) = state.sock_owner.lock() {
+        if let Some((label, cur_gen)) = owner.clone() {
+            if gen.map_or(false, |g| g != cur_gen) {
+                return;
+            }
+            if window.label() != "sock" && window.label() != label {
+                return;
+            }
+            *owner = None;
+        }
+    }
     if let Some(sock) = app.get_webview_window("sock") {
         let _ = sock.hide();
     }
@@ -693,24 +833,10 @@ fn open_panel(app: AppHandle, state: State<AppState>, page: String) {
 
 #[tauri::command]
 fn close_panel(app: AppHandle) {
-    if let Some(panel) = app.get_webview_window("panel") {
-        let _ = panel.hide();
-    }
-    platform::set_panel_open(false);
-    let _ = app.emit("panel-close", serde_json::json!({}));
-    // 面板关掉：桌宠重新回到置顶层
-    for (label, w) in app.webview_windows() {
-        if label.starts_with("pet") {
-            let _ = w.set_always_on_top(true);
-            #[cfg(windows)]
-            if let Ok(hwnd) = w.hwnd() {
-                platform::ensure_above_taskbar(hwnd.0 as isize, None, platform::taskbar_guard());
-            }
-        }
-    }
+    hide_panel_restore(&app);
 }
 
-fn try_bind_shortcut(app: &AppHandle, accel: &str) -> bool {
+fn try_bind_shortcut(app: &AppHandle, accel: &str, event_name: &'static str) -> bool {
     if accel.trim().is_empty() {
         return false;
     }
@@ -718,33 +844,62 @@ fn try_bind_shortcut(app: &AppHandle, accel: &str) -> bool {
     let handle = app.clone();
     gs.on_shortcut(accel, move |_app, _shortcut, event| {
         if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-            let _ = handle.emit("hotkey", serde_json::json!({}));
+            // 只发主宠：多只大壮时不广播，避免每只都响应隐藏/截图
+            if let Some(pet) = handle.get_webview_window("pet") {
+                let _ = pet.emit(event_name, serde_json::json!({}));
+            }
         }
     })
     .is_ok()
 }
 
-fn register_hotkey_impl(app: &AppHandle, state: Option<&AppState>, accel: &str) -> bool {
-    let prev = state
-        .and_then(|s| s.hotkey.lock().ok().map(|g| g.clone()))
-        .unwrap_or_default();
+/// 隐藏/截图热键共用注册逻辑：注册前先注销旧键，空 accel 表示禁用（注销并成功），
+/// 与当前键相同且已注册直接成功，失败时恢复旧键。
+fn register_shortcut_slot(
+    app: &AppHandle,
+    slot: &Mutex<String>,
+    accel: &str,
+    event_name: &'static str,
+) -> bool {
+    let prev = slot.lock().ok().map(|g| g.clone()).unwrap_or_default();
     let gs = app.global_shortcut();
-    // 只注销自己这一个快捷键：截图等其它全局快捷键不能被连坐清掉
-    if !prev.is_empty() {
-        let _ = gs.unregister(prev.as_str());
-    }
-    if try_bind_shortcut(app, accel) {
-        if let Some(st) = state {
-            if let Ok(mut g) = st.hotkey.lock() {
-                *g = accel.to_string();
-            }
+    if accel.trim().is_empty() {
+        if !prev.is_empty() {
+            let _ = gs.unregister(prev.as_str());
+        }
+        if let Ok(mut g) = slot.lock() {
+            *g = String::new();
         }
         return true;
     }
-    if !prev.is_empty() && prev != accel {
-        let _ = try_bind_shortcut(app, &prev);
+    if prev == accel && gs.is_registered(accel) {
+        return true;
+    }
+    // 只注销自己这一个快捷键：其它全局快捷键不能被连坐清掉
+    if !prev.is_empty() {
+        let _ = gs.unregister(prev.as_str());
+    }
+    if try_bind_shortcut(app, accel, event_name) {
+        if let Ok(mut g) = slot.lock() {
+            *g = accel.to_string();
+        }
+        return true;
+    }
+    if !prev.is_empty() && prev != accel && try_bind_shortcut(app, &prev, event_name) {
+        if let Ok(mut g) = slot.lock() {
+            *g = prev;
+        }
+    } else if let Ok(mut g) = slot.lock() {
+        *g = String::new();
     }
     false
+}
+
+fn register_hotkey_impl(app: &AppHandle, state: Option<&AppState>, accel: &str) -> bool {
+    match state {
+        Some(st) => register_shortcut_slot(app, &st.hotkey, accel, "hotkey"),
+        None => try_bind_shortcut(app, accel, "hotkey"),
+    }
 }
 
 #[tauri::command]
@@ -757,7 +912,8 @@ fn set_autostart(app: AppHandle, on: bool) -> bool {
     use tauri_plugin_autostart::ManagerExt;
     let manager = app.autolaunch();
     let res = if on { manager.enable() } else { manager.disable() };
-    res.is_ok()
+    // 返回系统实际状态，前端能发现与预期不一致
+    res.is_ok() && manager.is_enabled().unwrap_or(on) == on
 }
 
 // 在线更新地址固定内置，不再暴露给用户配置
@@ -1241,18 +1397,9 @@ fn open_path(path: String) -> Result<(), String> {
     {
         // 先走 ShellExecute：网址、文件、文件夹都交给系统关联程序，
         // 路径里带 & ^ % " 也不会被命令解释器拆坏
-        match platform::shell_open(p) {
-            Ok(()) => return Ok(()),
-            Err(err) => {
-                use std::os::windows::process::CommandExt;
-                std::process::Command::new("cmd")
-                    .args(["/C", "start", "", p])
-                    .creation_flags(0x0800_0000)
-                    .spawn()
-                    .map_err(|e| format!("{err} / {e}"))?;
-                return Ok(());
-            }
-        }
+        // ShellExecute 失败直接报错：旧的 cmd /C start 回退会把带引号路径拆坏，
+        // 与「不经命令解释器」的设计目标矛盾
+        return platform::shell_open(p);
     }
     #[cfg(target_os = "macos")]
     {
@@ -1319,43 +1466,40 @@ fn capture_screen() -> Result<serde_json::Value, String> {
 
 #[tauri::command]
 fn save_shot_file(state: State<AppState>, bytes: Vec<u8>) -> Result<String, String> {
-    let base = std::env::var("USERPROFILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir())
-        .join("Pictures")
+    let _ = &state;
+    // 图片目录：优先 OneDrive 重定向的 Pictures（存在才用），否则用户 Pictures
+    let mut pictures: Option<PathBuf> = None;
+    for var in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
+        if let Ok(root) = std::env::var(var) {
+            let cand = PathBuf::from(root).join("Pictures");
+            if cand.is_dir() {
+                pictures = Some(cand);
+                break;
+            }
+        }
+    }
+    let base = pictures
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .ok()
+                .map(|u| PathBuf::from(u).join("Pictures"))
+        })
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|u| PathBuf::from(u).join("Pictures"))
+        })
+        .unwrap_or_else(std::env::temp_dir)
         .join("大壮截图");
     std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
-    let stamp = {
+    // 本地时区时间戳（不再硬编码 UTC+8）；取不到才退回 UTC
+    let stamp = platform::local_timestamp().unwrap_or_else(|| {
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        // 简单本地时间戳：YYYYMMDD_HHMMSS（UTC+8）
-        let local = secs + 8 * 3600;
-        let days = local / 86400;
-        let rem = local % 86400;
-        let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
-        let mut y = 1970i64;
-        let mut d = days as i64;
-        loop {
-            let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-            let yd = if leap { 366 } else { 365 };
-            if d < yd {
-                break;
-            }
-            d -= yd;
-            y += 1;
-        }
-        let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-        let ml = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-        let mut mo = 0usize;
-        while mo < 11 && d >= ml[mo] {
-            d -= ml[mo];
-            mo += 1;
-        }
-        format!("{:04}{:02}{:02}_{:02}{:02}{:02}", y, mo + 1, d + 1, h, mi, s)
-    };
-    let _ = &state;
+        format!("utc{}", secs)
+    });
     let mut path = base.join(format!("大壮截图_{}.png", stamp));
     let mut n = 1;
     while path.exists() {
@@ -1368,6 +1512,19 @@ fn save_shot_file(state: State<AppState>, bytes: Vec<u8>) -> Result<String, Stri
 
 #[tauri::command]
 fn copy_image(w: u32, h: u32, rgba: Vec<u8>) -> Result<(), String> {
+    let expect = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| "图片尺寸溢出".to_string())?;
+    if w == 0 || h == 0 || rgba.len() != expect {
+        return Err(format!(
+            "图片数据长度不符: {}x{} 应为 {} 字节，实际 {}",
+            w,
+            h,
+            expect,
+            rgba.len()
+        ));
+    }
     let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
     let img = arboard::ImageData {
         width: w as usize,
@@ -1382,7 +1539,9 @@ fn copy_image(w: u32, h: u32, rgba: Vec<u8>) -> Result<(), String> {
 fn trash_file(path: String) -> Result<(), String> {
     #[cfg(windows)]
     {
-        return platform::trash_file(&path);
+        let clean = validate_summon_path(&path)
+            .ok_or_else(|| "路径无效或含通配符，已拒绝".to_string())?;
+        return platform::trash_file(&clean);
     }
     #[cfg(not(windows))]
     {
@@ -1460,8 +1619,24 @@ fn inst_peers(state: State<AppState>, window: WebviewWindow) -> Vec<serde_json::
 // 主线程自己等自己 → 当场死锁：新窗口的页面永远不加载，主线程卡死后设置面板关不掉、
 // 换肤/缩放/唤回全部失灵（表现为「多个大壮点了没反应，软件假死」）。
 // 声明成 async 后命令跑在运行时线程上，build() 才能正常等主线程建完。
+static INST_BUSY: AtomicBool = AtomicBool::new(false);
+struct InstGuard;
+impl Drop for InstGuard {
+    fn drop(&mut self) {
+        INST_BUSY.store(false, Ordering::SeqCst);
+    }
+}
+
 #[tauri::command]
 async fn set_instances(app: AppHandle, n: u32) -> Result<u32, String> {
+    // 串行化：并发调用（面板连点/启动恢复撞车）不重复建同 label 窗口
+    while INST_BUSY
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _guard = InstGuard;
     let want = n.min(5);
     let cfg_path = app.state::<AppState>().config_path.clone();
     for k in 2..=(want + 1) {
@@ -1485,64 +1660,51 @@ async fn set_instances(app: AppHandle, n: u32) -> Result<u32, String> {
         let win = match built {
             Ok(w) => w,
             Err(e) => {
-                // 单个窗口建失败不要连累后面的，记一行日志继续
+                // 单个窗口建失败不要连累后面的，记一行日志继续；最终返回实际数量
                 log_line(&cfg_path, &format!("inst {} build failed: {}", label, e));
                 continue;
             }
         };
-        #[cfg(windows)]
-        {
-            // 面板正开着（用户在设置里点多只大壮）：新窗口不能置顶，否则又盖住面板
-            if platform::panel_open() {
-                let _ = win.set_always_on_top(false);
-            }
+        // 面板正开着（用户在设置里点多只大壮）：新窗口不能置顶，否则又盖住面板
+        if platform::panel_open() {
+            let _ = win.set_always_on_top(false);
         }
         let _ = win.set_ignore_cursor_events(true);
         log_line(&cfg_path, &format!("inst {} created", label));
     }
-    // 多余的窗口关掉
+    // 多余的窗口关掉，并清理其命中/拖拽/碰撞/期望矩形状态
     for k in (want + 2)..=6 {
         let label = format!("pet{}", k);
         if let Some(win) = app.get_webview_window(&label) {
             let _ = win.destroy();
             log_line(&cfg_path, &format!("inst {} destroyed", label));
         }
+        let state = app.state::<AppState>();
+        if let Ok(mut m) = state.hit.lock() {
+            m.remove(&label);
+        }
+        if let Ok(mut m) = state.dragging.lock() {
+            m.remove(&label);
+        }
+        if let Ok(mut m) = state.inst.lock() {
+            m.remove(&label);
+        }
+        if let Ok(mut m) = state.desired_rects.lock() {
+            m.remove(&label);
+        }
     }
-    Ok(want)
+    // 返回实际存在的额外窗口数，建失败时面板能看到真实结果
+    // destroy 是异步的，只数目标范围内的窗口，避免把待销毁的也算进去
+    let actual = (2..=(want + 1))
+        .filter(|k| app.get_webview_window(&format!("pet{}", k)).is_some())
+        .count() as u32;
+    Ok(actual)
 }
 
 // ---------- 截图快捷键 ----------
 #[tauri::command]
 fn register_shot_hotkey(app: AppHandle, state: State<AppState>, accel: String) -> bool {
-    let prev = state.shot_hotkey.lock().ok().map(|g| g.clone()).unwrap_or_default();
-    if accel.trim().is_empty() {
-        if let Ok(mut g) = state.shot_hotkey.lock() {
-            *g = String::new();
-        }
-        return false;
-    }
-    let handle = app.clone();
-    let ok = app
-        .global_shortcut()
-        .on_shortcut(accel.as_str(), move |_app, _sc, event| {
-            if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                let _ = handle.emit("shot-hotkey", serde_json::json!({}));
-            }
-        })
-        .is_ok();
-    if ok {
-        if let Ok(mut g) = state.shot_hotkey.lock() {
-            *g = accel;
-        }
-    } else if !prev.is_empty() && prev != accel {
-        let h2 = app.clone();
-        let _ = app.global_shortcut().on_shortcut(prev.as_str(), move |_app, _sc, event| {
-            if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                let _ = h2.emit("shot-hotkey", serde_json::json!({}));
-            }
-        });
-    }
-    ok
+    register_shortcut_slot(&app, &state.shot_hotkey, &accel, "shot-hotkey")
 }
 
 #[tauri::command]
@@ -1908,22 +2070,33 @@ fn spawn_clipboard(app: AppHandle) {
 fn spawn_clipboard(app: AppHandle) {
     std::thread::spawn(move || {
         let mut cb = arboard::Clipboard::new().ok();
-        let mut last = cb
-            .as_mut()
-            .and_then(|c| c.get_text().ok())
-            .map(|t| t.trim().to_string())
-            .unwrap_or_default();
+        let mut last = String::new();
+        let mut was_on = false;
         loop {
             std::thread::sleep(Duration::from_millis(900));
+            let on = app.state::<AppState>().clip_on.load(Ordering::Relaxed);
+            if !on {
+                // 开关关着：不读剪贴板
+                was_on = false;
+                continue;
+            }
             if cb.is_none() {
                 cb = arboard::Clipboard::new().ok();
             }
             if let Some(ref mut c) = cb {
                 if let Ok(text) = c.get_text() {
                     let text = text.trim().to_string();
+                    if !was_on {
+                        // 刚打开：当前内容只做基线，不当新复制上报
+                        last = text;
+                        was_on = true;
+                        continue;
+                    }
                     if !text.is_empty() && text != last && text.chars().count() <= 500 {
                         last = text.clone();
-                        let _ = app.emit("clip", serde_json::json!({ "text": text }));
+                        if let Some(pet) = app.get_webview_window("pet") {
+                            let _ = pet.emit("clip", serde_json::json!({ "text": text }));
+                        }
                     }
                 }
             }
@@ -1937,6 +2110,14 @@ fn spawn_volume(app: AppHandle) {
         let mut last = -1.0f64;
         loop {
             std::thread::sleep(Duration::from_millis(interval));
+            // 桌宠隐藏时不轮询音量（OSD 本来也不会显示），省掉无谓 COM 调用
+            let pet_visible = app
+                .get_webview_window("pet")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false);
+            if !pet_visible {
+                continue;
+            }
             if let Some(pct) = platform::volume_pct() {
                 if (pct - last).abs() >= 1.0 {
                     last = pct;
@@ -1955,6 +2136,10 @@ fn spawn_audio(app: AppHandle) {
         let mut fails = 0u32;
         loop {
             std::thread::sleep(Duration::from_millis(300));
+            if !app.state::<AppState>().music_on.load(Ordering::Relaxed) {
+                // 听歌检测关着：不采音频峰值、不发心跳（前端靠断流收起耳机）
+                continue;
+            }
             let peak = platform::audio_peak();
             if peak.is_none() {
                 fails += 1;
@@ -1972,20 +2157,37 @@ fn spawn_audio(app: AppHandle) {
 #[cfg(not(windows))]
 fn spawn_audio(_app: AppHandle) {}
 
-/// 轮询桌面（个人桌面 + 公用桌面）新出现的文件夹 → folder-new 事件
+/// 轮询桌面新出现的文件夹 → folder-new 事件（peek_folder 开着才扫）
 fn spawn_folder_watch(app: AppHandle) {
     std::thread::spawn(move || {
         let mut dirs: Vec<PathBuf> = Vec::new();
-        if let Ok(up) = std::env::var("USERPROFILE") {
-            dirs.push(PathBuf::from(up).join("Desktop"));
+        // OneDrive 重定向桌面优先，其次个人/公用桌面；去重
+        for var in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial", "USERPROFILE", "PUBLIC"] {
+            if let Ok(root) = std::env::var(var) {
+                let d = PathBuf::from(root).join("Desktop");
+                // 按规范化路径去重（重定向桌面与个人桌面可能是同一目录）
+                let canon = d.canonicalize().unwrap_or_else(|_| d.clone());
+                if d.is_dir() && !dirs.contains(&canon) {
+                    dirs.push(canon);
+                }
+            }
         }
-        if let Ok(p) = std::env::var("PUBLIC") {
-            dirs.push(PathBuf::from(p).join("Desktop"));
+        if let Ok(home) = std::env::var("HOME") {
+            let d = PathBuf::from(home).join("Desktop");
+            if d.is_dir() && !dirs.contains(&d) {
+                dirs.push(d);
+            }
         }
         let mut known: HashMap<PathBuf, std::collections::HashSet<String>> = HashMap::new();
         let mut seeded = false;
         loop {
             std::thread::sleep(Duration::from_millis(1200));
+            if !app.state::<AppState>().peek_folder.load(Ordering::Relaxed) {
+                // 开关关着：不扫桌面；重新打开时重新播种，已有文件夹不误报新建
+                seeded = false;
+                known.clear();
+                continue;
+            }
             for d in dirs.iter() {
                 let mut cur: std::collections::HashSet<String> = Default::default();
                 if let Ok(rd) = std::fs::read_dir(d) {
@@ -1999,13 +2201,27 @@ fn spawn_folder_watch(app: AppHandle) {
                 if seeded {
                     for name in cur.iter() {
                         if !prev.contains(name) {
-                            let _ = app.emit(
-                                "folder-new",
-                                serde_json::json!({
-                                    "dir": d.to_string_lossy().to_string(),
-                                    "name": name
-                                }),
-                            );
+                            // 改名/移动进桌面的旧文件夹创建时间很旧，不算新建；
+                            // 取不到创建时间时保守上报
+                            let fresh = std::fs::metadata(d.join(name))
+                                .and_then(|m| m.created())
+                                .map(|t| {
+                                    t.elapsed()
+                                        .map(|e| e < Duration::from_secs(20))
+                                        .unwrap_or(true)
+                                })
+                                .unwrap_or(true);
+                            if fresh {
+                                if let Some(pet) = app.get_webview_window("pet") {
+                                    let _ = pet.emit(
+                                        "folder-new",
+                                        serde_json::json!({
+                                            "dir": d.to_string_lossy().to_string(),
+                                            "name": name
+                                        }),
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -2013,30 +2229,6 @@ fn spawn_folder_watch(app: AppHandle) {
             }
             seeded = true;
         }
-    });
-}
-
-/// 轮询 summon.cmd：桌面右键菜单「召唤大壮」拉起的新进程把目标路径写进来后直接退出
-fn spawn_summon_watch(app: AppHandle, config_path: PathBuf) {
-    let file = config_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("summon.cmd");
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_millis(350));
-        let Ok(raw) = std::fs::read_to_string(&file) else {
-            continue;
-        };
-        let _ = std::fs::remove_file(&file);
-        let path = raw.trim().to_string();
-        if path.is_empty() {
-            continue;
-        }
-        let cur = platform::cursor_desktop().unwrap_or((0.0, 0.0));
-        let _ = app.emit(
-            "summon",
-            serde_json::json!({ "path": path, "x": cur.0, "y": cur.1 }),
-        );
     });
 }
 
@@ -2056,25 +2248,21 @@ pub fn run() {
     if !config_path.exists() {
         let _ = std::fs::write(&config_path, "");
     }
-    // 桌面右键菜单「召唤大壮」：把目标路径交给已在运行的主实例后立刻退出
-    {
-        let args: Vec<String> = std::env::args().collect();
-        if let Some(i) = args.iter().position(|a| a == "--summon") {
-            let target = args.get(i + 1).cloned().unwrap_or_default();
-            if !target.trim().is_empty() {
-                let f = config_path
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join("summon.cmd");
-                let _ = std::fs::write(&f, target.trim());
-            }
-            return;
-        }
+    // 桌面右键菜单「召唤大壮」走单实例参数传递（见下方 single-instance 回调），
+    // 不再写 summon.cmd 文件轮询：任意本地进程都能伪造该文件触发回收站删除，
+    // 且主程序未运行时写下的文件会在下次启动被消费。旧版残留文件直接清掉。
+    if let Some(dir) = config_path.parent() {
+        let _ = std::fs::remove_file(dir.join("summon.cmd"));
     }
+    let startup_summon = summon_arg(&std::env::args().collect::<Vec<_>>());
     let characters_dir = characters::characters_dir(&config_path);
     let _ = std::fs::create_dir_all(&characters_dir);
     let init_text = config::read(&config_path);
     let init_pin_topmost = ini_bool(&init_text, "pin_topmost", false);
+    let init_key_log = ini_bool(&init_text, "key_log", true);
+    let init_clip = ini_bool(&init_text, "clip", true);
+    let init_music = ini_bool(&init_text, "music", true);
+    let init_peek = ini_bool(&init_text, "peek_folder", false);
     let setup_path = config_path.clone();
     tauri::Builder::default()
         .manage(AppState {
@@ -2083,6 +2271,10 @@ pub fn run() {
             dialog_open: AtomicBool::new(false),
             dialog_grace_until_ms: AtomicU64::new(0),
             pin_topmost: AtomicBool::new(init_pin_topmost),
+            key_log: AtomicBool::new(init_key_log),
+            clip_on: AtomicBool::new(init_clip),
+            music_on: AtomicBool::new(init_music),
+            peek_folder: AtomicBool::new(init_peek),
             hit: Mutex::new(HashMap::new()),
             dragging: Mutex::new(HashMap::new()),
             inst: Mutex::new(HashMap::new()),
@@ -2090,6 +2282,7 @@ pub fn run() {
             desired_rects: Mutex::new(HashMap::new()),
             hotkey: Mutex::new(String::new()),
             shot_hotkey: Mutex::new(String::new()),
+            sock_owner: Mutex::new(None),
             shot: Mutex::new(None),
         })
         .register_uri_scheme_protocol("petchar", |ctx, req| {
@@ -2098,10 +2291,16 @@ pub fn run() {
         })
         // 单实例兜底：第二实例直接退出并唤起已有实例（更新助手副本已在
         // run() 最前面拦截，不受影响）
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if let Some(target) = summon_arg(&args) {
+                emit_summon(app, &target);
+                return;
+            }
+            // 第二进程唤起：发 recall 让前端统一 setHidden(false) 同步状态，
+            // 只 show 会让前端 hidden 仍为 true，之后热键第一次按状态反转
+            let _ = app.emit("panel-cmd", serde_json::json!({ "cmd": "recall" }));
             if let Some(pet) = app.get_webview_window("pet") {
                 let _ = pet.show();
-                let _ = pet.set_focus();
             }
         }))
         .plugin(tauri_plugin_dialog::init())
@@ -2191,12 +2390,11 @@ pub fn run() {
             let accel = config::ini_get(&text, "pet", "hide_key")
                 .unwrap_or_else(|| "Ctrl+Alt+H".to_string());
             let state = handle.state::<AppState>();
+            apply_switches(&state, &text);
             register_hotkey_impl(&handle, Some(&state), &accel);
             let shot_accel = config::ini_get(&text, "pet", "shot_key")
                 .unwrap_or_else(|| "Ctrl+Alt+S".to_string());
-            if !shot_accel.trim().is_empty() {
-                let _ = register_shot_hotkey(handle.clone(), state, shot_accel);
-            }
+            let _ = register_shot_hotkey(handle.clone(), state, shot_accel);
             #[cfg(windows)]
             {
                 platform::set_taskbar_guard(ini_bool(&text, "taskbar_guard", true));
@@ -2214,8 +2412,10 @@ pub fn run() {
                     let _ = set_instances(h, inst_n);
                 });
             }
-            let autostart_on = ini_bool(&text, "autostart", true);
-            if autostart_on {
+            // 开机自启只在首次运行（ini 里还没有 autostart 键）按默认开启一次；
+            // 之后以系统实际状态为准，不再每次启动把用户在系统设置里的禁用改回去，
+            // 也不主动 disable。用户在面板切换时由 set_autostart 写注册表。
+            if config::ini_get(&text, "pet", "autostart").is_none() {
                 use tauri_plugin_autostart::ManagerExt;
                 let manager = handle.autolaunch();
                 if !manager.is_enabled().unwrap_or(false) {
@@ -2228,7 +2428,14 @@ pub fn run() {
             spawn_volume(handle.clone());
             spawn_audio(handle.clone());
             spawn_folder_watch(handle.clone());
-            spawn_summon_watch(handle.clone(), path.clone());
+            if let Some(target) = startup_summon.clone() {
+                // 本进程就是主实例且带 --summon 启动：等前端监听就绪再发
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(2500));
+                    emit_summon(&h, &target);
+                });
+            }
             #[cfg(windows)]
             {
                 platform::start_keyboard_hook(handle.clone());
@@ -2271,10 +2478,24 @@ pub fn run() {
                         }
                         "quit" => {
                             EXITING.store(true, Ordering::SeqCst);
+                            let cfg = app.state::<AppState>().config_path.clone();
+                            let before = std::fs::metadata(&cfg)
+                                .and_then(|m| m.modified())
+                                .ok();
                             let _ = app.emit("panel-cmd", serde_json::json!({ "cmd": "quit" }));
                             let handle_q = app.clone();
                             std::thread::spawn(move || {
-                                std::thread::sleep(Duration::from_millis(300));
+                                // 等前端 persist 落盘（配置文件 mtime 变化）再退出，
+                                // 最多等 1.5 秒；旧实现固定 300ms，慢盘时丢最后设置
+                                for _ in 0..30 {
+                                    std::thread::sleep(Duration::from_millis(50));
+                                    let now = std::fs::metadata(&cfg)
+                                        .and_then(|m| m.modified())
+                                        .ok();
+                                    if now != before {
+                                        break;
+                                    }
+                                }
                                 handle_q.exit(0);
                             });
                         }
@@ -2288,8 +2509,11 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "panel" {
                     api.prevent_close();
+                    hide_panel_restore(&window.app_handle());
+                } else if matches!(window.label(), "fx" | "sock" | "shot") {
+                    // 辅助窗口 Alt+F4 只隐藏不销毁，否则之后命令找不到窗口
+                    api.prevent_close();
                     let _ = window.hide();
-                    let _ = window.app_handle().emit("panel-close", serde_json::json!({}));
                 } else if window.label() == "calibrator" {
                     api.prevent_close();
                     let _ = window.app_handle().emit("calibrator-hide", serde_json::json!({}));
@@ -2319,8 +2543,7 @@ pub fn run() {
                     #[cfg(not(windows))]
                     let keep_open = dialog_busy;
                     if !keep_open {
-                        let _ = window.hide();
-                        let _ = window.app_handle().emit("panel-close", serde_json::json!({}));
+                        hide_panel_restore(&window.app_handle());
                     }
                 }
             }
@@ -2337,21 +2560,28 @@ pub fn run() {
                         .lock()
                         .ok()
                         .and_then(|map| map.get(&label).copied());
-                    if let Some((dx, dy, lw, lh)) = desired {
-                        let pw = (lw * sf).round().max(1.0) as i32;
-                        let ph = (lh * sf).round().max(1.0) as i32;
-                        if let Ok(hwnd) = w_clone.hwnd() {
-                            platform::set_hwnd_rect(hwnd.0 as isize, dx, dy, pw, ph, true);
+                    let (dx, dy) = match desired {
+                        Some((dx, dy, lw, lh)) => {
+                            let pw = (lw * sf).round().max(1.0) as i32;
+                            let ph = (lh * sf).round().max(1.0) as i32;
+                            if let Ok(hwnd) = w_clone.hwnd() {
+                                platform::set_hwnd_rect(hwnd.0 as isize, dx, dy, pw, ph, true);
+                            }
+                            (dx, dy)
                         }
-                        if label == "pet" {
-                            let _ = app.emit(
-                                "window-sync",
-                                serde_json::json!({
-                                    "x": dx, "y": dy, "scale": sf
-                                }),
-                            );
-                        }
-                    }
+                        None => w_clone
+                            .outer_position()
+                            .map(|pos| (pos.x, pos.y))
+                            .unwrap_or((0, 0)),
+                    };
+                    // 定向发给发生 DPI 变化的窗口本身（pet2-pet6 也要更新 coordScale，
+                    // 旧实现只通知主宠，额外大壮拖拽抓点/hitMask 偏移）
+                    let _ = w_clone.emit(
+                        "window-sync",
+                        serde_json::json!({
+                            "x": dx, "y": dy, "scale": sf, "label": label
+                        }),
+                    );
                 });
             }
         })
