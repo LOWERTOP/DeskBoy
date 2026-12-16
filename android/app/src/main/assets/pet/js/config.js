@@ -3,6 +3,10 @@
 export const POSE_CANVAS = { W: 600, H: 712, anchorX: 284, anchorY: 496 };
 // 被拎起（struggle）时白衣捏起尖端在原图中的精确坐标，拖拽时锁定跟随鼠标
 export const STRUGGLE_GRAB = { x: 169, y: 4 };
+// 个别皮肤 struggle 捏起尖端位置不同（如白内为内裤后腰捏起），按皮肤覆盖抓点；未列出的皮肤用 STRUGGLE_GRAB
+export const STRUGGLE_GRAB_BY_SKIN = {
+  summer_white_inner: { x: 105, y: 82 }
+};
 export const HIP_RATIO = POSE_CANVAS.anchorY / POSE_CANVAS.H;
 export const DEFAULT_SCALE = 0.3;
 export const SCALE_MIN = 0.15;

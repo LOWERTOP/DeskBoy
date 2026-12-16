@@ -1,6 +1,7 @@
 // 渲染引擎：多角色/多帧/动图合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
 import {
-  HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, DWELL, DEFAULT_SKIN
+  HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, DWELL, DEFAULT_SKIN,
+  STRUGGLE_GRAB_BY_SKIN
 } from './config.js';
 import { BUILTIN_DAZHUANG, resolveAssetUrls, inferLegacyRefSize } from './character.js';
 import { loadMediaFrames } from './anim_decoder.js';
@@ -572,13 +573,24 @@ export class Engine {
     return [this.W * (this.anchorX / this.CW), this.headroom + this.petH * this.hip];
   }
 
+  // 拖拽抓点：内置大壮按当前皮肤（variantId）取覆盖值，未覆盖时用动作自带 grabPoint
+  dragGrabPoint(dragAct) {
+    if (!dragAct || !dragAct.grabPoint) return null;
+    if (this.charSpec && this.charSpec.builtin && this.charSpec.id === 'dazhuang') {
+      const bySkin = STRUGGLE_GRAB_BY_SKIN[this.variantId];
+      if (bySkin) return bySkin;
+    }
+    return dragAct.grabPoint;
+  }
+
   grabPointStage() {
     const dragId = this.resolveBinding('drag');
     const dragAct = dragId && this.charSpec && this.charSpec.actionMap.get(dragId);
     const tr = dragId ? this.poseTransform.get(dragId) : null;
-    if (dragAct && dragAct.grabPoint && tr) {
-      const gx = (tr.dx + dragAct.grabPoint.x * tr.s) / this.CW;
-      const gy = (tr.dy + dragAct.grabPoint.y * tr.s) / this.CH;
+    const grab = this.dragGrabPoint(dragAct);
+    if (grab && tr) {
+      const gx = (tr.dx + grab.x * tr.s) / this.CW;
+      const gy = (tr.dy + grab.y * tr.s) / this.CH;
       return [gx * this.W, gy * this.petH];
     }
     return [this.W * 0.5, this.petH * 0.25];
@@ -590,11 +602,12 @@ export class Engine {
     const dragId = this.resolveBinding('drag');
     const dragAct = dragId && this.charSpec && this.charSpec.actionMap.get(dragId);
     const tr = dragId ? this.poseTransform.get(dragId) : null;
-    const grabX = (dragAct && dragAct.grabPoint && tr)
-      ? ((tr.dx + dragAct.grabPoint.x * tr.s) / this.CW) * this.Wc
+    const grab = this.dragGrabPoint(dragAct);
+    const grabX = (grab && tr)
+      ? ((tr.dx + grab.x * tr.s) / this.CW) * this.Wc
       : this.Wc * 0.5;
-    const grabY = (dragAct && dragAct.grabPoint && tr)
-      ? this.headroomC + ((tr.dy + dragAct.grabPoint.y * tr.s) / this.CH) * this.petHc
+    const grabY = (grab && tr)
+      ? this.headroomC + ((tr.dy + grab.y * tr.s) / this.CH) * this.petHc
       : this.headroomC + this.petHc * 0.25;
     return {
       W: this.Wc, H: this.Hc, petH: this.petHc, headroom: this.headroomC,
