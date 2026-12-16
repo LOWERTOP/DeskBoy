@@ -182,7 +182,7 @@ function synthClosedAligned(sourceCanvas, coarseList, fixed = false) {
       for (let x = 0; x < w; x++) {
         const t = w > 1 ? x / (w - 1) : 0;
         const i = (y * W + x0 + x) * 4;
-        const fx = Math.max(1, w * 0.08), fy = Math.max(1, h * 0.08);
+        const fx = Math.max(1, w * 0.10), fy = Math.max(1, h * 0.10);
         const ex = Math.min(x, w - 1 - x) / fx;
         const ey = Math.min(y - y0, y1 - y) / fy;
         const m = Math.min(1, Math.max(0, Math.min(ex, ey)));

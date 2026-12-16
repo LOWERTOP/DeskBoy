@@ -1200,7 +1200,7 @@ function syncDragSpinPad(on) {
   const dx = Math.round((res.padLc - prevL) * s);
   const dy = Math.round((res.padTc - prevT) * s);
   const lay = layoutNow();
-  if (S.dragGrab && S.dragging) {
+  if (S.dragGrab && S.dragging && !S.dragFromPeek) {
     S.dragGrab.fx = clamp((lay.grabX || lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
     S.dragGrab.fy = clamp((lay.grabY || lay.H * 0.25) / Math.max(1, lay.H), 0, 1);
   }
@@ -1226,7 +1226,7 @@ function finishRingDrag(grab) {
   if (grab && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
     moveWindow(grab.startX, grab.startY);
   }
-  if (!S.remind) engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
+  if (grab && grab.moved && !S.remind) engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
 }
 
 // ---------- 吸附屏幕边缘偷看 ----------
@@ -1508,6 +1508,20 @@ function pollSnapRect(nx, ny, lay, s) {
 }
 
 // ---------- 拖拽 / 抛飞 ----------
+// 真正开始拖拽位移时才切入抓起动画与单摆物理：避免单击或长按呼出圆环时误闪出抓起姿态
+function activateDragMotion(t = now()) {
+  if (!S.dragging || !S.dragGrab || S.dragGrab.moved || S.ring || S.ringOpening) return false;
+  S.dragGrab.moved = true;
+  cancelHold();
+  S.snapHold = null; // 真正拖动后才解除手动吸附保持，松手按新落点决定
+  engine.dragging = true;
+  engine.resetDragPendulum();
+  const dragAct = engine.resolveBinding('drag');
+  if (!S.remind && dragAct) engine.setAction(dragAct, t, { dwell: 1e9 });
+  syncDragSpinPad(true);
+  return true;
+}
+
 function onPointerDown(e) {
   // 只排除右键/中键：WebView2 偶尔给出 button=-1 的 pointerdown，
   // 用 e.button !== 0 会把正常按下也挡掉（表现为完全点不动）
@@ -1534,7 +1548,6 @@ function onPointerDown(e) {
   S.dirty = true;
   S.phys = null;
   S.slide = null;
-  S.snapHold = null; // 重新拖拽即解除手动吸附保持，松手后按新落点决定
   S.dragging = true;
   S.dragPointerId = (e.pointerId !== undefined) ? e.pointerId : null;
   S.dragSeq++;
@@ -1543,13 +1556,7 @@ function onPointerDown(e) {
   S.dragSamples = [];
   S.lastPtrAt = now();
   S.dragPrev = isLoopAction(engine.act) ? engine.act : (engine.resolveBinding('default') || 'glance');
-  engine.dragging = true;
-  engine.resetDragPendulum();
   bridge.setDragging(true);
-  // 提醒展示中（举牌 / 扔袜子）按住不切成挣扎姿势：动作和点击区域保持稳定，
-  // 否则两次点击之间人物轮廓变了，第二次点击可能落到透明区，双击就收不到
-  const dragAct = engine.resolveBinding('drag');
-  if (!S.remind && dragAct) engine.setAction(dragAct, now(), { dwell: 1e9 });
   try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
 
   if (bridge.isDesktop()) {
@@ -1562,8 +1569,7 @@ function onPointerDown(e) {
       const mon = monitorAt(cur[0], cur[1]);
       const s = mon.scale || S.coordScale || 1;
       S.coordScale = s;
-      // 普通拖拽：窗口立刻把「抓头发点」对到光标下（手感）。从偷看回位时不能这么做，
-      // 否则刚回位的人又被拽到屏幕边上，等于没回来。
+      // 仅记录抓点比例，不立即移动窗口或切换抓起动作；等鼠标移动超过阈值后再触发抓起动画与抓点对齐
       const fx = fromPeek
         ? clamp((cur[0] - startX) / Math.max(1, lay.W * s), 0, 1)
         : clamp((lay.grabX || lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
@@ -1573,10 +1579,6 @@ function onPointerDown(e) {
       S.dragGrab = {
         fx, fy, startX, startY, startCurX: cur[0], startCurY: cur[1], moved: false
       };
-      if (!fromPeek) {
-        const [nx, ny] = clampToVisibleMonitors(cur[0] - fx * lay.W * s, cur[1] - fy * lay.H * s, lay);
-        moveWindow(nx, ny);
-      }
       S.dragSamples = [{ t: now(), x: cur[0], y: cur[1] }];
     }).catch(() => {});
   } else {
@@ -1588,8 +1590,7 @@ function onPointerDown(e) {
 function onPointerMove(e) {
   if (S.dragging && S.dragPointerId !== null && e.pointerId !== undefined
     && e.pointerId !== S.dragPointerId) return;
-  // 按住判定用屏幕坐标：桌面端按下瞬间窗口会把抓取点对到光标下，
-  // 窗口移动会让 clientX/Y 相对变化并触发一次 pointermove，用它判断会把按住误取消
+  // 按住判定用屏幕坐标：桌面端真正拖动后才会移动窗口，避免 clientX/Y 相对变化误取消按住
   if (S.holdStartAt && Number.isFinite(S.holdScreenX)) {
     if (Math.hypot(e.screenX - S.holdScreenX, e.screenY - S.holdScreenY) > 10) cancelHold();
   }
@@ -1597,15 +1598,17 @@ function onPointerMove(e) {
   e.preventDefault();
   const t = now();
   S.lastPtrAt = t;
-  const last = S.dragSamples[S.dragSamples.length - 1];
-  if (last) {
-    const dtp = Math.max(0.008, t - last.t);
-    const mdx = e.screenX - last.x, mdy = e.screenY - last.y;
-    engine.pushDragMotion(mdx / dtp, mdy / dtp, dtp);
-  }
-  if (!S.dragGrab.moved && Math.hypot(e.screenX - S.dragGrab.screenX, e.screenY - S.dragGrab.screenY) >= 6) {
-    S.dragGrab.moved = true;
-    syncDragSpinPad(true);
+  if (!S.dragGrab.moved) {
+    if (Math.hypot(e.screenX - S.dragGrab.screenX, e.screenY - S.dragGrab.screenY) < 6) return;
+    if (!activateDragMotion(t)) return;
+    S.dragSamples = [{ t, x: e.screenX, y: e.screenY }];
+  } else {
+    const last = S.dragSamples[S.dragSamples.length - 1];
+    if (last) {
+      const dtp = Math.max(0.008, t - last.t);
+      const mdx = e.screenX - last.x, mdy = e.screenY - last.y;
+      engine.pushDragMotion(mdx / dtp, mdy / dtp, dtp);
+    }
   }
   const rawX = S.dragGrab.startX + (e.screenX - S.dragGrab.screenX);
   const rawY = S.dragGrab.startY + (e.screenY - S.dragGrab.screenY);
@@ -1625,23 +1628,25 @@ function pollDragCursor() {
     const t = now();
     S.lastPtrAt = t;
     if (S.ring || S.ringOpening) return;
-    const lay = layoutNow();
     const mon = monitorAt(cur[0], cur[1]);
     const s = mon.scale || S.coordScale || 1;
     S.coordScale = s;
-    const last = S.dragSamples[S.dragSamples.length - 1];
-    if (last) {
-      const dtp = Math.max(0.008, t - last.t);
-      const mdx = cur[0] - last.x, mdy = cur[1] - last.y;
-      const sc = Math.max(1, s);
-      engine.pushDragMotion(mdx / (dtp * sc), mdy / (dtp * sc), dtp);
-    }
-    if (S.holdStartAt && Math.hypot(cur[0] - S.dragGrab.startCurX, cur[1] - S.dragGrab.startCurY) >= 10 * s) {
-      cancelHold();
-    }
-    if (!S.dragGrab.moved && Math.hypot(cur[0] - S.dragGrab.startCurX, cur[1] - S.dragGrab.startCurY) >= 6 * s) {
-      S.dragGrab.moved = true;
-      syncDragSpinPad(true);
+    const dist = Math.hypot(cur[0] - S.dragGrab.startCurX, cur[1] - S.dragGrab.startCurY);
+    if (!S.dragGrab.moved) {
+      if (dist < 6 * s) {
+        S.dragSamples = [{ t, x: cur[0], y: cur[1] }];
+        return;
+      }
+      if (!activateDragMotion(t)) return;
+      S.dragSamples = [{ t, x: cur[0], y: cur[1] }];
+    } else {
+      const last = S.dragSamples[S.dragSamples.length - 1];
+      if (last) {
+        const dtp = Math.max(0.008, t - last.t);
+        const mdx = cur[0] - last.x, mdy = cur[1] - last.y;
+        const sc = Math.max(1, s);
+        engine.pushDragMotion(mdx / (dtp * sc), mdy / (dtp * sc), dtp);
+      }
     }
     const layNow = layoutNow();
     const ox = S.dragGrab.fx * layNow.W * s;
@@ -1682,6 +1687,7 @@ function onPointerUp(e) {
   cancelHold();
   if (!S.dragging) return;
   const grab = S.dragGrab;
+  const wasMoved = !!(grab && grab.moved);
   S.dragging = false;
   S.dragPointerId = null;
   S.dragSeq++;
@@ -1691,7 +1697,7 @@ function onPointerUp(e) {
   engine.resetDragPendulum();
   syncDragSpinPad(false);
   bridge.setDragging(false);
-  const snapped = !!(S.snap && grab && grab.moved);
+  const snapped = !!(S.snap && wasMoved);
   if (snapped) {
     S.attached = S.snap.kind === 'taskbar' ? { kind: 'taskbar' } : { kind: 'window', id: (S.snap.rect && S.snap.rect.id) || 0 };
     S.dropHoldId = 0;
@@ -1706,21 +1712,21 @@ function onPointerUp(e) {
       S.seatApplied = { id: S.snap.rect.id || 0, x: S.snap.rect.x };
     }
   }
-  else if (grab && grab.moved) S.attached = null;
+  else if (wasMoved) S.attached = null;
   S.snap = null; S.snapRect = null;
-  const [vx, vy] = snapped ? [0, 0] : dragVelocity(now());
+  const [vx, vy] = (snapped || !wasMoved) ? [0, 0] : dragVelocity(now());
   S.dragSamples = []; // 松手后清理样本，不留到下一次拖拽（M15）
   const speed = Math.hypot(vx, vy);
   const s = currentScale();
   const flyAct = engine.resolveBinding('throwFly');
-  if (flyAct && speed > THROW_MIN * s) {
+  if (wasMoved && flyAct && speed > THROW_MIN * s) {
     startThrow(vx, vy);
   } else {
-    if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
+    if (!wasMoved && grab && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
       moveWindow(grab.startX, grab.startY);
     }
-    if (grab && !grab.moved) noteTap();
-    if (!S.remind) engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
+    if (!wasMoved) noteTap();
+    if (!S.remind && wasMoved) engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
     S.followPausedUntil = now() + 0.35;
     S.cfg.pet.x = S.x;
     S.cfg.pet.y = S.y;
@@ -1728,7 +1734,7 @@ function onPointerUp(e) {
     if (!snapped && S.cfg.pet.follow) bridge.requestSeat(); // 已吸附落座不被前台窗口覆盖
     // 贴边偷看模式：松手后靠近屏幕边就贴边偷看；但已磁吸落座的不再抢——
     // 坐在任务栏上时眼睛离屏幕底很近，不加这个守卫每次落座都会变成底边偷看
-    if (grab && grab.moved && !snapped) maybeSnapEdge(false);
+    if (wasMoved && !snapped) maybeSnapEdge(false);
   }
 }
 
@@ -1754,7 +1760,8 @@ function abortDrag() {
   cancelHold();
   if (!S.dragging) return;
   const grab = S.dragGrab;
-  const abortedSnap = (S.snap && grab && grab.moved) ? S.snap : null;
+  const wasMoved = !!(grab && grab.moved);
+  const abortedSnap = (S.snap && wasMoved) ? S.snap : null;
   S.dragging = false;
   S.dragPointerId = null;
   S.dragSeq++;
@@ -1775,10 +1782,10 @@ function abortDrag() {
     };
     S.seatDirty = false;
   }
-  if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
+  if (!wasMoved && grab && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
     moveWindow(grab.startX, grab.startY);
   }
-  if (!S.remind && S.dragPrev && engine.hasAction(S.dragPrev)) {
+  if (!S.remind && wasMoved && S.dragPrev && engine.hasAction(S.dragPrev)) {
     engine.setAction(S.dragPrev, now(), { dwell: 2.5 });
   }
   S.followPausedUntil = now() + 0.35;

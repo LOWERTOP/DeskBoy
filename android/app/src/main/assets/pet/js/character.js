@@ -2,7 +2,7 @@
 import {
   POSE_CANVAS, STRUGGLE_GRAB, POSE_LAYOUT, FILES, ACTIONS,
   NO_LOOP, ONESHOT, SKINS, SKIN_DIRS, DEFAULT_SKIN, POSE_REF,
-  EYE_COARSE, EYE_FIXED, DEFAULT_SCALE, DWELL
+  EYE_COARSE, EYE_FIXED, MICRO_MOTION, DEFAULT_SCALE, DWELL
 } from './config.js';
 import { bridge } from './bridge.js';
 
@@ -75,9 +75,19 @@ function buildBuiltinDazhuangRaw() {
         frameDur: 0.24,
         dwell: DWELL.slice(),
         frames: mFrames,
-        blink: { mode: 'auto', eyeCoarseList: [null, EYE_COARSE.music2, EYE_COARSE.music3, EYE_COARSE.music2], eyeFixedList: [EYE_FIXED.music, null, null, null] },
+        blink: {
+          mode: 'auto',
+          frameKeys: ['music', 'music2', 'music3', 'music2'],
+          eyeFixedList: [EYE_FIXED.music, EYE_FIXED.music2, EYE_FIXED.music3, EYE_FIXED.music2]
+        },
         effects: {
-          legSwing: true,
+          legSwing: false,
+          microMotion: {
+            ...MICRO_MOTION.music,
+            box: MICRO_MOTION.music.box.slice(),
+            frameKeys: ['music', 'music2', 'music3', 'music2'],
+            list: [MICRO_MOTION.music, MICRO_MOTION.music2, MICRO_MOTION.music3, MICRO_MOTION.music2]
+          },
           notes: {
             enabled: true,
             spots: [[0.250, 0.200], [0.195, 0.100], [0.325, 0.045],
@@ -111,13 +121,25 @@ function buildBuiltinDazhuangRaw() {
         frameDur: 0.45,
         dwell: DWELL.slice(),
         frames: sFrames,
-        blink: { mode: 'auto', eyeCoarseList: [EYE_COARSE.sock1, EYE_COARSE.sock2, EYE_COARSE.sock3, null, EYE_COARSE.sock5], eyeFixedList: [null, null, null, EYE_FIXED.sock4, null] },
+        blink: {
+          mode: 'auto',
+          frameKeys: ['sock1', 'sock2', 'sock3', 'sock4', 'sock5'],
+          eyeFixedList: [EYE_FIXED.sock1, EYE_FIXED.sock2, EYE_FIXED.sock3, EYE_FIXED.sock4, EYE_FIXED.sock5]
+        },
         projectile: {
           file: 'sockfly.webp',
           launchFrame: 4,
           origin: [0.26, 0.28]
         },
-        effects: { legSwing: true }
+        effects: {
+          legSwing: false,
+          microMotion: {
+            ...MICRO_MOTION.sock1,
+            box: MICRO_MOTION.sock1.box.slice(),
+            frameKeys: ['sock1', 'sock2', 'sock3', 'sock4', 'sock5'],
+            list: [MICRO_MOTION.sock1, MICRO_MOTION.sock2, MICRO_MOTION.sock3, MICRO_MOTION.sock4, MICRO_MOTION.sock5]
+          }
+        }
       });
       continue;
     }
@@ -132,7 +154,10 @@ function buildBuiltinDazhuangRaw() {
       ? { mode: 'auto', eyeFixed: EYE_FIXED[id] }
       : (EYE_COARSE[id] ? { mode: 'auto', eyeCoarse: EYE_COARSE[id] } : { mode: 'none' });
 
-    const effects = { legSwing: !['tumble', 'huglegs', 'sniff', 'sitgrieve', 'scratch', 'footup', 'liechin', 'liehead', 'lieknee'].includes(id) }; // 侧卧不摆腿
+    const effects = { legSwing: false };
+    if (MICRO_MOTION[id]) {
+      effects.microMotion = { ...MICRO_MOTION[id], box: MICRO_MOTION[id].box.slice() };
+    }
     if (['huglegs', 'sniff', 'sitgrieve', 'scratch', 'footup'].includes(id)) effects.hugSway = { enabled: true }; // 委屈类：轻晃+抽泣微颤
     if (id === 'doze' || id === 'sad') effects.zzz = { enabled: true, origin: [0.62, 0.15] }; // 上游2.3.0: 睡觉Zzz
     if (id === 'typing') {
@@ -170,7 +195,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '2.3.0-5-Dev.04',
+    version: '2.3.0-5-Dev.05',
     builtin: true,
     avatar: 'avatar_shy.png',
     defaultScale: DEFAULT_SCALE,

@@ -1,7 +1,7 @@
 // 渲染引擎：多角色/多帧/动图合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
 import {
   HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, DWELL, DEFAULT_SKIN,
-  STRUGGLE_GRAB_BY_SKIN, EYE_FIXED_BY_SKIN, POSE_LAYOUT_BY_SKIN
+  STRUGGLE_GRAB_BY_SKIN, EYE_FIXED_BY_SKIN, POSE_LAYOUT_BY_SKIN, MICRO_MOTION_BY_SKIN
 } from './config.js';
 import { BUILTIN_DAZHUANG, resolveAssetUrls, inferLegacyRefSize } from './character.js';
 import { loadMediaFrames } from './anim_decoder.js';
@@ -354,8 +354,9 @@ export class Engine {
           const coarse = normBoxes(src, perFrame ? (act.blink.eyeCoarseList || [])[idx] : act.blink.eyeCoarse);
           // 个别皮肤眼位与通用表差一截时按皮肤覆盖固定框（EYE_FIXED_BY_SKIN）；若用户编辑过则以用户保存为准
           const userEditedBlink = !!(act.userEdited || (act.blink && act.blink.userEdited));
-          const bySkin = (!perFrame && !userEditedBlink && EYE_FIXED_BY_SKIN[act.id])
-            ? EYE_FIXED_BY_SKIN[act.id][variantId] : null;
+          const fk = perFrame ? (Array.isArray(act.blink.frameKeys) ? act.blink.frameKeys[idx] : null) : act.id;
+          const bySkin = (!userEditedBlink && fk && EYE_FIXED_BY_SKIN[fk])
+            ? EYE_FIXED_BY_SKIN[fk][variantId] : null;
           const fixed = normBoxes(src, bySkin || (perFrame ? (act.blink.eyeFixedList || [])[idx] : act.blink.eyeFixed));
           if (coarse) eyeCoarseMap[key] = coarse;
           if (fixed) eyeFixedMap[key] = fixed;
@@ -372,7 +373,8 @@ export class Engine {
       const { act, frameEntries } = item;
       const src0 = frameEntries[0] && frameEntries[0].source;
       const userEditedBlink = !!(act.userEdited || (act.blink && act.blink.userEdited));
-      const bySkin = (!userEditedBlink && EYE_FIXED_BY_SKIN[act.id]) ? EYE_FIXED_BY_SKIN[act.id][variantId] : null;
+      const fk0 = (act.blink && Array.isArray(act.blink.frameKeys)) ? act.blink.frameKeys[0] : act.id;
+      const bySkin = (!userEditedBlink && fk0 && EYE_FIXED_BY_SKIN[fk0]) ? EYE_FIXED_BY_SKIN[fk0][variantId] : null;
       const boxes = normBoxes(src0, bySkin
         || (act.blink && (act.blink.eyeFixed || act.blink.eyeCoarse
           || (act.blink.eyeFixedList || [])[0] || (act.blink.eyeCoarseList || [])[0])));
@@ -1397,8 +1399,20 @@ export class Engine {
   // ---------- 自定义微动（区域 / 旋转 / 缩放 / 方向 / 幅度 / 周期） ----------
   _microMotion(now, cfg, frame) {
     const frameIdx = frame ? frame.idx : 0;
-    const rawBox = Array.isArray(cfg.box) && cfg.box.length >= 4
-      ? cfg.box : [0.30, 0.52, 0.70, 0.98];
+    const meta = this.getActionMeta(this.act);
+    const userEdited = !!(meta && meta.userEdited);
+    let effCfg = cfg;
+    if (!userEdited) {
+      const fk = Array.isArray(cfg.frameKeys) ? cfg.frameKeys[frameIdx] : this.act;
+      const bySkin = (fk && MICRO_MOTION_BY_SKIN[fk]) ? MICRO_MOTION_BY_SKIN[fk][this.variantId] : null;
+      if (bySkin) effCfg = bySkin;
+      else if (Array.isArray(cfg.list) && cfg.list[frameIdx]) effCfg = cfg.list[frameIdx];
+    } else if (Array.isArray(cfg.list) && cfg.list[frameIdx]) {
+      effCfg = cfg.list[frameIdx];
+    }
+    if (!effCfg || effCfg.enabled === false) return;
+    const rawBox = Array.isArray(effCfg.box) && effCfg.box.length >= 4
+      ? effCfg.box : [0.30, 0.52, 0.70, 0.98];
     const box = this._mapImageNormBox(this.act, frameIdx, rawBox);
     const x0 = clamp(Math.floor(box[0] * this.W), 0, this.W - 2);
     const y0 = clamp(Math.floor(box[1] * this.petH), 0, this.petH - 2);
@@ -1406,18 +1420,23 @@ export class Engine {
     const y1 = clamp(Math.ceil(box[3] * this.petH), y0 + 2, this.petH);
     const w = x1 - x0, h = y1 - y0;
     if (w < 4 || h < 4) return;
-    const angleDeg = Number.isFinite(Number(cfg.angle))
-      ? Number(cfg.angle)
+    const angleDeg = Number.isFinite(Number(effCfg.angle))
+      ? Number(effCfg.angle)
       : (rawBox.length >= 5 && Number.isFinite(Number(rawBox[4])) ? Number(rawBox[4]) : 0);
     const rad = angleDeg * Math.PI / 180;
     const hasRot = Math.abs(angleDeg) >= 0.25;
     const cx = x0 + w * 0.5, cy = y0 + h * 0.5;
-    const mode = ['sway', 'nod', 'rotate', 'breath'].includes(cfg.mode) ? cfg.mode : 'sway';
-    const amp = Math.max(0.5, (Number(cfg.amp) > 0 ? Number(cfg.amp) : 6) * this.ps);
-    const period = Math.max(0.4, Number(cfg.period) > 0 ? Number(cfg.period) : 3);
+    const mode = ['sway', 'nod', 'rotate', 'breath'].includes(effCfg.mode) ? effCfg.mode : 'sway';
+    const amp = Math.max(0.5, (Number(effCfg.amp) > 0 ? Number(effCfg.amp) : 6) * this.ps);
+    const period = Math.max(0.4, Number(effCfg.period) > 0 ? Number(effCfg.period) : 3);
     const ph = (now / period) * Math.PI * 2;
     const s = Math.sin(ph);
     const ctx = this.stageCtx;
+    // 上下点头自动判定固定端：选区在下半身（如坐姿小腿 y0+y1>1）固定膝盖上沿 (v=0) 防穿帮，上半身（如点头）固定颈部下沿 (1-v)
+    const nodTopHinge = (rawBox[1] + rawBox[3]) > 1.0;
+    const tukeyX = u => (u < 0.16
+      ? (1 - Math.cos((u / 0.16) * Math.PI)) * 0.5
+      : (u > 0.84 ? (1 - Math.cos(((1 - u) / 0.16) * Math.PI)) * 0.5 : 1));
 
     if (mode === 'rotate' || mode === 'breath') {
       // 旋转 / 呼吸：支持带任意旋转角度的 OBB 裁剪区域，局部变换跟随选区朝向与尺寸
@@ -1446,7 +1465,7 @@ export class Engine {
     if (!dx && !dy) return;
     const useCache = !this.blinkT0 && !this.blend;
     if (!hasRot) {
-      const cacheKey = `mm|${this.act}|${frameIdx}|${mode}|${dx}|${dy}|${x0}|${y0}|${w}|${h}`;
+      const cacheKey = `mm|${this.act}|${frameIdx}|${mode}|${dx}|${dy}|${x0}|${y0}|${w}|${h}|${nodTopHinge ? 1 : 0}`;
       if (useCache) {
         const hit = this.microCache.get(cacheKey);
         if (hit) {
@@ -1459,9 +1478,9 @@ export class Engine {
       const out = new Uint8ClampedArray(src);
       for (let y = 0; y < h; y++) {
         const t = h > 1 ? y / (h - 1) : 0;
-        const wgt = mode === 'sway' ? t : (1 - t);
+        const wgt = (mode === 'sway' || nodTopHinge) ? t : (1 - t);
         for (let x = 0; x < w; x++) {
-          const wx = w > 1 ? (1 - Math.cos((x / (w - 1)) * Math.PI * 2)) * 0.5 : 1;
+          const wx = w > 1 ? tukeyX(x / (w - 1)) : 1;
           const k = wgt * wx;
           const fx = clamp(x - dx * k, 0, w - 1);
           const fy = clamp(y - dy * k, 0, h - 1);
@@ -1510,7 +1529,7 @@ export class Engine {
     const ay1 = clamp(Math.ceil(cy + extY), ay0 + 2, this.petH);
     const aw = ax1 - ax0, ah = ay1 - ay0;
     if (aw < 4 || ah < 4) return;
-    const cacheKey = `mmr|${this.act}|${frameIdx}|${mode}|${dx}|${dy}|${Math.round(angleDeg * 2)}|${ax0}|${ay0}|${aw}|${ah}`;
+    const cacheKey = `mmr|${this.act}|${frameIdx}|${mode}|${dx}|${dy}|${Math.round(angleDeg * 2)}|${ax0}|${ay0}|${aw}|${ah}|${nodTopHinge ? 1 : 0}`;
     if (useCache) {
       const hit = this.microCache.get(cacheKey);
       if (hit) {
@@ -1530,8 +1549,8 @@ export class Engine {
         const u = (lx + halfW) / w;
         const v = (ly + halfH) / h;
         if (u < 0 || u > 1 || v < 0 || v > 1) continue;
-        const wgt = mode === 'sway' ? v : (1 - v);
-        const wx = (1 - Math.cos(u * Math.PI * 2)) * 0.5;
+        const wgt = (mode === 'sway' || nodTopHinge) ? v : (1 - v);
+        const wx = tukeyX(u);
         const k = wgt * wx;
         const ldx = dx * k, ldy = dy * k;
         const sdx = ldx * cosA - ldy * sinA;
@@ -1590,8 +1609,9 @@ export class Engine {
       ctx.font = `800 ${size}px ${FONT_STACK}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      const x = bx + px;
-      const y = by - p * 34 * k;
+      const margin = size * 0.6 + 2;
+      const x = clamp(bx + px, margin, Math.max(margin, this.W - margin));
+      const y = clamp(by - p * 34 * k, margin, Math.max(margin, this.H - margin));
       ctx.lineWidth = Math.max(2, size * 0.18);
       ctx.strokeStyle = 'rgba(38,48,66,0.9)';
       ctx.strokeText('Z', x, y);
@@ -1982,11 +2002,19 @@ export class Engine {
       ctx.font = `600 ${px}px ${FONT_STACK}`;
       const tw = ctx.measureText(b.ch).width;
       const pad = Math.max(2, size * 0.20);
-      const w = Math.max(size, tw + pad * 2);
+      const maxW = Math.max(20, this.W - 4);
+      let fitPx = px;
+      let fitTw = tw;
+      if (tw + pad * 2 > maxW) {
+        fitPx = Math.max(8, Math.floor(px * Math.max(8, maxW - pad * 2) / Math.max(1, tw)));
+        ctx.font = `600 ${fitPx}px ${FONT_STACK}`;
+        fitTw = ctx.measureText(b.ch).width;
+      }
+      const w = Math.min(maxW, Math.max(size, fitTw + pad * 2));
       const h = size;
       const rise = this.petH * 0.20 * p;
-      const x = clamp(b.x + 2 * this.ps * p - w / 2, 2, this.W - w - 2);
-      const y = clamp(b.y - rise - h / 2, 2, this.H - h - 2);
+      const x = clamp(b.x + 2 * this.ps * p - w / 2, 2, Math.max(2, this.W - w - 2));
+      const y = clamp(b.y - rise - h / 2, 2, Math.max(2, this.H - h - 2));
       ctx.fillStyle = 'rgba(252,253,255,0.94)';
       ctx.strokeStyle = 'rgba(64,78,104,1)';
       ctx.lineWidth = Math.max(1, h * 0.055);
@@ -1996,7 +2024,7 @@ export class Engine {
       ctx.fillStyle = 'rgba(38,52,78,1)';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(b.ch, x + w / 2, y + h / 2 + 1);
+      ctx.fillText(b.ch, x + w / 2, y + h / 2 + 1, Math.max(8, w - pad * 2));
       ctx.restore();
     }
   }
@@ -2008,14 +2036,16 @@ export class Engine {
       const p = (now - n.t0) / n.life;
       const alpha = p < 0.15 ? p / 0.15 : 1 - (p - 0.15) / 0.85;
       const px = Math.max(12, 44 * this.ps * (1 + 0.15 * Math.sin(p * Math.PI * 3)));
+      const margin = px * 0.6 + 2;
+      const nx = clamp(n.x + Math.sin(p * Math.PI * 3.2) * 6 * this.ps, margin, Math.max(margin, this.W - margin));
+      const ny = clamp(n.y - p * 46 * this.ps, margin, Math.max(margin, this.H - margin));
       ctx.save();
       ctx.globalAlpha = clamp(alpha, 0, 1);
       ctx.font = `600 ${px}px ${FONT_STACK}`;
       ctx.fillStyle = n.color;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(n.glyph, n.x + Math.sin(p * Math.PI * 3.2) * 6 * this.ps,
-        n.y - p * 46 * this.ps);
+      ctx.fillText(n.glyph, nx, ny);
       ctx.restore();
     }
   }
@@ -2090,12 +2120,10 @@ export class Engine {
         % SIGN_PHRASES.length;
       b = { text: SIGN_PHRASES[idx], t0: now, dur: SIGN_PHRASE_DUR };
     }
-    const px = Math.round(clamp(34 * this.ps, 13, 26));
+    let px = Math.round(clamp(34 * this.ps, 12, 26));
+    const minPx = Math.max(10, Math.round(px * 0.78));
     ctx.save();
-    ctx.font = `600 ${px}px ${FONT_STACK}`;
     const headTop = this.headroom + Math.round(this.headTopY * (this.petH / this.CH));
-    const pad = Math.max(8, px * 0.8);
-    const lh = Math.round(px * 1.55);
     // 举牌帧双手高举过头：牌面下沿锚定大拇指上边缘、左右边对齐双手，
     // 牌子在手指前方、手指在牌子后面握持，而不是牌子悬在头顶。
     // 锚点为 sign 原帧坐标（394x525：左手心约 (65,52)、右手心约 (322,52)；
@@ -2110,19 +2138,37 @@ export class Engine {
       const toY = gy => this.headroom + (tr.dy + gy * tr.s) / this.CH * this.petH;
       grip = { lx: toX(65), rx: toX(322), bottom: toY(33) };
     }
-    const boardH = grip ? Math.max(lh + pad * 1.6, grip.bottom - 4)
+    const maxBoardW = Math.max(48, this.W - 8);
+    const boardH = grip ? Math.max(px * 1.55 + 16, grip.bottom - 4)
       : Math.max(headTop, Math.round(this.petH * 0.42));
-    const maxLines = Math.max(1, Math.floor((boardH - pad * 1.6) / lh));
-    const wrapW = grip ? Math.max(60, (grip.rx - grip.lx) * 1.25 - pad * 2) : 260;
-    let lines = this._wrapText(ctx, b.text, wrapW);
+    let pad = 8, lh = 20, maxLines = 1, lines = [''], innerMaxW = 28;
+    for (;;) {
+      ctx.font = `600 ${px}px ${FONT_STACK}`;
+      pad = Math.max(8, px * 0.72);
+      lh = Math.round(px * 1.5);
+      maxLines = Math.max(1, Math.floor((boardH - pad * 1.6) / lh));
+      innerMaxW = Math.max(28, maxBoardW - pad * 2);
+      const prefWrapW = grip
+        ? Math.max(48, (grip.rx - grip.lx) * 1.25 - pad * 2)
+        : Math.min(300 * (this.dpr || 1), innerMaxW);
+      const wrapW = Math.min(innerMaxW, prefWrapW);
+      lines = this._wrapText(ctx, b.text, wrapW);
+      if (lines.length <= maxLines || px <= minPx) break;
+      px--;
+    }
     if (lines.length > maxLines) {
       lines = lines.slice(0, maxLines);
-      lines[maxLines - 1] = lines[maxLines - 1].slice(0, -1) + '…';
+      let last = lines[maxLines - 1];
+      while (last.length > 1 && ctx.measureText(last + '…').width > innerMaxW) {
+        last = last.slice(0, -1);
+      }
+      lines[maxLines - 1] = last + '…';
     }
     const tw = Math.max(...lines.map(l => ctx.measureText(l).width), 0);
-    const bw = grip
-      ? Math.min(this.W - 8, Math.max((grip.rx - grip.lx) * 1.25, Math.min(300, tw) + pad * 2))
-      : Math.min(this.W - 8, Math.max(120, Math.min(300, tw) + pad * 2));
+    const baseW = grip
+      ? Math.min(maxBoardW, (grip.rx - grip.lx) * 1.25)
+      : Math.min(maxBoardW, 120 * (this.dpr || 1));
+    const bw = Math.min(maxBoardW, Math.max(baseW, tw + pad * 2));
     const bh = Math.round(lines.length * lh + pad * 1.6);
     const cx = grip ? (grip.lx + grip.rx) / 2 : this.W / 2;
     const x = clamp(cx - bw / 2, 4, Math.max(4, this.W - bw - 4));
@@ -2137,8 +2183,9 @@ export class Engine {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     const ty = y + (bh - lines.length * lh) / 2 + lh / 2;
+    const textMaxW = Math.max(16, bw - pad * 2);
     lines.forEach((line, i) => {
-      ctx.fillText(line, x + bw / 2, ty + i * lh);
+      ctx.fillText(line, x + bw / 2, ty + i * lh, textMaxW);
     });
     ctx.restore();
   }
@@ -2149,36 +2196,81 @@ export class Engine {
     if (now - o.t0 > o.dur) { this.osd = null; return; }
     const p = (now - o.t0) / o.dur;
     const alpha = p < 0.1 ? p / 0.1 : p > 0.75 ? (1 - p) / 0.25 : 1;
-    const px = Math.round(clamp(30 * this.ps, 12, 22));
+    let px = Math.round(clamp(30 * this.ps, 12, 22));
+    const label = String(o.text == null ? '' : o.text);
+    const maxW = Math.max(48, this.W - 12);
+    const headTop = this.headroom + Math.round(this.headTopY * (this.petH / this.CH));
+    const maxH = Math.max(36, headTop - 10);
     ctx.save();
     ctx.globalAlpha = clamp(alpha, 0, 1);
-    ctx.font = `600 ${px}px ${FONT_STACK}`;
-    const label = o.text;
-    const tw = ctx.measureText(label).width;
-    const barW = o.kind === 'vol' ? Math.max(40, this.W * 0.5) : 0;
-    const w = Math.min(this.W - 12, Math.max(tw + 28, barW + 28));
-    const h = o.kind === 'vol' ? px * 3.2 : px * 2.2;
-    const x = (this.W - w) / 2;
-    const headTop = this.headroom + Math.round(this.headTopY * (this.petH / this.CH));
-    const y = Math.max(6, headTop - h - 8);
-    ctx.fillStyle = 'rgba(30,40,58,0.86)';
-    this._roundRect(ctx, x, y, w, h, h * 0.3);
-    ctx.fill();
-    ctx.fillStyle = '#f2f6ff';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
     if (o.kind === 'vol') {
-      ctx.fillText(label, x + w / 2, y + h * 0.32);
-      const bx = x + 14, by = y + h * 0.62, bw = w - 28, bh = Math.max(4, px * 0.35);
+      let padX = Math.max(10, Math.round(px * 0.75));
+      ctx.font = `600 ${px}px ${FONT_STACK}`;
+      while (px > 10 && ctx.measureText(label).width > maxW - padX * 2) {
+        px--;
+        padX = Math.max(10, Math.round(px * 0.75));
+        ctx.font = `600 ${px}px ${FONT_STACK}`;
+      }
+      const tw = ctx.measureText(label).width;
+      const barW = Math.max(40, this.W * 0.5);
+      const w = Math.min(maxW, Math.max(tw + padX * 2, barW + padX * 2));
+      const h = px * 3.2;
+      const x = (this.W - w) / 2;
+      const y = Math.max(4, headTop - h - 8);
+      ctx.fillStyle = 'rgba(30,40,58,0.86)';
+      this._roundRect(ctx, x, y, w, h, Math.min(h * 0.35, 16 * (this.dpr || 1)));
+      ctx.fill();
+      ctx.fillStyle = '#f2f6ff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, x + w / 2, y + h * 0.32, Math.max(16, w - padX * 2));
+      const bx = x + padX, by = y + h * 0.62, bw = Math.max(16, w - padX * 2), bh = Math.max(4, px * 0.35);
       ctx.fillStyle = 'rgba(255,255,255,0.22)';
       this._roundRect(ctx, bx, by, bw, bh, bh / 2);
       ctx.fill();
       ctx.fillStyle = '#8fd0ff';
       this._roundRect(ctx, bx, by, Math.max(bh, bw * clamp(o.pct / 100, 0, 1)), bh, bh / 2);
       ctx.fill();
-    } else {
-      ctx.fillText(label, x + w / 2, y + h / 2);
+      ctx.restore();
+      return;
     }
+
+    let padX = 12, padY = 8, lh = 18, maxTextW = 28, lines = [label], maxLines = 1;
+    for (;;) {
+      ctx.font = `600 ${px}px ${FONT_STACK}`;
+      padX = Math.max(10, Math.round(px * 0.75));
+      padY = Math.max(6, Math.round(px * 0.45));
+      lh = Math.round(px * 1.38);
+      maxTextW = Math.max(28, maxW - padX * 2);
+      lines = this._wrapText(ctx, label, maxTextW);
+      maxLines = Math.max(1, Math.floor((maxH - padY * 2) / lh));
+      if ((lines.length <= maxLines && lines.length * lh + padY * 2 <= maxH) || px <= 10) break;
+      px--;
+    }
+    if (lines.length > maxLines) {
+      lines = lines.slice(0, maxLines);
+      let last = lines[maxLines - 1];
+      while (last.length > 1 && ctx.measureText(last + '…').width > maxTextW) {
+        last = last.slice(0, -1);
+      }
+      lines[maxLines - 1] = last + '…';
+    }
+    const tw = Math.max(...lines.map(l => ctx.measureText(l).width), 0);
+    const w = Math.min(maxW, Math.max(tw + padX * 2, 48));
+    const h = Math.round(lines.length * lh + padY * 2);
+    const x = (this.W - w) / 2;
+    const y = Math.max(4, headTop - h - 8);
+    ctx.fillStyle = 'rgba(30,40,58,0.86)';
+    this._roundRect(ctx, x, y, w, h, Math.min(h * 0.35, 16 * (this.dpr || 1)));
+    ctx.fill();
+    ctx.fillStyle = '#f2f6ff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const ty = y + (h - lines.length * lh) / 2 + lh / 2;
+    const lineMaxW = Math.max(16, w - padX * 2);
+    lines.forEach((line, i) => {
+      ctx.fillText(line, x + w / 2, ty + i * lh, lineMaxW);
+    });
     ctx.restore();
   }
 

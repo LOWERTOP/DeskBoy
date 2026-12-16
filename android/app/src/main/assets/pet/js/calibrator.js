@@ -1,6 +1,9 @@
 // 角色助手：自由视图缩放、宽范围体型适配、非破坏性智能抠图与羽化
 import { bridge } from './bridge.js';
-import { DEFAULT_SKIN, POSE_LAYOUT_BY_SKIN, STRUGGLE_GRAB_BY_SKIN } from './config.js';
+import {
+  DEFAULT_SKIN, POSE_LAYOUT_BY_SKIN, STRUGGLE_GRAB_BY_SKIN,
+  EYE_FIXED_BY_SKIN, MICRO_MOTION_BY_SKIN
+} from './config.js';
 import {
   BUILTIN_DAZHUANG, BINDING_SLOTS, CharacterRegistry,
   normalizeManifest, resolveAssetUrls, inferLegacyRefSize
@@ -1707,10 +1710,84 @@ function normDeg(deg) {
   return Math.round(d * 10) / 10;
 }
 
+function currentFrameKey(act, frameIdx = curFrameIdx) {
+  if (!act) return null;
+  const fk = act.blink && Array.isArray(act.blink.frameKeys) ? act.blink.frameKeys[frameIdx] : null;
+  if (fk) return fk;
+  const mm = act.effects && act.effects.microMotion;
+  if (mm && Array.isArray(mm.frameKeys) && mm.frameKeys[frameIdx]) return mm.frameKeys[frameIdx];
+  return act.id;
+}
+
+function effectiveEyeFixedList(act, frameIdx = curFrameIdx) {
+  if (!act || !act.blink || act.blink.mode === 'off') return null;
+  const userEdited = !!(act.userEdited || act.blink.userEdited);
+  const fk = currentFrameKey(act, frameIdx);
+  if (!userEdited && curSpec && curSpec.builtin && curSpec.id === 'dazhuang'
+    && fk && EYE_FIXED_BY_SKIN[fk] && EYE_FIXED_BY_SKIN[fk][curVariant]) {
+    return EYE_FIXED_BY_SKIN[fk][curVariant];
+  }
+  if (Array.isArray(act.blink.eyeFixedList) && act.blink.eyeFixedList[frameIdx]) {
+    return act.blink.eyeFixedList[frameIdx];
+  }
+  return Array.isArray(act.blink.eyeFixed) ? act.blink.eyeFixed : null;
+}
+
+function effectiveMicroMotionCfg(act, frameIdx = curFrameIdx) {
+  const mm = act && act.effects && act.effects.microMotion;
+  if (!mm) return null;
+  if (!act.userEdited && curSpec && curSpec.builtin && curSpec.id === 'dazhuang') {
+    const fk = currentFrameKey(act, frameIdx);
+    if (fk && MICRO_MOTION_BY_SKIN[fk] && MICRO_MOTION_BY_SKIN[fk][curVariant]) {
+      return MICRO_MOTION_BY_SKIN[fk][curVariant];
+    }
+  }
+  if (Array.isArray(mm.list) && mm.list[frameIdx]) {
+    return mm.list[frameIdx];
+  }
+  return mm;
+}
+
+function ensureEditableMicroCfg(act, frameIdx = curFrameIdx) {
+  if (!act.effects) act.effects = {};
+  const eff = effectiveMicroMotionCfg(act, frameIdx) || {};
+  const base = act.effects.microMotion || {};
+  const next = {
+    enabled: eff.enabled !== undefined ? eff.enabled : (base.enabled !== undefined ? base.enabled : true),
+    mode: eff.mode || base.mode || 'sway',
+    amp: Number.isFinite(eff.amp) ? eff.amp : (Number.isFinite(base.amp) ? base.amp : 6),
+    period: Number.isFinite(eff.period) ? eff.period : (Number.isFinite(base.period) ? base.period : 3),
+    angle: Number.isFinite(Number(eff.angle)) ? Number(eff.angle) : 0,
+    box: Array.isArray(eff.box) ? eff.box.slice() : [0.30, 0.55, 0.70, 0.98]
+  };
+  if (Array.isArray(base.list)) {
+    const list = base.list.map(it => (it ? { ...it, box: Array.isArray(it.box) ? it.box.slice() : it.box } : it));
+    list[frameIdx] = next;
+    act.effects.microMotion = { ...base, ...next, list };
+    return list[frameIdx];
+  }
+  act.effects.microMotion = next;
+  return act.effects.microMotion;
+}
+
+function ensureEditableEyeList(act, frameIdx = curFrameIdx) {
+  const b = act.blink && act.blink.mode === 'off' ? {} : (act.blink || {});
+  const curEff = effectiveEyeFixedList(act, frameIdx);
+  const baseList = Array.isArray(curEff) ? curEff.map(it => it.slice()) : [];
+  if (Array.isArray(b.eyeFixedList)) {
+    const nextList = b.eyeFixedList.map(arr => (Array.isArray(arr) ? arr.map(it => it.slice()) : null));
+    nextList[frameIdx] = baseList;
+    act.blink = { ...b, mode: 'auto', eyeFixedList: nextList, userEdited: true };
+    return nextList[frameIdx];
+  }
+  act.blink = { ...b, mode: 'auto', eyeFixed: baseList, userEdited: true };
+  return act.blink.eyeFixed;
+}
+
 function getSelectedBoxOBB(act, mf, target = selectedBox) {
   if (!act || !mf || !target) return null;
   if (target.kind === 'micro') {
-    const mm = act.effects && act.effects.microMotion;
+    const mm = effectiveMicroMotionCfg(act, curFrameIdx);
     if (!mm || !Array.isArray(mm.box) || mm.box.length < 4) return null;
     const x0 = mm.box[0] * mf.w, y0 = mm.box[1] * mf.h;
     const x1 = mm.box[2] * mf.w, y1 = mm.box[3] * mf.h;
@@ -1720,7 +1797,7 @@ function getSelectedBoxOBB(act, mf, target = selectedBox) {
     return { cx: (x0 + x1) * 0.5, cy: (y0 + y1) * 0.5, w: Math.max(4, x1 - x0), h: Math.max(4, y1 - y0), deg: normDeg(deg) };
   }
   if (target.kind === 'eye') {
-    const fixed = act.blink && act.blink.eyeFixed;
+    const fixed = effectiveEyeFixedList(act, curFrameIdx);
     const b = Array.isArray(fixed) ? fixed[target.index] : null;
     if (!Array.isArray(b) || b.length < 4) return null;
     const deg = b.length >= 5 && Number.isFinite(Number(b[4])) ? Number(b[4]) : 0;
@@ -1739,36 +1816,31 @@ function writeBoxOBB(act, mf, target, obb) {
   const deg = normDeg(obb.deg);
   const x0 = cx - w * 0.5, y0 = cy - h * 0.5, x1 = cx + w * 0.5, y1 = cy + h * 0.5;
   if (target.kind === 'micro') {
-    if (!act.effects) act.effects = {};
-    const prev = act.effects.microMotion || {};
-    act.effects.microMotion = {
-      enabled: prev.enabled !== undefined ? prev.enabled : true,
-      mode: prev.mode || 'sway',
-      amp: Number.isFinite(prev.amp) ? prev.amp : 6,
-      period: Number.isFinite(prev.period) ? prev.period : 3,
-      angle: deg,
-      box: [
-        Math.round((clamp(x0, 0, mf.w) / mf.w) * 1000) / 1000,
-        Math.round((clamp(y0, 0, mf.h) / mf.h) * 1000) / 1000,
-        Math.round((clamp(x1, 0, mf.w) / mf.w) * 1000) / 1000,
-        Math.round((clamp(y1, 0, mf.h) / mf.h) * 1000) / 1000
-      ]
-    };
+    const slot = ensureEditableMicroCfg(act, curFrameIdx);
+    slot.angle = deg;
+    slot.box = [
+      Math.round((clamp(x0, 0, mf.w) / mf.w) * 1000) / 1000,
+      Math.round((clamp(y0, 0, mf.h) / mf.h) * 1000) / 1000,
+      Math.round((clamp(x1, 0, mf.w) / mf.w) * 1000) / 1000,
+      Math.round((clamp(y1, 0, mf.h) / mf.h) * 1000) / 1000
+    ];
+    if (Array.isArray(act.effects.microMotion?.list)) {
+      act.effects.microMotion.angle = deg;
+      act.effects.microMotion.box = slot.box.slice();
+    }
   } else if (target.kind === 'eye') {
-    const b = act.blink && act.blink.mode === 'off' ? {} : (act.blink || {});
-    const list = Array.isArray(b.eyeFixed) ? b.eyeFixed.map(it => it.slice()) : [];
+    const list = ensureEditableEyeList(act, curFrameIdx);
     if (target.index < 0 || target.index >= list.length) return;
     const rect = [Math.round(clamp(x0, 0, mf.w)), Math.round(clamp(y0, 0, mf.h)), Math.round(clamp(x1, 0, mf.w)), Math.round(clamp(y1, 0, mf.h))];
     if (Math.abs(deg) >= 0.1) rect.push(deg);
     list[target.index] = rect;
-    act.blink = { ...b, mode: 'auto', eyeFixed: list, userEdited: true };
   }
 }
 
 function listVisibleBoxes(act, mf) {
   const out = [];
   if (!act || !mf) return out;
-  const fixed = act.blink && act.blink.eyeFixed;
+  const fixed = effectiveEyeFixedList(act, curFrameIdx);
   if (Array.isArray(fixed)) {
     fixed.forEach((b, idx) => {
       const target = { kind: 'eye', index: idx };
@@ -1776,7 +1848,7 @@ function listVisibleBoxes(act, mf) {
       if (obb) out.push({ target, obb, color: '#f472b6', label: `眼 ${idx + 1}` });
     });
   }
-  const mm = act.effects && act.effects.microMotion;
+  const mm = effectiveMicroMotionCfg(act, curFrameIdx);
   if (mm && Array.isArray(mm.box)) {
     const target = { kind: 'micro' };
     const obb = getSelectedBoxOBB(act, mf, target);
@@ -1898,18 +1970,19 @@ function syncBoxAngleUI() {
   let deg = 0;
   let hasTarget = false;
   if (act) {
+    const fixed = effectiveEyeFixedList(act, curFrameIdx);
+    const mm = effectiveMicroMotionCfg(act, curFrameIdx);
     if (selectedBox && selectedBox.kind === 'eye') {
-      const b = act.blink && Array.isArray(act.blink.eyeFixed) ? act.blink.eyeFixed[selectedBox.index] : null;
+      const b = Array.isArray(fixed) ? fixed[selectedBox.index] : null;
       if (b) { deg = b.length >= 5 ? (Number(b[4]) || 0) : 0; hasTarget = true; }
     } else if (selectedBox && selectedBox.kind === 'micro') {
-      const mm = act.effects && act.effects.microMotion;
       if (mm && Array.isArray(mm.box)) { deg = Number(mm.angle) || 0; hasTarget = true; }
-    } else if (editMode === 'eyes' && act.blink && Array.isArray(act.blink.eyeFixed) && act.blink.eyeFixed.length) {
-      const b = act.blink.eyeFixed[act.blink.eyeFixed.length - 1];
+    } else if (editMode === 'eyes' && Array.isArray(fixed) && fixed.length) {
+      const b = fixed[fixed.length - 1];
       deg = b.length >= 5 ? (Number(b[4]) || 0) : 0;
       hasTarget = true;
-    } else if (act.effects && act.effects.microMotion && Array.isArray(act.effects.microMotion.box)) {
-      deg = Number(act.effects.microMotion.angle) || 0;
+    } else if (mm && Array.isArray(mm.box)) {
+      deg = Number(mm.angle) || 0;
       hasTarget = true;
     }
   }
@@ -1925,13 +1998,14 @@ function syncBoxAngleUI() {
 function syncMicroInputs() {
   const act = curSpec && curSpec.actionMap.get(curActId);
   if (!act) return;
-  const mm = (act.effects && act.effects.microMotion) || {};
+  const mm = effectiveMicroMotionCfg(act, curFrameIdx) || {};
   $('chkMicroOn').checked = !!mm.enabled;
   $('microMode').value = mm.mode || 'sway';
   $('microAmp').value = Number.isFinite(mm.amp) ? mm.amp : 6;
   $('microPeriod').value = Number.isFinite(mm.period) ? mm.period : 3;
   const b = act.blink || {};
-  $('chkBlinkOn').checked = b.mode === 'auto' && Array.isArray(b.eyeFixed) && b.eyeFixed.length >= 2;
+  const fixed = effectiveEyeFixedList(act, curFrameIdx);
+  $('chkBlinkOn').checked = b.mode === 'auto' && Array.isArray(fixed) && fixed.length >= 2;
   const gap = Array.isArray(b.gap) ? b.gap : [2, 6];
   const dur = Array.isArray(b.dur) ? b.dur : [0.12, 0.30];
   $('blinkGapMin').value = gap[0];
@@ -1945,23 +2019,23 @@ function applyMicroInputs() {
   const act = curSpec && curSpec.actionMap.get(curActId);
   if (!act) return;
   act.userEdited = true;
-  if (!act.effects) act.effects = {};
-  const prev = act.effects.microMotion || {};
-  const box = Array.isArray(prev.box) ? prev.box : [0.30, 0.55, 0.70, 0.98];
-  const angle = Number.isFinite(Number(prev.angle)) ? Number(prev.angle) : 0;
-  act.effects.microMotion = {
-    enabled: $('chkMicroOn').checked,
-    box,
-    angle,
-    mode: $('microMode').value,
-    amp: Math.max(0.5, Number($('microAmp').value) || 6),
-    period: Math.max(0.4, Number($('microPeriod').value) || 3)
-  };
+  const slot = ensureEditableMicroCfg(act, curFrameIdx);
+  slot.enabled = $('chkMicroOn').checked;
+  slot.mode = $('microMode').value;
+  slot.amp = Math.max(0.5, Number($('microAmp').value) || 6);
+  slot.period = Math.max(0.4, Number($('microPeriod').value) || 3);
+  if (Array.isArray(act.effects.microMotion?.list)) {
+    act.effects.microMotion.enabled = slot.enabled;
+    act.effects.microMotion.mode = slot.mode;
+    act.effects.microMotion.amp = slot.amp;
+    act.effects.microMotion.period = slot.period;
+  }
   const b = act.blink || {};
-  const fixed = Array.isArray(b.eyeFixed) ? b.eyeFixed : null;
+  const fixed = effectiveEyeFixedList(act, curFrameIdx);
   if ($('chkBlinkOn').checked && fixed && fixed.length >= 2) {
+    ensureEditableEyeList(act, curFrameIdx);
     act.blink = {
-      ...b,
+      ...act.blink,
       mode: 'auto',
       userEdited: true,
       gap: [Math.max(0.3, Number($('blinkGapMin').value) || 2),
@@ -2048,20 +2122,21 @@ async function drawSeatPreview() {
       const dy = (cv.anchorY - fay * fs) * scale;
       let drawSrc = mf.source;
       const bl = act.blink;
-      if (animOn && bl && bl.mode === 'auto' && Array.isArray(bl.eyeFixed) && bl.eyeFixed.length >= 1) {
+      const effEyes = effectiveEyeFixedList(act, picked.idx);
+      if (animOn && bl && bl.mode === 'auto' && Array.isArray(effEyes) && effEyes.length >= 1) {
         const blinkPhase = tSec % 2.6;
         if (blinkPhase >= 2.2) {
-          const bKey = `${curSpec.id}|${curVariant}|${curActId}|${picked.idx}|${JSON.stringify(bl.eyeFixed)}`;
+          const bKey = `${curSpec.id}|${curVariant}|${curActId}|${picked.idx}|${JSON.stringify(effEyes)}`;
           if (previewBlinkCache.key !== bKey) {
             const copy = sourceToCanvas(mf.source);
-            const syn = synthClosed(copy, bl.eyeFixed, true);
+            const syn = synthClosed(copy, effEyes, true);
             previewBlinkCache = { key: bKey, canvas: syn || null };
           }
           if (previewBlinkCache.canvas) drawSrc = previewBlinkCache.canvas;
         }
       }
       const dw = mf.w * fs * scale, dh = mf.h * fs * scale;
-      const mm = animOn && act.effects && act.effects.microMotion;
+      const mm = animOn && effectiveMicroMotionCfg(act, picked.idx);
       if (mm && mm.enabled !== false && Array.isArray(mm.box) && mm.box.length >= 4) {
         const tmp = document.createElement('canvas');
         tmp.width = Math.max(1, Math.round(dw));
@@ -2120,8 +2195,12 @@ async function drawSeatPreview() {
                 const lx = px * cosA + py * sinA, ly = -px * sinA + py * cosA;
                 const u = (lx + hw) / bw, v = (ly + hh) / bh;
                 if (u < 0 || u > 1 || v < 0 || v > 1) continue;
-                const wgt = mode === 'sway' ? v : (1 - v);
-                const k = wgt * (1 - Math.cos(u * Math.PI * 2)) * 0.5;
+                const nodTopHinge = (mm.box[1] + mm.box[3]) > 1.0;
+                const wgt = (mode === 'sway' || nodTopHinge) ? v : (1 - v);
+                const wx = u < 0.16
+                  ? (1 - Math.cos((u / 0.16) * Math.PI)) * 0.5
+                  : (u > 0.84 ? (1 - Math.cos(((1 - u) / 0.16) * Math.PI)) * 0.5 : 1);
+                const k = wgt * wx;
                 const sdx = (dxM * cosA - dyM * sinA) * k;
                 const sdy = (dxM * sinA + dyM * cosA) * k;
                 const sx = clamp(Math.round(x - sdx), 0, aw - 1);
@@ -2816,29 +2895,23 @@ async function finishBoxCreate(drag) {
   }
   act.userEdited = true;
   if (drag.mode === 'micro') {
-    if (!act.effects) act.effects = {};
-    const prev = act.effects.microMotion || {};
-    act.effects.microMotion = {
-      enabled: prev.enabled !== undefined ? prev.enabled : true,
-      mode: prev.mode || 'sway',
-      amp: Number.isFinite(prev.amp) ? prev.amp : 6,
-      period: Number.isFinite(prev.period) ? prev.period : 3,
-      angle: 0,
-      box: [
-        Math.round((x0 / mf.w) * 1000) / 1000, Math.round((y0 / mf.h) * 1000) / 1000,
-        Math.round((x1 / mf.w) * 1000) / 1000, Math.round((y1 / mf.h) * 1000) / 1000
-      ]
-    };
+    const slot = ensureEditableMicroCfg(act, curFrameIdx);
+    slot.angle = 0;
+    slot.box = [
+      Math.round((x0 / mf.w) * 1000) / 1000, Math.round((y0 / mf.h) * 1000) / 1000,
+      Math.round((x1 / mf.w) * 1000) / 1000, Math.round((y1 / mf.h) * 1000) / 1000
+    ];
+    if (Array.isArray(act.effects.microMotion?.list)) {
+      act.effects.microMotion.angle = 0;
+      act.effects.microMotion.box = slot.box.slice();
+    }
     selectedBox = { kind: 'micro' };
     setToast('已设置微动区域，可拖动角点缩放或顶部手柄旋转');
   } else {
-    const b = act.blink && act.blink.mode === 'off' ? {} : (act.blink || {});
-    const list = Array.isArray(b.eyeFixed) ? b.eyeFixed.slice() : [];
+    const list = ensureEditableEyeList(act, curFrameIdx);
     const rect = [Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1)];
     if (list.length >= 2) list.shift();
     list.push(rect);
-    act.blink = { ...b, mode: 'auto', eyeFixed: list, userEdited: true };
-    selectedBox = { kind: 'eye', index: list.length - 1 };
     previewBlinkCache = { key: '', canvas: null };
     setToast(list.length >= 2
       ? '已设置两只眼睛的范围，可直接拖动缩放/旋转校准角度'
@@ -3243,26 +3316,27 @@ function setActiveBoxAngle(degVal) {
   if (!act) return;
   const deg = normDeg(degVal);
   let target = selectedBox;
+  const fixed = effectiveEyeFixedList(act, curFrameIdx);
+  const mmEff = effectiveMicroMotionCfg(act, curFrameIdx);
   if (!target) {
-    if (editMode === 'eyes' && act.blink && Array.isArray(act.blink.eyeFixed) && act.blink.eyeFixed.length) {
-      target = { kind: 'eye', index: act.blink.eyeFixed.length - 1 };
-    } else if (act.effects && act.effects.microMotion && Array.isArray(act.effects.microMotion.box)) {
+    if (editMode === 'eyes' && Array.isArray(fixed) && fixed.length) {
+      target = { kind: 'eye', index: fixed.length - 1 };
+    } else if (mmEff && Array.isArray(mmEff.box)) {
       target = { kind: 'micro' };
     }
   }
   if (!target) return;
   act.userEdited = true;
   if (target.kind === 'micro') {
-    const mm = act.effects && act.effects.microMotion;
-    if (!mm) return;
-    mm.angle = deg;
+    const slot = ensureEditableMicroCfg(act, curFrameIdx);
+    slot.angle = deg;
+    if (Array.isArray(act.effects.microMotion?.list)) act.effects.microMotion.angle = deg;
   } else if (target.kind === 'eye') {
-    const list = act.blink && Array.isArray(act.blink.eyeFixed) ? act.blink.eyeFixed : null;
+    const list = ensureEditableEyeList(act, curFrameIdx);
     if (!list || !list[target.index]) return;
     const b = list[target.index].slice(0, 4);
     if (Math.abs(deg) >= 0.1) b.push(deg);
     list[target.index] = b;
-    act.blink.userEdited = true;
     previewBlinkCache = { key: '', canvas: null };
   }
   syncBoxAngleUI();
@@ -3279,10 +3353,11 @@ function deleteSelectedBox() {
   if (selectedBox.kind === 'micro') {
     if (act.effects && act.effects.microMotion) delete act.effects.microMotion;
     setToast('已删除微动选区');
-  } else if (selectedBox.kind === 'eye' && act.blink && Array.isArray(act.blink.eyeFixed)) {
-    act.blink.eyeFixed.splice(selectedBox.index, 1);
-    act.blink.userEdited = true;
-    if (!act.blink.eyeFixed.length) act.blink = { mode: 'off', userEdited: true };
+  } else if (selectedBox.kind === 'eye') {
+    const list = ensureEditableEyeList(act, curFrameIdx);
+    if (!Array.isArray(list)) return false;
+    list.splice(selectedBox.index, 1);
+    if (!list.length && !Array.isArray(act.blink?.eyeFixedList)) act.blink = { mode: 'off', userEdited: true };
     previewBlinkCache = { key: '', canvas: null };
     setToast('已删除该眼睛选区');
   } else {
@@ -4286,8 +4361,8 @@ async function boot() {
       const hasAnim = act && (
         act.frames.length > 1
         || (act.frames[0] && /\.(gif|webp)$/i.test(act.frames[0].file))
-        || (act.effects && act.effects.microMotion && act.effects.microMotion.enabled && act.effects.microMotion.box)
-        || (act.blink && act.blink.mode === 'auto' && Array.isArray(act.blink.eyeFixed) && act.blink.eyeFixed.length > 0)
+        || (effectiveMicroMotionCfg(act, curFrameIdx)?.enabled && effectiveMicroMotionCfg(act, curFrameIdx)?.box)
+        || (act.blink && act.blink.mode === 'auto' && Array.isArray(effectiveEyeFixedList(act, curFrameIdx)) && effectiveEyeFixedList(act, curFrameIdx).length > 0)
       );
       if (hasAnim) {
         drawSeatPreview();

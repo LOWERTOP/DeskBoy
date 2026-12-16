@@ -106,8 +106,8 @@ function drawRing(s, t) {
       ctx.fillStyle = '#fff';
       ctx.font = `600 ${20 * u}px ${FONT}`;
       ctx.fillText(KIND_ICON[it.kind] || '📄', Math.cos(am) * rm, Math.sin(am) * rm - 9 * u);
-      // 扇区可用宽度：该半径处的弦长（留一点内边距）
-      const chord = Math.max(26, 2 * rm * Math.sin(step / 2) - 10);
+      // 扇区可用宽度：该半径处的弦长（留一点内边距；单项时限制最大步角防 sin(π)=0）
+      const chord = Math.max(26 * u, 2 * rm * Math.sin(Math.min(step, Math.PI) / 2) - 10 * u);
       const fitted = fitLabel(ctx, it.label, Math.min(chord, 84 * u), 12 * u, 9 * u);
       ctx.fillStyle = it.kind === 'add' ? 'rgba(206,228,255,0.96)' : '#fff';
       ctx.fillText(fitted.str, Math.cos(am) * rm, Math.sin(am) * rm + 13 * u);
