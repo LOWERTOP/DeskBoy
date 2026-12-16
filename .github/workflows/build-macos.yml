@@ -6,6 +6,8 @@ on:
     tags:
       - 'v*'
       - '!v*-dev'  # Dev 版不触发 macOS 构建（保留配置供上游正式版使用）
+      - '!v*-Dev'
+      - '!v*-Dev.*'
 
 permissions:
   contents: write
