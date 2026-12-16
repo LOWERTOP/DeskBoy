@@ -118,6 +118,9 @@ pub fn fetch(url: &str) -> Result<Manifest, String> {
     if url.trim().is_empty() {
         return Err("未配置更新地址".into());
     }
+    if !url.trim().to_ascii_lowercase().starts_with("https://") {
+        return Err("更新地址必须为 HTTPS".into());
+    }
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()
@@ -139,6 +142,9 @@ pub fn check(url: &str, current: &str) -> Result<Option<UpdateInfo>, String> {
         .platforms
         .get(key)
         .ok_or_else(|| format!("该版本没有 {} 安装包", key))?;
+    if !asset.url.to_ascii_lowercase().starts_with("https://") {
+        return Err("安装包地址必须为 HTTPS".into());
+    }
     Ok(Some(UpdateInfo {
         version: m.version,
         notes: m.notes,
@@ -608,11 +614,20 @@ pub fn check_beta(current: &str) -> Result<Option<UpdateInfo>, String> {
             }
         }
     };
+    // 元数据可能经 CDN 加速获取，不可全信：资产地址必须指向本仓库
+    // Releases 下载路径且带 SHA256，伪造响应无法导向任意安装包
+    if !asset
+        .browser_download_url
+        .starts_with("https://github.com/LOWERTOP/DeskBoy/releases/download/")
+    {
+        return Err("测试版资产地址不在本仓库 Releases 内，已拒绝".into());
+    }
     let sha256 = asset
         .digest
         .as_deref()
         .and_then(|d| d.strip_prefix("sha256:"))
-        .unwrap_or("")
+        .filter(|d| d.len() == 64 && d.chars().all(|c| c.is_ascii_hexdigit()))
+        .ok_or_else(|| "测试版资产缺少有效 SHA256，已拒绝".to_string())?
         .to_string();
     let notes = if rel.body.trim().is_empty() {
         rel.name.clone()

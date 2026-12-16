@@ -35,6 +35,7 @@ let rafId = 0;
 let lastMoveAt = 0;
 let lastMoveX = NaN, lastMoveY = NaN;
 let curGen = null; // 当前飞袜代次（M17 来源仲裁）：过期动画的 move/hide 带旧 gen，Rust 侧忽略
+let handledGen = null; // emit 与 pending 双投递同 gen 只处理一次，防飞行 t0 被重置
 
 function scheduleFrame() {
   if (!rafId) rafId = requestAnimationFrame(frame);
@@ -58,18 +59,20 @@ window.addEventListener('error', e => {
 
 async function getSpriteFrames(skin, spriteUrl) {
   const dir = SKIN_DIRS[skin] || SKIN_DIRS[DEFAULT_SKIN];
-  const key = spriteUrl ? ('url|' + spriteUrl) : ('skin|' + dir);
+  const cand = (Array.isArray(spriteUrl) ? spriteUrl : [spriteUrl]).filter(Boolean);
+  const key = cand.length ? ('url|' + cand.join('|')) : ('skin|' + dir);
   spriteReqKey = key;
   if (spriteFrames && spriteKey === key) return spriteFrames;
 
-  const urls = spriteUrl
-    ? [spriteUrl]
+  // 候选依次尝试（覆盖目录缺文件时回退随包素材），最后再兜底默认皮肤
+  const urls = cand.length
+    ? [...cand, `assets/${dir}/sockfly.webp`, `assets/${SKIN_DIRS[DEFAULT_SKIN]}/sockfly.webp`]
     : [
         `assets/${dir}/sockfly.webp`,
         `assets/${SKIN_DIRS[DEFAULT_SKIN]}/sockfly.webp`
       ];
 
-  const media = await loadMediaFrames(urls, '', { staticOnly: !spriteUrl });
+  const media = await loadMediaFrames(urls, '', { staticOnly: !cand.length });
   if (!media || !media.frames.length) return null;
   const frames = media.frames.map(f => {
     const c = document.createElement('canvas');
@@ -258,13 +261,15 @@ async function onFly(p) {
   // 代次仲裁：比当前代次旧的 sock-fly（乱序到达）直接丢弃（M17）
   if (typeof p.gen === 'number') {
     if (curGen !== null && p.gen < curGen) return;
+    if (handledGen === p.gen) return;
+    handledGen = p.gen;
     curGen = p.gen;
   }
   const seq = ++flySeq;
   if (Math.abs((window.devicePixelRatio || 1) - dpr) > 0.01) setupCanvas();
   let sp = null;
   try {
-    sp = await getSpriteFrames(p.skin || DEFAULT_SKIN, p.spriteUrl || '');
+    sp = await getSpriteFrames(p.skin || DEFAULT_SKIN, p.spriteUrls || p.spriteUrl || '');
   } catch (_) { sp = null; }
   if (seq !== flySeq) return; // 已被更新的 onFly 取代，过期结果丢弃
   if (!sp) {

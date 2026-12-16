@@ -27,7 +27,7 @@ class PetBridge(
 ) {
 
     companion object {
-        const val VERSION = "2.3.0-5-Dev.10"
+        const val VERSION = "2.3.0-5-Dev.11"
         // 在线更新地址固定内置，不再暴露给用户配置
         const val UPDATE_URL = "https://kejiruanku.cc.cd/dazhuang/latest.json"
 
@@ -58,9 +58,10 @@ class PetBridge(
         val downloading = AtomicBoolean(false)
 
         fun emit(web: WebView, event: String, payload: String) {
+            val payloadObj = try { JSONObject(payload) } catch (e: Exception) { JSONObject() }
             val msg = JSONObject()
                 .put("event", event)
-                .put("payload", JSONObject(payload))
+                .put("payload", payloadObj)
                 .toString()
             val js = "window.__petEmit && window.__petEmit(" + JSONObject.quote(msg) + ")"
             web.post { web.evaluateJavascript(js, null) }
@@ -197,11 +198,17 @@ class PetBridge(
                 if (newerWithoutApk == null) newerWithoutApk = remote
                 continue
             }
+            val url = asset.optString("browser_download_url", "")
+            val sha = asset.optString("digest", "").removePrefix("sha256:")
+            // 元数据可能经 CDN 获取：资产必须在本仓库 Releases 内且带有效 SHA256
+            if (!url.startsWith("https://github.com/LOWERTOP/DeskBoy/releases/download/") ||
+                sha.length != 64 || !sha.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+            ) throw Exception("测试版资产来源校验失败，已拒绝")
             return JSONObject()
                 .put("version", remote)
                 .put("notes", rel.optString("body", ""))
-                .put("url", asset.optString("browser_download_url", ""))
-                .put("sha256", asset.optString("digest", "").removePrefix("sha256:"))
+                .put("url", url)
+                .put("sha256", sha)
                 .put("size", asset.optLong("size", 0))
         }
         if (!anyRelease) throw Exception("仓库暂无发行版本")
@@ -221,6 +228,7 @@ class PetBridge(
             ?: throw Exception("新版本 v$remote 的更新清单缺少 android 安装包")
         val url = asset.optString("url", "")
         if (url.isBlank()) throw Exception("更新清单缺少下载地址")
+        if (!url.lowercase().startsWith("https://")) throw Exception("安装包地址必须为 HTTPS")
         return JSONObject()
             .put("version", remote)
             .put("notes", manifest.optString("notes", ""))
@@ -315,8 +323,11 @@ class PetBridge(
                         while (true) {
                             val n = input.read(buf)
                             if (n <= 0) break
-                            output.write(buf, 0, n)
                             got += n
+                            if (got > 512L * 1024 * 1024 || (total > 0 && got > total)) {
+                                throw Exception("更新包大小超出清单声明，已中止")
+                            }
+                            output.write(buf, 0, n)
                             if (got - last > 128 * 1024) {
                                 last = got
                                 val pct = if (total > 0) got * 100 / total else 0
