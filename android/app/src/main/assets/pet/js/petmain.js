@@ -1613,11 +1613,6 @@ function onPointerDown(e) {
   // 重入守卫（M15）：第二指/重复事件不重置 dragSeq/grab/hold、不重复计 touch
   if (S.dragging) return;
   if (S.ring) closeRing();
-  // 贴边偷看状态下点一下：先整个人回到偷看前的位置（true = 回位），再按普通拖拽处理。
-  // 旧实现 exitPeek(false) 只清状态不回位，看着就像「点了没反应、拉不回来」。
-  const fromPeek = !!S.peek;
-  if (fromPeek) exitPeek(true);
-  S.dragFromPeek = fromPeek;
   if (S.show) return;
   if (S.clipText) {
     if (now() - S.clipAt <= CLIP_EXPIRE) {
@@ -1626,6 +1621,16 @@ function onPointerDown(e) {
     }
     S.clipText = '';
   }
+  // 仅在角色真实非透明像素范围内允许抓起；落在透明留白或气泡外缘时直接忽略
+  if (bridge.isDesktop() && Number.isFinite(e.clientX) && Number.isFinite(e.clientY)
+    && !engine.isOpaqueAtClient(e.clientX, e.clientY)) {
+    return;
+  }
+  // 贴边偷看状态下点一下：先整个人回到偷看前的位置（true = 回位），再按普通拖拽处理。
+  // 旧实现 exitPeek(false) 只清状态不回位，看着就像「点了没反应、拉不回来」。
+  const fromPeek = !!S.peek;
+  if (fromPeek) exitPeek(true);
+  S.dragFromPeek = fromPeek;
   S.lastTouchX = e.clientX; // 安卓无光标：以最后触摸点判左右
   startHold(e.clientX, e.clientY, e.screenX, e.screenY);
   S.cfg.stat.touch = (S.cfg.stat.touch || 0) + 1;
@@ -2966,17 +2971,18 @@ function tickInner() {
   // 命中掩膜（透明区域穿透；相同静态帧掩膜key复用缓存避免反复 getImageData 回读 GPU）
   const curMaskKey = engine._stageMaskKey || '';
   const frameMaskChanged = !curMaskKey || curMaskKey !== S.lastMaskKey;
+  const dynamicMask = !!(S.phys || engine.blend || S.peek || Math.abs(engine._lastRenderSway || 0) > 0.2);
   const maskDue = S.maskForce
     || engine.act !== S.lastMaskAct
     || engine.scale !== S.lastMaskScale
-    || (frameMaskChanged && (!curMaskKey ? ((S.phys || engine.blend) && t - S.maskAt > 0.3) : true));
+    || (frameMaskChanged && (!curMaskKey ? (dynamicMask && t - S.maskAt > 0.2) : true));
   if (!S.hidden && !S.dragging && maskDue && rendered) {
     S.maskForce = false;
     S.maskAt = t;
     S.lastMaskAct = engine.act;
     S.lastMaskScale = engine.scale;
     S.lastMaskKey = curMaskKey;
-    const m = engine.hitMask(96, 144);
+    const m = engine.hitMask(144, 216);
     if (maskChanged(m.data)) {
       S.lastMask = new Uint8Array(m.data);
       bridge.setHitMask(m.w, m.h, m.data);
