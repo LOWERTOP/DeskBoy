@@ -63,7 +63,7 @@ jobs:
           workspaces: src-tauri
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Build Tauri (Windows MSVC)
         run: npx tauri build --bundles nsis  # 本仓库只打 NSIS；MSI 配置保留，上游正式版可去掉此参数打 MSI
@@ -77,9 +77,10 @@ jobs:
           Copy-Item "src-tauri/target/release/dazhuang.exe" "dist-assets/DaZhuang.exe" -Force
           Compress-Archive -Path "dist-assets/DaZhuang.exe" -DestinationPath "dist-assets/DaZhuang-Portable.zip" -Force
           $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          if ($nsis) {
-            Copy-Item $nsis.FullName "dist-assets/DaZhuang-Setup.exe" -Force
+          if (-not $nsis) {
+            throw "NSIS setup exe missing in src-tauri/target/release/bundle/nsis"
           }
+          Copy-Item $nsis.FullName "dist-assets/DaZhuang-Setup.exe" -Force
           $msi = Get-ChildItem "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if ($msi) {
             $ver = ("${{ github.ref_name }}" -replace '^v','' -replace '-dev$','' -replace '\.(\d+)$','-$1')

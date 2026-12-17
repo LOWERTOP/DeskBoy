@@ -41,6 +41,9 @@ function setUpdateBusy(busy) {
 async function handleDownloadDone(path) {
   if (!path || installStartedFor === path) return;
   installStartedFor = path;
+  updateProgressPct = 100;
+  const bar = document.getElementById('up-bar');
+  if (bar) bar.style.width = '100%';
   setUpdateStatus('下载完成，正在启动安装…');
   try {
     await bridge.installUpdate(path);
@@ -61,6 +64,7 @@ let captureHotkey = false;
 let hotkeyHandler = null;
 let appliedWaiters = new Map(); // reqId -> resolve，applied 带请求 id 对应（M21）
 let saveReqSeq = 0;
+let panelInitialized = false;
 
 function cancelHotkeyCapture() {
   if (hotkeyHandler) {
@@ -103,7 +107,10 @@ function actionBindingsMap(spec) {
 
 function openModalDialog({ title, bodyHtml, footHtml, onMount }) {
   const existing = document.getElementById('panel-modal');
-  if (existing) existing.remove();
+  if (existing) {
+    try { if (existing.open) existing.close(''); } catch (_) { /* 忽略 */ }
+    existing.remove();
+  }
   const dlg = document.createElement('dialog');
   dlg.id = 'panel-modal';
   dlg.className = 'modal-dialog';
@@ -192,6 +199,8 @@ function defaultTimeValue(offsetMin = 10) {
 }
 
 export async function initPanel(container, opts = {}) {
+  if (panelInitialized) return;
+  panelInitialized = true;
   rootEl = container || document.getElementById('panel-root');
   embedded = !!opts.embedded;
   rootEl.classList.toggle('embedded', embedded);
@@ -203,22 +212,37 @@ export async function initPanel(container, opts = {}) {
     } catch (_) { /* 忽略 */ }
   }
   const env = await bridge.init();
+  const initialPrefill = await bridge.takePanelPrefill().catch(() => null);
+  if (initialPrefill) {
+    remindPrefill = initialPrefill;
+    page = 'remind';
+  }
   await registry.refresh();
   const text = env && env.config !== undefined ? env.config : await bridge.loadConfig();
   cfg = loadConfig(text, []);
   syncActiveChar();
   await render();
   applyDprZoom();
-  bridge.on('panel-open', p => {
+  bridge.on('panel-open', async p => {
     if (embedded) rootEl.hidden = false;
+    cancelHotkeyCapture();
     page = (p && p.page) || 'home';
-    reload().then(render);
+    const pre = await bridge.takePanelPrefill().catch(() => null);
+    if (pre) {
+      remindPrefill = pre;
+      page = 'remind';
+    }
+    await reload();
+    await render();
   });
   bridge.on('panel-close', () => {
     cancelHotkeyCapture();
     if (savePending) saveNow();
     const dlg = document.getElementById('panel-modal');
-    if (dlg && dlg.open) dlg.close('');
+    if (dlg) {
+      try { if (dlg.open) dlg.close(''); } catch (_) { /* 忽略 */ }
+      dlg.remove();
+    }
     if (embedded) rootEl.hidden = true;
   });
   bridge.on('characters-changed', async () => {
@@ -239,6 +263,7 @@ export async function initPanel(container, opts = {}) {
       }
     } else if (p.cmd === 'prefill-remind') {
       remindPrefill = p.text || '';
+      bridge.takePanelPrefill().catch(() => null);
       switchPage('remind');
     }
   });
@@ -253,6 +278,9 @@ export async function initPanel(container, opts = {}) {
   bridge.on('download-done', p => { handleDownloadDone(p && p.path); });
   bridge.on('download-failed', p => {
     setUpdateBusy(false);
+    updateProgressPct = 0;
+    const b = document.getElementById('up-progress');
+    if (b) b.style.display = 'none';
     setUpdateStatus('下载失败：' + ((p && p.msg) || '下载失败'));
   });
   document.addEventListener('keydown', e => {
@@ -1498,7 +1526,7 @@ function renderSetup() {
         <div class="progress" id="up-progress" style="display:${updateState ? 'block' : 'none'}">
           <i id="up-bar" style="width:${updateProgressPct}%"></i>
         </div>
-        <div id="up-actions" style="display:flex;gap:8px;margin-top:8px"></div>
+        <div id="up-actions" style="display:flex;gap:8px;margin-top:8px">${updateInfo ? `<button class="btn primary" id="up-dl" ${updateBusy ? 'disabled' : ''}>下载并安装</button><button class="btn ghost" id="up-note">更新说明</button>` : ''}</div>
         <div class="row"><div class="grow"><div class="label">检查测试版更新</div>
           <div class="desc">打开后检查辅助开发仓库最新测试版；关闭则仅更新正式版本</div></div>${switchHtml(!!p.beta_update, 'beta_update')}</div>
       </div>
@@ -1547,6 +1575,39 @@ function renderSetup() {
         }
         scheduleSave();
       });
+      const wireUpdateActions = act => {
+        if (!act || !updateInfo) return;
+        const note = (updateInfo.notes || '').trim();
+        const noteBtn = act.querySelector('#up-note');
+        const dlBtn = act.querySelector('#up-dl');
+        if (noteBtn) {
+          noteBtn.addEventListener('click', () => {
+            toast(note || '该版本没有更新说明');
+          });
+        }
+        if (dlBtn) {
+          dlBtn.addEventListener('click', async () => {
+            if (updateBusy) return;
+            setUpdateBusy(true);
+            installStartedFor = '';
+            const bEl = document.getElementById('up-progress');
+            if (bEl) bEl.style.display = 'block';
+            setUpdateStatus('正在下载…');
+            try {
+              const res = await bridge.downloadUpdate();
+              if (typeof res === 'string' && /[\\/]/.test(res)) {
+                await handleDownloadDone(res);
+              } else if (res === 'busy') {
+                setUpdateStatus('更新正在下载中，请勿重复点击');
+              }
+            } catch (e) {
+              setUpdateBusy(false);
+              setUpdateStatus('下载失败：' + (e && e.message ? e.message : e));
+            }
+          });
+        }
+      };
+      wireUpdateActions(scope.querySelector('#up-actions'));
       scope.querySelector('#up-check').addEventListener('click', async () => {
         if (updateBusy) return; // 单飞：检查/下载中重复点击直接忽略（S8）
         setUpdateBusy(true);
@@ -1575,41 +1636,12 @@ function renderSetup() {
           act.innerHTML = `
             <button class="btn primary" id="up-dl">下载并安装</button>
             <button class="btn ghost" id="up-note">更新说明</button>`;
-          const note = (info.notes || '').trim();
-          act.querySelector('#up-note').addEventListener('click', () => {
-            toast(note || '该版本没有更新说明');
-          });
-          act.querySelector('#up-dl').addEventListener('click', async () => {
-            if (updateBusy) return;
-            setUpdateBusy(true);
-            installStartedFor = '';
-            setUpdateStatus('正在下载…');
-            try {
-              // 必须 await：桌面端下载失败走 invoke rejection，不 await 时
-              // try/catch 抓不到、状态永远停在「正在下载…」（S8）。
-              // Android 立即返回（IO 线程异步跑），完成/失败靠
-              // download-done / download-failed 事件，busy 由事件清。
-              const res = await bridge.downloadUpdate();
-              if (typeof res === 'string' && /[\\/]/.test(res)) {
-                await handleDownloadDone(res); // 桌面端返回安装包路径
-              } else if (res === 'busy') {
-                setUpdateStatus('更新正在下载中，请勿重复点击');
-                // 原生侧已有下载在跑，保持 busy 等 download-done/failed 事件清
-              }
-              // Android 正常启动下载时 res 非路径，保持 busy 等事件
-            } catch (e) {
-              // 桌面端失败同时 emit download-failed，setUpdateBusy(false) 幂等
-              setUpdateBusy(false);
-              setUpdateStatus('下载失败：' + (e && e.message ? e.message : e));
-            }
-          });
+          wireUpdateActions(act);
         } catch (e) {
           setUpdateStatus('检查失败：' + (e && e.message ? e.message : e));
           const b = document.getElementById('up-progress');
           if (b) b.style.display = 'none';
         } finally {
-          // 检查流程结束即解锁；下载的 busy 由下载按钮点击时另行置位，
-          // 本 finally 在用户能点下载之前已执行，不会误清下载锁
           setUpdateBusy(false);
         }
       });

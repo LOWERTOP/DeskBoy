@@ -188,30 +188,33 @@ function drawBallAt(x, y, r, rot) {
 function drawPlane(s, t) {
   const p = Math.min(1, (t - s.t0) / (s.dur || 900));
   const e = p * p * (3 - 2 * p);
+  const sc = Math.max(1, s.scale || window.devicePixelRatio || 1);
   const a = toLocal(s.x0, s.y0);
   const b = toLocal(s.x1, s.y1);
-  const c = [(a[0] + b[0]) / 2, Math.min(a[1], b[1]) - 90];
+  const c = [(a[0] + b[0]) / 2, Math.min(a[1], b[1]) - 90 * sc];
   const [x, y] = bezier(a, c, b, e);
   const [x2, y2] = bezier(a, c, b, Math.min(1, e + 0.02));
-  drawPlaneAt(x, y, Math.atan2(y2 - y, x2 - x), s.size || 26);
+  drawPlaneAt(x, y, Math.atan2(y2 - y, x2 - x), (s.size || 26) * sc);
   return p >= 1;
 }
 
 function drawBall(s, t) {
   const p = Math.min(1, (t - (s.ballT0 || s.t0)) / (s.dur || 420));
+  const sc = Math.max(1, s.scale || window.devicePixelRatio || 1);
   const [x, y] = toLocal(s.x, s.y);
-  drawBallAt(x, y, (s.size || 22) * (0.55 + 0.45 * p), p * 3.2);
+  drawBallAt(x, y, (s.size || 22) * sc * (0.55 + 0.45 * p), p * 3.2);
   return p >= 1;
 }
 
 function drawBallFly(s, t) {
   const p = Math.min(1, (t - s.t0) / (s.dur || 600));
   const e = p * p;
+  const sc = Math.max(1, s.scale || window.devicePixelRatio || 1);
   const a = toLocal(s.x0, s.y0);
   const b = toLocal(s.x1, s.y1);
-  const c = [(a[0] + b[0]) / 2, Math.min(a[1], b[1]) - 120];
+  const c = [(a[0] + b[0]) / 2, Math.min(a[1], b[1]) - 120 * sc];
   const [x, y] = bezier(a, c, b, e);
-  drawBallAt(x, y, s.size || 20, p * 9);
+  drawBallAt(x, y, (s.size || 20) * sc, p * 9);
   return p >= 1;
 }
 
@@ -237,8 +240,9 @@ function frame() {
     if (done && !fxScene.keep) scenes.fx = null;
   }
   if (scenes.ring) drawRing(scenes.ring, t);
-  // 无 scene 时停 rAF，不常驻空转（M11）
-  if (scenes.ring || scenes.fx) scheduleFrame();
+  // 圆环入场展开后处于静止态时不空转 rAF；有鼠标/指令变化时再由 apply() 触发单帧重绘
+  const ringAnimating = !!(scenes.ring && (t - scenes.ring.t0 < 160));
+  if (ringAnimating || scenes.fx) scheduleFrame();
 }
 
 function scheduleFrame() {

@@ -25,6 +25,7 @@ const mediaCache = new Map();
 const editedAssets = new Map(); // assetKey -> { relFile, diskRelPath, origRel, canvas, thumbUrl, pngBytes }
 const rawSourceBackup = new Map(); // assetKey -> { origRel, diskRelPath, frames: [{ source, w, h, dur }] }
 const pendingRawBlobs = new Map(); // diskRelPath -> Uint8Array
+const pendingDeleteAssets = new Set(); // 重置抠图/还原动作时待从磁盘删除的旧覆盖文件名
 const frameMatteMap = new Map(); // frameKey -> state
 
 let curSpec = null;
@@ -873,7 +874,10 @@ function applyZoomUI() {
 }
 
 function setZoom(nextZoom, anchor = null) {
-  const next = clamp(Number(nextZoom) || 1, 0.05, 16);
+  const maxSafeZoom = (lastEditorFrameSize.w > 0 && lastEditorFrameSize.h > 0)
+    ? Math.min(16, Math.max(1, 4096 / Math.max(lastEditorFrameSize.w, lastEditorFrameSize.h)))
+    : 16;
+  const next = clamp(Number(nextZoom) || 1, 0.05, maxSafeZoom);
   if (Math.abs(next - zoom) < 1e-6) return;
   const wrap = $('canvasWrap');
   const c = $('editCanvas');
@@ -894,11 +898,13 @@ function setZoom(nextZoom, anchor = null) {
   zoom = next;
   applyZoomUI();
   if (keepAnchor && wrap && c) {
-    c.width = Math.max(1, Math.round(lastEditorFrameSize.w * zoom));
-    c.height = Math.max(1, Math.round(lastEditorFrameSize.h * zoom));
+    c.width = Math.max(1, Math.min(4096, Math.round(lastEditorFrameSize.w * zoom)));
+    c.height = Math.max(1, Math.min(4096, Math.round(lastEditorFrameSize.h * zoom)));
     const newCr = c.getBoundingClientRect();
-    wrap.scrollLeft += (newCr.left + imgX * zoom) - ax;
-    wrap.scrollTop += (newCr.top + imgY * zoom) - ay;
+    const maxL = Math.max(0, wrap.scrollWidth - wrap.clientWidth);
+    const maxT = Math.max(0, wrap.scrollHeight - wrap.clientHeight);
+    wrap.scrollLeft = clamp(wrap.scrollLeft + (newCr.left + imgX * zoom) - ax, 0, maxL);
+    wrap.scrollTop = clamp(wrap.scrollTop + (newCr.top + imgY * zoom) - ay, 0, maxT);
   }
   drawEditor();
 }
@@ -1187,15 +1193,28 @@ async function saveAllChanges({ manual = false, silent = false } = {}) {
               throw new Error(`以下动作素材未能写入磁盘（已中止覆盖清单以防热更新损坏）：${failedRels.slice(0, 3).join(', ')}`);
             }
           } else {
+            const activeDiskRels = new Set();
+            for (const item of editedAssets.values()) {
+              if (item) activeDiskRels.add(item.diskRelPath || item.relFile);
+            }
+            for (const diskRel of Array.from(pendingDeleteAssets)) {
+              if (!activeDiskRels.has(diskRel)) {
+                await bridge.deleteCharacterAsset(curSpec.id, diskRel, false).catch(() => null);
+              }
+              pendingDeleteAssets.delete(diskRel);
+            }
             for (const [diskRel, bytes] of Array.from(pendingRawBlobs.entries())) {
               await bridge.saveCharacterAsset(curSpec.id, diskRel, bytes, false);
               pendingRawBlobs.delete(diskRel);
+              pendingDeleteAssets.delete(diskRel);
             }
             for (const item of editedAssets.values()) {
               if (item && !item.savedToDisk) {
                 const pngBytes = item.pngBytes || await canvasToPngBytes(item.canvas);
-                await bridge.saveCharacterAsset(curSpec.id, item.diskRelPath || item.relFile, pngBytes, false);
+                const dRel = item.diskRelPath || item.relFile;
+                await bridge.saveCharacterAsset(curSpec.id, dRel, pngBytes, false);
                 item.savedToDisk = true;
+                pendingDeleteAssets.delete(dRel);
               }
             }
           }
@@ -1772,8 +1791,8 @@ async function drawEditor() {
   $('imgSizeBadge').textContent = `原图 ${mf.w}×${mf.h}`;
   applyCanvasBgClass();
   const c = $('editCanvas');
-  const tw = Math.max(1, Math.round(mf.w * zoom));
-  const th = Math.max(1, Math.round(mf.h * zoom));
+  const tw = Math.max(1, Math.min(4096, Math.round(mf.w * zoom)));
+  const th = Math.max(1, Math.min(4096, Math.round(mf.h * zoom)));
   if (c.width !== tw) c.width = tw;
   if (c.height !== th) c.height = th;
   const ctx = c.getContext('2d');
@@ -2463,6 +2482,7 @@ function clearEditingCaches() {
   editedAssets.clear();
   rawSourceBackup.clear();
   pendingRawBlobs.clear();
+  pendingDeleteAssets.clear();
   frameMatteMap.clear();
   hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
   mattePreviewCache = { key: '', canvas: null };
@@ -3453,11 +3473,18 @@ $('btnMatteRestore').onclick = async () => {
   const ak = assetKey(curVariant, f.file);
   const prev = editedAssets.get(ak);
   if (prev) {
+    if (prev.thumbUrl) URL.revokeObjectURL(prev.thumbUrl);
+    if (curSpec.builtin || curSpec.installed) {
+      pendingDeleteAssets.add(prev.diskRelPath || resolveDiskRelPath(curSpec, curVariant, f.file));
+    }
     editedAssets.delete(ak);
   }
   const backup = rawSourceBackup.get(ak);
   if (backup && backup.origRel && backup.origRel !== f.file && ensurePngExt(backup.origRel) === f.file) {
     const oldRel = f.file;
+    if (curSpec.builtin || curSpec.installed) {
+      pendingDeleteAssets.add(resolveDiskRelPath(curSpec, curVariant, oldRel));
+    }
     // f 可能是 effectiveFrameParams 返回的副本,必须改真实帧,
     // 否则清单仍指向已删除编辑图的 .png,保存后图片整张丢失
     const realFrame = act.frames[Math.min(curFrameIdx, act.frames.length - 1)];
@@ -4468,6 +4495,13 @@ $('btnResetOne').onclick = async () => {
   for (let i = 0; i < curAct.frames.length; i++) {
     const fr = curAct.frames[i];
     const ak = assetKey(curVariant, fr.file);
+    const prev = editedAssets.get(ak);
+    if (prev) {
+      if (prev.thumbUrl) URL.revokeObjectURL(prev.thumbUrl);
+      if (curSpec.builtin || curSpec.installed) {
+        pendingDeleteAssets.add(prev.diskRelPath || resolveDiskRelPath(curSpec, curVariant, fr.file));
+      }
+    }
     editedAssets.delete(ak);
     frameMatteMap.delete(frameKey(curVariant, curActId, i));
   }
@@ -4599,6 +4633,10 @@ async function boot() {
     }
   });
   bridge.on('calibrator-close-req', async () => {
+    flushPendingDirtyWork();
+    if (saveInFlight && savePromise) {
+      try { await savePromise; } catch (_) {}
+    }
     if (isDirty() && canAutoSaveNow()) {
       try { await saveAllChanges({ manual: false, silent: true }); } catch (_) {}
     }

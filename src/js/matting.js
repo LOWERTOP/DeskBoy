@@ -6,8 +6,8 @@ function getImageDataFromSource(source) {
   if (source && source.data && Number.isFinite(source.width) && Number.isFinite(source.height)) {
     return source;
   }
-  const w = source.naturalWidth || source.videoWidth || source.width || 1;
-  const h = source.naturalHeight || source.videoHeight || source.height || 1;
+  const w = Math.max(1, source ? (source.naturalWidth || source.videoWidth || source.width || 1) : 1);
+  const h = Math.max(1, source ? (source.naturalHeight || source.videoHeight || source.height || 1) : 1);
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
@@ -171,6 +171,7 @@ function colorDist(r, g, b, tr, tg, tb) {
  * O(W*H) 精确二维欧氏距离变换（Meijster 2-Pass EDT），返回到最近 alpha===0 像素的平方距离
  */
 function computeDistanceSqToZero(alpha, w, h) {
+  if (w <= 0 || h <= 0) return null;
   const n = w * h;
   let hasZero = false;
   for (let i = 0; i < n; i++) {
@@ -235,6 +236,7 @@ function computeDistanceSqToZero(alpha, w, h) {
       }
     }
     for (let u = w - 1; u >= 0; u--) {
+      if (q < 0) continue;
       const sq = s[q];
       const dx = u - sq;
       const dy = g[row + sq];
@@ -394,8 +396,10 @@ function decontaminateForeground(src, out, alpha, preFeatherAlpha, preDistSq, w,
  * 对 ImageData（或兼容对象）执行非破坏性智能抠图与边缘羽化
  */
 export function removeBackgroundData(imgData, opts = {}) {
-  const w = imgData.width, h = imgData.height;
-  const src = imgData.data;
+  const w = imgData ? (imgData.width | 0) : 0;
+  const h = imgData ? (imgData.height | 0) : 0;
+  const src = imgData && imgData.data;
+  if (w <= 0 || h <= 0 || !src || src.length < w * h * 4) return imgData;
   const out = new Uint8ClampedArray(src);
   const n = w * h;
 
@@ -446,25 +450,24 @@ export function removeBackgroundData(imgData, opts = {}) {
         if (y > 0) tryPush(idx - w);
         if (y + 1 < h) tryPush(idx + w);
       }
+      const checkSoftNb = (nb, cr, cg, cb) => {
+        if (visited[nb] || alpha[nb] === 0) return;
+        const p = nb * 4;
+        const d = colorDist(src[p], src[p + 1], src[p + 2], cr, cg, cb);
+        if (d <= maxDist) {
+          const ka = clamp((d - tolerance) / softBand, 0, 1);
+          alpha[nb] = Math.min(alpha[nb], Math.round(origAlpha[nb] * ka));
+        }
+      };
       for (let k = 0; k < tail; k++) {
         const idx = queue[k];
         alpha[idx] = 0;
         if (softBand > 0) {
           const x = idx % w, y = (idx / w) | 0;
-          const nbs = [];
-          if (x > 0) nbs.push(idx - 1);
-          if (x + 1 < w) nbs.push(idx + 1);
-          if (y > 0) nbs.push(idx - w);
-          if (y + 1 < h) nbs.push(idx + w);
-          for (const nb of nbs) {
-            if (visited[nb] || alpha[nb] === 0) continue;
-            const p = nb * 4;
-            const d = colorDist(src[p], src[p + 1], src[p + 2], cr, cg, cb);
-            if (d <= maxDist) {
-              const ka = clamp((d - tolerance) / softBand, 0, 1);
-              alpha[nb] = Math.min(alpha[nb], Math.round(origAlpha[nb] * ka));
-            }
-          }
+          if (x > 0) checkSoftNb(idx - 1, cr, cg, cb);
+          if (x + 1 < w) checkSoftNb(idx + 1, cr, cg, cb);
+          if (y > 0) checkSoftNb(idx - w, cr, cg, cb);
+          if (y + 1 < h) checkSoftNb(idx + w, cr, cg, cb);
         }
       }
     };

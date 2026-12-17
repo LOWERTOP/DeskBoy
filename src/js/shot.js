@@ -16,7 +16,21 @@ let selDrag = null;
 let shape = null;         // 正在绘制的标注
 let shapes = [];          // 已完成标注
 let loadingShot = false;
+let reloadQueued = false;
+let ioBusy = false;
+let closeTimer = 0;
+let redrawRaf = 0;
+let activeTextCancel = null;
 let lastShotSeq = 0;
+
+function scheduleRedraw() {
+  if (!redrawRaf) {
+    redrawRaf = requestAnimationFrame(() => {
+      redrawRaf = 0;
+      redraw();
+    });
+  }
+}
 
 function toast(msg, isErr = false) {
   const el = document.getElementById('toast');
@@ -76,40 +90,47 @@ function positionUI() {
 }
 
 async function loadShot() {
-  if (loadingShot) return;
+  if (loadingShot) {
+    reloadQueued = true;
+    return;
+  }
   loadingShot = true;
   try {
-    const data = await bridge.takeShotData();
-    logShot('data ' + (data ? `${data.w}x${data.h}` : 'null'));
-    if (!data || !data.w || !data.h) {
-      toast('没有可用的截图数据', true);
-      setTimeout(() => bridge.closeShot(), 800);
-      return;
-    }
-    if (data.seq && data.seq === lastShotSeq) {
-      return;
-    }
-    if (data.seq) lastShotSeq = data.seq;
-    shot = {
-      w: data.w, h: data.h, x: data.x || 0, y: data.y || 0,
-      monX: Number.isFinite(data.monX) ? data.monX : (data.x || 0),
-      monY: Number.isFinite(data.monY) ? data.monY : (data.y || 0),
-      monW: Number.isFinite(data.monW) ? data.monW : data.w,
-      monH: Number.isFinite(data.monH) ? data.monH : data.h
-    };
-    const protoBase = (bridge.info && bridge.info.shot_protocol_base) || 'http://petshot.localhost';
-    const url = `${protoBase}/current.bmp?t=${Date.now()}`;
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = url; });
-    base = document.createElement('canvas');
-    base.width = shot.w;
-    base.height = shot.h;
-    base.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0);
-    bridge.releaseShotRaw();
-    layout();
-    positionUI();
-    redraw();
+    do {
+      reloadQueued = false;
+      const data = await bridge.takeShotData();
+      logShot('data ' + (data ? `${data.w}x${data.h}` : 'null'));
+      if (!data || !data.w || !data.h) {
+        toast('没有可用的截图数据', true);
+        clearTimeout(closeTimer);
+        closeTimer = setTimeout(() => bridge.closeShot(), 800);
+        return;
+      }
+      if (data.seq && data.seq === lastShotSeq) {
+        continue;
+      }
+      if (data.seq) lastShotSeq = data.seq;
+      shot = {
+        w: data.w, h: data.h, x: data.x || 0, y: data.y || 0,
+        monX: Number.isFinite(data.monX) ? data.monX : (data.x || 0),
+        monY: Number.isFinite(data.monY) ? data.monY : (data.y || 0),
+        monW: Number.isFinite(data.monW) ? data.monW : data.w,
+        monH: Number.isFinite(data.monH) ? data.monH : data.h
+      };
+      const protoBase = (bridge.info && bridge.info.shot_protocol_base) || 'http://petshot.localhost';
+      const url = `${protoBase}/current.bmp?t=${Date.now()}`;
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = url; });
+      base = document.createElement('canvas');
+      base.width = shot.w;
+      base.height = shot.h;
+      base.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0);
+      bridge.releaseShotRaw();
+      layout();
+      positionUI();
+      redraw();
+    } while (reloadQueued);
   } finally {
     loadingShot = false;
   }
@@ -123,10 +144,10 @@ function layout() {
   view.height = shot.h;
   view.style.width = (shot.w / dpr) + 'px';
   view.style.height = (shot.h / dpr) + 'px';
-  // 画布铺满窗口（抓屏尺寸与虚拟屏幕一致），尺寸不同则等比缩放显示
+  // 画布铺满窗口（抓屏尺寸与虚拟屏幕一致），仅实际缩小时等比缩放，避免 subpixel 触发轻微模糊
   const k = Math.min(1, vw / (shot.w / dpr), vh / (shot.h / dpr));
   view.style.transformOrigin = '0 0';
-  view.style.transform = k < 1 ? `scale(${k})` : '';
+  view.style.transform = k < 0.995 ? `scale(${k})` : '';
   view._k = k;
 }
 
@@ -144,17 +165,21 @@ function clampPt(p) {
 
 // 马赛克结果缓存：redraw 每帧重算 getImageData+逐像素循环会卡（M13）
 const mosaicCache = new WeakMap();
-function mosaicCanvas(s) {
+function mosaicCanvas(s, isPreview = false) {
   const x0 = Math.max(0, Math.min(shot.w - 1, Math.round(Math.min(s.x0, s.x1))));
   const y0 = Math.max(0, Math.min(shot.h - 1, Math.round(Math.min(s.y0, s.y1))));
   const x1 = Math.max(0, Math.min(shot.w, Math.round(Math.max(s.x0, s.x1))));
   const y1 = Math.max(0, Math.min(shot.h, Math.round(Math.max(s.y0, s.y1))));
   const w = x1 - x0, h = y1 - y0;
   if (w <= 2 || h <= 2) return null;
-  const cell = Math.max(8, s.size * 3);
+  const scaleK = s.dpr || dpr || 1;
+  const cell = Math.max(8, Math.round(s.size * 3 * scaleK));
   const key = `${x0},${y0},${w},${h},${cell}`;
   const hit = mosaicCache.get(s);
   if (hit && hit.key === key) return hit;
+  if (isPreview && hit && performance.now() - (hit.at || 0) < 60) {
+    return hit;
+  }
   const src = base.getContext('2d', { willReadFrequently: true }).getImageData(x0, y0, w, h);
   const out = ctx.createImageData(w, h);
   for (let by = 0; by < h; by += cell) {
@@ -174,25 +199,26 @@ function mosaicCanvas(s) {
   const cvs = document.createElement('canvas');
   cvs.width = w; cvs.height = h;
   cvs.getContext('2d').putImageData(out, 0, 0);
-  const entry = { key, x: x0, y: y0, canvas: cvs };
+  const entry = { key, x: x0, y: y0, canvas: cvs, at: performance.now() };
   mosaicCache.set(s, entry);
   return entry;
 }
 
 // ox/oy 为合成偏移（选区裁剪）：马赛克用 drawImage 绘制以服从偏移，
 // 不能用 putImageData（不受 transform 影响，选区不在原点时错位，M13）
-function drawShape(c, s, ox = 0, oy = 0) {
+function drawShape(c, s, ox = 0, oy = 0, isPreview = false) {
+  const k = s.dpr || dpr || 1;
   c.save();
   c.strokeStyle = s.color;
   c.fillStyle = s.color;
-  c.lineWidth = s.size;
+  c.lineWidth = s.size * k;
   c.lineCap = 'round';
   c.lineJoin = 'round';
   if (s.type === 'rect') {
     c.strokeRect(s.x0, s.y0, s.x1 - s.x0, s.y1 - s.y0);
   } else if (s.type === 'arrow') {
     const ang = Math.atan2(s.y1 - s.y0, s.x1 - s.x0);
-    const head = Math.max(10, s.size * 4);
+    const head = Math.max(10, s.size * 4) * k;
     c.beginPath();
     c.moveTo(s.x0, s.y0);
     c.lineTo(s.x1, s.y1);
@@ -208,11 +234,11 @@ function drawShape(c, s, ox = 0, oy = 0) {
     s.points.forEach((p, i) => (i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1])));
     c.stroke();
   } else if (s.type === 'text') {
-    c.font = `600 ${Math.max(14, s.size * 5)}px ${FONT}`;
+    c.font = `600 ${Math.round(Math.max(14, s.size * 5) * k)}px ${FONT}`;
     c.textBaseline = 'top';
     c.fillText(s.text, s.x0, s.y0);
   } else if (s.type === 'mosaic') {
-    const m = mosaicCanvas(s);
+    const m = mosaicCanvas(s, isPreview);
     if (m) c.drawImage(m.canvas, m.x + ox, m.y + oy);
   }
   c.restore();
@@ -223,7 +249,7 @@ function redraw() {
   ctx.clearRect(0, 0, view.width, view.height);
   ctx.drawImage(base, 0, 0);
   for (const s of shapes) drawShape(ctx, s);
-  if (shape) drawShape(ctx, shape);
+  if (shape) drawShape(ctx, shape, 0, 0, true);
   // 选区以外压暗
   ctx.save();
   ctx.fillStyle = 'rgba(8,10,16,0.52)';
@@ -273,6 +299,7 @@ function compose() {
 // 截图里的文字标注输入：用页面内浮层取代 window.prompt
 // （window.prompt 在部分 WebView 平台直接返回空，点了没反应）
 function askTextInline() {
+  if (activeTextCancel) activeTextCancel();
   return new Promise(resolve => {
     let settled = false;
     const mon = activeMonCssRect();
@@ -296,15 +323,18 @@ function askTextInline() {
     const finish = v => {
       if (settled) return;
       settled = true;
+      if (activeTextCancel === cancelFn) activeTextCancel = null;
       wrap.remove();
       resolve(v);
     };
+    const cancelFn = () => finish('');
+    activeTextCancel = cancelFn;
     ok.addEventListener('click', () => finish(input.value));
-    cancel.addEventListener('click', () => finish(''));
+    cancel.addEventListener('click', cancelFn);
     input.addEventListener('keydown', e => {
       e.stopPropagation(); // 输入框内的 Esc/Ctrl+C 不触发截图全局快捷键（M13）
       if (e.key === 'Enter') { e.preventDefault(); finish(input.value); }
-      else if (e.key === 'Escape') { e.preventDefault(); finish(''); }
+      else if (e.key === 'Escape') { e.preventDefault(); cancelFn(); }
     });
     wrap.appendChild(input);
     wrap.appendChild(ok);
@@ -322,25 +352,26 @@ view.addEventListener('pointerdown', async ev => {
     selDrag = { x0: p[0], y0: p[1] };
     sel = { x0: p[0], y0: p[1], x1: p[0], y1: p[1] };
   } else if (tool === 'text') {
+    const curDpr = dpr;
     const text = await askTextInline();
     if (text) {
-      shapes.push({ type: 'text', x0: p[0], y0: p[1], text, color, size });
+      shapes.push({ type: 'text', x0: p[0], y0: p[1], text, color, size, dpr: curDpr });
       redraw();
     }
   } else if (tool === 'pen') {
-    shape = { type: 'pen', points: [p], color, size };
+    shape = { type: 'pen', points: [p], color, size, dpr };
   } else {
-    shape = { type: tool, x0: p[0], y0: p[1], x1: p[0], y1: p[1], color, size };
+    shape = { type: tool, x0: p[0], y0: p[1], x1: p[0], y1: p[1], color, size, dpr };
   }
   redraw();
 });
 
 view.addEventListener('pointermove', ev => {
-  if (!base) return;
+  if (!base || (!selDrag && !shape)) return;
   const p = clampPt(toImg(ev));
   if (selDrag) {
     sel = { x0: selDrag.x0, y0: selDrag.y0, x1: p[0], y1: p[1] };
-    redraw();
+    scheduleRedraw();
   } else if (shape) {
     if (shape.type === 'pen') {
       // 点数上限 + 最小间距，防全量重绘 O(n²) 卡顿（M13）
@@ -350,7 +381,7 @@ view.addEventListener('pointermove', ev => {
         shape.points.push(p);
       }
     } else { shape.x1 = p[0]; shape.y1 = p[1]; }
-    redraw();
+    scheduleRedraw();
   }
 });
 
@@ -381,7 +412,8 @@ document.getElementById('undo').addEventListener('click', () => { shapes.pop(); 
 document.getElementById('cancel').addEventListener('click', () => bridge.closeShot());
 
 document.getElementById('save').addEventListener('click', async () => {
-  if (!base) return;
+  if (!base || ioBusy) return;
+  ioBusy = true;
   try {
     const out = compose();
     const blob = await new Promise(r => out.toBlob(r, 'image/png'));
@@ -391,25 +423,37 @@ document.getElementById('save').addEventListener('click', async () => {
     logShot('saved ' + (path || 'null') + ' bytes=' + bytes.length);
     if (path) {
       toast('已保存：' + path);
-      setTimeout(() => bridge.closeShot(), 900);
+      clearTimeout(closeTimer);
+      closeTimer = setTimeout(() => bridge.closeShot(), 900);
     }
     // path === null 表示用户在文件对话框点了取消，保留当前编辑状态不退出
   } catch (e) {
     logShot('save error ' + e);
     toast('保存失败：' + e, true);
+  } finally {
+    ioBusy = false;
   }
 });
 
 document.getElementById('copy').addEventListener('click', async () => {
-  if (!base) return;
-  const out = compose();
-  const d = out.getContext('2d').getImageData(0, 0, out.width, out.height);
-  const res = await bridge.copyImage(out.width, out.height, new Uint8Array(d.data.buffer));
-  if (res && res.ok) {
-    toast('已复制到剪贴板');
-    setTimeout(() => bridge.closeShot(), 650);
-  } else {
-    toast('复制失败：' + ((res && res.error) || ''), true);
+  if (!base || ioBusy) return;
+  ioBusy = true;
+  try {
+    const out = compose();
+    const d = out.getContext('2d').getImageData(0, 0, out.width, out.height);
+    const res = await bridge.copyImage(out.width, out.height, new Uint8Array(d.data.buffer));
+    if (res && res.ok) {
+      toast('已复制到剪贴板');
+      clearTimeout(closeTimer);
+      closeTimer = setTimeout(() => bridge.closeShot(), 650);
+    } else {
+      toast('复制失败：' + ((res && res.error) || ''), true);
+    }
+  } catch (e) {
+    logShot('copy error ' + e);
+    toast('复制失败：' + e, true);
+  } finally {
+    ioBusy = false;
   }
 });
 
@@ -437,6 +481,9 @@ window.addEventListener('resize', () => { if (base) { layout(); positionUI(); re
 async function boot() {
   try { await bridge.init(); } catch (e) { logShot('bridge init failed ' + e); }
   const openLoad = () => {
+    clearTimeout(closeTimer);
+    closeTimer = 0;
+    if (activeTextCancel) activeTextCancel();
     shapes = [];
     sel = null;
     selDrag = null;

@@ -178,6 +178,8 @@ pub fn force_pin_topmost(_hwnd: isize) {}
 pub fn rbutton_down() -> bool { false }
 pub fn bring_window_to_front(_hwnd: isize) {}
 pub fn register_pet_hwnd(_hwnd: isize) {}
+pub fn known_folder_path(_kind: &str) -> Option<std::path::PathBuf> { None }
+pub fn shutdown_hooks() {}
 pub fn cursor_monitor_rect() -> Option<(i32, i32, i32, i32)> {
     virtual_screen()
 }

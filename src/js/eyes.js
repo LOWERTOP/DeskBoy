@@ -152,11 +152,12 @@ function synthClosedAligned(sourceCanvas, coarseList, fixed = false, refined = f
     x1 = Math.min(W - 1, Math.round(x1)); y1 = Math.min(H - 1, Math.round(y1));
     const w = x1 - x0 + 1, h = y1 - y0 + 1;
     if (w < 3 || h < 3) continue;
-    // 虹膜颜色：眼框内最暗像素
+    // 虹膜颜色：眼框内最暗且不透明像素（忽略 alpha <= 128 的透明背景）
     let iris = [40, 40, 40], minSum = 1e9;
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         const i = (y * W + x) * 4;
+        if (a[i + 3] <= 128) continue;
         const s = a[i] + a[i + 1] + a[i + 2];
         if (s < minSum) { minSum = s; iris = [a[i], a[i + 1], a[i + 2]]; }
       }
@@ -341,7 +342,7 @@ export function detectEyeCoarse(canvas) {
 }
 const REFINED_BLINK_POSES = new Set([
   'glance', 'doze', 'phone', 'blank', 'surprise', 'huglegs', 'sniff',
-  'sitgrieve', 'scratch', 'footup', 'liechin', 'liehead', 'lieknee'
+  'sitgrieve', 'scratch', 'footup', 'liechin', 'liehead', 'lieknee', 'typing', 'shy'
 ]);
 export function buildClosedMap(sprites, eyeCoarse = EYE_COARSE, eyeFixed = EYE_FIXED) {
   // sprites: Map key -> canvas（原尺寸）；合成时在副本上操作，绝不改睁眼素材

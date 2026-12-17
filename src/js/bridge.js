@@ -65,24 +65,29 @@ export const bridge = {
     return this._initPromise;
   },
 
+  async _ensureDesktopListen(ev) {
+    if (!hasTauri || !TAURI?.event?.listen) return;
+    if (!this._boundEvents) this._boundEvents = new Set();
+    if (!this._bindingPromises) this._bindingPromises = new Map();
+    if (this._boundEvents.has(ev)) return;
+    if (this._bindingPromises.has(ev)) return this._bindingPromises.get(ev);
+    const p = TAURI.event.listen(ev, e => dispatch(ev, e.payload)).then(() => {
+      this._boundEvents.add(ev);
+      this._bindingPromises.delete(ev);
+    }, err => {
+      this._bindingPromises.delete(ev);
+      throw err;
+    });
+    this._bindingPromises.set(ev, p);
+    return p;
+  },
+
   async _initOnce() {
     const platform = platformDetect();
     if (platform === 'desktop') {
       this.info = await TAURI.core.invoke('get_env');
-      for (const ev of ['seat', 'hover', 'key', 'volume', 'audio', 'clip',
-        'fullscreen', 'panel-open', 'panel-close', 'update-progress',
-        'panel-cmd', 'hotkey', 'drag-state', 'window-sync',
-        'tray-open-panel', 'download-done', 'download-failed',
-        'characters-changed', 'calibrator-open', 'calibrator-hide', 'calibrator-close-req',
-        'pet-hidden', 'pet-show',
-        'folder-new', 'summon', 'shot-hotkey', 'shot-open', 'shot-close',
-        'fx-cmd', 'sock-fly']) {
-        // 重试时跳过已订阅事件，防同一事件双 dispatch（M20）
-        if (!this._boundEvents) this._boundEvents = new Set();
-        if (this._boundEvents.has(ev)) continue;
-        await TAURI.event.listen(ev, e => dispatch(ev, e.payload));
-        this._boundEvents.add(ev);
-      }
+      // 仅懒订阅已通过 bridge.on() 注册的事件，避免每个辅窗盲目监听全部 ~30 个事件
+      await Promise.all([...listeners.keys()].map(ev => this._ensureDesktopListen(ev)));
     } else if (platform === 'android') {
       this.info = JSON.parse(window.PetBridge.getEnv());
       // 如果 addJavascriptInterface 延迟于 JS 加载，这里再补挂一次 __petEmit
@@ -111,6 +116,9 @@ export const bridge = {
   on(event, cb) {
     if (!listeners.has(event)) listeners.set(event, []);
     listeners.get(event).push(cb);
+    if (hasTauri) {
+      this._ensureDesktopListen(event).catch(e => console.error(e));
+    }
     return () => this.off(event, cb);
   },
 
@@ -298,7 +306,17 @@ export const bridge = {
 
   async setHitMask(w, h, cells) {
     if (hasTauri) {
-      return await TAURI.core.invoke('set_hit_mask', { w, h, cells: Array.from(cells) });
+      const iw = w | 0;
+      const ih = h | 0;
+      const n = iw * ih;
+      const packed = new Uint8Array((n + 7) >> 3);
+      const len = Math.min(n, cells.length);
+      for (let i = 0; i < len; i++) {
+        if (cells[i]) packed[i >> 3] |= (1 << (i & 7));
+      }
+      return await TAURI.core.invoke('set_hit_mask', packed, {
+        headers: { 'x-w': String(iw), 'x-h': String(ih), 'x-packed': '1' }
+      });
     }
     if (hasAndroid && window.PetBridge.setHitMask) {
       // 分块拼接：大数组展开 String.fromCharCode(...cells) 有栈溢出风险（M20）
@@ -357,12 +375,13 @@ export const bridge = {
         : (Array.isArray(maybeSpriteUrl) ? maybeSpriteUrl
           : (typeof maybeSpriteUrl === 'string' && maybeSpriteUrl ? [maybeSpriteUrl] : []))))
       .filter(u => typeof u === 'string' && u);
+    const seq = (this._sockReqSeq = (this._sockReqSeq || 0) + 1);
     const req = TAURI.core.invoke('sock_start',
       { x0, y0, tx, ty, scale, skin, spriteUrl: spriteUrls[0] || null, spriteUrls });
     this._sockStartReq = req; // sockHide 先等它落定，拿到本轮 gen 再 hide
     try {
       const gen = await req;
-      if (typeof gen === 'number') this._sockGen = gen;
+      if (seq === this._sockReqSeq && typeof gen === 'number') this._sockGen = gen;
       return gen;
     } catch (e) { return null; }
   },
@@ -388,6 +407,19 @@ export const bridge = {
     if (hasTauri) return await TAURI.core.invoke('close_panel');
     if (hasAndroid && window.PetBridge.closePanel) window.PetBridge.closePanel();
     else dispatch('panel-close', {});
+  },
+
+  async setPanelPrefill(text) {
+    if (hasTauri) {
+      try { await TAURI.core.invoke('set_panel_prefill', { text: String(text || '') }); } catch (e) { /* 忽略 */ }
+    }
+  },
+
+  async takePanelPrefill() {
+    if (hasTauri) {
+      try { return await TAURI.core.invoke('take_panel_prefill'); } catch (e) { return null; }
+    }
+    return null;
   },
 
   async registerHotkey(accel) {
@@ -474,8 +506,21 @@ export const bridge = {
 
   async saveCharacterAsset(charId, relPath, bytes, emitEvent = true) {
     if (hasTauri) {
-      const arr = bytes instanceof Uint8Array ? Array.from(bytes) : Array.from(new Uint8Array(bytes));
-      return await TAURI.core.invoke('save_character_asset', { charId, relPath, bytes: arr, emitEvent: !!emitEvent });
+      const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      return await TAURI.core.invoke('save_character_asset', buf, {
+        headers: {
+          'x-char-id': encodeURIComponent(String(charId || '')),
+          'x-rel-path': encodeURIComponent(String(relPath || '')),
+          'x-emit-event': emitEvent ? '1' : '0'
+        }
+      });
+    }
+    return null;
+  },
+
+  async deleteCharacterAsset(charId, relPath, emitEvent = true) {
+    if (hasTauri) {
+      return await TAURI.core.invoke('delete_character_asset', { charId, relPath, emitEvent: !!emitEvent });
     }
     return null;
   },
@@ -514,12 +559,14 @@ export const bridge = {
 
   async saveExportFile({ defaultName, filterName = '文件', filterExts = [], bytes }) {
     if (!hasTauri) return null;
-    const arr = bytes instanceof Uint8Array ? Array.from(bytes) : Array.from(new Uint8Array(bytes));
-    return await TAURI.core.invoke('save_export_file', {
-      defaultName: String(defaultName || 'export.bin'),
-      filterName: String(filterName || '文件'),
-      filterExts: Array.isArray(filterExts) ? filterExts : [],
-      bytes: arr
+    const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const exts = Array.isArray(filterExts) ? filterExts.join(',') : '';
+    return await TAURI.core.invoke('save_export_file', buf, {
+      headers: {
+        'x-default-name': encodeURIComponent(String(defaultName || 'export.bin')),
+        'x-filter-name': encodeURIComponent(String(filterName || '文件')),
+        'x-filter-exts': encodeURIComponent(exts)
+      }
     });
   },
 
