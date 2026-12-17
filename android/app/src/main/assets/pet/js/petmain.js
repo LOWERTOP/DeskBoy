@@ -651,11 +651,30 @@ async function applyConfig(cfg, initial) {
     }
   }
 
-  if (!firstLoad) {
+  if (S.dragging && S.dragGrab && S.dragGrab.moved) {
+    syncDragSpinPad(true);
+    const layAfter = layoutNow();
+    if (S.dragFromPeek) {
+      S.dragGrab.fx = clamp((Number.isFinite(S.dragGrab.fx) ? S.dragGrab.fx : 0.5), 0, 1);
+      S.dragGrab.fy = clamp((Number.isFinite(S.dragGrab.fy) ? S.dragGrab.fy : 0.25), 0, 1);
+    } else {
+      S.dragGrab.fx = clamp((Number.isFinite(layAfter.grabX) ? layAfter.grabX : layAfter.W * 0.5) / Math.max(1, layAfter.W), 0, 1);
+      S.dragGrab.fy = clamp((Number.isFinite(layAfter.grabY) ? layAfter.grabY : layAfter.H * 0.25) / Math.max(1, layAfter.H), 0, 1);
+    }
+  } else if (!firstLoad) {
     const newLay = layoutNow();
     if (newLay.W !== oldLay.W || newLay.H !== oldLay.H
       || Math.abs(newLay.anchorY - oldLay.anchorY) > 0.01) {
       applyResizeKeepAnchor(oldLay, oldScale);
+    }
+  }
+  if (needReload && !firstLoad) {
+    if (!Number.isFinite(S.x) || !Number.isFinite(S.y)
+      || (!S.dragging && !S.peek && !S.phys && !petReachable(S.x, S.y, layoutNow(), 0.32))) {
+      recallPet('reload-offscreen');
+    }
+    if (!S.hidden && !S.autoHidden && bridge.isDesktop()) {
+      bridge.showPet(true).catch(() => {});
     }
   }
 
@@ -732,8 +751,23 @@ function bindEvents() {
     mouseUp(e);
   }, true);
   canvas.addEventListener('pointercancel', ptrUp);
-  canvas.addEventListener('lostpointercapture', abortDrag);
-  window.addEventListener('blur', abortDrag);
+  const onDragInterrupt = () => {
+    if (!S.dragging || S.ring || S.ringOpening) return;
+    if (bridge.isDesktop()) {
+      const seq = S.dragSeq;
+      // 桌面端调整窗口尺寸/抓点切换常触发 lostpointercapture 或 blur；
+      // 物理左键仍按住时由全局光标轮询继续拖动，只有真正松手才收尾
+      bridge.lbuttonDown().then(down => {
+        if (S.dragging && S.dragSeq === seq && !S.ring && !S.ringOpening && !down) {
+          abortDrag();
+        }
+      }).catch(() => {});
+      return;
+    }
+    abortDrag();
+  };
+  canvas.addEventListener('lostpointercapture', onDragInterrupt);
+  window.addEventListener('blur', onDragInterrupt);
   document.addEventListener('visibilitychange', () => { if (document.hidden) abortDrag(); });
   const openSettingsFromRightClick = () => {
     if (!IS_MAIN) return;
@@ -834,6 +868,7 @@ function bindEvents() {
     if (S.hoverPreview) {
       const hp = S.hoverPreview;
       S.hoverPreview = null;
+      engine.forceLoop = false;
       if (!S.dragging && !S.phys && !S.remind && engine.hasAction(hp.restore)) {
         engine.setAction(hp.restore, now(), { dwell: hp.remain });
       }
@@ -1240,8 +1275,8 @@ function syncDragSpinPad(on) {
       S.dragGrab.fx = clamp((S.dragGrab.fx * prevLay.W + (res.padLc - prevL)) / Math.max(1, lay.W), 0, 1);
       S.dragGrab.fy = clamp((S.dragGrab.fy * prevLay.H + (res.padTc - prevT)) / Math.max(1, lay.H), 0, 1);
     } else {
-      S.dragGrab.fx = clamp((lay.grabX || lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
-      S.dragGrab.fy = clamp((lay.grabY || lay.H * 0.25) / Math.max(1, lay.H), 0, 1);
+      S.dragGrab.fx = clamp((Number.isFinite(lay.grabX) ? lay.grabX : lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
+      S.dragGrab.fy = clamp((Number.isFinite(lay.grabY) ? lay.grabY : lay.H * 0.25) / Math.max(1, lay.H), 0, 1);
     }
   }
   S.x = S.x - dx;
@@ -1625,10 +1660,10 @@ function onPointerDown(e) {
       // 仅记录抓点比例，不立即移动窗口或切换抓起动作；等鼠标移动超过阈值后再触发抓起动画与抓点对齐
       const fx = fromPeek
         ? clamp((cur[0] - startX) / Math.max(1, lay.W * s), 0, 1)
-        : clamp((lay.grabX || lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
+        : clamp((Number.isFinite(lay.grabX) ? lay.grabX : lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
       const fy = fromPeek
         ? clamp((cur[1] - startY) / Math.max(1, lay.H * s), 0, 1)
-        : clamp((lay.grabY || lay.H * 0.25) / Math.max(1, lay.H), 0, 1);
+        : clamp((Number.isFinite(lay.grabY) ? lay.grabY : lay.H * 0.25) / Math.max(1, lay.H), 0, 1);
       S.dragGrab = {
         fx, fy, startX, startY, startCurX: cur[0], startCurY: cur[1], moved: false
       };
@@ -2232,6 +2267,8 @@ let throwLaunchingCycle = '';
 let throwPreparedCycle = '';
 let throwLastElapsed = -1; // 上游 2.2.6-17 修复：动作重入时重置发射去重
 let throwLastTryAt = -10; // 发射重试节流
+let throwMirrorPollAt = -10;
+let throwMirrorPolling = false;
 function updateThrowMirror(t) {
   const meta = engine.getActionMeta(engine.act);
   if (!meta || !meta.projectile) {
@@ -2241,6 +2278,8 @@ function updateThrowMirror(t) {
     throwLaunchingCycle = '';
     throwPreparedCycle = '';
     throwLastElapsed = -1;
+    throwMirrorPollAt = -10;
+    throwMirrorPolling = false;
     S.throwOriginX = undefined; // 跨动作不保留上次方向（M17）
     S.throwOriginAct = '';
     return;
@@ -2256,6 +2295,7 @@ function updateThrowMirror(t) {
     throwLaunchedCycle = '';
     throwLaunchingCycle = '';
     throwPreparedCycle = '';
+    throwMirrorPollAt = -10;
   }
   throwLastElapsed = elapsed;
   const cycleIdx = Math.floor(elapsed / total);
@@ -2290,19 +2330,27 @@ function updateThrowMirror(t) {
       .catch(() => {})
       .finally(() => { if (throwLaunchingCycle === cyc) throwLaunchingCycle = ''; });
   }
-  if (cycle === throwMirrorCycle) return;
-  throwMirrorCycle = cycle;
-  S.throwOriginX = undefined; // 新一轮先清旧方向，等本轮回调
-  S.throwOriginAct = '';
+  const newCycle = cycle !== throwMirrorCycle;
+  if (newCycle) {
+    throwMirrorCycle = cycle;
+    S.throwOriginX = undefined; // 新一轮先清旧方向，等本轮回调
+    S.throwOriginAct = '';
+  } else if (throwMirrorPolling || t - throwMirrorPollAt < 0.10) {
+    return;
+  }
+  throwMirrorPollAt = t;
+  throwMirrorPolling = true;
   const actAtStart = engine.act;
   bridge.cursorPos().then(cur => {
-    // 异步回调竞态（M17）：cycle/动作已变化时旧回调不改镜像与起点
-    if (throwMirrorCycle !== cycle || engine.act !== actAtStart) return;
+    throwMirrorPolling = false;
+    // 异步回调竞态（M17）：动作已变化时旧回调不改镜像与起点
+    if (engine.act !== actAtStart) return;
     if (!cur) {
       // 安卓：无光标位置，用最后触摸点相对窗口中心判定
       if (Number.isFinite(S.lastTouchX)) {
         const lay2 = layoutNow();
-        engine.throwMirror = S.lastTouchX > lay2.W * currentScale() * 0.5;
+        const cx2 = ((lay2.padL || 0) + (lay2.baseW || lay2.W) * 0.5) * currentScale();
+        engine.throwMirror = S.lastTouchX > cx2;
         const o = meta.projectile.origin ? meta.projectile.origin[0] : 0.26;
         S.throwOriginX = engine.throwMirror ? 1 - o : o;
         S.throwOriginAct = actAtStart;
@@ -2310,13 +2358,13 @@ function updateThrowMirror(t) {
       return;
     }
     const lay = layoutNow();
-    const centerX = S.x + lay.W * currentScale() * 0.5;
+    const centerX = S.x + ((lay.padL || 0) + (lay.baseW || lay.W) * 0.5) * currentScale();
     engine.throwMirror = cur[0] > centerX;
     // 飞袜起点随镜像换边（origin.x 关于中心翻转），与手的位置一致
     S.throwOriginX = engine.throwMirror ? 1 - (meta.projectile.origin ? meta.projectile.origin[0] : 0.26)
       : (meta.projectile.origin ? meta.projectile.origin[0] : 0.26);
     S.throwOriginAct = actAtStart;
-  }).catch(() => {});
+  }).catch(() => { throwMirrorPolling = false; });
 }
 
 // 投掷动作保护期：进入后到抛掷帧发射+飞袜过场结束前，打字/听歌/悬停守卫
@@ -2339,12 +2387,6 @@ async function launchProjectile(throwMeta, opts = {}) {
   const rid = S.remind && S.remind.id;
   const proj = throwMeta && throwMeta.projectile;
   const origin = (proj && Array.isArray(proj.origin)) ? proj.origin : [0.26, 0.28];
-  const lay = layoutNow();
-  const s = currentScale();
-  const ox = (Number.isFinite(S.throwOriginX) && S.throwOriginAct === engine.act)
-    ? S.throwOriginX : origin[0];
-  const x0 = S.x + lay.W * s * ox;
-  const y0 = S.y + lay.H * s * origin[1];
   // 候选 URL 全部下发：本地覆盖目录可能没有 sockfly，只取 [0] 会 404 导致整轮不飞
   const spriteUrl = (proj && proj.file)
     ? resolveAssetUrls(S.charSpec, engine.variantId, proj.file)
@@ -2356,6 +2398,15 @@ async function launchProjectile(throwMeta, opts = {}) {
   // 手动预览触发（opts.preview）不依赖提醒状态，动作仍在播放即飞
   if (!opts.preview && (!S.remind || S.remind.id !== rid)) return false;
   if (opts.preview && engine.act !== opts.action) return false;
+  const lay = layoutNow();
+  const s = currentScale();
+  const centerX = S.x + ((lay.padL || 0) + (lay.baseW || lay.W) * 0.5) * s;
+  engine.throwMirror = cur[0] > centerX;
+  const ox = engine.throwMirror ? (1 - origin[0]) : origin[0];
+  S.throwOriginX = ox;
+  S.throwOriginAct = engine.act;
+  const x0 = S.x + ((lay.padL || 0) + (lay.baseW || lay.W) * ox) * s;
+  const y0 = S.y + ((lay.padT || 0) + lay.H * origin[1]) * s;
   const gen = await bridge.sockStart(x0, y0, cur[0], cur[1], engine.scale,
     engine.variantId || S.cfg.pet.skin, spriteUrl);
   return typeof gen === 'number';
@@ -2468,6 +2519,7 @@ async function onPanelCmd(p) {
     case 'preview':
       if (p.action && engine.hasAction(p.action)) {
         S.hoverPreview = null;
+        engine.forceLoop = false;
         S.typingActive = false;
         S.shyActive = false;
         engine.setAction(p.action, now(), { dwell: 4 });
@@ -2475,7 +2527,7 @@ async function onPanelCmd(p) {
       }
       break;
     case 'preview-hover':
-      // 动作界面鼠标停留/长按预览：实时切到该动作并暂停自动切换，移开(preview-end)恢复原动作
+      // 动作界面鼠标停留/长按预览：实时切到该动作并持续循环且暂停后台自动切换，移开(preview-end)恢复
       if (p.action && engine.hasAction(p.action) && !S.dragging && !S.phys && !S.remind) {
         if (!S.hoverPreview) {
           S.hoverPreview = {
@@ -2483,19 +2535,21 @@ async function onPanelCmd(p) {
             remain: Math.max(2, Math.min(12, engine.dwellUntil - now()))
           };
         }
+        engine.forceLoop = true;
         if (engine.act !== p.action) {
           S.typingActive = false;
           S.shyActive = false;
-          engine.setAction(p.action, now(), { dwell: 3600 });
+          engine.setAction(p.action, now(), { dwell: 1e9 });
         } else if (engine.getActionMeta(p.action)?.projectile) {
-          // 已在投掷动作时划过预览也要从头播并重新发射，不能只延长停留
-          engine.setAction(p.action, now(), { dwell: 3600 });
+          // 已在投掷动作时预览也要从头播并重新发射，不能只延长停留
+          engine.setAction(p.action, now(), { dwell: 1e9 });
         } else {
-          engine.dwellUntil = now() + 3600;
+          engine.dwellUntil = now() + 1e9;
         }
       }
       break;
     case 'preview-end':
+      engine.forceLoop = false;
       if (S.hoverPreview) {
         const hp = S.hoverPreview;
         S.hoverPreview = null;
@@ -2692,7 +2746,13 @@ function tickInner() {
 
   if (S.phys) updatePhysics(t);
 
-  // 动作自动切换（悬停预览期间暂停全部后台自动切换，避免竞态）
+  // 动作自动切换（悬停预览期间暂停全部后台自动切换并保持循环预览，避免竞态）
+  if (S.hoverPreview) {
+    engine.forceLoop = true;
+    engine.dwellUntil = Math.max(engine.dwellUntil, t + 60);
+  } else if (engine.forceLoop) {
+    engine.forceLoop = false;
+  }
   const busy = engine.blend || S.dragging || S.phys || S.remind || S.show || !!S.hoverPreview;
   const typingAct = engine.resolveBinding('typing');
   const hoverAct = engine.resolveBinding('hover');
@@ -2845,7 +2905,7 @@ function tickInner() {
 
   const highRate = !!(S.dragging || S.slide || S.phys || engine.blend);
   let rendered = false;
-  if (!S.hidden && (highRate || (t - S.lastRenderAt >= 1 / 30 && engine.needsRender(t)))) {
+  if (!S.hidden && (highRate || S.maskForce || (t - S.lastRenderAt >= 1 / 30 && engine.needsRender(t)))) {
     S.lastRenderAt = t;
     engine.render(t);
     rendered = true;
@@ -2871,7 +2931,7 @@ function tickInner() {
     || engine.act !== S.lastMaskAct
     || engine.scale !== S.lastMaskScale
     || ((isMultiFrame || S.phys || engine.blend) && t - S.maskAt > 0.3);
-  if (!S.hidden && !S.dragging && maskDue && (rendered || S.maskForce)) {
+  if (!S.hidden && !S.dragging && maskDue && rendered) {
     S.maskForce = false;
     S.maskAt = t;
     S.lastMaskAct = engine.act;

@@ -327,6 +327,8 @@
     <input type="file" id="inZip" accept=".zip,.deskboy" hidden>
     <input type="file" id="inJson" accept=".json,application/json" hidden>
     <input type="file" id="inImgs" accept=".png,.gif,.webp,.jpg,.jpeg" multiple hidden>
+    <input type="file" id="inReplaceImg" accept=".png,.gif,.webp,.jpg,.jpeg" hidden>
+    <input type="file" id="inImportFrameImgs" accept=".png,.gif,.webp,.jpg,.jpeg" multiple hidden>
     <button id="btnPickDir" title="导入整个本地角色文件夹（支持含 character.json 或纯图片目录）">导入本地文件夹</button>
     <button id="btnPickZip" title="导入 .zip / .deskboy 完整角色压缩包">导入 ZIP 包</button>
     <button id="btnImportJson" title="从导出的 character.json 或 POSE_LAYOUT 文件读取锚点与缩放参数">导入 JSON</button>
@@ -387,6 +389,13 @@
         <span>帧</span>
         <select id="frameSelect"></select>
         <button id="btnSyncFrames" title="把当前帧的 ax/ay/s 同步到本动作所有帧">同步全部帧</button>
+      </div>
+      <div class="field">
+        <span>当前图片</span>
+        <button id="btnReplaceImg" title="替换或变更当前动作当前帧的图片（支持 PNG/WebP/JPG/GIF）">替换图片</button>
+        <button id="btnImportFrame" title="向当前动作导入并追加一帧或多帧图片">导入帧</button>
+        <button id="btnDelFrame" class="danger" title="删除当前动作的这一帧（多帧动作可用）" style="display:none">删当前帧</button>
+        <button id="btnExportCurImg" title="导出当前帧图片为 PNG（包含已应用的抠图效果）">导出当前图</button>
       </div>
       <div class="field">
         <span>点位</span>

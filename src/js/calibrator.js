@@ -8,7 +8,7 @@ import {
   BUILTIN_DAZHUANG, BINDING_SLOTS, CharacterRegistry,
   normalizeManifest, resolveAssetUrls, inferLegacyRefSize
 } from './character.js';
-import { loadMediaFrames } from './anim_decoder.js';
+import { loadMediaFrames, decodeBlobMedia } from './anim_decoder.js';
 import {
   sourceToCanvas, computeOpaqueBounds, computeAutoFit, analyzeBackground,
   removeBackground, removeBackgroundPreview, canvasToPngBytes, buildZipBlob
@@ -1325,6 +1325,10 @@ function captureHistorySnapshot() {
   }
   const mCopy = cloneMatteEntry(matteState);
   const curMSig = `${mCopy.mode}:${mCopy.seeds.length}:${mCopy.strokes.length}:${mCopy.tolerance}:${mCopy.feather}:${mCopy.erode}:${mCopy.defringe}:${mCopy.includeEdges}:${mCopy.color.join(',')}`;
+  const rawBkMap = new Map();
+  for (const [k, bk] of rawSourceBackup.entries()) {
+    if (bk) rawBkMap.set(k, { ...bk });
+  }
   return {
     sig: [manifestJson, edSig.join('|'), rawSig.join('|'), fmSig.join('|'), curMSig].join('@@'),
     manifestJson,
@@ -1334,6 +1338,7 @@ function captureHistorySnapshot() {
     selectedBox: selectedBox ? { ...selectedBox } : null,
     editedAssets: edMap,
     pendingRawBlobs: rawMap,
+    rawSourceBackup: rawBkMap,
     frameMatteMap: fmMap,
     matteState: mCopy
   };
@@ -1409,9 +1414,19 @@ async function restoreHistorySnapshot(snap) {
     curSpec.actionMap = preserved.actionMap;
 
     editedAssets.clear();
-    for (const [k, v] of snap.editedAssets.entries()) editedAssets.set(k, { ...v });
+    for (const [k, v] of snap.editedAssets.entries()) {
+      const item = { ...v };
+      if (item.pngBytes) item.thumbUrl = blobUrlFromBytes(item.pngBytes);
+      editedAssets.set(k, item);
+    }
     pendingRawBlobs.clear();
     for (const [k, v] of snap.pendingRawBlobs.entries()) pendingRawBlobs.set(k, v);
+    if (snap.rawSourceBackup instanceof Map) {
+      rawSourceBackup.clear();
+      for (const [k, v] of snap.rawSourceBackup.entries()) {
+        if (v) rawSourceBackup.set(k, { ...v });
+      }
+    }
     frameMatteMap.clear();
     for (const [k, v] of snap.frameMatteMap.entries()) frameMatteMap.set(k, cloneMatteEntry(v));
     matteState = cloneMatteEntry(snap.matteState);
@@ -1639,6 +1654,25 @@ function refreshListRow(actId) {
   item.querySelector('.pose-coord').textContent = `(${axStr}, ${ayStr}) · s=${sStr}`;
 }
 
+function refreshFrameSelectorUI(act, rawCount = 0) {
+  const fc = $('frameCtrl');
+  const sel = $('frameSelect');
+  const delBtn = $('btnDelFrame');
+  const count = Math.max(act ? act.frames.length : 0, rawCount || 0);
+  if (act && count > 1) {
+    fc.style.display = 'flex';
+    sel.innerHTML = Array.from({ length: count }, (_, i) =>
+      `<option value="${i}">帧 ${i + 1}/${count}</option>`).join('');
+    curFrameIdx = clamp(curFrameIdx, 0, count - 1);
+    sel.value = String(curFrameIdx);
+    if (delBtn) delBtn.style.display = 'inline-block';
+  } else {
+    fc.style.display = 'none';
+    curFrameIdx = 0;
+    if (delBtn) delBtn.style.display = 'none';
+  }
+}
+
 async function selectAction(actId, fitView = false) {
   if (!curSpec.actionMap.has(actId)) {
     actId = curSpec.actions[0] ? curSpec.actions[0].id : '';
@@ -1657,17 +1691,7 @@ async function selectAction(actId, fitView = false) {
   if (!act) return;
 
   const rawList = await getRawActionMedia(curSpec, curVariant, act);
-  const fc = $('frameCtrl');
-  if (act.frames.length > 1 || rawList.length > 1) {
-    fc.style.display = 'flex';
-    const sel = $('frameSelect');
-    const count = Math.max(act.frames.length, rawList.length);
-    sel.innerHTML = Array.from({ length: count }, (_, i) =>
-      `<option value="${i}">帧 ${i + 1}/${count}</option>`).join('');
-    sel.value = '0';
-  } else {
-    fc.style.display = 'none';
-  }
+  refreshFrameSelectorUI(act, rawList.length);
 
   if (matteOpen) {
     const rawItem = rawList[0];
@@ -3559,6 +3583,308 @@ $('btnSyncFrames').onclick = () => {
   markDirtyAndScheduleAutoSave();
   setToast('已把当前帧定位同步到本动作全部帧');
 };
+
+function allocUniqueActionFrameRel(actId, suffix = 'frame') {
+  const stem = `actions/${sanitizeId(actId || 'act', 'act')}_${suffix}`;
+  let idx = 1;
+  while (true) {
+    const rel = `${stem}_${idx++}.png`;
+    const clashAct = curSpec && curSpec.actions.some(a => a.frames.some(fr => fr.file === rel));
+    const clashBlob = curSpec && curSpec.blobMap instanceof Map
+      && (curSpec.blobMap.has(rel) || curSpec.blobMap.has(rel.toLowerCase()));
+    const diskRel = resolveDiskRelPath(curSpec, curVariant, rel);
+    if (!clashAct && !clashBlob
+      && !editedAssets.has(assetKey(curVariant, rel))
+      && !pendingRawBlobs.has(rel) && !pendingRawBlobs.has(diskRel)) {
+      return rel;
+    }
+  }
+}
+
+async function replaceCurrentImageFile(file) {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act || !file) return;
+  let decoded;
+  try {
+    decoded = await decodeBlobMedia(file, file.name);
+  } catch (err) {
+    return setToast('读取图片失败：' + (err.message || err), true);
+  }
+  if (!decoded || !decoded.frames.length) {
+    return setToast('未能识别该图片格式或内容为空', true);
+  }
+
+  let rawList = await getRawActionMedia(curSpec, curVariant, act);
+  if (act.frames.length === 1 && rawList.length > 1) {
+    rawList = await ensureExpandedGifFrames(act, curVariant, rawList);
+  }
+  const safeIdx = Math.min(curFrameIdx, Math.max(0, act.frames.length - 1));
+  const f = act.frames[safeIdx];
+  if (!f) return;
+
+  const prevRaw = rawList[Math.min(safeIdx, rawList.length - 1)];
+  const prevW = prevRaw ? prevRaw.w : 0;
+  const prevH = prevRaw ? prevRaw.h : 0;
+  const canvas = sourceToCanvas(decoded.frames[0].source);
+  const pngBytes = await canvasToPngBytes(canvas);
+  const url = blobUrlFromBytes(pngBytes);
+
+  const oldRel = f.file;
+  const newRel = ensurePngExt(oldRel);
+  const diskNew = ensurePngExt(resolveDiskRelPath(curSpec, curVariant, oldRel, prevRaw ? prevRaw.loadedUrl : ''));
+
+  const backupPayload = {
+    origRel: newRel,
+    diskRelPath: diskNew,
+    frames: [{ source: canvas, w: canvas.width, h: canvas.height, dur: f.dur || act.frameDur || 0.24 }]
+  };
+  rawSourceBackup.set(assetKey(curVariant, newRel), backupPayload);
+  if (oldRel !== newRel) rawSourceBackup.delete(assetKey(curVariant, oldRel));
+
+  frameMatteMap.delete(frameKey(curVariant, act.id, safeIdx));
+  previewBlinkCache = { key: '', canvas: null };
+  mattePreviewCache = { key: '', canvas: null };
+  hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+  compareOriginal = false;
+
+  const prevEdited = editedAssets.get(assetKey(curVariant, oldRel));
+  if (prevEdited && prevEdited.thumbUrl) URL.revokeObjectURL(prevEdited.thumbUrl);
+  if (oldRel !== newRel) editedAssets.delete(assetKey(curVariant, oldRel));
+
+  editedAssets.set(assetKey(curVariant, newRel), {
+    relFile: newRel,
+    diskRelPath: diskNew,
+    origRel: newRel,
+    canvas,
+    thumbUrl: url,
+    pngBytes,
+    savedToDisk: false,
+    savedDraft: false
+  });
+
+  f.file = newRel;
+  delete f.refSize;
+  if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
+  if (curSpec.blobMap instanceof Map) {
+    curSpec.blobMap.set(newRel, url);
+    curSpec.blobMap.set(newRel.toLowerCase(), url);
+    if (diskNew !== newRel) {
+      curSpec.blobMap.set(diskNew, url);
+      curSpec.blobMap.set(diskNew.toLowerCase(), url);
+    }
+  }
+  if (curSpec.rawFileMap instanceof Map) {
+    curSpec.rawFileMap.set(newRel, pngBytes);
+  }
+
+  act.userEdited = true;
+  if (prevW !== canvas.width || prevH !== canvas.height) {
+    const fit = computeAutoFit(canvas, curSpec.canvas);
+    const slot = ensureWritableFrameParams(act, safeIdx);
+    slot.ax = fit.ax;
+    slot.ay = fit.ay;
+    const cw = curSpec.canvas.width, ch = curSpec.canvas.height;
+    if (!Number.isFinite(slot.s) || canvas.width > cw * 0.92 || canvas.height > ch * 0.92
+      || (fit.bounds.w < cw * 0.22 && fit.bounds.h < ch * 0.22)) {
+      slot.s = fit.s;
+    }
+  }
+
+  mediaCache.clear();
+  if (matteOpen) loadMatteStateForCurrentFrame(canvas, false);
+  else syncMatteStatusBadge();
+
+  refreshFrameSelectorUI(act, act.frames.length);
+  renderActionList();
+  await syncInputs();
+  await drawEditor();
+  drawPreviews();
+  markDirtyAndScheduleAutoSave({ historyKey: 'replace_img' });
+  const multiTip = decoded.frames.length > 1 ? '（动图取首帧；如需追加全部帧请点「导入帧」）' : '';
+  setToast(`已替换当前帧图片（${canvas.width}×${canvas.height}）${multiTip}`);
+}
+
+async function importFramesToCurrentAction(fileList) {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act) return;
+  const files = Array.from(fileList || []).filter(f => IMAGE_EXT_RE.test(f.name));
+  if (!files.length) return setToast('未选择 PNG / GIF / WebP / JPG 图片', true);
+
+  let rawList = await getRawActionMedia(curSpec, curVariant, act);
+  if (act.frames.length === 1 && rawList.length > 1) {
+    rawList = await ensureExpandedGifFrames(act, curVariant, rawList);
+  }
+  const curParams = effectiveFrameParams(act, curFrameIdx);
+  const curRaw = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+  const refW = curRaw ? curRaw.w : 0;
+  const refH = curRaw ? curRaw.h : 0;
+  if (!(curSpec.blobMap instanceof Map)) curSpec.blobMap = new Map();
+
+  const firstNewIdx = act.frames.length;
+  let added = 0;
+  for (const file of files) {
+    let decoded = null;
+    try { decoded = await decodeBlobMedia(file, file.name); } catch (_) { decoded = null; }
+    if (!decoded || !decoded.frames.length) continue;
+    for (const mf of decoded.frames) {
+      const canvas = sourceToCanvas(mf.source);
+      const pngBytes = await canvasToPngBytes(canvas);
+      const url = blobUrlFromBytes(pngBytes);
+      const rel = allocUniqueActionFrameRel(act.id, 'imp');
+      const diskRel = resolveDiskRelPath(curSpec, curVariant, rel);
+      const frameIdx = act.frames.length;
+      const dur = mf.dur || act.frameDur || 0.24;
+
+      rawSourceBackup.set(assetKey(curVariant, rel), {
+        origRel: rel,
+        diskRelPath: diskRel,
+        frames: [{ source: canvas, w: canvas.width, h: canvas.height, dur }]
+      });
+      editedAssets.set(assetKey(curVariant, rel), {
+        relFile: rel,
+        diskRelPath: diskRel,
+        origRel: rel,
+        canvas,
+        thumbUrl: url,
+        pngBytes,
+        savedToDisk: false,
+        savedDraft: false
+      });
+      curSpec.blobMap.set(rel, url);
+      curSpec.blobMap.set(rel.toLowerCase(), url);
+      if (diskRel !== rel) {
+        curSpec.blobMap.set(diskRel, url);
+        curSpec.blobMap.set(diskRel.toLowerCase(), url);
+      }
+      if (curSpec.rawFileMap instanceof Map) curSpec.rawFileMap.set(rel, pngBytes);
+
+      let ax = curParams.ax, ay = curParams.ay, s = curParams.s;
+      if (canvas.width !== refW || canvas.height !== refH || !Number.isFinite(ax) || !Number.isFinite(ay)) {
+        const fit = computeAutoFit(canvas, curSpec.canvas);
+        ax = fit.ax;
+        ay = fit.ay;
+        if (!Number.isFinite(s) || canvas.width > curSpec.canvas.width * 0.92 || canvas.height > curSpec.canvas.height * 0.92) {
+          s = fit.s;
+        }
+      }
+      act.frames.push({ file: rel, ax, ay, s, dur });
+      const slot = ensureWritableFrameParams(act, frameIdx);
+      slot.ax = ax; slot.ay = ay; slot.s = s;
+      added++;
+    }
+  }
+  if (!added) return setToast('所选图片解码失败，未导入任何帧', true);
+
+  act.userEdited = true;
+  curFrameIdx = firstNewIdx;
+  previewBlinkCache = { key: '', canvas: null };
+  mattePreviewCache = { key: '', canvas: null };
+  mediaCache.clear();
+  refreshFrameSelectorUI(act, act.frames.length);
+  if (matteOpen) {
+    const newRaw = await getRawActionMedia(curSpec, curVariant, act);
+    const mf = newRaw[Math.min(curFrameIdx, newRaw.length - 1)];
+    loadMatteStateForCurrentFrame(mf ? mf.source : null, false);
+  } else {
+    syncMatteStatusBadge();
+  }
+  renderActionList();
+  await syncInputs();
+  await drawEditor();
+  drawPreviews();
+  markDirtyAndScheduleAutoSave({ historyKey: 'import_frames' });
+  setToast(`已向「${act.label}」导入 ${added} 帧图片`);
+}
+
+async function deleteCurrentFrame() {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act) return;
+  let rawList = await getRawActionMedia(curSpec, curVariant, act);
+  if (act.frames.length === 1 && rawList.length > 1) {
+    rawList = await ensureExpandedGifFrames(act, curVariant, rawList);
+  }
+  if (act.frames.length <= 1) return setToast('单帧动作不可删除最后一帧', true);
+
+  const delIdx = clamp(curFrameIdx, 0, act.frames.length - 1);
+  const removed = act.frames.splice(delIdx, 1)[0];
+  if (act.skinOverrides && typeof act.skinOverrides === 'object') {
+    for (const ov of Object.values(act.skinOverrides)) {
+      if (ov && Array.isArray(ov.frames) && ov.frames.length > delIdx) {
+        ov.frames.splice(delIdx, 1);
+      }
+    }
+  }
+  if (removed && removed.file) {
+    editedAssets.delete(assetKey(curVariant, removed.file));
+    rawSourceBackup.delete(assetKey(curVariant, removed.file));
+  }
+  curFrameIdx = clamp(delIdx, 0, act.frames.length - 1);
+  act.userEdited = true;
+  previewBlinkCache = { key: '', canvas: null };
+  mattePreviewCache = { key: '', canvas: null };
+  mediaCache.clear();
+  refreshFrameSelectorUI(act, act.frames.length);
+  if (matteOpen) {
+    const newRaw = await getRawActionMedia(curSpec, curVariant, act);
+    const mf = newRaw[Math.min(curFrameIdx, newRaw.length - 1)];
+    loadMatteStateForCurrentFrame(mf ? mf.source : null, false);
+  }
+  renderActionList();
+  await syncInputs();
+  await drawEditor();
+  drawPreviews();
+  markDirtyAndScheduleAutoSave();
+  setToast(`已删除第 ${delIdx + 1} 帧`);
+}
+
+async function exportCurrentImage() {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act) return;
+  const wasCompare = compareOriginal;
+  compareOriginal = false;
+  const media = await getActionMedia(curSpec, curVariant, act, true);
+  compareOriginal = wasCompare;
+  const mf = media[Math.min(curFrameIdx, media.length - 1)];
+  if (!mf) return setToast('当前帧没有可导出的图片', true);
+  try {
+    const canvas = (matteOpen && matteState.previewActive && mattePreviewCache.canvas)
+      ? mattePreviewCache.canvas
+      : sourceToCanvas(mf.source);
+    const pngBytes = await canvasToPngBytes(canvas);
+    const defName = `${sanitizeId(curSpec.id, 'char')}_${sanitizeId(act.id, 'act')}_f${curFrameIdx + 1}.png`;
+    const res = await saveFileWithDialog({
+      defaultName: defName,
+      filterName: 'PNG 图片',
+      filterExts: ['png'],
+      mimeType: 'image/png',
+      bytesOrBlob: pngBytes
+    });
+    if (res && res.saved) {
+      setToast(`已导出当前图片：${res.path}`);
+    }
+  } catch (err) {
+    setToast('导出当前图片失败：' + (err.message || err), true);
+  }
+}
+
+if ($('btnReplaceImg') && $('inReplaceImg')) {
+  $('btnReplaceImg').onclick = () => $('inReplaceImg').click();
+  $('inReplaceImg').onchange = async e => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (file) await replaceCurrentImageFile(file);
+  };
+}
+if ($('btnImportFrame') && $('inImportFrameImgs')) {
+  $('btnImportFrame').onclick = () => $('inImportFrameImgs').click();
+  $('inImportFrameImgs').onchange = async e => {
+    const files = e.target.files;
+    await importFramesToCurrentAction(files);
+    e.target.value = '';
+  };
+}
+if ($('btnDelFrame')) $('btnDelFrame').onclick = deleteCurrentFrame;
+if ($('btnExportCurImg')) $('btnExportCurImg').onclick = exportCurrentImage;
 
 function setActiveBoxAngle(degVal) {
   const act = curSpec && curSpec.actionMap.get(curActId);
