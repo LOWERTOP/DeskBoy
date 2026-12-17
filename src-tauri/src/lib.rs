@@ -3527,7 +3527,7 @@ pub fn run() {
                     st.sock_ready.store(false, Ordering::SeqCst);
                     if let Ok(mut pending) = st.pending_sock.lock() {
                         *pending = None;
-                    }
+                    };
                 } else if window.label() == "shot" {
                     platform::set_shot_hwnd(0);
                     if let Ok(mut s) = window.app_handle().state::<AppState>().shot.lock() {
@@ -3581,7 +3581,7 @@ pub fn run() {
                             entry.0 = pos.x;
                             entry.1 = pos.y;
                         }
-                    }
+                    };
                 }
             }
             if let tauri::WindowEvent::Focused(false) = event {
