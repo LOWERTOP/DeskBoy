@@ -380,13 +380,6 @@ export class Engine {
     const autoBlinkSprites = new Map();
     const eyeCoarseMap = {};
     const eyeFixedMap = {};
-    let rawCW = 1, rawCH = 1;
-    for (const item of validActions) {
-      for (const fe of item.frameEntries) {
-        rawCW = Math.max(rawCW, sourceWidth(fe.source));
-        rawCH = Math.max(rawCH, sourceHeight(fe.source));
-      }
-    }
     for (const item of validActions) {
       const { act, frameEntries } = item;
       if (effBlinkCfg(act).mode === 'auto' && frameEntries[0]) {
@@ -459,10 +452,9 @@ export class Engine {
     this.actionFrames = new Map();
     this.poseTransform = new Map();
 
-    for (const item of validActions) {
+    let rawCW = 1, rawCH = 1;
+    const resolvedItems = validActions.map(item => {
       const { act, frameEntries, closedImg } = item;
-      const compiledFrames = [];
-
       const ovPose = variantOv(act);
       const tablePose = (charSpec.builtin && charSpec.id === 'dazhuang'
         && legacySharedApplies(act) === false)
@@ -471,9 +463,7 @@ export class Engine {
         : ((charSpec.builtin && charSpec.id === 'dazhuang' && POSE_LAYOUT_BY_SKIN[act.id]
           && !isLegacySharedEdit(act))
           ? POSE_LAYOUT_BY_SKIN[act.id][variantId] : null);
-
-      for (let idx = 0; idx < frameEntries.length; idx++) {
-        const fe = frameEntries[idx];
+      const resolvedFrames = frameEntries.map((fe, idx) => {
         const iw = sourceWidth(fe.source);
         const ih = sourceHeight(fe.source);
         const frameOv = idx === 0 ? ovPose
@@ -497,8 +487,31 @@ export class Engine {
         const dh = ih * s;
         const dx = Math.round(anchorX - ax * s);
         const dy = Math.round(anchorY - ay * s);
-        const rawOffX = Math.floor((rawCW - iw) / 2);
-        const rawOffY = rawCH - ih;
+        const isHiRes = s < 0.75;
+        const effW = isHiRes ? dw : iw;
+        const effH = isHiRes ? dh : ih;
+        const effS = isHiRes ? 1.0 : s;
+        rawCW = Math.max(rawCW, Math.min(effW, CW * 1.15));
+        rawCH = Math.max(rawCH, Math.min(effH, CH * 1.15));
+        return { idx, fe, iw, ih, s, effS, effW, effH, dw, dh, dx, dy };
+      });
+      return { act, resolvedFrames, closedImg };
+    });
+    if (charSpec.id === 'dazhuang') {
+      // 原生角色效应归一化坐标统一对齐到 POSE_REF 基准画布（640×525），
+      // 防止任意动作替换为 2K/4K 高清图后拉大全局基准、把听歌音符/打字气泡推离角色
+      rawCW = 640;
+      rawCH = 525;
+    }
+
+    for (const item of resolvedItems) {
+      const { act, resolvedFrames, closedImg } = item;
+      const compiledFrames = [];
+
+      for (const rf of resolvedFrames) {
+        const { idx, fe, iw, ih, s, effS, effW, effH, dw, dh, dx, dy } = rf;
+        const rawOffX = Math.floor((rawCW - effW) / 2);
+        const rawOffY = rawCH - effH;
 
         const c = makeCanvas(CW, CH);
         const cx = c.getContext('2d', { willReadFrequently: true });
@@ -523,7 +536,7 @@ export class Engine {
           ccx.drawImage(rc, 0, 0, iw, ih, dx, dy, dw, dh);
         }
 
-        const tr = { dx, dy, s, rawOffX, rawOffY, rawCW, rawCH, iw, ih };
+        const tr = { dx, dy, s, effS, rawOffX, rawOffY, rawCW, rawCH, iw, ih };
         compiledFrames.push({
           idx,
           canvas: c,
@@ -633,9 +646,10 @@ export class Engine {
   _mapNormPt(key, nx, ny) {
     const tr = this.poseTransform.get(key);
     if (!tr) return [nx, ny];
+    const es = tr.effS ?? tr.s;
     const rx = nx * tr.rawCW - tr.rawOffX;
     const ry = ny * tr.rawCH - tr.rawOffY;
-    return [(tr.dx + rx * tr.s) / this.CW, (tr.dy + ry * tr.s) / this.CH];
+    return [(tr.dx + rx * es) / this.CW, (tr.dy + ry * es) / this.CH];
   }
 
   _mapNormBox(key, [x0, y0, x1, y1]) {
@@ -1427,7 +1441,7 @@ export class Engine {
     const pulse = 0.55 + 0.45 * Math.sin(now * 1.9);
     const ctx = this.stageCtx;
     const tr = this.poseTransform.get(this.act);
-    const rk = tr ? (tr.rawCW * tr.s / this.CW) : 1;
+    const rk = tr ? (tr.rawCW * (tr.effS ?? tr.s) / this.CW) : 1;
     const cheeks = (cfg && cfg.cheeks) || DEFAULT_SHY_CHEEK;
     ctx.save();
     ctx.globalCompositeOperation = 'source-atop';
