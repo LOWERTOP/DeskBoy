@@ -37,3 +37,9 @@ windows = { version = "0.58", features = [
   "Win32_System_Com",
   "Win32_System_Threading"
 ] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

@@ -339,8 +339,9 @@ export class Engine {
       if (ov && ov.blink && typeof ov.blink === 'object') {
         return { ...(act.blink || {}), ...ov.blink };
       }
+      const legacyVar = (act.legacyVariantId || firstVariantId);
       if (charSpec.builtin && charSpec.id === 'dazhuang' && isLegacySharedEdit(act)
-        && variantId !== firstVariantId) {
+        && variantId !== legacyVar) {
         const b = act.blink || {};
         return { mode: b.mode === 'frame' ? 'frame' : 'auto', frameKeys: b.frameKeys, closedFile: b.closedFile };
       }
@@ -380,9 +381,10 @@ export class Engine {
     for (const item of validActions) {
       const { act, frameEntries } = item;
       if (effBlinkCfg(act).mode === 'auto' && frameEntries[0]) {
-        // 多帧动作（戴耳机/扔袜子）逐帧合成闭眼帧，键为 act#idx；单帧沿用 act.id
+        // 多帧动作（含自定义多帧 GIF / 戴耳机 / 扔袜子）逐帧合成闭眼帧，键为 act#idx；单帧沿用 act.id
         const ovBlink0 = variantOv(act) && variantOv(act).blink;
-        const perFrame = Array.isArray(act.blink.eyeCoarseList) || Array.isArray(act.blink.eyeFixedList)
+        const perFrame = frameEntries.length > 1
+          || Array.isArray(act.blink.eyeCoarseList) || Array.isArray(act.blink.eyeFixedList)
           || (ovBlink0 && Array.isArray(ovBlink0.eyeFixedList))
           || (act.blink && Array.isArray(act.blink.frameKeys) && frameEntries.length > 1);
         const idxs = perFrame ? frameEntries.map((_, i) => i) : [0];
@@ -398,7 +400,10 @@ export class Engine {
           rx.drawImage(src, 0, 0);
           const key = perFrame ? `${act.id}#${idx}` : act.id;
           autoBlinkSprites.set(key, rc);
-          const coarse = normBoxes(src, perFrame ? (act.blink.eyeCoarseList || [])[idx] : act.blink.eyeCoarse);
+          const rawCoarse = perFrame
+            ? (Array.isArray(act.blink.eyeCoarseList) ? act.blink.eyeCoarseList[idx] : (idx === 0 ? act.blink.eyeCoarse : null))
+            : act.blink.eyeCoarse;
+          const coarse = normBoxes(src, rawCoarse);
           const fixed = normBoxes(src, effEyeBoxes(act, idx));
           if (coarse) eyeCoarseMap[key] = coarse;
           if (fixed) eyeFixedMap[key] = fixed;
@@ -530,7 +535,7 @@ export class Engine {
     this._buildSig();
     this.legBoxCache.clear();
     this.legSwingCache.clear();
-    this.microCache.clear();
+    this._clearCache(this.microCache);
     this.resize();
     this._dirty = true;
     if (kept) {
@@ -555,18 +560,29 @@ export class Engine {
   }
 
   async reloadCharacter(charSpec, variantId, opts = {}) {
-    // 串行化：连续快速换肤/换角色时按点击顺序依次生效，不会出现异步解码先后错位
-    const run = async () => {
-      const sameDims = this.charSpec && charSpec && charSpec.canvas
-        && this.CW === (charSpec.canvas.width || this.CW)
-        && this.CH === (charSpec.canvas.height || this.CH);
-      const snapshot = sameDims ? this._snapshotPet() : null;
-      await this.load(charSpec, variantId, { ...opts, keepStyle: true });
-      if (snapshot) this.blend = { snap: snapshot, t0: nowSec(), dur: 0.3 };
-      return true;
-    };
-    this._reloadChain = (this._reloadChain || Promise.resolve()).then(run, run);
-    return this._reloadChain;
+    // 合并高频切换（coalesce）：快速连点皮肤/角色只保留最后一次，跳过中间无用解码
+    this._pendingReload = { charSpec, variantId, opts };
+    if (this._reloadLoop) return this._reloadLoop;
+    this._reloadLoop = (async () => {
+      try {
+        while (this._pendingReload) {
+          const job = this._pendingReload;
+          this._pendingReload = null;
+          const sameDims = this.charSpec && job.charSpec && job.charSpec.canvas
+            && this.CW === (job.charSpec.canvas.width || this.CW)
+            && this.CH === (job.charSpec.canvas.height || this.CH);
+          const snapshot = sameDims ? this._snapshotPet() : null;
+          await this.load(job.charSpec, job.variantId, { ...job.opts, keepStyle: true });
+          if (snapshot && !this._pendingReload) {
+            this.blend = { snap: snapshot, t0: nowSec(), dur: 0.3 };
+          }
+        }
+        return true;
+      } finally {
+        this._reloadLoop = null;
+      }
+    })();
+    return this._reloadLoop;
   }
 
   async reload(skin, sockBlack) {
@@ -729,7 +745,7 @@ export class Engine {
     this.canvas.style.width = (Wc * cssK).toFixed(2) + 'px';
     this.canvas.style.height = (this.Hc * cssK).toFixed(2) + 'px';
     this.stage = makeCanvas(W, petH);
-    this.stageCtx = this.stage.getContext('2d');
+    this.stageCtx = this.stage.getContext('2d', { willReadFrequently: true });
     this.stageCtx.imageSmoothingQuality = 'high';
     this.blendBuf = makeCanvas(W, petH);
     this.blendBufCtx = this.blendBuf.getContext('2d');
@@ -741,11 +757,12 @@ export class Engine {
     this.scratchCtx = this.scratch.getContext('2d');
     this.scratchCtx.imageSmoothingQuality = 'high';
     this.ctx.imageSmoothingQuality = 'high';
-    this.scaleCache.clear();
+    this._clearCache(this.scaleCache);
     this.legBoxCache.clear();
     this.legSwingCache.clear();
-    this.microCache.clear();
+    this._clearCache(this.microCache);
     this.blend = null;
+    this._lastMicroKey = '';
     this._dirty = true;
     if (preserveFx && oldDpr > 0) {
       const ratio = dpr / oldDpr;
@@ -787,13 +804,50 @@ export class Engine {
     return out;
   }
 
+  _clearCache(cache) {
+    cache.clear();
+    cache._totalBytes = 0;
+  }
+
+  _lruGet(cache, key) {
+    const hit = cache.get(key);
+    if (!hit) return null;
+    cache.delete(key);
+    cache.set(key, hit);
+    return hit;
+  }
+
+  _lruPut(cache, key, val, bytes, maxCount, maxBytes) {
+    const prev = cache.get(key);
+    if (prev) {
+      cache._totalBytes = Math.max(0, (cache._totalBytes || 0) - (prev._bytes || 0));
+      cache.delete(key);
+    }
+    const entry = { ...val, _bytes: bytes };
+    cache.set(key, entry);
+    cache._totalBytes = (cache._totalBytes || 0) + bytes;
+    while (cache.size > maxCount || cache._totalBytes > maxBytes) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldestVal = cache.get(oldestKey);
+      cache._totalBytes = Math.max(0, cache._totalBytes - (oldestVal?._bytes || 0));
+      cache.delete(oldestKey);
+    }
+  }
+
   _sc(key, canvas) {
     if (!canvas) return null;
-    const hit = this.scaleCache.get(key);
+    const hit = this._lruGet(this.scaleCache, key);
     if (hit && hit.src === canvas && hit.w === this.W && hit.h === this.petH) return hit.c;
     const c = this._scaleTo(canvas, this.W, this.petH);
-    if (this.scaleCache.size > 24) this.scaleCache.clear();
-    this.scaleCache.set(key, { src: canvas, c, w: this.W, h: this.petH });
+    this._lruPut(
+      this.scaleCache,
+      key,
+      { src: canvas, c, w: this.W, h: this.petH },
+      this.W * this.petH * 4,
+      32,
+      24 * 1024 * 1024
+    );
     return c;
   }
 
@@ -1290,10 +1344,10 @@ export class Engine {
           const useCache = !this.blinkT0 && !this.blend;
           const cacheKey = `shy|${this.act}|${frameIdx}|${dx}|${dy}|${x0}|${y0}|${w}|${h}`;
           if (useCache) {
-            const hit = this.microCache.get(cacheKey);
-            if (hit) {
+            const hit = this._lruGet(this.microCache, cacheKey);
+            if (hit && hit.tile) {
               ctx.clearRect(x0, y0, w, h);
-              ctx.drawImage(hit, x0, y0);
+              ctx.drawImage(hit.tile, x0, y0);
               return;
             }
           }
@@ -1340,8 +1394,7 @@ export class Engine {
           if (useCache) {
             const tile = makeCanvas(w, h);
             tile.getContext('2d').putImageData(new ImageData(out, w, h), 0, 0);
-            if (this.microCache.size >= 64) this.microCache.clear();
-            this.microCache.set(cacheKey, tile);
+            this._lruPut(this.microCache, cacheKey, { tile }, w * h * 4, 64, 16 * 1024 * 1024);
             ctx.clearRect(x0, y0, w, h);
             ctx.drawImage(tile, x0, y0);
           } else {
@@ -1460,6 +1513,7 @@ export class Engine {
     const base = cfg || (meta && meta.effects && meta.effects.microMotion) || {};
     const firstId = this.charSpec && this.charSpec.variants && this.charSpec.variants[0]
       ? this.charSpec.variants[0].id : null;
+    const legacyVar = (meta && meta.legacyVariantId) || firstId;
     const legacyShared = !!(meta && meta.legacyVariantId)
       || (!!(meta && meta.userEdited)
         && !Object.values((meta && meta.skinOverrides) || {}).some(o => o && o.userEdited));
@@ -1474,12 +1528,12 @@ export class Engine {
         return (slot && typeof slot === 'object') ? slot : null;
       }
       effCfg = ovMicro;
-    } else if (!userEdited || this.variantId !== firstId) {
+    } else if (!userEdited || this.variantId !== legacyVar) {
       const fk = Array.isArray(base.frameKeys) ? base.frameKeys[frameIdx] : this.act;
       const bySkin = (this.charSpec && this.charSpec.builtin && this.charSpec.id === 'dazhuang'
         && fk && MICRO_MOTION_BY_SKIN[fk]) ? MICRO_MOTION_BY_SKIN[fk][this.variantId] : null;
-      if (bySkin && (!userEdited || this.variantId !== firstId)) effCfg = bySkin;
-      else if (userEdited && this.variantId !== firstId
+      if (bySkin && (!userEdited || this.variantId !== legacyVar)) effCfg = bySkin;
+      else if (userEdited && this.variantId !== legacyVar
         && this.charSpec && this.charSpec.builtin && this.charSpec.id === 'dazhuang') {
         effCfg = (fk ? MICRO_MOTION[fk] : null) || null;
       }
@@ -1489,6 +1543,12 @@ export class Engine {
     }
     if (effCfg === base && !Object.keys(base).length) return null;
     return effCfg;
+  }
+
+  _microQuantizedStep(now, period) {
+    const p = Math.max(0.4, Number(period) > 0 ? Number(period) : 3);
+    const phase = ((now / p) % 1 + 1) % 1;
+    return Math.round(phase * 20) % 20;
   }
 
   _microMotion(now, cfg, frame) {
@@ -1512,9 +1572,11 @@ export class Engine {
     const hasRot = Math.abs(angleDeg) >= 0.25;
     const cx = x0 + w * 0.5, cy = y0 + h * 0.5;
     const mode = ['sway', 'nod', 'rotate', 'breath'].includes(effCfg.mode) ? effCfg.mode : 'sway';
-    const amp = Math.max(0.5, (Number(effCfg.amp) > 0 ? Number(effCfg.amp) : 6) * this.ps);
+    const rawAmp = Number(effCfg.amp) > 0 ? Number(effCfg.amp) : 6;
+    const amp = Math.max(0.5, rawAmp * this.ps);
     const period = Math.max(0.4, Number(effCfg.period) > 0 ? Number(effCfg.period) : 3);
-    const ph = (now / period) * Math.PI * 2;
+    const qStep = this._microQuantizedStep(now, period);
+    const ph = (qStep / 20) * Math.PI * 2;
     const s = Math.sin(ph);
     const ctx = this.stageCtx;
     // 上下点头自动判定固定端：选区在下半身（如坐姿小腿 y0+y1>1）固定膝盖上沿 (v=0) 防穿帮，上半身（如点头）固定颈部下沿 (1-v)
@@ -1524,7 +1586,7 @@ export class Engine {
       : (u > 0.84 ? (1 - Math.cos(((1 - u) / 0.16) * Math.PI)) * 0.5 : 1));
 
     if (mode === 'rotate' || mode === 'breath') {
-      // 旋转 / 呼吸：支持带任意旋转角度的 OBB 裁剪区域，局部变换跟随选区朝向与尺寸
+      // 旋转 / 呼吸：支持带任意旋转角度的 OBB 裁剪区域，rotate/breath 使用原始角度与幅度，不乘 pixelScale
       const sx = this.scratchCtx;
       sx.clearRect(0, 0, this.W, this.petH);
       sx.drawImage(this.stage, 0, 0);
@@ -1535,8 +1597,8 @@ export class Engine {
       ctx.beginPath();
       ctx.rect(-w * 0.5, -h * 0.5, w, h);
       ctx.clip();
-      if (mode === 'rotate') ctx.rotate((amp * s) * Math.PI / 180);
-      else ctx.scale(1 + 0.02 * s * Math.min(4, amp / 4), 1);
+      if (mode === 'rotate') ctx.rotate((rawAmp * s) * Math.PI / 180);
+      else ctx.scale(1 + 0.02 * s * Math.min(4, rawAmp / 4), 1);
       if (hasRot) ctx.rotate(-rad);
       ctx.translate(-cx, -cy);
       ctx.drawImage(this.scratch, 0, 0);
@@ -1552,10 +1614,10 @@ export class Engine {
     if (!hasRot) {
       const cacheKey = `mm|${this.act}|${frameIdx}|${mode}|${dx}|${dy}|${x0}|${y0}|${w}|${h}|${nodTopHinge ? 1 : 0}`;
       if (useCache) {
-        const hit = this.microCache.get(cacheKey);
-        if (hit) {
+        const hit = this._lruGet(this.microCache, cacheKey);
+        if (hit && hit.tile) {
           ctx.clearRect(x0, y0, w, h);
-          ctx.drawImage(hit, x0, y0);
+          ctx.drawImage(hit.tile, x0, y0);
           return;
         }
       }
@@ -1593,8 +1655,7 @@ export class Engine {
       if (useCache) {
         const tile = makeCanvas(w, h);
         tile.getContext('2d').putImageData(new ImageData(out, w, h), 0, 0);
-        if (this.microCache.size >= 64) this.microCache.clear();
-        this.microCache.set(cacheKey, tile);
+        this._lruPut(this.microCache, cacheKey, { tile }, w * h * 4, 64, 16 * 1024 * 1024);
         ctx.clearRect(x0, y0, w, h);
         ctx.drawImage(tile, x0, y0);
       } else {
@@ -1616,10 +1677,10 @@ export class Engine {
     if (aw < 4 || ah < 4) return;
     const cacheKey = `mmr|${this.act}|${frameIdx}|${mode}|${dx}|${dy}|${Math.round(angleDeg * 2)}|${ax0}|${ay0}|${aw}|${ah}|${nodTopHinge ? 1 : 0}`;
     if (useCache) {
-      const hit = this.microCache.get(cacheKey);
-      if (hit) {
+      const hit = this._lruGet(this.microCache, cacheKey);
+      if (hit && hit.tile) {
         ctx.clearRect(ax0, ay0, aw, ah);
-        ctx.drawImage(hit, ax0, ay0);
+        ctx.drawImage(hit.tile, ax0, ay0);
         return;
       }
     }
@@ -1666,8 +1727,7 @@ export class Engine {
     if (useCache) {
       const tile = makeCanvas(aw, ah);
       tile.getContext('2d').putImageData(new ImageData(out, aw, ah), 0, 0);
-      if (this.microCache.size >= 64) this.microCache.clear();
-      this.microCache.set(cacheKey, tile);
+      this._lruPut(this.microCache, cacheKey, { tile }, aw * ah * 4, 64, 16 * 1024 * 1024);
       ctx.clearRect(ax0, ay0, aw, ah);
       ctx.drawImage(tile, ax0, ay0);
     } else {
@@ -1755,7 +1815,10 @@ export class Engine {
     if (eff.legSwing || eff.blush?.enabled || eff.hugSway?.enabled) return true;
     if (eff.shyScratch?.enabled) return true;
     const microCfg0 = this._effMicroCfg(meta, eff.microMotion, 0);
-    if (microCfg0 && microCfg0.enabled !== false) return true;
+    if (microCfg0 && microCfg0.enabled !== false) {
+      const qStep = this._microQuantizedStep(now, microCfg0.period);
+      if (this._lastMicroKey !== `${this.act}|0|${qStep}`) return true;
+    }
     if (eff.handTap?.enabled && now - this.handT0 < HAND_TAP_DUR && now >= this.handT0) return true;
     if (this.zzzEnabled && eff.zzz && eff.zzz.enabled !== false) return true;
     if (this.portal || this.dragShake > 0.001 || Math.abs(this.dragAngle) > 0.001) return true;
@@ -1932,6 +1995,9 @@ export class Engine {
     if (microCfg && microCfg.enabled !== false
       && !this.dragging && !this.phys && !this.blend) {
       this._microMotion(now, eff.microMotion, frame);
+      this._lastMicroKey = `${this.act}|${frame ? frame.idx : 0}|${this._microQuantizedStep(now, microCfg.period)}`;
+    } else {
+      this._lastMicroKey = '';
     }
     ctx.save();
     ctx.translate(padL, padT);
@@ -1992,7 +2058,7 @@ export class Engine {
       ? clamp((keyRate - 4) / 7, 0, 1) : 0;
     this.sweat += (sweatTarget - this.sweat) * Math.min(1, dt * 5);
     if (sweatTarget <= 0 && this.sweat < 0.01) this.sweat = 0;
-    if (this.sweat > 0.02) this._drawSweat(ctx, now, eff.sweat);
+    if (this.sweat > 0.02 || this.sweatDrops.length) this._drawSweat(ctx, now, eff.sweat);
 
     this._drawFx(ctx, now);
     this._drawNotes(ctx, now);
@@ -2034,7 +2100,7 @@ export class Engine {
     const s = this.sweat;
     const k = Math.max(0.35, this.ps * 1.25);
     const interval = 0.62 - 0.48 * s;
-    if (now - this.lastSweatSpawn >= interval) {
+    if (s > 0.02 && now - this.lastSweatSpawn >= interval) {
       this.lastSweatSpawn = now;
       const side = Math.random() < 0.5 ? -1 : 1;
       const base = (cfg && Array.isArray(cfg.origin)) ? cfg.origin : [0.5, 0.24];
@@ -2365,16 +2431,22 @@ export class Engine {
     const m = new Uint8Array(cols * rows);
     const cw = this.canvas.width, ch = this.canvas.height;
     if (!cw || !ch || !this.stage) return { w: cols, h: rows, data: m };
-    // 只按人物本体算命中：举牌/OSD/气泡/音符/Zzz 等特效不参与点击区域（轻微#4）
+    // 只按人物本体算命中，复用持久离屏画布，避免每次重绘分配临时画布
     if (!this._hitSrc || this._hitSrc.width !== cw || this._hitSrc.height !== ch) {
       this._hitSrc = makeCanvas(cw, ch);
       this._hitSrcCtx = this._hitSrc.getContext('2d');
     }
     this._hitSrcCtx.clearRect(0, 0, cw, ch);
     this._hitSrcCtx.drawImage(this.stage, this.spinPadL || 0, (this.spinPadT || 0) + this.headroom);
-    const src = this._hitSrc;
-    const small = this._scaleTo(src, cols, rows);
-    const sx = small.getContext('2d', { willReadFrequently: true });
+    if (!this._hitSmall || this._hitSmall.width !== cols || this._hitSmall.height !== rows) {
+      this._hitSmall = makeCanvas(cols, rows);
+      this._hitSmallCtx = this._hitSmall.getContext('2d', { willReadFrequently: true });
+      this._hitSmallCtx.imageSmoothingEnabled = true;
+      this._hitSmallCtx.imageSmoothingQuality = 'medium';
+    }
+    const sx = this._hitSmallCtx;
+    sx.clearRect(0, 0, cols, rows);
+    sx.drawImage(this._hitSrc, 0, 0, cw, ch, 0, 0, cols, rows);
     const d = sx.getImageData(0, 0, cols, rows).data;
     for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3] > 36 ? 1 : 0;
     return { w: cols, h: rows, data: m };

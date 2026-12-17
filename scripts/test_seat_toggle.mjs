@@ -11,9 +11,9 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const src = readFileSync(join(root, 'src/js/petmain.js'), 'utf8');
+const src = readFileSync(join(root, 'src/js/petmain.js'), 'utf8').replace(/\r\n/g, '\n');
 const mirror = readFileSync(
-  join(root, 'android/app/src/main/assets/pet/js/petmain.js'), 'utf8');
+  join(root, 'android/app/src/main/assets/pet/js/petmain.js'), 'utf8').replace(/\r\n/g, '\n');
 
 // ---- 静态守卫：src 与 Android 镜像逐字一致，修复点都在，旧无条件路径不在 ----
 assert.strictEqual(src, mirror, 'src 与 Android 镜像 petmain.js 必须逐字一致');
@@ -21,8 +21,8 @@ assert.ok(src.includes('snapEdgeChanged && snapEdgeOn'),
   '强制偷看必须只在 snap_edge 切换时触发');
 assert.ok(!/else if \(pet\.snap_edge && !S\.peek/.test(src),
   '旧的每次 apply 无条件 maybeSnapEdge(true) 必须消失');
-assert.ok(src.includes('S.seatDirty = false;\n    if (bridge.isAndroid())'),
-  'panel-close 必须丢弃面板期间积攒的过期 seat');
+assert.ok(src.includes('if (!S.seat || S.seat.is_taskbar) {\n      S.seatDirty = false;\n    }') && src.includes('if (bridge.isAndroid())'),
+  'panel-close 必须丢弃面板期间积攒的过期 taskbar seat');
 assert.ok(src.includes('if (charChanged) await registry.refresh();'),
   'registry.refresh 必须只在换角色时执行');
 assert.ok(src.includes("petChanged('instances')")

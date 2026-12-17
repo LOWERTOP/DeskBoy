@@ -72,7 +72,7 @@ export async function decodeBlobMedia(blob, fileName = '') {
           await decoder.tracks.ready;
           const track = decoder.tracks.selectedTrack;
           const count = track ? track.frameCount : 0;
-          if (count > 1 && count <= MAX_FRAMES) {
+          if (count >= 1 && count <= MAX_FRAMES) {
             const frames = [];
             let w = 0, h = 0, totalPixels = 0, overLimit = false;
             for (let i = 0; i < count; i++) {
@@ -86,17 +86,22 @@ export async function decodeBlobMedia(blob, fileName = '') {
                   overLimit = true;
                   break;
                 }
-                w = w || fw;
-                h = h || fh;
-                const canvas = makeFrameCanvas(vf, fw, fh);
-                const dur = Math.max(0.02, (vf.duration || 100000) / 1e6);
+                const k = count === 1
+                  ? Math.min(1, MAX_CANVAS_DIM / Math.max(1, fw), MAX_CANVAS_DIM / Math.max(1, fh))
+                  : 1;
+                const dw = Math.max(1, Math.round(fw * k));
+                const dh = Math.max(1, Math.round(fh * k));
+                w = w || dw;
+                h = h || dh;
+                const canvas = makeFrameCanvas(vf, dw, dh);
+                const dur = count === 1 ? null : Math.max(0.02, (vf.duration || 100000) / 1e6);
                 frames.push({ source: canvas, dur });
               } finally {
                 vf.close(); // 异常路径也释放帧（M19）
               }
             }
             if (!overLimit && frames.length) {
-              return { animated: true, mime, width: w, height: h, frames };
+              return { animated: count > 1, mime, width: w, height: h, frames };
             }
             // 超限/无帧：落到下方静图路径，至少显示首帧
           }
@@ -149,6 +154,9 @@ export async function loadMediaFrames(urls, hintName = '', opts = {}) {
           resp = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
         } finally {
           if (timer) clearTimeout(timer);
+        }
+        if (resp.status === 404 || resp.status === 403) {
+          continue;
         }
         if (resp.ok) {
           const blob = await resp.blob();

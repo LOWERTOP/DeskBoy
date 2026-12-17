@@ -17,6 +17,8 @@ function setupCanvas() {
   dpr = window.devicePixelRatio || 1;
   canvas.width = Math.round(BOX * dpr);
   canvas.height = Math.round(BOX * dpr);
+  canvas.style.width = BOX + 'px';
+  canvas.style.height = BOX + 'px';
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.scale(dpr, dpr);
   ctx.imageSmoothingEnabled = true;
@@ -24,6 +26,7 @@ function setupCanvas() {
 }
 
 setupCanvas();
+window.addEventListener('resize', setupCanvas);
 
 let spriteFrames = null;
 let spriteKey = '';
@@ -72,7 +75,10 @@ async function getSpriteFrames(skin, spriteUrl) {
         `assets/${SKIN_DIRS[DEFAULT_SKIN]}/sockfly.webp`
       ];
 
-  const media = await loadMediaFrames(urls, '', { staticOnly: !cand.length });
+  const allBundledStatic = cand.length
+    ? cand.every(u => /(^|\/)assets\/.+\.webp(\?|$)/i.test(u))
+    : true;
+  const media = await loadMediaFrames(urls, '', { staticOnly: allBundledStatic });
   if (!media || !media.frames.length) return null;
   const frames = media.frames.map(f => {
     const c = document.createElement('canvas');
@@ -104,8 +110,9 @@ function drawSock(scale, elapsed, frames) {
   ctx.clearRect(0, 0, BOX, BOX);
   const sp = activeSprite(elapsed, frames);
   if (!sp) return;
-  const w = Math.max(2, sp.width * scale);
-  const h = Math.max(2, sp.height * scale);
+  const fit = Math.min(1, (BOX * 0.88) / Math.max(1, sp.width * scale, sp.height * scale));
+  const w = Math.max(2, sp.width * scale * fit);
+  const h = Math.max(2, sp.height * scale * fit);
   ctx.drawImage(sp, (BOX - w) / 2, (BOX - h) / 2, w, h);
 }
 
@@ -161,13 +168,15 @@ function drawImpact(t, elapsed) {
     ctx.strokeStyle = `rgba(255,${ring ? 150 : 220},60,${(0.85 * (1 - rt)).toFixed(3)})`;
     ctx.stroke();
   }
-  // 4) 袜子拍扁回弹(前 45%):横向拉宽、纵向压扁后弹回消失
+  // 4) 袜子拍扁回弹(前 45%):横向拉宽、纵向压扁后弹回消失（限制在 BOX 范围内防裁切）
   if (t < 0.45) {
     const sp = activeSprite(elapsed, fx.frames);
     if (sp) {
       const sq = Math.sin(Math.min(1, t / 0.45) * Math.PI);
-      const w = sp.width * fx.scale * 0.8 * (1 + 0.55 * sq);
-      const h = sp.height * fx.scale * 0.8 * (1 - 0.4 * sq);
+      const baseScale = fx.scale * 0.8;
+      const fit = Math.min(1, (BOX * 0.6) / Math.max(1, sp.width * baseScale, sp.height * baseScale));
+      const w = sp.width * baseScale * fit * (1 + 0.55 * sq);
+      const h = sp.height * baseScale * fit * (1 - 0.4 * sq);
       ctx.save();
       ctx.globalAlpha = 1 - Math.max(0, (t - 0.3) / 0.15);
       ctx.drawImage(sp, cx - w / 2, cy - h / 2, w, h);
@@ -294,6 +303,7 @@ async function onFly(p) {
 if (TAURI && TAURI.event) {
   TAURI.event.listen('sock-fly', e => onFly(e.payload || {}))
     .catch(e => invoke('debug_log', { msg: 'sock listen fail ' + e }).catch(() => {}));
+  TAURI.event.listen('window-sync', setupCanvas).catch(() => {});
 }
 if (TAURI && TAURI.core) {
   invoke('sock_take_pending')

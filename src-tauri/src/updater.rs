@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -114,6 +114,24 @@ pub fn newer(remote: &str, local: &str) -> bool {
     false
 }
 
+fn strict_https_client(timeout: Duration) -> Result<reqwest::blocking::Client, String> {
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("重定向次数过多");
+        }
+        if attempt.url().scheme() != "https" {
+            return attempt.error("更新跳转必须使用 HTTPS");
+        }
+        attempt.follow()
+    });
+    reqwest::blocking::Client::builder()
+        .timeout(timeout)
+        .user_agent("DeskBoy")
+        .redirect(policy)
+        .build()
+        .map_err(|e| e.to_string())
+}
+
 pub fn fetch(url: &str) -> Result<Manifest, String> {
     if url.trim().is_empty() {
         return Err("未配置更新地址".into());
@@ -121,10 +139,7 @@ pub fn fetch(url: &str) -> Result<Manifest, String> {
     if !url.trim().to_ascii_lowercase().starts_with("https://") {
         return Err("更新地址必须为 HTTPS".into());
     }
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = strict_https_client(Duration::from_secs(15))?;
     let resp = client.get(url).send().map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("服务器返回 {}", resp.status()));
@@ -142,14 +157,19 @@ pub fn check(url: &str, current: &str) -> Result<Option<UpdateInfo>, String> {
         .platforms
         .get(key)
         .ok_or_else(|| format!("该版本没有 {} 安装包", key))?;
-    if !asset.url.to_ascii_lowercase().starts_with("https://") {
-        return Err("安装包地址必须为 HTTPS".into());
+    let aurl = asset.url.trim();
+    if !aurl.to_ascii_lowercase().starts_with("https://") || aurl.contains("..") {
+        return Err("安装包地址无效（须为 HTTPS 且不含上级路径）".into());
+    }
+    let sha = asset.sha256.trim();
+    if !sha.is_empty() && (sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit())) {
+        return Err("安装包校验信息（SHA256）格式无效".into());
     }
     Ok(Some(UpdateInfo {
         version: m.version,
         notes: m.notes,
-        url: asset.url.clone(),
-        sha256: asset.sha256.clone(),
+        url: aurl.to_string(),
+        sha256: sha.to_string(),
         size: asset.size,
     }))
 }
@@ -157,6 +177,10 @@ pub fn check(url: &str, current: &str) -> Result<Option<UpdateInfo>, String> {
 /// 下载单飞锁：重复点击/并发调用只允许一个在跑，
 /// 否则两个下载写同一临时文件会互相截断、校验必然失败。
 static DOWNLOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn is_downloading() -> bool {
+    DOWNLOADING.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 struct DownloadGuard;
 impl Drop for DownloadGuard {
@@ -190,7 +214,8 @@ pub fn download(app: &AppHandle, info: &UpdateInfo) -> Result<PathBuf, String> {
     // 桌面端此前只发 download-done、失败靠 invoke rejection，
     // 前端未 await 时状态永远停在「正在下载…」。与 Android 对齐补
     // download-failed 事件，前端事件驱动即可显示失败并允许重试。
-    let _ = app.emit(
+    let _ = app.emit_to(
+        "panel",
         "download-failed",
         serde_json::json!({ "msg": last_err.clone() }),
     );
@@ -198,11 +223,7 @@ pub fn download(app: &AppHandle, info: &UpdateInfo) -> Result<PathBuf, String> {
 }
 
 fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBuf, String> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(600))
-        .user_agent("DeskBoy")
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = strict_https_client(Duration::from_secs(600))?;
     let mut resp = client.get(url).send().map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("下载失败：{}", resp.status()));
@@ -234,6 +255,7 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut received: u64 = 0;
+    let mut last_emit = Instant::now();
     loop {
         let n = match resp.read(&mut buf) {
             Ok(n) => n,
@@ -253,9 +275,13 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
             return Err(e.to_string());
         }
         received += n as u64;
-        let _ = app.emit("update-progress", Progress { received, total });
+        if last_emit.elapsed() >= Duration::from_millis(100) {
+            last_emit = Instant::now();
+            let _ = app.emit_to("panel", "update-progress", Progress { received, total });
+        }
     }
     drop(file);
+    let _ = app.emit_to("panel", "update-progress", Progress { received, total });
     // 连接中途断开时 read 返回 0 也会走到这里：已知总长却没收满即截断，
     // 无 SHA256 的清单靠这条兜底，避免拿残缺安装包去安装。
     if total > 0 && received < total {
@@ -268,9 +294,43 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
         return Err("安装包校验失败（SHA256 不匹配）".into());
     }
     // 与 Android 协程版对齐：下载完成后发 download-done，前端统一走事件驱动
-    let p = path.to_string_lossy().to_string();
-    let _ = app.emit("download-done", serde_json::json!({ "path": p }));
-    Ok(path)
+    let clean_path = strip_verbatim(&path);
+    let _ = app.emit_to("panel", "download-done", serde_json::json!({ "path": clean_path }));
+    Ok(PathBuf::from(clean_path))
+}
+
+#[cfg(target_os = "windows")]
+pub fn strip_verbatim(p: &std::path::Path) -> String {
+    let s = p.to_string_lossy();
+    s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn strip_verbatim(p: &std::path::Path) -> String {
+    p.to_string_lossy().to_string()
+}
+
+/// 启动后后台清理上次更新遗留的过期临时安装包与助手副本，避免 `%TEMP%\dazhuang-update` 无限增长
+pub fn cleanup_stale_temp() {
+    let dir = std::env::temp_dir().join("dazhuang-update");
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let cutoff = std::time::SystemTime::now()
+        .checked_sub(Duration::from_secs(3600));
+    for item in rd.flatten() {
+        let p = item.path();
+        if !p.is_file() {
+            continue;
+        }
+        let stale = match (cutoff, item.metadata().and_then(|m| m.modified()).ok()) {
+            (Some(c), Some(m)) => m < c,
+            _ => false,
+        };
+        if stale {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -293,7 +353,7 @@ pub fn maybe_run_update_helper() -> bool {
     }
     let installer = args.get(2).cloned().unwrap_or_default();
     let parent_pid: u32 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(0);
-    let relaunch = args.get(4).cloned().unwrap_or_default();
+    let mut relaunch = args.get(4).cloned().unwrap_or_default();
     let install_dir = args
         .get(5)
         .map(String::as_str)
@@ -307,23 +367,45 @@ pub fn maybe_run_update_helper() -> bool {
                 .filter(|s| !s.is_empty())
         })
         .unwrap_or_default();
-    // 等旧进程真正退出（最长 30 秒），而不是靠 ping 猜延迟：
-    // 旧进程没退干净就启动安装器会触发 NSIS 的运行检查报错。
     wait_process_exit(parent_pid, Duration::from_secs(30));
-    // 直接启动安装器并等它结束（用户取消安装也算结束，随后重拉旧版）
-    // /P /UPDATE：被动覆盖升级，跳过重装选择页与完成页（完成页默认勾选
-    // 运行会与助手重拉叠加成双进程）；装完由助手唯一重拉新版。
-    // /D=<目录> 必须作为最后一个参数且不能加引号（NSIS 规范），否则会多套一层 \DaZhuang。
     let mut cmd = std::process::Command::new(&installer);
     cmd.args(["/P", "/UPDATE"]);
     if !install_dir.is_empty() {
         cmd.raw_arg(format!("/D={}", install_dir));
     }
-    let _ = cmd
+    let status = cmd
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
+    let ok = matches!(&status, Ok(s) if s.success());
+    if !ok {
+        #[link(name = "user32")]
+        extern "system" {
+            fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, flags: u32) -> i32;
+        }
+        let code_txt = match status {
+            Ok(s) => format!("退出码 {}", s.code().unwrap_or(-1)),
+            Err(e) => format!("启动失败：{}", e),
+        };
+        let msg: Vec<u16> = format!(
+            "大壮自动更新未完成（{}），可能被取消或权限不足，将重新打开原版本。",
+            code_txt
+        )
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+        let cap: Vec<u16> = "大壮 · 更新未完成"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe { MessageBoxW(0, msg.as_ptr(), cap.as_ptr(), 0x30); }
+    } else if relaunch.is_empty() && !install_dir.is_empty() {
+        let fallback_exe = std::path::Path::new(&install_dir).join("DaZhuang.exe");
+        if fallback_exe.is_file() {
+            relaunch = fallback_exe.to_string_lossy().to_string();
+        }
+    }
     if !relaunch.is_empty() && std::path::Path::new(&relaunch).is_file() {
         let _ = std::process::Command::new(&relaunch)
             .stdin(std::process::Stdio::null())
@@ -555,11 +637,7 @@ fn beta_pick_asset<'a>(assets: &'a [GhAsset]) -> Option<&'a GhAsset> {
 /// 检查测试版更新：取 LOWERTOP/DeskBoy Releases 列表最新一条
 /// （含预发行版，故不用 /releases/latest）。直连失败自动切 CDN。
 pub fn check_beta(current: &str) -> Result<Option<UpdateInfo>, String> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .user_agent("DeskBoy")
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = strict_https_client(Duration::from_secs(15))?;
     let mut last_err = String::new();
     let mut releases: Option<Vec<GhRelease>> = None;
     for url in beta_url_candidates(BETA_REPO_API) {
@@ -619,6 +697,7 @@ pub fn check_beta(current: &str) -> Result<Option<UpdateInfo>, String> {
     if !asset
         .browser_download_url
         .starts_with("https://github.com/LOWERTOP/DeskBoy/releases/download/")
+        || asset.browser_download_url.contains("..")
     {
         return Err("测试版资产地址不在本仓库 Releases 内，已拒绝".into());
     }

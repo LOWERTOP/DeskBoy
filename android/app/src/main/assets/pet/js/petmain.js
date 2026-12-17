@@ -256,9 +256,11 @@ function clampToVisibleMonitors(x, y, logLay) {
   // 纵向约束按「锚点线」而不是脚底：坐任务栏/窗口顶的正常形态就是锚点贴边、
   // 双腿垂到工作区外。旧实现强制脚底不低于工作区底边，把人整体上推一截，
   // 屁股悬空不说，拖拽时锚点根本够不到任务栏上沿，任务栏磁吸永不触发。
-  // 目标显示器按锚点所在位置选（上下叠屏时整窗中心可能在另一块屏）。
+  // 目标显示器按本体水平中心与锚点位置选（展开 spinPad 或上下叠屏时不误选邻屏）。
   const s0 = S.coordScale || 1;
-  const m = monitorAt(x + lay.W * s0 * 0.5, y + seatAnchorY(lay, s0));
+  const padL = lay.padL || 0;
+  const baseW = lay.baseW || lay.W;
+  const m = monitorAt(x + (padL + baseW * 0.5) * s0, y + seatAnchorY(lay, s0));
   const s = m.scale || s0;
   const a = bodyRect(x, y, lay, s);
   const anchor = y + seatAnchorY(lay, s);
@@ -267,7 +269,7 @@ function clampToVisibleMonitors(x, y, logLay) {
   if (anchor > workBottom) dy = workBottom - anchor;
   // 头顶不能出工作区顶；与锚点约束冲突时（人物比工作区还高）优先保头顶可见可点
   if (a.y0 + dy < m.work_y) dy = m.work_y - a.y0;
-  if (petReachable(x, y, lay, CLAMP_FRAC)) {
+  if (petReachable(x, y + dy, lay, CLAMP_FRAC)) {
     // 横向允许挂出去一点（塞到屏幕边），纵向只做上面的锚点/头顶约束
     return [Math.round(x), Math.round(y + dy)];
   }
@@ -411,40 +413,35 @@ async function boot() {
     engine.maxScale = Math.max(0.15, Math.min((sw * 0.92) / cw, (sh * 0.86) / ch));
     if (S.cfg.pet.scale > engine.maxScale) S.cfg.pet.scale = engine.maxScale;
   }
-  await applyConfig(S.cfg, true);
-  log('boot: config applied, scale=' + engine.scale);
-
-  // 额外的大壮：皮肤 / 动作 / 大小随机（大小在基准 ±10% 内），位置随机
+  // 额外的大壮：启动前先定好随机皮肤/大小/动作，再只解码一次，避免 boot 期间双次解码全套帧素材
+  let instInitialAct = null;
   if (!IS_MAIN) {
-    const cs = getActiveCharState(S.cfg, S.charSpec);
     const saved = (S.cfg.inst || {})[INST] || {};
     const variants = (S.charSpec.variants && S.charSpec.variants.length)
-      ? S.charSpec.variants : [{ id: cs.variant }];
-    const loop = cs.loop.length ? cs.loop : [cs.action];
-    // 已保存状态优先（M5），但须校验仍属于当前角色，失效才重新随机
+      ? S.charSpec.variants : [{ id: initCs.variant }];
+    const actionIds = S.charSpec.actions.map(a => a.id);
+    const loop = initCs.loop.length ? initCs.loop : [initCs.action];
     const nextVariant = variants.some(v => v.id === saved.variant)
       ? saved.variant : variants[Math.floor(Math.random() * variants.length)].id;
-    const nextAction = (saved.action && engine.hasAction(saved.action))
+    const nextAction = (saved.action && actionIds.includes(saved.action))
       ? saved.action : loop[Math.floor(Math.random() * loop.length)];
     const k = 0.9 + Math.random() * 0.2;
     const nextScale = Number.isFinite(saved.scale)
-      ? clamp(saved.scale, 0.15, 4) : Math.round(cs.scale * k * 1000) / 1000;
-    cs.variant = nextVariant;
-    cs.action = nextAction;
-    cs.scale = nextScale;
+      ? clamp(saved.scale, 0.15, 4) : Math.round(initCs.scale * k * 1000) / 1000;
     S.cfg.pet.skin = nextVariant;
     S.cfg.pet.action = nextAction;
     S.cfg.pet.scale = nextScale;
-    try {
-      await engine.reloadCharacter(S.charSpec, nextVariant);
-    } catch (e) { log('inst reload failed ' + e); }
-    engine.setScale(nextScale);
-    engine.setAction(nextAction, now(), { dwell: 3 });
+    setActiveCharState(S.cfg, S.charSpec, { variant: nextVariant, action: nextAction, scale: nextScale });
     S.instSaved = { variant: nextVariant, action: nextAction, scale: nextScale };
-    // 额外的大壮不跟随窗口吸附、不做剪贴板提醒
     S.cfg.pet.follow = 0;
     S.cfg.pet.clip = 0;
+    instInitialAct = nextAction;
   }
+  await applyConfig(S.cfg, true);
+  if (!IS_MAIN && instInitialAct && engine.hasAction(instInitialAct)) {
+    engine.setAction(instInitialAct, now(), { dwell: 3 });
+  }
+  log('boot: config applied, scale=' + engine.scale);
 
   let lay = null;
   try { lay = await bridge.getLayout(); } catch (e) { lay = null; }
@@ -608,6 +605,7 @@ async function applyConfig(cfg, initial) {
     || engine.charRev !== (charSpec.rev || 0);
 
   if (needReload) {
+    S.maskForce = true;
     const prev = engine.act;
     try {
       const applied = await engine.reloadCharacter(charSpec, cs.variant);
@@ -717,7 +715,7 @@ function bindEvents() {
   // Mouse 事件兜底绑在 document 捕获阶段：实测 WebView2 只把 mousedown 送到文档，
   // 绑在 canvas 上收不到；捕获阶段先拿到，直接当 pointerdown 用
   document.addEventListener('mousedown', e => {
-    if (e.button > 0 || S.dragging) return;
+    if (e.button > 0 || S.dragging || now() - (S.clipHandledAt || 0) < 0.25) return;
     const t = e.target;
     if (t && t.id === 'panel-root') return;
     mouseDown(e);
@@ -728,7 +726,7 @@ function bindEvents() {
   }, true);
   canvas.addEventListener('pointerup', ptrUp);
   document.addEventListener('mouseup', e => {
-    if (!S.dragging) return;
+    if (e.button > 0 || !S.dragging) return;
     const t = e.target;
     if (t && t.id === 'panel-root') return;
     mouseUp(e);
@@ -800,6 +798,7 @@ function bindEvents() {
     if (p.scale) {
       S.coordScale = p.scale;
       engine.setWinScale(p.scale);
+      S.maskForce = true;
     }
     if (!S.dragging && !S.slide && !S.phys && Number.isFinite(p.x) && Number.isFinite(p.y)) {
       S.x = Math.round(p.x);
@@ -832,12 +831,18 @@ function bindEvents() {
     if (!IS_MAIN) return;
     S.panelOpen = false;
     S.followPausedUntil = 0;
-    // 面板打开期间前台是面板自身，原生 follow 线程发来的 seat 恒为
-    // 「任务栏」且被 panelOpen 挡住积攒成 seatDirty。关面板后若直接
-    // applySeat，就会先把人从窗口顶/任务栏座位拽落到任务栏底（往下挪），
-    // 等前台窗口的 seat 再到才滑回去。过期目标直接丢弃：前台真正变化时
-    // follow 线程的 SeatKey 必然变化并重新发 seat，不会漏跟随。
-    S.seatDirty = false;
+    if (S.hoverPreview) {
+      const hp = S.hoverPreview;
+      S.hoverPreview = null;
+      if (!S.dragging && !S.phys && !S.remind && engine.hasAction(hp.restore)) {
+        engine.setAction(hp.restore, now(), { dwell: hp.remain });
+      }
+    }
+    // 面板打开期间若前台变成了面板自身或任务栏（is_taskbar=true），关闭面板时丢弃该过期 seat；
+    // 若已收到具体桌面窗口（is_taskbar=false）的落座目标，则予以保留
+    if (!S.seat || S.seat.is_taskbar) {
+      S.seatDirty = false;
+    }
     if (bridge.isAndroid()) {
       dockPetForPanel(false);
       const lay = layoutNow();
@@ -856,7 +861,6 @@ function bindEvents() {
     }
   });
   bridge.on('characters-changed', () => {
-    if (!IS_MAIN) return;
     enqueuePanelCmd(async () => {
       await registry.refresh();
       if (S.cfg) {
@@ -893,6 +897,11 @@ function bindEvents() {
 
 function setHidden(hidden) {
   S.hidden = hidden;
+  if (!hidden && S._tickTimer) {
+    clearTimeout(S._tickTimer);
+    S._tickTimer = 0;
+    requestAnimationFrame(tick);
+  }
   if (IS_MAIN) {
     bridge.setPetsHidden(hidden);
     // 同步额外大壮的 hidden 状态（它们只记状态、不再各自 show/hide 竞态）
@@ -1091,7 +1100,8 @@ function onHover(p) {
   S.hoverInside = inside;
   if (!inside) {
     S.hoverT0 = 0;
-    if (S.shyActive && engine.act === 'shy') S.shyUntil = now() + SHY_HOLD - HOVER_DELAY;
+    const hoverAct = engine.resolveBinding('hover');
+    if (S.shyActive && hoverAct && engine.act === hoverAct) S.shyUntil = now() + SHY_HOLD - HOVER_DELAY;
     return;
   }
   S.hoverT0 = now();
@@ -1216,6 +1226,7 @@ function resolveRing() {
 
 // 同步拖拽旋转外扩画布并保持抓取点/锚点在桌面上绝对位置不动
 function syncDragSpinPad(on) {
+  const prevLay = layoutNow();
   const prevL = engine.spinPadLc || 0;
   const prevT = engine.spinPadTc || 0;
   const res = engine.setDragSpinPad(on);
@@ -1224,11 +1235,19 @@ function syncDragSpinPad(on) {
   const dx = Math.round((res.padLc - prevL) * s);
   const dy = Math.round((res.padTc - prevT) * s);
   const lay = layoutNow();
-  if (S.dragGrab && S.dragging && !S.dragFromPeek) {
-    S.dragGrab.fx = clamp((lay.grabX || lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
-    S.dragGrab.fy = clamp((lay.grabY || lay.H * 0.25) / Math.max(1, lay.H), 0, 1);
+  if (S.dragGrab && S.dragging) {
+    if (S.dragFromPeek) {
+      S.dragGrab.fx = clamp((S.dragGrab.fx * prevLay.W + (res.padLc - prevL)) / Math.max(1, lay.W), 0, 1);
+      S.dragGrab.fy = clamp((S.dragGrab.fy * prevLay.H + (res.padTc - prevT)) / Math.max(1, lay.H), 0, 1);
+    } else {
+      S.dragGrab.fx = clamp((lay.grabX || lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
+      S.dragGrab.fy = clamp((lay.grabY || lay.H * 0.25) / Math.max(1, lay.H), 0, 1);
+    }
   }
-  moveWindow(S.x - dx, S.y - dy);
+  S.x = S.x - dx;
+  S.y = S.y - dy;
+  S.maskForce = true;
+  pushWindowRect(S.x, S.y, lay.W, lay.H);
   return true;
 }
 
@@ -1244,6 +1263,7 @@ function finishRingDrag(grab) {
   engine.dragging = false;
   engine.resetDragPendulum();
   syncDragSpinPad(false);
+  S.maskForce = true;
   bridge.setDragging(false);
   S.snap = null;
   S.snapRect = null;
@@ -1284,15 +1304,15 @@ function enterPeek(side) {
   // 从下边偷看：贴工作区底边（任务栏上沿）而不是屏幕底边，
   // 否则整张脸压在任务栏上，看着别扭、点起来还容易点到任务栏
   else y = mon.work_y + mon.work_h - pm.cy * sc;
-  // 半个头也不能露得太少：缩到 15% 时「半个头」只有十几像素，
-  // 又小又是透明边的话根本点不中，所以保证屏幕内至少留一条能看清、能点中的边
-  const sliver = 36 * sc;
+  // 屏幕内至少留一条能看清、能点中的边：分别校验各侧可见宽度/高度是否 >= sliver
   const wPhys = lay.W * sc;
   const hPhys = lay.H * sc;
-  if (side === 'left' && mon.x - x < sliver) x = mon.x - sliver;
-  else if (side === 'right' && x + wPhys - (mon.x + mon.w) < sliver) x = mon.x + mon.w - sliver;
-  else if (side === 'top' && mon.y - y < sliver) y = mon.y - sliver;
-  else if (side === 'bottom' && y + hPhys - (mon.work_y + mon.work_h) < sliver) y = mon.work_y + mon.work_h - sliver;
+  const sliverX = Math.min(36 * sc, wPhys * 0.45);
+  const sliverY = Math.min(36 * sc, hPhys * 0.45);
+  if (side === 'left' && x + wPhys - mon.x < sliverX) x = mon.x - wPhys + sliverX;
+  else if (side === 'right' && mon.x + mon.w - x < sliverX) x = mon.x + mon.w - sliverX;
+  else if (side === 'top' && y + hPhys - mon.y < sliverY) y = mon.y - hPhys + sliverY;
+  else if (side === 'bottom' && mon.work_y + mon.work_h - y < sliverY) y = mon.work_y + mon.work_h - sliverY;
   S.peek = { side };
   S.snapHold = null;
   S.peekHome = { x: S.x, y: S.y };
@@ -1366,15 +1386,15 @@ function showBusy() {
 
 async function onFolderNew(p) {
   if (!p || !S.cfg || !S.cfg.pet.peek_folder || showBusy()) return;
+  S.show = { kind: 'folder' };
   const home = { x: S.x, y: S.y };
   const lay = layoutNow();
   const s = S.coordScale || 1;
-  const cur = await bridge.cursorPos().catch(() => null);
-  let tx = cur ? cur[0] - lay.W * s * 0.5 : S.x;
-  let ty = cur ? cur[1] - lay.H * s * 0.62 : S.y;
-  [tx, ty] = clampToVisibleMonitors(tx, ty, lay);
-  S.show = { kind: 'folder' };
   try {
+    const cur = await bridge.cursorPos().catch(() => null);
+    let tx = cur ? cur[0] - lay.W * s * 0.5 : S.x;
+    let ty = cur ? cur[1] - lay.H * s * 0.62 : S.y;
+    [tx, ty] = clampToVisibleMonitors(tx, ty, lay);
     await teleportTo(tx, ty);
     engine.setOSD('info', '咦，新建文件夹？', 0, 2.4);
     await sleep(2600);
@@ -1386,13 +1406,15 @@ async function onFolderNew(p) {
 
 async function onSummon(p) {
   if (!p || !p.path || !S.cfg || showBusy()) return;
+  S.show = { kind: 'summon' };
   const home = { x: S.x, y: S.y };
   const lay = layoutNow();
   const s = S.coordScale || 1;
-  const info = await bridge.fxShow();
-  S.show = { kind: 'summon' };
+  let info = null;
   try {
-    if (info) {
+    const rawInfo = await bridge.fxShow();
+    if (rawInfo && !rawInfo.error && rawInfo.w !== undefined) {
+      info = rawInfo;
       // 1) 纸飞机从桌宠左上角飞到文件处，文件团成废纸
       bridge.fxSend({
         type: 'plane-ball', id: 'sum' + Date.now(), ox: info.x, oy: info.y, w: info.w, h: info.h,
@@ -1443,6 +1465,8 @@ async function onSummon(p) {
 
 // ---------- 多只大壮：物理碰撞 ----------
 async function updateCollide(t) {
+  if (S.hidden) return;
+  if (IS_MAIN && (!S.cfg || (S.cfg.pet.instances || 0) <= 0)) return;
   if (t - S.instAt < 0.08) return;
   S.instAt = t;
   const lay = layoutNow();
@@ -1553,6 +1577,7 @@ function onPointerDown(e) {
   // 只排除右键/中键：WebView2 偶尔给出 button=-1 的 pointerdown，
   // 用 e.button !== 0 会把正常按下也挡掉（表现为完全点不动）
   if (e.button > 0) return;
+  if (now() - (S.clipHandledAt || 0) < 0.25) return;
   // 重入守卫（M15）：第二指/重复事件不重置 dragSeq/grab/hold、不重复计 touch
   if (S.dragging) return;
   if (S.ring) closeRing();
@@ -1723,6 +1748,7 @@ function onPointerUp(e) {
   engine.dragging = false;
   engine.resetDragPendulum();
   syncDragSpinPad(false);
+  S.maskForce = true;
   bridge.setDragging(false);
   const snapped = !!(S.snap && wasMoved);
   if (snapped) {
@@ -1797,6 +1823,7 @@ function abortDrag() {
   engine.dragging = false;
   engine.resetDragPendulum();
   syncDragSpinPad(false);
+  S.maskForce = true;
   bridge.setDragging(false);
   S.dragSamples = [];
   S.snap = null; S.snapRect = null;
@@ -1808,6 +1835,9 @@ function abortDrag() {
       fgId: (S.seat && !S.seat.is_taskbar && S.seat.id) || 0
     };
     S.seatDirty = false;
+    if (abortedSnap.kind === 'window' && abortedSnap.rect) {
+      S.seatApplied = { id: abortedSnap.rect.id || 0, x: abortedSnap.rect.x };
+    }
   }
   if (!wasMoved && grab && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
     moveWindow(grab.startX, grab.startY);
@@ -1917,7 +1947,7 @@ function startThrow(vx, vy) {
   // 这里把起点对齐到着地线并补一个上抛初速，保证先有完整的抛飞弧线再落地翻滚。
   if (y >= floor - 1 && vyy > -THROW_MIN * 0.5 * s) {
     y = floor;
-    vyy = -Math.max(THROW_MIN, Math.abs(vy) * 0.55) * s;
+    vyy = -Math.max(THROW_MIN * s, Math.abs(vy) * 0.55);
   }
   S.phys = {
     phase: 'fly', x: S.x, y,
@@ -2072,7 +2102,7 @@ function onKey(p) {
   S.typingUntil = t + TYPING_HOLD;
   S.shyActive = false;
   const typingAct = engine.resolveBinding('typing');
-  if (!S.phys && !S.remind && !S.dragging && typingAct && engine.hasAction(typingAct)) {
+  if (!S.phys && !S.remind && !S.dragging && !S.peek && !S.show && typingAct && engine.hasAction(typingAct)) {
     S.typingActive = true;
     if (engine.act !== typingAct) {
       // 淡化过渡期（如刚切完其它动作）也直接抢占到打字动作，不能把按键反馈吞掉
@@ -2138,7 +2168,9 @@ function onClip(p) {
 function openReminderWithClip() {
   const text = S.clipText;
   S.clipText = '';
+  S.clipHandledAt = now();
   engine.clearOSD?.();
+  bridge.setPanelPrefill(text);
   bridge.emit('panel-cmd', { cmd: 'prefill-remind', text });
   bridge.openPanel('remind');
 }
@@ -2313,6 +2345,7 @@ function updateRemind(t) {
   if (!IS_MAIN) return; // 提醒只主宠触发，额外大壮不重复举牌/扔袜（S10）
   const r = S.remind;
   if (!r) {
+    S._remindPausedAt = 0;
     // 隐藏/拖拽/抛飞/演出/面板/偷看/圆环时不触发也不消费（M16），
     // 等可见空闲后再提醒，用户没看见不算已提醒
     if (S.hidden || S.dragging || S.phys || S.show || S.panelOpen || S.peek || S.ring) return;
@@ -2321,6 +2354,17 @@ function updateRemind(t) {
     }
     return;
   }
+  if (S.hidden) {
+    if (S._remindPausedAt) {
+      const dtR = Math.max(0, t - S._remindPausedAt);
+      r.t0 += dtR;
+      if (r.cycleT0) r.cycleT0 += dtR;
+      if (engine.board && engine.board.t0) engine.board.t0 += dtR;
+    }
+    S._remindPausedAt = t;
+    return;
+  }
+  S._remindPausedAt = 0;
   const throwId = engine.resolveBinding('remindThrow');
   if (r.phase === 'board') {
     if (t - r.t0 >= REMIND_SHOW) {
@@ -2383,12 +2427,22 @@ async function onPanelCmd(p) {
     if (!IS_MAIN) reportInstState();
     return;
   }
+  if (p.cmd === 'recall' || p.cmd === 'show') {
+    S.autoHidden = false;
+    if (IS_MAIN) setHidden(false);
+    else { S.hidden = false; bridge.showPet(true).catch(() => {}); }
+    if (p.cmd === 'recall') recallPet('panel');
+    return;
+  }
   if (!IS_MAIN) return;
   switch (p.cmd) {
     case 'reload': {
       await registry.refresh();
       const text = await bridge.loadConfig();
-      await applyConfig(loadConfig(text, availableKeys()), false);
+      const probe = loadConfig(text, []);
+      const targetSpec = registry.get(probe.pet.character || 'dazhuang');
+      const keys = targetSpec && targetSpec.actions ? targetSpec.actions.map(a => a.id) : availableKeys();
+      await applyConfig(loadConfig(text, keys), false);
       break;
     }
     case 'preview':
@@ -2428,11 +2482,7 @@ async function onPanelCmd(p) {
       break;
     case 'recall':
     case 'show':
-      // 被 Alt+F4 / 托盘 / 单实例第二进程唤起时统一同步 hidden=false
-      // 并广播给额外大壮（M1），光挪坐标不会显形
-      S.autoHidden = false;
-      setHidden(false);
-      if (p.cmd === 'recall') recallPet('panel');
+      // 已在前方对全实例统一处理
       break;
     case 'scale': {
       const oldLay = layoutNow();
@@ -2444,68 +2494,71 @@ async function onPanelCmd(p) {
       break;
     }
     case 'apply': {
-      const patch = p.patch || {};
-      const prevCharId = S.cfg.pet.character || 'dazhuang';
-      const nextCharId = (patch.pet && patch.pet.character) || prevCharId;
-      const charChanged = nextCharId !== prevCharId;
-      const prevPet = { ...S.cfg.pet };
-      // 只在换角色时才重扫角色目录：勾选/取消动作这类纯 loop 变更也
-      // registry.refresh() 会让每次勾选都做一遍目录扫描+清单解析，
-      // 且 apply 在 panelCmdChain 里串行排队，连续勾选时队列越积越长、
-      // 面板像卡死。角色素材变更有 characters-changed 事件单独刷新。
-      if (charChanged) await registry.refresh();
+      try {
+        const patch = p.patch || {};
+        const prevCharId = S.cfg.pet.character || 'dazhuang';
+        const nextCharId = (patch.pet && patch.pet.character) || prevCharId;
+        const charChanged = nextCharId !== prevCharId;
+        const prevPet = { ...S.cfg.pet };
+        if (charChanged) await registry.refresh();
 
-      if (patch.pet) {
-        for (const k of Object.keys(patch.pet)) {
-          if (charChanged && ['scale', 'hip', 'loop', 'action_order', 'skin', 'sock_black', 'action'].includes(k)) {
-            continue;
+        if (patch.pet) {
+          for (const k of Object.keys(patch.pet)) {
+            if (charChanged && ['scale', 'hip', 'loop', 'action_order', 'skin', 'sock_black', 'action'].includes(k)) {
+              continue;
+            }
+            if (k in S.cfg.pet) S.cfg.pet[k] = patch.pet[k];
           }
-          if (k in S.cfg.pet) S.cfg.pet[k] = patch.pet[k];
         }
+        const nextSpec = registry.get(nextCharId);
+        S.cfg.pet.character = nextSpec.id;
+        if (!charChanged && patch.pet) {
+          const charPatch = {};
+          if ('scale' in patch.pet) charPatch.scale = patch.pet.scale;
+          if ('hip' in patch.pet) charPatch.hip = patch.pet.hip;
+          if ('loop' in patch.pet) charPatch.loop = patch.pet.loop;
+          if ('action_order' in patch.pet) charPatch.action_order = patch.pet.action_order;
+          if ('skin' in patch.pet) charPatch.variant = patch.pet.skin;
+          if ('sock_black' in patch.pet) charPatch.sock_black = patch.pet.sock_black;
+          setActiveCharState(S.cfg, nextSpec, charPatch);
+        }
+        if (Array.isArray(patch.reminders)) S.cfg.reminders = patch.reminders;
+        if (patch.nextRemindId) S.cfg.nextRemindId = patch.nextRemindId;
+        if (Array.isArray(patch.ring)) S.cfg.ring = patch.ring.slice(0, 8);
+        await applyConfig(S.cfg, false);
+        const petChanged = k => !!(patch.pet && k in patch.pet
+          && String(patch.pet[k]) !== String(prevPet[k]));
+        if (petChanged('hide_key')) {
+          const hk = patch.pet.hide_key || '';
+          bridge.registerHotkey(hk).then(ok => {
+            if (hk && !ok) engine.setOSD('info', '隐藏快捷键注册失败（可能已被占用）', 0, 2.4);
+          }).catch(() => {});
+        }
+        if (petChanged('shot_enabled') || petChanged('shot_key')) {
+          const accel = S.cfg.pet.shot_enabled ? (S.cfg.pet.shot_key || 'Ctrl+Alt+S') : '';
+          bridge.registerShotHotkey(accel).then(ok => {
+            if (accel && !ok) engine.setOSD('info', '截图快捷键注册失败（可能已被占用）', 0, 2.4);
+          }).catch(() => {});
+        }
+        if (petChanged('autostart')) {
+          const want = !!patch.pet.autostart;
+          bridge.setAutostart(want).then(ok => {
+            if (!ok) engine.setOSD('info', want ? '开启开机自启失败' : '关闭开机自启失败', 0, 2.4);
+          }).catch(() => {});
+        }
+        if (petChanged('summon_menu')) {
+          const want = !!patch.pet.summon_menu;
+          bridge.setSummonMenu(want).then(ok => {
+            if (want && !ok) engine.setOSD('info', '右键菜单注册失败', 0, 2.4);
+          }).catch(() => {});
+        }
+        if (petChanged('instances')) {
+          bridge.setInstances(patch.pet.instances || 0).catch(() => 0);
+        }
+        await persist();
+      } finally {
+        bridge.emit('panel-cmd', { cmd: 'applied', reqId: p.reqId || '' });
       }
-      const nextSpec = registry.get(nextCharId);
-      S.cfg.pet.character = nextSpec.id;
-      if (!charChanged && patch.pet) {
-        const charPatch = {};
-        if ('scale' in patch.pet) charPatch.scale = patch.pet.scale;
-        if ('hip' in patch.pet) charPatch.hip = patch.pet.hip;
-        if ('loop' in patch.pet) charPatch.loop = patch.pet.loop;
-        if ('action_order' in patch.pet) charPatch.action_order = patch.pet.action_order;
-        if ('skin' in patch.pet) charPatch.variant = patch.pet.skin;
-        if ('sock_black' in patch.pet) charPatch.sock_black = patch.pet.sock_black;
-        setActiveCharState(S.cfg, nextSpec, charPatch);
-      }
-      if (Array.isArray(patch.reminders)) S.cfg.reminders = patch.reminders;
-      if (patch.nextRemindId) S.cfg.nextRemindId = patch.nextRemindId;
-      if (Array.isArray(patch.ring)) S.cfg.ring = patch.ring.slice(0, 8);
-      await applyConfig(S.cfg, false);
-      // 原生副作用只在对应字段真的变了才下发：面板 save() 每次都带全部
-      // keep 字段，旧实现勾选一个动作就重注册热键、重写开机自启/右键菜单
-      // 注册表、再调 set_instances（其忙等自旋会占住异步运行时线程）。
-      // 这些同步命令跑在主线程，连续勾选时逐个排队，表现为软件卡死。
-      const petChanged = k => !!(patch.pet && k in patch.pet
-        && String(patch.pet[k]) !== String(prevPet[k]));
-      if (petChanged('hide_key') && patch.pet.hide_key) {
-        bridge.registerHotkey(patch.pet.hide_key).catch(() => false);
-      }
-      if (petChanged('shot_enabled') || petChanged('shot_key')) {
-        const accel = S.cfg.pet.shot_enabled ? (S.cfg.pet.shot_key || 'Ctrl+Alt+S') : '';
-        bridge.registerShotHotkey(accel).catch(() => false);
-      }
-      if (petChanged('autostart')) {
-        bridge.setAutostart(!!patch.pet.autostart).catch(() => false);
-      }
-      if (petChanged('summon_menu')) {
-        const want = !!patch.pet.summon_menu;
-        bridge.setSummonMenu(want).then(ok => {
-          if (want && !ok) engine.setOSD('info', '右键菜单注册失败', 0, 2.4);
-        }).catch(() => {});
-      }
-      if (petChanged('instances')) {
-        bridge.setInstances(patch.pet.instances || 0).catch(() => 0);
-      }
-      await persist();
-      bridge.emit('panel-cmd', { cmd: 'applied', reqId: p.reqId || '' });
       break;
     }
     case 'set-hidden':
@@ -2548,7 +2601,16 @@ function tick() {
       log('TICK ERROR ' + (e && (e.stack || e.message || e)));
     }
   }
-  requestAnimationFrame(tick);
+  if (S.hidden) {
+    if (!S._tickTimer) {
+      S._tickTimer = setTimeout(() => {
+        S._tickTimer = 0;
+        requestAnimationFrame(tick);
+      }, 250);
+    }
+  } else {
+    requestAnimationFrame(tick);
+  }
 }
 
 function maskChanged(data) {
@@ -2765,18 +2827,28 @@ function tickInner() {
     rendered = true;
   }
 
-  // 陪伴统计与跨天清零
-  rollDailyStatsIfNeeded();
-  const dw = wall() - lastWall;
-  lastWall = wall();
+  // 陪伴统计与跨天清零（每 30 秒检查一次 Date 字符串即可，不必每帧格式化日期）
+  const curWall = wall();
+  if (curWall - (S._dailyCheckAt || 0) >= 30) {
+    S._dailyCheckAt = curWall;
+    rollDailyStatsIfNeeded();
+  }
+  const dw = curWall - lastWall;
+  lastWall = curWall;
   if (dw > 0 && dw < 3 && !S.hidden) {
     S.cfg.stat.secs = (S.cfg.stat.secs || 0) + dw;
     S.cfg.stat.total = (S.cfg.stat.total || 0) + dw;
   }
-  if (wall() - S.statSaveAt > 20) { S.statSaveAt = wall(); S.dirty = true; }
+  if (curWall - S.statSaveAt > 20) { S.statSaveAt = curWall; S.dirty = true; }
 
-  // 命中掩膜（透明区域穿透，动作/缩放切换立即刷新，仅变化时上传）
-  if (!S.hidden && rendered && (engine.act !== S.lastMaskAct || engine.scale !== S.lastMaskScale || t - S.maskAt > 0.3)) {
+  // 命中掩膜（透明区域穿透；拖拽中与静止微动帧跳过 getImageData，切动作/缩放/多帧/物理/松手才刷新）
+  const isMultiFrame = (engine.actionFrames.get(engine.act)?.length || 0) > 1;
+  const maskDue = S.maskForce
+    || engine.act !== S.lastMaskAct
+    || engine.scale !== S.lastMaskScale
+    || ((isMultiFrame || S.phys || engine.blend) && t - S.maskAt > 0.3);
+  if (!S.hidden && !S.dragging && maskDue && (rendered || S.maskForce)) {
+    S.maskForce = false;
     S.maskAt = t;
     S.lastMaskAct = engine.act;
     S.lastMaskScale = engine.scale;

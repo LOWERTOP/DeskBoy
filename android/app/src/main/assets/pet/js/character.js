@@ -76,7 +76,7 @@ const BUILTIN_SKIN_OVERRIDES = {
   typing: {"std_black":{"ax":165,"ay":377,"microMotion":{"amp":4.5,"angle":5.2,"box":[0.095,0.746,0.67,0.969],"enabled":true,"mode":"sway","period":2.4},"s":1.07,"userEdited":true},"std_white":{"ax":164,"ay":374,"microMotion":{"amp":4.5,"angle":5.2,"box":[0.065,0.742,0.712,0.969],"enabled":true,"mode":"sway","period":2.4},"s":1.07,"userEdited":true},"summer_barefoot":{"microMotion":{"amp":4.5,"angle":5.2,"box":[0.083,0.741,0.716,0.969],"enabled":true,"mode":"sway","period":2.4},"userEdited":true},"summer_black_inner":{"microMotion":{"amp":4.5,"angle":5.2,"box":[0.085,0.736,0.696,0.969],"enabled":true,"mode":"sway","period":2.4},"userEdited":true},"summer_black_socks":{"blink":{"eyeFixed":[[99,159,128,180,7.2],[153,154,187,177,-8.5]],"mode":"auto","userEdited":true},"microMotion":{"amp":4.5,"angle":5.2,"box":[0.042,0.74,0.728,0.969],"enabled":true,"mode":"sway","period":2.4},"userEdited":true},"summer_white_inner":{"ax":166,"ay":375,"s":1.07,"userEdited":true},"summer_white_socks":{"ax":168,"ay":373,"blink":{"eyeFixed":[[99,159,127,178,7.2],[153,156,187,176,-8.5]],"mode":"auto","userEdited":true},"microMotion":{"amp":4.5,"angle":5.2,"box":[0.086,0.731,0.7,0.969],"enabled":true,"mode":"sway","period":2.4},"s":1.07,"userEdited":true},"vest_black":{"microMotion":{"amp":4.5,"angle":5.2,"box":[0.094,0.745,0.725,0.971],"enabled":true,"mode":"sway","period":2.4},"userEdited":true},"vest_white":{"blink":{"eyeFixed":[[98,161,130,182,7.2],[155,158,189,179,-8.5]],"mode":"auto","userEdited":true},"microMotion":{"amp":4.5,"angle":5.2,"box":[0.093,0.741,0.727,0.966],"enabled":true,"mode":"sway","period":2.4},"userEdited":true}},
   shy: {"std_black":{"microMotion":{"amp":4.5,"angle":0,"box":[0.2,0.776,0.88,0.99],"enabled":true,"mode":"sway","period":3},"userEdited":true},"std_white":{"microMotion":{"amp":4.5,"angle":0,"box":[0.2,0.773,0.921,0.99],"enabled":true,"mode":"sway","period":3},"userEdited":true},"summer_barefoot":{"microMotion":{"amp":4.5,"angle":0,"box":[0.2,0.78,0.88,0.99],"enabled":true,"mode":"sway","period":3},"userEdited":true},"summer_black_inner":{"blink":{"eyeFixed":[[191,130,228,150],[253,128,275,149]],"mode":"auto","userEdited":true},"microMotion":{"amp":4.5,"angle":0,"box":[0.2,0.769,0.927,0.99],"enabled":true,"mode":"sway","period":3},"userEdited":true},"summer_black_socks":{"blink":{"eyeFixed":[[191,127,227,150],[249,125,273,149]],"mode":"auto","userEdited":true},"microMotion":{"amp":4.5,"angle":0,"box":[0.2,0.772,0.925,0.99],"enabled":true,"mode":"sway","period":3},"userEdited":true},"summer_white_inner":{"blink":{"eyeFixed":[[191,127,224,150],[250,124,271,149]],"mode":"auto","userEdited":true},"microMotion":{"amp":4.5,"angle":0,"box":[0.2,0.771,0.921,0.99],"enabled":true,"mode":"sway","period":3},"userEdited":true},"summer_white_socks":{"ax":209,"ay":388,"s":1,"userEdited":true},"vest_black":{"microMotion":{"amp":4.5,"angle":0,"box":[0.2,0.776,0.912,0.99],"enabled":true,"mode":"sway","period":3},"userEdited":true},"vest_white":{"ax":209,"ay":388,"blink":{"eyeFixed":[[191,130,226,154],[249,128,271,153]],"mode":"auto","userEdited":true},"microMotion":{"amp":4.5,"angle":0,"box":[0.226,0.76,0.906,0.988],"enabled":true,"mode":"sway","period":3},"s":1.03,"userEdited":true}},
   struggle: {"std_black":{"ax":171,"ay":293,"grabPoint":{"x":165,"y":8},"s":1.26},"std_white":{"ax":125,"ay":291,"grabPoint":{"x":166,"y":10},"s":1.26,"userEdited":true},"summer_barefoot":{"ax":193,"ay":334,"blink":{"mode":"off","userEdited":true},"s":1.2,"userEdited":true},"summer_black_inner":{"ax":203,"ay":336,"s":1.2,"userEdited":true},"summer_black_socks":{"ax":197,"ay":327,"s":1.2,"userEdited":true},"summer_white_inner":{"ax":195,"ay":325,"grabPoint":{"x":116,"y":84},"s":1.2,"userEdited":true},"summer_white_socks":{"ax":193,"ay":320,"s":1.2,"userEdited":true},"vest_black":{"ax":167,"ay":288,"grabPoint":{"x":167,"y":12},"s":1.26,"userEdited":true},"vest_white":{"ax":157,"ay":290,"grabPoint":{"x":168,"y":11},"s":1.26,"userEdited":true}},
-  fall: {"std_black":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"std_white":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"summer_barefoot":{"blink":{"dur":null,"gap":null,"mode":"off","userEdited":true},"microMotion":{"amp":6,"angle":0,"box":[0.216,0.689,0.668,1],"enabled":true,"mode":"sway","period":3},"userEdited":true},"summer_black_inner":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"summer_black_socks":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"summer_white_inner":{"blink":{"eyeFixed":[[72,114,98,133,-22.2],[114,104,135,124,-3.9]],"mode":"auto","userEdited":true},"userEdited":true},"summer_white_socks":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"vest_black":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"vest_white":{"blink":{"mode":"off","userEdited":true},"userEdited":true}},
+  fall: {"std_black":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"std_white":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"summer_barefoot":{"blink":{"dur":null,"gap":null,"mode":"off","userEdited":true},"microMotion":{"amp":6,"angle":0,"box":[0.216,0.689,0.668,1],"enabled":true,"mode":"sway","period":3},"userEdited":true},"summer_black_inner":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"summer_black_socks":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"summer_white_inner":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"summer_white_socks":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"vest_black":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"vest_white":{"blink":{"mode":"off","userEdited":true},"userEdited":true}},
   tumble: {"std_white":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"summer_barefoot":{"blink":{"dur":null,"gap":null,"mode":"off","userEdited":true},"microMotion":{"amp":6,"angle":0,"box":[0,0,0.41,1],"enabled":true,"mode":"nod","period":3},"userEdited":true},"summer_black_inner":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"summer_black_socks":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"summer_white_inner":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"summer_white_socks":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"vest_black":{"blink":{"mode":"off","userEdited":true},"userEdited":true},"vest_white":{"blink":{"mode":"off","userEdited":true},"userEdited":true}},
   sign: {"std_black":{"ax":195,"ay":380,"microMotion":{"amp":4.5,"angle":0,"box":[0.16,0.741,0.86,0.99],"enabled":true,"mode":"sway","period":3},"s":1.14,"userEdited":true},"std_white":{"microMotion":{"amp":4.5,"angle":0,"box":[0.16,0.745,0.86,0.99],"enabled":true,"mode":"sway","period":3},"userEdited":true},"summer_barefoot":{"microMotion":{"amp":4.5,"angle":0,"box":[0.16,0.746,0.86,0.99],"enabled":true,"mode":"sway","period":3},"userEdited":true},"summer_black_inner":{"ax":200,"ay":381,"microMotion":{"amp":4.5,"angle":0,"box":[0.16,0.748,0.86,0.99],"enabled":true,"mode":"sway","period":3},"s":1.14,"userEdited":true},"summer_black_socks":{"microMotion":{"amp":4.5,"angle":0,"box":[0.16,0.745,0.86,0.99],"enabled":true,"mode":"sway","period":3},"userEdited":true},"summer_white_inner":{"microMotion":{"amp":4.5,"angle":0,"box":[0.16,0.744,0.86,0.99],"enabled":true,"mode":"sway","period":3},"userEdited":true},"summer_white_socks":{"microMotion":{"amp":4.5,"angle":0,"box":[0.16,0.744,0.86,0.99],"enabled":true,"mode":"sway","period":3},"userEdited":true},"vest_black":{"microMotion":{"amp":4.5,"angle":0,"box":[0.16,0.753,0.86,0.99],"enabled":true,"mode":"sway","period":3},"userEdited":true},"vest_white":{"microMotion":{"amp":4.5,"angle":0,"box":[0.16,0.75,0.86,0.99],"enabled":true,"mode":"sway","period":3},"userEdited":true}},
   sock: {"std_black":{"ax":268,"ay":345,"frames":[null,{"ax":193,"ay":345,"s":1.15},{"ax":250,"ay":350,"s":1.12},{"ax":162,"ay":344,"s":1.26},{"ax":176,"ay":330,"s":1.12}],"s":1.12,"userEdited":true},"std_white":{"ax":265,"ay":348,"frames":[null,{"ax":191,"ay":346,"s":1.15},null,{"ax":161,"ay":342,"s":1.26},{"ax":175,"ay":327,"s":1.12}],"s":1.12,"userEdited":true},"summer_barefoot":{"ax":272,"ay":348,"frames":[null,{"ax":192,"ay":343,"s":1.2},{"ax":248,"ay":351,"s":1.16},{"ax":164,"ay":344,"s":1.26},{"ax":193,"ay":333,"s":1.12}],"s":1.12,"userEdited":true},"summer_black_inner":{"ax":269,"ay":347,"blink":{"mode":"off","userEdited":true},"frames":[null,{"ax":197,"ay":346,"s":1.15},{"ax":254,"ay":352,"s":1.12},{"ax":163,"ay":345,"s":1.26},{"ax":194,"ay":331,"s":1.12}],"microMotion":{"enabled":false},"s":1.12,"userEdited":true},"summer_black_socks":{"ax":272,"ay":350,"blink":{"mode":"off","userEdited":true},"frames":[null,{"ax":193,"ay":346,"s":1.15},{"ax":250,"ay":349,"s":1.12},{"ax":161,"ay":348,"s":1.26},{"ax":185,"ay":333,"s":1.12}],"microMotion":{"enabled":false},"s":1.12,"userEdited":true},"summer_white_inner":{"ax":270,"ay":347,"blink":{"mode":"off","userEdited":true},"frames":[null,{"ax":194,"ay":346,"s":1.15},{"ax":245,"ay":351,"s":1.12},{"ax":162,"ay":347,"s":1.26},{"ax":188,"ay":334,"s":1.12}],"microMotion":{"enabled":false},"s":1.12,"userEdited":true},"summer_white_socks":{"ax":272,"ay":346,"blink":{"mode":"off","userEdited":true},"frames":[null,{"ax":192,"ay":344,"s":1.15},{"ax":251,"ay":349,"s":1.12},{"ax":161,"ay":342,"s":1.23},{"ax":185,"ay":331,"s":1.12}],"microMotion":{"enabled":false},"s":1.12,"userEdited":true},"vest_black":{"ax":272,"ay":348,"blink":{"mode":"off","userEdited":true},"frames":[null,{"ax":197,"ay":348,"s":1.15},{"ax":250,"ay":351,"s":1.12},{"ax":163,"ay":346,"s":1.26},{"ax":188,"ay":336,"s":1.12}],"microMotion":{"enabled":false},"s":1.12,"userEdited":true},"vest_white":{"ax":274,"ay":349,"blink":{"mode":"off","userEdited":true},"frames":[null,{"ax":198,"ay":348,"s":1.15},{"ax":249,"ay":350,"s":1.12},{"ax":162,"ay":347,"s":1.26},{"ax":192,"ay":335,"s":1.12}],"microMotion":{"enabled":false},"s":1.12,"userEdited":true}},
@@ -339,10 +339,10 @@ export function normalizeManifest(raw, meta = {}) {
       ? [Math.min(3600, Math.max(1, Number(a.dwell[0]) || 8)),
          Math.min(3600, Math.max(2, Number(a.dwell[1]) || 18))]
       : [8, 18];
-    const blink = a.blink && typeof a.blink === 'object' && a.blink.mode && a.blink.mode !== 'none'
+    const blink = a.blink && typeof a.blink === 'object' && a.blink.mode
       ? { ...a.blink }
       : (a.blink && a.blink.closedFile ? { ...a.blink, mode: 'frame' }
-        : { mode: category === 'idle' ? 'auto' : 'none' }); // 手动角色默认自动眨眼（眼睛自动检测，检测不到不生效）
+        : { mode: category === 'idle' ? 'auto' : 'none' }); // 手动角色默认自动眨眼（眼睛自动检测，检测不到不生效），显式 none/off 予以保留
     const gx = a.grabPoint ? numOrNull(a.grabPoint.x) : null;
     const gy = a.grabPoint ? numOrNull(a.grabPoint.y) : null;
     const grabPoint = (gx !== null && gy !== null) ? { x: gx, y: gy } : null;
@@ -412,6 +412,11 @@ export function normalizeManifest(raw, meta = {}) {
     builtin: !!meta.isBuiltin,
     installed: !!(meta.installed || src.installed),
     hasOverride: !!(meta.hasOverride || src.hasOverride),
+    overrideFiles: (() => {
+      const list = Array.isArray(meta.overrideFiles) ? meta.overrideFiles
+        : (Array.isArray(src.override_files) ? src.override_files : null);
+      return list ? new Set(list.map(s => String(s).replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase())) : null;
+    })(),
     avatar: String(src.avatar || (actions[0] ? actions[0].frames[0].file : '')).replace(/\\/g, '/'),
     defaultScale: defScaleN !== null && defScaleN > 0 ? defScaleN : 0.35,
     defaultAction,
@@ -458,11 +463,18 @@ function appendRev(url, rev) {
 // 抠图/编辑会把帧文件改名为 .png 并写进共享清单,但只有被编辑的变体目录里
 // 有这张 .png,其余变体仍是原 .webp;反之还原后清单回到 .webp、覆盖目录
 // 里可能只剩 .png。解析时把同名异扩展名作为回退候选,避免图片整张丢失。
-function swappedExtRel(rel) {
-  if (/\.png$/i.test(rel)) return rel.replace(/\.png$/i, '.webp');
-  if (/\.webp$/i.test(rel)) return rel.replace(/\.webp$/i, '.png');
-  if (/\.jpe?g$/i.test(rel)) return rel.replace(/\.jpe?g$/i, '.png');
-  return '';
+function swappedExtRels(rel) {
+  const out = [];
+  const m = String(rel || '').match(/^(.*)\.(png|webp|jpe?g|gif)$/i);
+  if (!m) return out;
+  const stem = m[1];
+  const ext = m[2].toLowerCase();
+  const alts = ext === 'png' ? ['webp', 'jpg', 'jpeg', 'gif']
+    : ext === 'webp' ? ['png', 'jpg', 'jpeg', 'gif']
+    : (ext === 'jpg' || ext === 'jpeg') ? ['png', 'webp', 'gif']
+    : ['webp', 'png'];
+  for (const e of alts) out.push(`${stem}.${e}`);
+  return out;
 }
 
 export function resolveAssetUrls(charSpec, variantId, relFile, opts = {}) {
@@ -470,36 +482,47 @@ export function resolveAssetUrls(charSpec, variantId, relFile, opts = {}) {
   const clean = String(relFile).replace(/\\/g, '/').replace(/^\/+/, '');
   if (/^(https?:|blob:|data:)/i.test(clean)) return [clean];
 
+  const ovSet = charSpec && charSpec.overrideFiles instanceof Set ? charSpec.overrideFiles : null;
+  const ovHas = r => !ovSet || ovSet.has(String(r).replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase());
+
   // 内置大壮使用九套 WebP 服装目录；若存在本地覆盖保存（hasOverride / installed），
-  // 优先读取本地覆盖目录中的已修改/新加素材，未修改的仍回退到随包静态资源。
+  // 按 精确覆盖 -> 精确内置 -> 换扩展名覆盖 -> 换扩展名内置 顺序解析，避免无谓 404 请求
   if (charSpec && charSpec.builtin && charSpec.id === 'dazhuang') {
     const assetRoot = opts.assetRoot || 'assets';
     const dir = SKIN_DIRS[variantId] || SKIN_DIRS[DEFAULT_SKIN];
     const out = [];
-    const swapped = swappedExtRel(clean);
+    const swapped = swappedExtRels(clean);
     if (charSpec.blobMap instanceof Map) {
       const cands = [dir ? `${dir}/${clean}` : clean, clean];
-      if (swapped) cands.push(dir ? `${dir}/${swapped}` : swapped, swapped);
+      for (const sw of swapped) cands.push(dir ? `${dir}/${sw}` : sw, sw);
       for (const c of cands) {
         const hit = charSpec.blobMap.get(c) || charSpec.blobMap.get(c.toLowerCase());
         if (hit && !out.includes(hit)) out.push(hit);
       }
     }
-    if (charSpec.hasOverride || charSpec.installed) {
-      const base = opts.baseUrl || charSpec.baseUrl
-        || `${bridge.charProtocolBase()}/${encodeURIComponent(charSpec.id)}`;
-      // 覆盖目录:先精确名、再同名异扩展名(编辑图),都排在随包原图之前
-      const rels = [dir ? `${dir}/${clean}` : clean, clean];
-      if (swapped) rels.push(dir ? `${dir}/${swapped}` : swapped, swapped);
-      for (const c of rels) {
+    const base = opts.baseUrl || charSpec.baseUrl
+      || `${bridge.charProtocolBase()}/${encodeURIComponent(charSpec.id)}`;
+    const hasOv = !!(charSpec.hasOverride || charSpec.installed);
+    if (hasOv) {
+      for (const c of [dir ? `${dir}/${clean}` : clean, clean]) {
+        if (!ovHas(c)) continue;
         const u = appendRev(joinUrl(base, c), charSpec.rev);
         if (!out.includes(u)) out.push(u);
       }
     }
     const bundled = joinUrl(assetRoot, `${dir}/${clean}`);
     if (!out.includes(bundled)) out.push(bundled);
-    if (swapped) {
-      const bundledSwapped = joinUrl(assetRoot, `${dir}/${swapped}`);
+    if (hasOv) {
+      for (const sw of swapped) {
+        for (const c of [dir ? `${dir}/${sw}` : sw, sw]) {
+          if (!ovHas(c)) continue;
+          const u = appendRev(joinUrl(base, c), charSpec.rev);
+          if (!out.includes(u)) out.push(u);
+        }
+      }
+    }
+    for (const sw of swapped) {
+      const bundledSwapped = joinUrl(assetRoot, `${dir}/${sw}`);
       if (!out.includes(bundledSwapped)) out.push(bundledSwapped);
     }
     return out;
@@ -515,8 +538,7 @@ export function resolveAssetUrls(charSpec, variantId, relFile, opts = {}) {
   }
   candidates.push(clean);
   if (fileName !== clean) candidates.push(fileName);
-  const swapped = swappedExtRel(clean);
-  if (swapped) {
+  for (const swapped of swappedExtRels(clean)) {
     const swappedName = swapped.split('/').pop();
     if (vDir) {
       candidates.push(`${vDir}/${swapped}`);
@@ -547,9 +569,17 @@ export function resolveAssetUrls(charSpec, variantId, relFile, opts = {}) {
   const base = opts.baseUrl || charSpec.baseUrl
     || `${bridge.charProtocolBase()}/${encodeURIComponent(charSpec.id)}`;
   const dedup = [];
+  const hasFileIndex = !!(ovSet && ovSet.size > 0);
   for (const c of candidates) {
+    if (hasFileIndex && !ovHas(c)) continue;
     const u = appendRev(joinUrl(base, c), charSpec.rev);
     if (!dedup.includes(u)) dedup.push(u);
+  }
+  if (!dedup.length) {
+    for (const c of candidates) {
+      const u = appendRev(joinUrl(base, c), charSpec.rev);
+      if (!dedup.includes(u)) dedup.push(u);
+    }
   }
   return dedup;
 }
@@ -628,7 +658,8 @@ export class CharacterRegistry {
                 rev: item.rev || 0,
                 installed: true,
                 isBuiltin: true,
-                hasOverride: true
+                hasOverride: true,
+                overrideFiles: Array.isArray(item.override_files) ? item.override_files : []
               });
               if (spec.actions.length) {
                 this.map.set('dazhuang', spec);
@@ -640,7 +671,12 @@ export class CharacterRegistry {
             this.errors.push({ id: item.id, error: item.error || '清单无效' });
             continue;
           }
-          const spec = normalizeManifest(item.manifest, { id: item.id, rev: item.rev || 0, installed: true });
+          const spec = normalizeManifest(item.manifest, {
+            id: item.id,
+            rev: item.rev || 0,
+            installed: true,
+            overrideFiles: Array.isArray(item.override_files) ? item.override_files : []
+          });
           if (spec.actions.length) {
             this.map.set(spec.id, spec);
           } else {

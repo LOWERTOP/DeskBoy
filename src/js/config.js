@@ -179,15 +179,15 @@ export const EYE_FIXED = {
 export const BLINK_CONFIG = {
   glance: { mode: 'auto' },
   doze: { mode: 'auto' },
-  sad: { mode: 'auto' },
+  sad: { mode: 'none' },
   phone: { mode: 'auto' },
-  bored: { mode: 'auto' },
+  bored: { mode: 'none' },
   blank: { mode: 'auto' },
   surprise: { mode: 'auto' },
   stretch: { mode: 'none' },
   yawn: { mode: 'none' },
   laugh: { mode: 'none' },
-  laugh2: { mode: 'auto' },
+  laugh2: { mode: 'none' },
   huglegs: { mode: 'auto', gap: [2, 6], dur: [0.12, 0.3] },
   sniff: { mode: 'auto', gap: [2, 6], dur: [0.12, 0.3] },
   sitgrieve: { mode: 'auto', gap: [2, 6], dur: [0.12, 0.3] },
@@ -417,7 +417,7 @@ export function parseIni(text) {
     const m = line.match(/^\[(.+)\]$/);
     if (m) {
       cur = m[1].trim();
-      if (!sections[cur]) { sections[cur] = {}; order.push(cur); }
+      if (!sections[cur]) { sections[cur] = Object.create(null); order.push(cur); }
       continue;
     }
     const i = line.indexOf('=');
@@ -500,11 +500,14 @@ export function loadConfig(text, availableKeys) {
   order = order.concat(avail.filter(k => !order.includes(k)));
   cfg.pet.action_order = order;
   let loop = (cfg.pet.loop || []).filter((k, i, a) => allowed.has(k) && a.indexOf(k) === i);
-  // ver<6 迁移：默认激活全部非触发动作，已有用户配置补入缺失的非触发动作（仅一次，保存后 ver=6 不再补）
+  // ver<6 迁移：默认激活全部非触发动作，已有用户配置补入缺失的非触发动作（仅一次，保存后 ver=7 不再补）
+  const hasExplicitLoop = typeof pet.loop === 'string';
   const migrateLoopV5 = (cfg.pet.ver || 0) < 6;
   const migrateOrderV7 = (cfg.pet.ver || 0) < 7;
   if (migrateLoopV5) {
-    for (const k of DEFAULT_LOOP) if (allowed.has(k) && !loop.includes(k)) loop.push(k);
+    if (!hasExplicitLoop || loop.length > 0) {
+      for (const k of DEFAULT_LOOP) if (allowed.has(k) && !loop.includes(k)) loop.push(k);
+    }
     cfg.pet.ver = 6;
   }
   // ver<7 迁移：触发动作统一移到动作顺序最后（组内相对顺序不变，仅一次）
@@ -541,7 +544,7 @@ export function loadConfig(text, availableKeys) {
     const n = parseInt(r.id.slice(1), 10) || 0;
     return Math.max(m, n);
   }, 0);
-  cfg.chars = {};
+  cfg.chars = Object.create(null);
   for (const name of ini.order) {
     if (!name.startsWith('char:')) continue;
     const cid = name.slice(5).trim();
@@ -694,7 +697,7 @@ export function serializeConfig(cfg) {
     '[pet]'
   ];
   const push = (k, v) => lines.push(`${k} = ${String(v == null ? '' : v).replace(/[\r\n]+/g, ' ')}`);
-  push('ver', Math.max(6, p.ver || 6));
+  push('ver', Math.max(7, p.ver || 7));
   push('character', p.character || 'dazhuang');
   push('x', p.x);
   push('y', p.y);
