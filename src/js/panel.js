@@ -65,7 +65,7 @@ let hotkeyHandler = null;
 let appliedWaiters = new Map(); // reqId -> resolve，applied 带请求 id 对应（M21）
 let saveReqSeq = 0;
 let panelInitialized = false;
-const HOVER_PREVIEW_DELAY = 420;
+const HOVER_PREVIEW_DELAY = 600;
 let endHoverPreview = null;
 
 function cancelHotkeyCapture() {
@@ -826,6 +826,14 @@ function openActionEditorModal(existingAct) {
             ? { mode: 'frame', closedFile: closedSource }
             : { mode: 'none' }
         };
+        if (!isNew && actionObj.skinOverrides && typeof actionObj.skinOverrides === 'object') {
+          const curOv = actionObj.skinOverrides[charState.variant];
+          if (curOv && typeof curOv === 'object') {
+            if (Number.isFinite(axVal)) curOv.ax = Math.round(axVal);
+            if (Number.isFinite(ayVal)) curOv.ay = Math.round(ayVal);
+            if (Number.isFinite(sVal) && sVal > 0) curOv.s = sVal;
+          }
+        }
         if (!projectileSource) delete actionObj.projectile;
 
         try {
@@ -860,7 +868,7 @@ function renderActions() {
       <div class="section">
         <div class="row"><div class="grow"><div class="label">顺序播放</div>
           <div class="desc">按下面的顺序依次播放（当前角色：${esc(activeChar.name)}）</div></div>${switchHtml(!!cfg.pet.seq, 'seq')}</div>
-        <div class="hint">勾选参与循环的动作，按住左侧把手可拖动排序；鼠标停留（触屏长按）动作项可实时预览，移开恢复。</div>
+        <div class="hint">勾选参与循环的动作，按住左侧把手可拖动排序；鼠标停留 0.6 秒（触屏长按）动作项可循环预览，移开恢复。</div>
         ${bridge.isDesktop() ? `
         <div class="btn-row" style="margin-top:8px">
           ${canEdit ? '<button class="btn primary" id="btn-add-action">+ 添加动作</button>' : ''}
@@ -1765,31 +1773,56 @@ function renderSetup() {
 
 // ---------------- 帮助 ----------------
 function renderHelp() {
+  const hideKey = (cfg && cfg.pet && cfg.pet.hide_key) || '未设置';
+  const shotKey = (cfg && cfg.pet && cfg.pet.shot_key) || 'Ctrl+Alt+S';
+  const shotOn = !!(cfg && cfg.pet && cfg.pet.shot_enabled);
+  const ringOn = !!(cfg && cfg.pet && cfg.pet.ring_menu);
   return {
     html() {
       return `
       <div class="section">
-        <div class="section-title">基础操作</div>
+        <div class="section-title">基础互动</div>
         <div class="list">
-          <div class="list-item"><div class="grow">拖动角色：移动到任意位置，快速甩出会抛出并落地翻滚</div></div>
-          <div class="list-item"><div class="grow">右键角色：打开这个设置面板</div></div>
-          <div class="list-item"><div class="grow">鼠标悬停 2 秒：害羞挠头</div></div>
-          <div class="list-item"><div class="grow">Ctrl + 滚轮：缩放桌宠大小</div></div>
-          <div class="list-item"><div class="grow">双击角色：取消正在展示的提醒</div></div>
-          <div class="list-item"><div class="grow">快捷键 ${esc(cfg.pet.hide_key)}：显示 / 隐藏桌宠</div></div>
+          <div class="list-item"><div class="grow">左键单击 / 拖拽：直接点击不会误切抓起动画；拖动移动时进入拎起摆动（支持 360° 旋转），松手可吸附窗口或快速甩出落地翻滚</div></div>
+          <div class="list-item"><div class="grow">右键角色：快速打开设置面板（可在「设置」关闭右键打开，避免与系统操作冲突）</div></div>
+          <div class="list-item"><div class="grow">鼠标悬停角色 2 秒：触发互动动作（默认害羞挠头）；双击角色可立即取消当前提醒与飞袜</div></div>
+          <div class="list-item"><div class="grow">Ctrl + 滚轮：以当前位置为中心自由缩放桌宠体型大小</div></div>
+          <div class="list-item"><div class="grow">显示 / 隐藏快捷键（${esc(hideKey)}）与系统托盘：支持一键隐藏、托盘「叫回大壮」以及调整同屏多只大壮（1~6 只）碰撞互动</div></div>
         </div>
       </div>
       <div class="section">
-        <div class="section-title">平台说明</div>
+        <div class="section-title">外观、动作与提醒</div>
+        <div class="list">
+          <div class="list-item"><div class="grow">外观与自定义角色：内置 9 套大壮服装，可导入本地角色文件夹、.zip / .deskboy 角色包，或创建全新自定义角色</div></div>
+          <div class="list-item"><div class="grow">动作编排与预览：支持勾选日常循环动作、拖动把手排序及「顺序 / 随机」播放；鼠标在动作项停留 0.6 秒会持续循环预览该动作并暂停后台自动切换，移开恢复</div></div>
+          <div class="list-item"><div class="grow">定时提醒：支持设定一次性或每日提醒，到点先举牌展示文字，随后触发扔袜子互动动画</div></div>
+        </div>
+      </div>
+      <div class="section">
+        <div class="section-title">陪伴与桌面功能</div>
+        <div class="list">
+          <div class="list-item"><div class="grow">窗口吸附与置顶：可开启跟随前台窗口顶边落座、任务栏防遮挡、全屏应用内强制置顶，以及屏幕边缘贴边偷看 / 新建文件夹围观</div></div>
+          <div class="list-item"><div class="grow">打字与声音响应：支持敲键盘弹出气泡互动、系统音量变化提示与扬声器播放音乐自动戴耳机听歌</div></div>
+          <div class="list-item"><div class="grow">长按圆环菜单（当前：${ringOn ? '已开启' : '默认关闭'}）：在「圆环」配置常用文件、文件夹或网址，按住角色 0.35 秒呼出径向菜单，拖到扇区或中心设置松手即可打开</div></div>
+          <div class="list-item"><div class="grow">全局截图与召唤（截图当前：${shotOn ? '已开启' : '默认关闭'}）：开启截图后按 ${esc(shotKey)} 可框选/复制/保存截图；桌面右键「召唤大壮」可触发纸飞机趣味互动（仅演出，绝不删除真实文件）</div></div>
+        </div>
+      </div>
+      <div class="section">
+        <div class="section-title">角色助手（编辑与制作）</div>
+        <div class="list">
+          <div class="list-item"><div class="grow">支持直接编辑并热保存原装大壮及自定义角色；原装支持一键恢复默认，自定义支持增删动作与绑定交互事件（日常 / 拎起 / 抛飞 / 落地 / 打字 / 悬停 / 听歌 / 举牌 / 投掷）</div></div>
+          <div class="list-item"><div class="grow">画布与点位：支持校准画布基准线、着地锚点、拎起抓点，以及可拖动旋转与缩放的微动区域（左右摆 / 点头 / 旋转 / 呼吸）和眨眼眼框</div></div>
+          <div class="list-item"><div class="grow">图片与撤销：支持替换当前帧图片、向当前动作导入多帧、导出当前帧 PNG、智能去底抠图与笔刷修边，全程支持 Ctrl+Z / Ctrl+Y 后退与前进及 ZIP / JSON 导出</div></div>
+        </div>
+      </div>
+      <div class="section">
+        <div class="section-title">平台差异与在线更新</div>
         <div class="hint">
-          Windows：支持跟随前台窗口、键盘打字互动、扬声器听歌检测、系统音量提示。<br>
-          macOS：支持跟随前台窗口（需要在系统设置中授予辅助功能权限）、音量提示；系统限制无法监听全局键盘与扬声器内容。<br>
-          Android：以悬浮窗运行，支持动作、拖拽、缩放、换肤与提醒；不支持跟随其它应用窗口与全局键盘监听。
+          Windows：完整支持跟随前台窗口、全屏置顶、键盘打字互动、扬声器听歌检测、音量提示、剪贴板快捷提醒、全局截图与召唤动画。<br>
+          macOS：支持跟随前台窗口（需在系统设置授予辅助功能权限）与音量提示；受系统权限限制，不支持全局键盘监听与系统音频捕获。<br>
+          Android：以悬浮窗模式运行，支持动作展示、拖拽、缩放、换肤与提醒，不支持跨应用窗口吸附与全局键盘监听。<br>
+          在线更新：在「设置」页点击「检查更新」即可获取新版（打开「检查测试版更新」可接收 Dev 测试版）；安装包下载后会强制校验 SHA256，校验通过后自动启动安装。
         </div>
-      </div>
-      <div class="section">
-        <div class="section-title">在线更新</div>
-        <div class="hint">在「设置」页点击「检查更新」即可检查更新；打开「检查测试版更新」可获取测试版。更新包会校验 SHA256，下载完成后自动启动安装程序。</div>
       </div>`;
     },
     bind() {}

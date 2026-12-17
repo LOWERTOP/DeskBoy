@@ -217,7 +217,8 @@ export class Engine {
     this.peekTilt = 0;
     // 传送门特效：{ t0, dur, dir: 'in' | 'out' }
     this.portal = null;
-    this.throwMirror = false; // 扔袜子末帧镜像：鼠标在右侧时朝右抛（原图手朝左）
+    this.throwMirror = false; // 扔袜子后两帧随鼠标位置左右镜像（原图手朝左）
+    this.forceLoop = false; // 悬停预览期间强制循环当前动作（含 once 模式）
     // 打字流汗：最近按键时间戳 → 每秒按键数 → 汗量
     this.keyTimes = [];
     this.sweat = 0;
@@ -784,6 +785,7 @@ export class Engine {
       this.fx = [];
       this.sweatDrops = [];
     }
+    if (this.dragging) this.setDragSpinPad(true);
   }
 
   _scaleTo(src, tw, th) {
@@ -873,17 +875,32 @@ export class Engine {
     return dragAct.grabPoint;
   }
 
-  grabPointStage() {
+  _clampedDragMetrics() {
     const dragId = this.resolveBinding('drag');
     const dragAct = dragId && this.charSpec && this.charSpec.actionMap.get(dragId);
     const tr = dragId ? this.poseTransform.get(dragId) : null;
     const grab = this.dragGrabPoint(dragAct);
-    if (grab && tr) {
-      const gx = (tr.dx + grab.x * tr.s) / this.CW;
-      const gy = (tr.dy + grab.y * tr.s) / this.CH;
-      return [gx * this.W, gy * this.petH];
-    }
-    return [this.W * 0.5, this.petH * 0.25];
+    const Wc = Math.max(1, this.Wc || 1);
+    const petHc = Math.max(1, this.petHc || 1);
+    const rawGx = (grab && tr && Number.isFinite(grab.x) && Number.isFinite(tr.dx) && Number.isFinite(tr.s))
+      ? ((tr.dx + grab.x * tr.s) / Math.max(1, this.CW)) * Wc
+      : Wc * 0.5;
+    const rawGy = (grab && tr && Number.isFinite(grab.y) && Number.isFinite(tr.dy) && Number.isFinite(tr.s))
+      ? ((tr.dy + grab.y * tr.s) / Math.max(1, this.CH)) * petHc
+      : petHc * 0.25;
+    const gxc = clamp(Number.isFinite(rawGx) ? rawGx : Wc * 0.5, 0, Wc);
+    const gyc = clamp(Number.isFinite(rawGy) ? rawGy : petHc * 0.25, 0, petHc);
+    // 动作帧已裁剪到 CW×CH 主画布内，旋转包围盒不应按未裁剪的原图外框无限膨胀
+    const sx0 = tr ? clamp((tr.dx / Math.max(1, this.CW)) * Wc, 0, Wc) : 0;
+    const sy0 = tr ? clamp((tr.dy / Math.max(1, this.CH)) * petHc, 0, petHc) : 0;
+    const sx1 = tr ? clamp(((tr.dx + tr.iw * tr.s) / Math.max(1, this.CW)) * Wc, 0, Wc) : Wc;
+    const sy1 = tr ? clamp(((tr.dy + tr.ih * tr.s) / Math.max(1, this.CH)) * petHc, 0, petHc) : petHc;
+    return { gxc, gyc, sx0, sy0, sx1, sy1, Wc, petHc };
+  }
+
+  grabPointStage() {
+    const m = this._clampedDragMetrics();
+    return [(m.gxc / m.Wc) * this.W, (m.gyc / m.petHc) * this.petH];
   }
 
   /**
@@ -893,24 +910,16 @@ export class Engine {
   setDragSpinPad(on) {
     let padLc = 0, padRc = 0, padTc = 0, padBc = 0;
     if (on && this.Wc > 0 && this.petHc > 0) {
-      const dragId = this.resolveBinding('drag');
-      const dragAct = dragId && this.charSpec && this.charSpec.actionMap.get(dragId);
-      const tr = dragId ? this.poseTransform.get(dragId) : null;
-      const grab = this.dragGrabPoint(dragAct);
-      const gxc = (grab && tr) ? ((tr.dx + grab.x * tr.s) / this.CW) * this.Wc : this.Wc * 0.5;
-      const gyc = (grab && tr) ? ((tr.dy + grab.y * tr.s) / this.CH) * this.petHc : this.petHc * 0.25;
-      const sx0 = tr ? (tr.dx / this.CW) * this.Wc : 0;
-      const sy0 = tr ? (tr.dy / this.CH) * this.petHc : 0;
-      const sx1 = tr ? ((tr.dx + tr.iw * tr.s) / this.CW) * this.Wc : this.Wc;
-      const sy1 = tr ? ((tr.dy + tr.ih * tr.s) / this.CH) * this.petHc : this.petHc;
-      const R = Math.ceil(Math.hypot(
-        Math.max(Math.abs(gxc - sx0), Math.abs(sx1 - gxc)),
-        Math.max(Math.abs(gyc - sy0), Math.abs(sy1 - gyc))
+      const m = this._clampedDragMetrics();
+      const rawR = Math.ceil(Math.hypot(
+        Math.max(Math.abs(m.gxc - m.sx0), Math.abs(m.sx1 - m.gxc)),
+        Math.max(Math.abs(m.gyc - m.sy0), Math.abs(m.sy1 - m.gyc))
       ) + 10);
-      padLc = Math.max(0, Math.ceil(R - gxc));
-      padRc = Math.max(0, Math.ceil(R - (this.Wc - gxc)));
-      padTc = Math.max(0, Math.ceil(R - (this.headroomC + gyc)));
-      padBc = Math.max(0, Math.ceil(R - (this.Hc - (this.headroomC + gyc))));
+      const R = Math.min(rawR, Math.ceil(Math.hypot(m.Wc, m.petHc) + 12));
+      padLc = Math.max(0, Math.ceil(R - m.gxc));
+      padRc = Math.max(0, Math.ceil(R - (m.Wc - m.gxc)));
+      padTc = Math.max(0, Math.ceil(R - (this.headroomC + m.gyc)));
+      padBc = Math.max(0, Math.ceil(R - (this.Hc - (this.headroomC + m.gyc))));
     }
     const changed = padLc !== this.spinPadLc || padRc !== this.spinPadRc
       || padTc !== this.spinPadTc || padBc !== this.spinPadBc;
@@ -946,16 +955,9 @@ export class Engine {
     const padB = this.spinPadBc || 0;
     const headTopY = padT + this.headroomC + (this.headTopY / this.CH) * this.petHc;
     const feetY = padT + this.headroomC + (this.feetY / this.CH) * this.petHc;
-    const dragId = this.resolveBinding('drag');
-    const dragAct = dragId && this.charSpec && this.charSpec.actionMap.get(dragId);
-    const tr = dragId ? this.poseTransform.get(dragId) : null;
-    const grab = this.dragGrabPoint(dragAct);
-    const grabX = padL + ((grab && tr)
-      ? ((tr.dx + grab.x * tr.s) / this.CW) * this.Wc
-      : this.Wc * 0.5);
-    const grabY = padT + ((grab && tr)
-      ? this.headroomC + ((tr.dy + grab.y * tr.s) / this.CH) * this.petHc
-      : this.headroomC + this.petHc * 0.25);
+    const m = this._clampedDragMetrics();
+    const grabX = padL + m.gxc;
+    const grabY = padT + this.headroomC + m.gyc;
     return {
       W: this.Wc + padL + padR, H: this.Hc + padT + padB,
       baseW: this.Wc, baseH: this.Hc,
@@ -1032,7 +1034,9 @@ export class Engine {
       this._frameSeqCache.set(cacheKey, cached);
     }
     const { seq, durs, total } = cached;
-    let t = mode === 'once' ? Math.min(elapsed, Math.max(0, total - 1e-4)) : (elapsed % total);
+    let t = (mode === 'once' && !this.forceLoop)
+      ? Math.min(elapsed, Math.max(0, total - 1e-4))
+      : (elapsed % total);
     for (let i = 0; i < seq.length; i++) {
       if (t < durs[i] || i === seq.length - 1) {
         return frames[seq[i]];
@@ -1956,9 +1960,8 @@ export class Engine {
       st.scale(1, this.squashK);
       st.drawImage(img, 0, -ay);
       st.restore();
-    } else if (this.throwMirror && meta0 && meta0.projectile &&
-      frame.idx === Math.min((this.actionFrames.get(this.act) || []).length - 1, meta0.projectile.launchFrame || 0)) {
-      // 抛掷帧镜像：绕锚点竖轴翻转，手的方向与鼠标侧一致，锚点不移位
+    } else if (this.isThrowMirrorFrame(meta0, frame.idx)) {
+      // 后两帧（准备投掷与出手帧）镜像：绕锚点竖轴翻转，手的方向与鼠标侧一致，锚点不移位
       const axStage = W * (this.anchorX / this.CW);
       st.save();
       st.translate(axStage * 2, 0);
@@ -2425,6 +2428,15 @@ export class Engine {
       ctx.fillText(line, x + w / 2, ty + i * lh, lineMaxW);
     });
     ctx.restore();
+  }
+
+  isThrowMirrorFrame(meta, frameIdx) {
+    if (!this.throwMirror || !meta || !meta.projectile) return false;
+    const frames = this.actionFrames.get(this.act) || [];
+    if (!frames.length) return false;
+    const launchIdx = Math.min(frames.length - 1, meta.projectile.launchFrame || 0);
+    const startIdx = frames.length >= 2 ? Math.max(0, launchIdx - 1) : launchIdx;
+    return frameIdx >= startIdx && frameIdx <= launchIdx;
   }
 
   hitMask(cols = 96, rows = 144) {
