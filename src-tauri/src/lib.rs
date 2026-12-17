@@ -90,6 +90,7 @@ pub struct AppState {
     pub hit_dirty: AtomicBool,
     pub pending_fx: Mutex<Vec<serde_json::Value>>,
     pub pending_sock: Mutex<Option<serde_json::Value>>,
+    pub pending_sock_preload: Mutex<Option<serde_json::Value>>,
     /// 每只桌宠窗口一份命中掩膜（多只大壮互不干扰）
     pub hit: Mutex<HashMap<String, HitMask>>,
     /// 每只桌宠窗口一份拖拽状态
@@ -135,6 +136,7 @@ impl AppState {
             hit_dirty: AtomicBool::new(true),
             pending_fx: Mutex::new(Vec::new()),
             pending_sock: Mutex::new(None),
+            pending_sock_preload: Mutex::new(None),
             hit: Mutex::new(HashMap::new()),
             dragging: Mutex::new(HashMap::new()),
             inst: Mutex::new(HashMap::new()),
@@ -936,6 +938,54 @@ fn encode_query_val(s: &str) -> String {
     out
 }
 
+fn build_hidden_sock_window(app: &AppHandle, state: &AppState) -> Result<WebviewWindow, String> {
+    state.sock_ready.store(false, Ordering::SeqCst);
+    let built = WebviewWindowBuilder::new(app, "sock", WebviewUrl::App("sock.html".into()))
+        .title("sock")
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focusable(false)
+        .visible(false)
+        .inner_size(SOCK_BOX, SOCK_BOX)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let _ = built.set_ignore_cursor_events(true);
+    Ok(built)
+}
+
+#[tauri::command]
+async fn sock_prepare(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    skin: String,
+    sprite_url: Option<String>,
+    sprite_urls: Option<Vec<String>>,
+) -> Result<(), String> {
+    let _g = async_lock(&SOCK_BUILD_LOCK).lock().await;
+    state.sock_hide_gen.fetch_add(1, Ordering::SeqCst);
+    let preload = serde_json::json!({
+        "skin": skin,
+        "spriteUrl": sprite_url,
+        "spriteUrls": sprite_urls
+    });
+    let existed = app.get_webview_window("sock").is_some();
+    if !existed {
+        let _ = build_hidden_sock_window(&app, &state)?;
+    }
+    let is_ready = existed && state.sock_ready.load(Ordering::SeqCst);
+    if !is_ready {
+        if let Ok(mut pre) = state.pending_sock_preload.lock() {
+            *pre = Some(preload.clone());
+        }
+    }
+    let _ = app.emit_to("sock", "sock-preload", preload);
+    Ok(())
+}
+
 #[tauri::command]
 async fn sock_start(
     app: AppHandle,
@@ -951,6 +1001,8 @@ async fn sock_start(
     sprite_url: Option<String>,
     sprite_urls: Option<Vec<String>>,
 ) -> Result<u64, String> {
+    // 先取建窗锁，避免重叠调用之间交错写 owner / pending_sock
+    let _g = async_lock(&SOCK_BUILD_LOCK).lock().await;
     // 来源仲裁（M17）：记录发起窗口与代次，后到者接管单 sock 窗口，
     // 先到者的 hide/move 带旧代次会被忽略，不误关接管者的飞袜
     let gen = SOCK_GEN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -965,30 +1017,17 @@ async fn sock_start(
     if let Ok(mut owner) = state.sock_owner.lock() {
         *owner = Some((source, gen));
     }
+    if let Ok(mut pre) = state.pending_sock_preload.lock() {
+        *pre = None;
+    }
     if let Ok(mut pending) = state.pending_sock.lock() {
         *pending = Some(payload.clone());
     }
-    let _g = async_lock(&SOCK_BUILD_LOCK).lock().await;
     let existed = app.get_webview_window("sock").is_some();
     let sock = if let Some(w) = app.get_webview_window("sock") {
         w
     } else {
-        state.sock_ready.store(false, Ordering::SeqCst);
-        let built = WebviewWindowBuilder::new(&app, "sock", WebviewUrl::App("sock.html".into()))
-            .title("sock")
-            .transparent(true)
-            .decorations(false)
-            .shadow(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .resizable(false)
-            .focusable(false)
-            .visible(false)
-            .inner_size(SOCK_BOX, SOCK_BOX)
-            .build()
-            .map_err(|e| e.to_string())?;
-        let _ = built.set_ignore_cursor_events(true);
-        built
+        build_hidden_sock_window(&app, &state)?
     };
     let mons = collect_monitors_cached(&sock, Some(&state));
     let mon_scale = monitor_for_point(&mons, x0, y0)
@@ -1016,6 +1055,11 @@ async fn sock_start(
 fn sock_take_pending(state: State<AppState>) -> Option<serde_json::Value> {
     state.sock_ready.store(true, Ordering::SeqCst);
     state.pending_sock.lock().ok().and_then(|mut s| s.take())
+}
+
+#[tauri::command]
+fn sock_take_preload(state: State<AppState>) -> Option<serde_json::Value> {
+    state.pending_sock_preload.lock().ok().and_then(|mut s| s.take())
 }
 
 #[tauri::command]
@@ -3344,10 +3388,12 @@ pub fn run() {
             show_pet,
             set_pets_hidden,
             cursor_pos,
+            sock_prepare,
             sock_start,
             sock_move,
             sock_hide,
             sock_take_pending,
+            sock_take_preload,
             open_panel,
             close_panel,
             set_panel_prefill,
@@ -3527,6 +3573,9 @@ pub fn run() {
                     st.sock_ready.store(false, Ordering::SeqCst);
                     if let Ok(mut pending) = st.pending_sock.lock() {
                         *pending = None;
+                    };
+                    if let Ok(mut pre) = st.pending_sock_preload.lock() {
+                        *pre = None;
                     };
                 } else if window.label() == "shot" {
                     platform::set_shot_hwnd(0);

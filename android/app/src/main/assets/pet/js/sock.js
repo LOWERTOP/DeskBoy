@@ -235,6 +235,8 @@ function frame() {
   rafId = 0;
   const t = performance.now() / 1000;
   if (fly) {
+    // 首个真实动画帧才锁定起飞计时：避免冷建/唤醒首帧迟滞把 SOCK_FLY_DUR 吃掉导致跳过空中飞行
+    if (fly.t0 === null) fly.t0 = t;
     const p = (t - fly.t0) / SOCK_FLY_DUR;
     if (p < 1) {
       const x = fly.x0 + (fly.tx - fly.x0) * p;
@@ -290,23 +292,44 @@ async function onFly(p) {
   }
   const y0 = p.y0, ty = p.ty;
   fly = {
-    t0: performance.now() / 1000,
+    t0: null,
     x0: p.x0, y0, tx: p.tx, ty,
     scale: p.scale || 0.4,
     frames: sp,
     arc: Math.max(40, 90 * (p.scale || 0.4)) * dpr
   };
   fx = null;
+  drawSock(fly.scale, 0, fly.frames);
+  sockMove(fly.x0, fly.y0, true);
   scheduleFrame();
 }
 
-if (TAURI && TAURI.event) {
-  TAURI.event.listen('sock-fly', e => onFly(e.payload || {}))
-    .catch(e => invoke('debug_log', { msg: 'sock listen fail ' + e }).catch(() => {}));
-  TAURI.event.listen('window-sync', setupCanvas).catch(() => {});
+async function onPreload(p) {
+  if (!p || fly || fx) return;
+  try {
+    await getSpriteFrames(p.skin || DEFAULT_SKIN, p.spriteUrls || p.spriteUrl || '');
+  } catch (_) {}
 }
-if (TAURI && TAURI.core) {
-  invoke('sock_take_pending')
-    .then(p => { if (p) onFly(p); })
-    .catch(() => {});
+
+async function boot() {
+  if (TAURI && TAURI.event) {
+    // 先等事件监听全部就绪，再 take_pending，消除“刚注册完前投递被吞”竞态
+    await TAURI.event.listen('sock-fly', e => onFly(e.payload || {}))
+      .catch(e => invoke('debug_log', { msg: 'sock listen fail ' + e }).catch(() => {}));
+    await TAURI.event.listen('sock-preload', e => onPreload(e.payload || {})).catch(() => {});
+    await TAURI.event.listen('window-sync', setupCanvas).catch(() => {});
+  }
+  if (TAURI && TAURI.core) {
+    try {
+      const p = await invoke('sock_take_pending');
+      if (p) {
+        await onFly(p);
+        return;
+      }
+      const pre = await invoke('sock_take_preload');
+      if (pre) await onPreload(pre);
+    } catch (_) {}
+  }
 }
+
+boot();

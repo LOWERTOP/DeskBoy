@@ -1429,11 +1429,12 @@ async function onSummon(p) {
     const throwAct = engine.resolveBinding('remindThrow');
     if (throwAct && engine.hasAction(throwAct)) {
       engine.setAction(throwAct, now(), { dwell: 1e9 });
-      await sleep(950);
       const meta = engine.getActionMeta(throwAct);
       const proj = meta && meta.projectile;
       const spriteUrl = (proj && proj.file)
         ? resolveAssetUrls(S.charSpec, engine.variantId, proj.file) : '';
+      bridge.sockPrepare(engine.variantId || S.cfg.pet.skin, spriteUrl);
+      await sleep(950);
       const hx = S.x + lay.W * s * 0.26;
       const hy = S.y + lay.H * s * 0.28;
       const mon = monitorAt(p.x, p.y);
@@ -2102,7 +2103,7 @@ function onKey(p) {
   S.typingUntil = t + TYPING_HOLD;
   S.shyActive = false;
   const typingAct = engine.resolveBinding('typing');
-  if (!S.phys && !S.remind && !S.dragging && !S.peek && !S.show && typingAct && engine.hasAction(typingAct)) {
+  if (!S.phys && !S.remind && !S.dragging && !S.peek && !S.show && !S.hoverPreview && typingAct && engine.hasAction(typingAct)) {
     S.typingActive = true;
     if (engine.act !== typingAct) {
       // 淡化过渡期（如刚切完其它动作）也直接抢占到打字动作，不能把按键反馈吞掉
@@ -2152,7 +2153,7 @@ function stopMusic(t) {
   S.musicOn = false;
   S.musicLoudT0 = 0;
   const musicAct = engine.resolveBinding('music');
-  if (musicAct && engine.act === musicAct) {
+  if (musicAct && engine.act === musicAct && !S.hoverPreview) {
     engine.setAction(engine.pickNext(), t, { dwell: 3 });
   }
 }
@@ -2227,6 +2228,8 @@ function endRemind(cancelled) {
 // 原图手朝左：鼠标在右侧 -> 镜像朝右抛；左侧保持原样。飞袜本就朝鼠标飞。
 let throwMirrorCycle = '';
 let throwLaunchedCycle = '';
+let throwLaunchingCycle = '';
+let throwPreparedCycle = '';
 let throwLastElapsed = -1; // 上游 2.2.6-17 修复：动作重入时重置发射去重
 let throwLastTryAt = -10; // 发射重试节流
 function updateThrowMirror(t) {
@@ -2235,6 +2238,8 @@ function updateThrowMirror(t) {
     engine.throwMirror = false;
     throwMirrorCycle = '';
     throwLaunchedCycle = '';
+    throwLaunchingCycle = '';
+    throwPreparedCycle = '';
     throwLastElapsed = -1;
     S.throwOriginX = undefined; // 跨动作不保留上次方向（M17）
     S.throwOriginAct = '';
@@ -2246,13 +2251,25 @@ function updateThrowMirror(t) {
   const elapsed = Math.max(0, t - engine.actT0);
   // 动作重入（再次预览同一动作）时 actT0 归零，cycle 回到 0，
   // 不清空去重记录会导致首轮不发射飞袜（上游 2.2.6-17 修复）。
-  if (elapsed < throwLastElapsed) { throwMirrorCycle = ''; throwLaunchedCycle = ''; }
+  if (elapsed < throwLastElapsed) {
+    throwMirrorCycle = '';
+    throwLaunchedCycle = '';
+    throwLaunchingCycle = '';
+    throwPreparedCycle = '';
+  }
   throwLastElapsed = elapsed;
   const cycleIdx = Math.floor(elapsed / total);
   // 去重键必须含 actT0：经其它动作快速切回/恢复预览时，中间动作可能不足一帧
   // tick，去重记录未被清空，旧键 sock:0 会吞掉重入后的第一轮发射
   // （表现为第一轮不扔、第二轮才扔）。每次进入动作 actT0 不同，第一轮必发射。
   const cycle = engine.act + ':' + engine.actT0.toFixed(3) + ':' + cycleIdx;
+  // 进入投掷动作首帧即预热 sock 窗口与飞袜贴图，避免到 launchFrame 时冷建 WebView 错失首轮飞行
+  if (IS_MAIN && !S.hidden && !S.show && !S.peek && !S.ring && throwPreparedCycle !== cycle) {
+    throwPreparedCycle = cycle;
+    const projFile = meta.projectile && meta.projectile.file;
+    const spriteUrl = projFile ? resolveAssetUrls(S.charSpec, engine.variantId, projFile) : '';
+    bridge.sockPrepare(engine.variantId || S.cfg.pet.skin, spriteUrl);
+  }
   // 真扔出袜子：所有激活路径（动作循环/手动预览）到抛掷帧每轮发射一次飞袜朝鼠标。
   // 提醒触发路径由 updateRemind 自行发射（带取消校验），此处跳过防双发。
   const launchIdx = Math.min(frames.length - 1, meta.projectile.launchFrame || 0);
@@ -2260,15 +2277,18 @@ function updateThrowMirror(t) {
   for (let i = 0; i < launchIdx; i++) launchAt += Math.max(0.05, frames[i].dur || meta.frameDur || 0.45);
   const inCycle = elapsed - cycleIdx * total;
   if (IS_MAIN && !S.hidden && !S.show && !S.peek && !S.ring
-      && !(S.remind && S.remind.phase === 'sock') && throwLaunchedCycle !== cycle
+      && !(S.remind && S.remind.phase === 'sock')
+      && throwLaunchedCycle !== cycle && throwLaunchingCycle !== cycle
       && inCycle >= launchAt && t - throwLastTryAt > 0.15) {
     // 成功确认后才消费去重：取光标/IPC 失败时本轮帧窗内节流重试，
-    // 不再一失败整轮无袜、等第二循环才有可能激活
+    // 加 throwLaunchingCycle 在途锁防异步等待期间并发重复发射
     throwLastTryAt = t;
     const cyc = cycle;
+    throwLaunchingCycle = cyc;
     launchProjectile(meta, { preview: true, action: engine.act })
       .then(ok => { if (ok) throwLaunchedCycle = cyc; })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => { if (throwLaunchingCycle === cyc) throwLaunchingCycle = ''; });
   }
   if (cycle === throwMirrorCycle) return;
   throwMirrorCycle = cycle;
@@ -2447,6 +2467,7 @@ async function onPanelCmd(p) {
     }
     case 'preview':
       if (p.action && engine.hasAction(p.action)) {
+        S.hoverPreview = null;
         S.typingActive = false;
         S.shyActive = false;
         engine.setAction(p.action, now(), { dwell: 4 });
@@ -2454,10 +2475,13 @@ async function onPanelCmd(p) {
       }
       break;
     case 'preview-hover':
-      // 动作界面鼠标划过/长按预览：实时切到该动作并保持，移开(preview-end)恢复原动作
+      // 动作界面鼠标停留/长按预览：实时切到该动作并暂停自动切换，移开(preview-end)恢复原动作
       if (p.action && engine.hasAction(p.action) && !S.dragging && !S.phys && !S.remind) {
         if (!S.hoverPreview) {
-          S.hoverPreview = { restore: engine.act, remain: Math.max(2, engine.dwellUntil - now()) };
+          S.hoverPreview = {
+            restore: engine.act,
+            remain: Math.max(2, Math.min(12, engine.dwellUntil - now()))
+          };
         }
         if (engine.act !== p.action) {
           S.typingActive = false;
@@ -2668,8 +2692,8 @@ function tickInner() {
 
   if (S.phys) updatePhysics(t);
 
-  // 动作自动切换
-  const busy = engine.blend || S.dragging || S.phys || S.remind || S.show;
+  // 动作自动切换（悬停预览期间暂停全部后台自动切换，避免竞态）
+  const busy = engine.blend || S.dragging || S.phys || S.remind || S.show || !!S.hoverPreview;
   const typingAct = engine.resolveBinding('typing');
   const hoverAct = engine.resolveBinding('hover');
   const musicAct = engine.resolveBinding('music');
@@ -2694,7 +2718,7 @@ function tickInner() {
 
   // 打字姿态守护：按键窗口内若动作未切过去或被其它状态打断后恢复，立刻切回打字；超时退出
   if (t < S.typingUntil && !S.hidden && !S.phys && !S.remind && !S.dragging && !S.show && !S.peek
-    && typingAct && engine.hasAction(typingAct)) {
+    && !S.hoverPreview && typingAct && engine.hasAction(typingAct)) {
     S.typingActive = true;
     if (engine.act !== typingAct && !engine.blend && !throwGuardActive(t)) {
       S.shyActive = false;
@@ -2727,7 +2751,7 @@ function tickInner() {
   // 听歌守护：电脑在出声却没在听歌动作（状态被拖拽/提醒/打字/预览切走后没恢复）
   // → 重新戴上耳机；出声停止超过阈值再摘掉
   if (S.cfg.pet.music && !S.hidden && !S.dragging && !S.remind && !S.phys && !S.show
-    && musicAct && engine.hasAction(musicAct)) {
+    && !S.hoverPreview && musicAct && engine.hasAction(musicAct)) {
     const loud = t - S.musicLoudLast < MUSIC_STOP;
     if (loud) {
       if (!S.musicOn) {

@@ -65,6 +65,8 @@ let hotkeyHandler = null;
 let appliedWaiters = new Map(); // reqId -> resolve，applied 带请求 id 对应（M21）
 let saveReqSeq = 0;
 let panelInitialized = false;
+const HOVER_PREVIEW_DELAY = 420;
+let endHoverPreview = null;
 
 function cancelHotkeyCapture() {
   if (hotkeyHandler) {
@@ -106,6 +108,7 @@ function actionBindingsMap(spec) {
 }
 
 function openModalDialog({ title, bodyHtml, footHtml, onMount }) {
+  if (endHoverPreview) endHoverPreview();
   const existing = document.getElementById('panel-modal');
   if (existing) {
     try { if (existing.open) existing.close(''); } catch (_) { /* 忽略 */ }
@@ -236,6 +239,7 @@ export async function initPanel(container, opts = {}) {
     await render();
   });
   bridge.on('panel-close', () => {
+    if (endHoverPreview) endHoverPreview();
     cancelHotkeyCapture();
     if (savePending) saveNow();
     const dlg = document.getElementById('panel-modal');
@@ -287,6 +291,10 @@ export async function initPanel(container, opts = {}) {
     if (e.key === 'Escape' && !captureHotkey && !document.querySelector('dialog[open]')) {
       bridge.closePanel();
     }
+  });
+  window.addEventListener('blur', () => { if (endHoverPreview) endHoverPreview(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && endHoverPreview) endHoverPreview();
   });
 }
 
@@ -430,6 +438,7 @@ function save() {
 }
 
 function switchPage(p) {
+  if (endHoverPreview) endHoverPreview();
   cancelHotkeyCapture();
   page = p;
   render();
@@ -437,6 +446,8 @@ function switchPage(p) {
 
 async function render() {
   if (!cfg) return;
+  if (endHoverPreview) endHoverPreview();
+  endHoverPreview = null;
   syncActiveChar();
   const v = bridge.version();
   const verText = `全平台版 v${esc(v)}`;
@@ -849,7 +860,7 @@ function renderActions() {
       <div class="section">
         <div class="row"><div class="grow"><div class="label">顺序播放</div>
           <div class="desc">按下面的顺序依次播放（当前角色：${esc(activeChar.name)}）</div></div>${switchHtml(!!cfg.pet.seq, 'seq')}</div>
-        <div class="hint">勾选参与循环的动作，按住左侧把手可拖动排序；鼠标划过（触屏长按）动作项可实时预览，移开恢复。</div>
+        <div class="hint">勾选参与循环的动作，按住左侧把手可拖动排序；鼠标停留（触屏长按）动作项可实时预览，移开恢复。</div>
         ${bridge.isDesktop() ? `
         <div class="btn-row" style="margin-top:8px">
           ${canEdit ? '<button class="btn primary" id="btn-add-action">+ 添加动作</button>' : ''}
@@ -945,47 +956,59 @@ function renderActions() {
           saveNow();
         });
       });
+      const actList = scope.querySelector('#act-list');
+      let dragEl = null;
+      let hoverTimer = null, longTimer = null, hoverKey = null;
+      const cancelHoverWait = () => {
+        clearTimeout(hoverTimer); hoverTimer = null;
+        clearTimeout(longTimer); longTimer = null;
+      };
+      const startHover = key => {
+        if (dragEl) return;
+        clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(() => {
+          hoverTimer = null;
+          if (dragEl) return;
+          hoverKey = key;
+          bridge.emit('panel-cmd', { cmd: 'preview-hover', action: key });
+        }, HOVER_PREVIEW_DELAY);
+      };
+      const endHover = () => {
+        cancelHoverWait();
+        if (hoverKey) { hoverKey = null; bridge.emit('panel-cmd', { cmd: 'preview-end' }); }
+      };
+      endHoverPreview = endHover;
+
       scope.querySelectorAll('[data-preview]').forEach(el => {
         el.addEventListener('click', () => {
+          cancelHoverWait();
+          hoverKey = null;
           bridge.emit('panel-cmd', { cmd: 'preview', action: el.dataset.preview });
         });
       });
-      // 划过预览：悬停动作项桌宠实时预览该动作，移开列表恢复；触屏长按等价
-      {
-        const actList = scope.querySelector('#act-list');
-        let hoverTimer = null, longTimer = null, hoverKey = null;
-        const startHover = key => {
-          clearTimeout(hoverTimer);
-          hoverTimer = setTimeout(() => {
-            hoverKey = key;
-            bridge.emit('panel-cmd', { cmd: 'preview-hover', action: key });
-          }, 120);
-        };
-        const endHover = () => {
-          clearTimeout(hoverTimer); clearTimeout(longTimer);
-          if (hoverKey) { hoverKey = null; bridge.emit('panel-cmd', { cmd: 'preview-end' }); }
-        };
-        if (actList) {
-          actList.querySelectorAll('.list-item').forEach(item => {
-            item.addEventListener('mouseenter', () => startHover(item.dataset.key));
-            item.addEventListener('pointerdown', ev => {
-              if (ev.pointerType === 'mouse') return;
-              if (ev.target.closest('input,button,.grip')) return;
-              clearTimeout(longTimer);
-              longTimer = setTimeout(() => {
-                hoverKey = item.dataset.key;
-                bridge.emit('panel-cmd', { cmd: 'preview-hover', action: hoverKey });
-              }, 350);
-            });
-            item.addEventListener('pointerup', endHover);
-            item.addEventListener('pointercancel', endHover);
+      // 停留预览：悬停动作项达到停留阈值后桌宠实时预览该动作，移开列表恢复；触屏长按等价
+      if (actList) {
+        actList.querySelectorAll('.list-item').forEach(item => {
+          item.addEventListener('mouseenter', () => startHover(item.dataset.key));
+          item.addEventListener('mouseleave', () => { clearTimeout(hoverTimer); hoverTimer = null; });
+          item.addEventListener('pointerdown', ev => {
+            if (ev.pointerType === 'mouse') return;
+            if (ev.target.closest('input,button,.grip')) return;
+            clearTimeout(longTimer);
+            longTimer = setTimeout(() => {
+              longTimer = null;
+              if (dragEl) return;
+              hoverKey = item.dataset.key;
+              bridge.emit('panel-cmd', { cmd: 'preview-hover', action: hoverKey });
+            }, 350);
           });
-          actList.addEventListener('mouseleave', endHover);
-        }
+          item.addEventListener('pointerup', endHover);
+          item.addEventListener('pointercancel', endHover);
+        });
+        actList.addEventListener('mouseleave', endHover);
       }
-      const list = scope.querySelector('#act-list');
+      const list = actList;
       if (!list) return;
-      let dragEl = null;
       const items = () => Array.from(list.querySelectorAll('.list-item'));
       const onMove = ev => {
         if (!dragEl) return;
@@ -1022,6 +1045,7 @@ function renderActions() {
         const grip = item.querySelector('.grip') || item;
         grip.addEventListener('pointerdown', ev => {
           if (ev.button !== 0) return;
+          endHover();
           dragEl = item;
           item.classList.add('dragging');
           window.addEventListener('pointermove', onMove, { passive: false });
