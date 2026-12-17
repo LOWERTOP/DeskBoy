@@ -1138,7 +1138,7 @@ fn finalize_staged_import(
         }
         let _ = fs::remove_dir_all(staged);
     }
-    let rev = monotonic_rev(now_millis(), true);
+    let rev = monotonic_rev_for(&final_id, now_millis(), true);
     let mut parts: Vec<String> = Vec::new();
     if name_changed || id_changed {
         parts.push(format!(
