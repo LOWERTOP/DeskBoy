@@ -1010,7 +1010,10 @@ function renderActions() {
               bridge.emit('panel-cmd', { cmd: 'preview-hover', action: hoverKey });
             }, 350);
           });
-          item.addEventListener('pointerup', endHover);
+          item.addEventListener('pointerup', ev => {
+            if (ev.pointerType === 'mouse') return;
+            endHover();
+          });
           item.addEventListener('pointercancel', endHover);
         });
         actList.addEventListener('mouseleave', endHover);

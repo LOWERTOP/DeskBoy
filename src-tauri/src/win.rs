@@ -84,6 +84,7 @@ extern "system" {
     fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
     fn IsWindowVisible(hwnd: isize) -> i32;
     fn IsWindow(hwnd: isize) -> i32;
+    fn ShowWindow(hwnd: isize, cmd_show: i32) -> i32;
     fn IsIconic(hwnd: isize) -> i32;
     fn GetClassNameW(hwnd: isize, buf: *mut u16, max: i32) -> i32;
     fn GetCursorPos(p: *mut Point) -> i32;
@@ -125,6 +126,7 @@ extern "system" {
         flags: u32,
     ) -> i32;
     fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
+    fn SetWindowLongW(hwnd: isize, index: i32, new_long: i32) -> i32;
     fn GetWindow(hwnd: isize, cmd: u32) -> isize;
     fn EnumWindows(cb: unsafe extern "system" fn(isize, isize) -> i32, param: isize) -> i32;
     fn RegisterClassW(wc: *const WndClassW) -> u16;
@@ -146,6 +148,8 @@ extern "system" {
     fn DefWindowProcW(hwnd: isize, msg: u32, wp: usize, lp: isize) -> isize;
     fn AddClipboardFormatListener(hwnd: isize) -> i32;
     fn RemoveClipboardFormatListener(hwnd: isize) -> i32;
+    fn IsClipboardFormatAvailable(format: u32) -> i32;
+    fn RegisterClipboardFormatW(name: *const u16) -> u32;
     fn GetDC(hwnd: isize) -> isize;
     fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
     fn GetSystemMetrics(index: i32) -> i32;
@@ -314,6 +318,13 @@ const GWL_STYLE: i32 = -16;
 const GWL_EXSTYLE: i32 = -20;
 const WS_CAPTION: i32 = 0x00C00000;
 const WS_EX_TOPMOST: i32 = 0x0000_0008;
+const WS_EX_TRANSPARENT: i32 = 0x0000_0020;
+const WS_EX_TOOLWINDOW: i32 = 0x0000_0080;
+const WS_EX_LAYERED: i32 = 0x0008_0000;
+const WS_EX_NOACTIVATE: i32 = 0x0800_0000;
+const SW_SHOWNOACTIVATE: i32 = 4;
+const CF_UNICODETEXT: u32 = 13;
+const CF_HDROP: u32 = 15;
 const GW_HWNDPREV: u32 = 3;
 const GW_OWNER: u32 = 4;
 
@@ -340,7 +351,6 @@ struct KeyEvent {
     vk: u32,
     scan: u32,
     flags: u32,
-    fg: isize,
     shift: bool,
     ctrl: bool,
     alt: bool,
@@ -351,6 +361,9 @@ static KEY_TX: OnceLock<mpsc::Sender<KeyEvent>> = OnceLock::new();
 static KEY_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static Z_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static CLIP_HWND: AtomicIsize = AtomicIsize::new(0);
+static CLIP_TX: OnceLock<mpsc::Sender<u64>> = OnceLock::new();
+static CLIP_SEQ: AtomicU64 = AtomicU64::new(0);
+static CLIP_STOP: AtomicBool = AtomicBool::new(false);
 static Z_EVENT_LAST_MS: AtomicU64 = AtomicU64::new(0);
 static PET_HWND: AtomicIsize = AtomicIsize::new(0);
 static PET_HWNDS: OnceLock<std::sync::Mutex<Vec<isize>>> = OnceLock::new();
@@ -358,15 +371,21 @@ static FX_HWND: AtomicIsize = AtomicIsize::new(0);
 static SHOT_HWND: AtomicIsize = AtomicIsize::new(0);
 static TASKBAR_GUARD: AtomicBool = AtomicBool::new(true);
 static PIN_TOPMOST: AtomicBool = AtomicBool::new(false);
+static PET_VISIBLE: AtomicBool = AtomicBool::new(true);
 static Z_EPOCH: OnceLock<Instant> = OnceLock::new();
 /// 每只桌宠各自的抬升节流（旧实现全局共享，多只时同一轮只有第一只被抬）
 static Z_LAST_RAISE: OnceLock<std::sync::Mutex<std::collections::HashMap<isize, u64>>> =
     OnceLock::new();
-/// 键盘/剪贴板采集开关下沉到 Rust：关掉时钩子真正卸载，不拦截/不上报
+/// 键盘/剪贴板采集开关下沉到 Rust：关掉或桌宠隐藏时钩子真正卸载，不拦截/不上报
 static KEY_ENABLED: AtomicBool = AtomicBool::new(true);
 static CLIP_ENABLED: AtomicBool = AtomicBool::new(true);
 /// 剪贴板开关刚打开时先把当前内容记为基线，避免把旧内容当新复制上报
 static CLIP_RESEED: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+fn key_hook_wanted() -> bool {
+    KEY_ENABLED.load(Ordering::Relaxed) && PET_VISIBLE.load(Ordering::Relaxed)
+}
 
 pub fn set_key_enabled(on: bool) {
     let prev = KEY_ENABLED.swap(on, Ordering::Relaxed);
@@ -374,7 +393,19 @@ pub fn set_key_enabled(on: bool) {
         let tid = KEY_THREAD_ID.load(Ordering::Relaxed);
         if tid != 0 {
             unsafe {
-                PostThreadMessageW(tid, WM_APP_TOGGLE_HOOK, if on { 1 } else { 0 }, 0);
+                PostThreadMessageW(tid, WM_APP_TOGGLE_HOOK, if key_hook_wanted() { 1 } else { 0 }, 0);
+            }
+        }
+    }
+}
+
+pub fn set_pet_visible(visible: bool) {
+    let prev = PET_VISIBLE.swap(visible, Ordering::Relaxed);
+    if prev != visible {
+        let tid = KEY_THREAD_ID.load(Ordering::Relaxed);
+        if tid != 0 {
+            unsafe {
+                PostThreadMessageW(tid, WM_APP_TOGGLE_HOOK, if key_hook_wanted() { 1 } else { 0 }, 0);
             }
         }
     }
@@ -396,6 +427,10 @@ pub fn set_clip_enabled(on: bool) {
 }
 
 pub fn shutdown_hooks() {
+    CLIP_STOP.store(true, Ordering::Relaxed);
+    if let Some(tx) = CLIP_TX.get() {
+        let _ = tx.send(0);
+    }
     let ktid = KEY_THREAD_ID.load(Ordering::Relaxed);
     if ktid != 0 {
         unsafe { PostThreadMessageW(ktid, WM_APP_QUIT_HOOK, 0, 0); }
@@ -810,6 +845,33 @@ pub fn bring_topmost_no_activate(hwnd: isize) {
     }
 }
 
+/// 以不抢焦点/不激活的方式显示窗口，并按需附加穿透样式（飞袜等覆盖窗避免触发 panel blur）
+pub fn show_window_no_activate(hwnd: isize, topmost: bool, click_through: bool) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let mut ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        ex |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        if click_through {
+            ex |= WS_EX_TRANSPARENT | WS_EX_LAYERED;
+        }
+        SetWindowLongW(hwnd, GWL_EXSTYLE, ex);
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let z = if topmost { HWND_TOPMOST } else { 0 };
+        let zflag = if topmost { 0 } else { SWP_NOZORDER };
+        SetWindowPos(
+            hwnd,
+            z,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER | zflag,
+        );
+    }
+}
+
 /// 防止任务栏或预览缩略图压住桌宠：只有当失去置顶或任务栏确实排在桌宠上方时才抬升，
 /// 避免坐于任务栏上时每秒10次反复抢 TOPMOST 压住输入法候选窗或画中画，且始终避让系统右键菜单。
 pub fn ensure_above_taskbar(pet_hwnd: isize, _panel_hwnd: Option<isize>, guard: bool) {
@@ -938,7 +1000,12 @@ unsafe extern "system" fn z_event_proc(
     _event_thread: u32,
     _event_time: u32,
 ) {
-    if id_object != OBJID_WINDOW {
+    if id_object != OBJID_WINDOW || !PET_VISIBLE.load(Ordering::Relaxed) {
+        return;
+    }
+    let pin = PIN_TOPMOST.load(Ordering::Relaxed);
+    let guard = TASKBAR_GUARD.load(Ordering::Relaxed);
+    if !pin && !guard && event != EVENT_SYSTEM_FOREGROUND {
         return;
     }
     let trigger = if event == EVENT_SYSTEM_FOREGROUND || event == EVENT_OBJECT_REORDER {
@@ -955,13 +1022,11 @@ unsafe extern "system" fn z_event_proc(
         let epoch = Z_EPOCH.get_or_init(Instant::now);
         let now_ms = epoch.elapsed().as_millis() as u64 + 1;
         let prev = Z_EVENT_LAST_MS.load(Ordering::Relaxed);
-        if now_ms.saturating_sub(prev) < 25 {
+        if now_ms.saturating_sub(prev) < 80 {
             return;
         }
         Z_EVENT_LAST_MS.store(now_ms, Ordering::Relaxed);
     }
-    let pin = PIN_TOPMOST.load(Ordering::Relaxed);
-    let guard = TASKBAR_GUARD.load(Ordering::Relaxed);
     for pet in live_pet_hwnds() {
         if pin {
             if event == EVENT_SYSTEM_FOREGROUND {
@@ -990,8 +1055,17 @@ pub fn start_zorder_guard(pet_hwnd: isize, _panel_hwnd: isize) {
             0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
-        let hook = SetWinEventHook(
+        let show_hook = SetWinEventHook(
             EVENT_OBJECT_SHOW,
+            EVENT_OBJECT_SHOW,
+            0,
+            z_event_proc,
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        let reorder_hook = SetWinEventHook(
+            EVENT_OBJECT_REORDER,
             EVENT_OBJECT_REORDER,
             0,
             z_event_proc,
@@ -999,7 +1073,7 @@ pub fn start_zorder_guard(pet_hwnd: isize, _panel_hwnd: isize) {
             0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
-        if hook == 0 && fg_hook == 0 {
+        if fg_hook == 0 && show_hook == 0 && reorder_hook == 0 {
             return;
         }
         let mut msg: Msg = std::mem::zeroed();
@@ -1011,11 +1085,12 @@ pub fn start_zorder_guard(pet_hwnd: isize, _panel_hwnd: isize) {
             DispatchMessageW(&msg);
         }
         if fg_hook != 0 { let _ = UnhookWinEvent(fg_hook); }
-        if hook != 0 { let _ = UnhookWinEvent(hook); }
+        if show_hook != 0 { let _ = UnhookWinEvent(show_hook); }
+        if reorder_hook != 0 { let _ = UnhookWinEvent(reorder_hook); }
     });
 }
 
-fn vk_text(ev: KeyEvent) -> Option<String> {
+fn vk_text(ev: KeyEvent, fg: isize) -> Option<String> {
     // 中文输入法（IME）组词期间系统钩子会收到 VK_PROCESSKEY (0xE5)，
     // 通过扫描码反解真实物理键，避免打开中文输入法时打字动画与气泡完全失效
     let vk = if ev.vk == 0xE5 {
@@ -1081,8 +1156,8 @@ fn vk_text(ev: KeyEvent) -> Option<String> {
             state[0x14] = 0x01;
         }
         let mut buf = [0u16; 8];
-        let tid = if ev.fg != 0 {
-            GetWindowThreadProcessId(ev.fg, std::ptr::null_mut())
+        let tid = if fg != 0 {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
         } else {
             0
         };
@@ -1134,7 +1209,7 @@ fn vk_name(vk: u32) -> Option<&'static str> {
 
 unsafe extern "system" fn hook_proc(code: i32, wp: usize, lp: isize) -> isize {
     if code >= 0
-        && KEY_ENABLED.load(Ordering::Relaxed)
+        && key_hook_wanted()
         && (wp as u32 == WM_KEYDOWN || wp as u32 == WM_SYSKEYDOWN)
     {
         let kb = &*(lp as *const KeyHook);
@@ -1147,7 +1222,6 @@ unsafe extern "system" fn hook_proc(code: i32, wp: usize, lp: isize) -> isize {
                 vk: kb.vk_code,
                 scan: kb.scan_code,
                 flags: kb.flags,
-                fg: GetForegroundWindow(),
                 shift,
                 ctrl,
                 alt,
@@ -1178,14 +1252,15 @@ pub fn start_keyboard_hook(app: AppHandle) {
     }
     std::thread::spawn(move || {
         while let Ok(ev) = rx.recv() {
+            if !key_hook_wanted() {
+                continue;
+            }
+            let fg = unsafe { GetForegroundWindow() };
             // 只跳过设置/校准器/截图等带输入的窗口，桌宠本体被点击激活时不抑制打字动画
-            if ours(ev.fg) && !is_pet_hwnd(ev.fg) {
+            if ours(fg) && !is_pet_hwnd(fg) {
                 continue;
             }
-            if !KEY_ENABLED.load(Ordering::Relaxed) {
-                continue;
-            }
-            if let Some(ch) = vk_text(ev) {
+            if let Some(ch) = vk_text(ev, fg) {
                 if ch.chars().count() <= 5 {
                     // 只发主宠窗口，不广播到 panel/calibrator 等每个 WebView
                     if let Some(pet) = app.get_webview_window("pet") {
@@ -1198,7 +1273,7 @@ pub fn start_keyboard_hook(app: AppHandle) {
     std::thread::spawn(|| unsafe {
         KEY_THREAD_ID.store(GetCurrentThreadId(), Ordering::Relaxed);
         let hmod = GetModuleHandleW(std::ptr::null());
-        let mut hook = if KEY_ENABLED.load(Ordering::Relaxed) {
+        let mut hook = if key_hook_wanted() {
             SetWindowsHookExW(WH_KEYBOARD_LL, hook_proc, hmod, 0)
         } else {
             0
@@ -1209,7 +1284,7 @@ pub fn start_keyboard_hook(app: AppHandle) {
                 break;
             }
             if msg.message == WM_APP_TOGGLE_HOOK {
-                let want = KEY_ENABLED.load(Ordering::Relaxed);
+                let want = key_hook_wanted();
                 if want && hook == 0 {
                     hook = SetWindowsHookExW(WH_KEYBOARD_LL, hook_proc, hmod, 0);
                 } else if !want && hook != 0 {
@@ -1227,11 +1302,39 @@ pub fn start_keyboard_hook(app: AppHandle) {
     });
 }
 
-// 事件驱动剪贴板监听（WM_CLIPBOARDUPDATE），避免定时轮询打开剪贴板与其它程序争抢
+// 事件驱动剪贴板监听（WM_CLIPBOARDUPDATE）：只向防抖工作线程投递序号，不在 WndProc 同步抢剪贴板锁
+fn spreadsheet_clip_formats() -> &'static [u32] {
+    static FMTS: OnceLock<Vec<u32>> = OnceLock::new();
+    FMTS.get_or_init(|| {
+        ["Biff12", "Biff8", "XML Spreadsheet", "ET.Sheet"]
+            .iter()
+            .filter_map(|name| {
+                let w = wide(name);
+                let id = unsafe { RegisterClipboardFormatW(w.as_ptr()) };
+                if id != 0 { Some(id) } else { None }
+            })
+            .collect()
+    })
+}
+
+fn should_skip_clipboard_read() -> bool {
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
+            return true;
+        }
+        if IsClipboardFormatAvailable(CF_HDROP) != 0 {
+            return true;
+        }
+        for &fmt in spreadsheet_clip_formats() {
+            if IsClipboardFormatAvailable(fmt) != 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 struct ClipState {
-    app: AppHandle,
-    last: String,
-    cb: Option<arboard::Clipboard>,
     listening: bool,
 }
 
@@ -1246,6 +1349,10 @@ unsafe extern "system" fn clip_wnd_proc(
     lp: isize,
 ) -> isize {
     if msg == WM_APP_QUIT_HOOK {
+        CLIP_STOP.store(true, Ordering::Relaxed);
+        if let Some(tx) = CLIP_TX.get() {
+            let _ = tx.send(0);
+        }
         CLIP_STATE.with(|slot| {
             if let Some(st) = slot.borrow_mut().as_mut() {
                 if st.listening {
@@ -1266,16 +1373,11 @@ unsafe extern "system" fn clip_wnd_proc(
                     if !st.listening {
                         st.listening = AddClipboardFormatListener(hwnd) != 0;
                     }
-                    if CLIP_RESEED.swap(false, Ordering::Relaxed) {
-                        if st.cb.is_none() {
-                            st.cb = arboard::Clipboard::new().ok();
+                    if CLIP_RESEED.load(Ordering::Relaxed) {
+                        if let Some(tx) = CLIP_TX.get() {
+                            let seq = CLIP_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+                            let _ = tx.send(seq);
                         }
-                        st.last = st
-                            .cb
-                            .as_mut()
-                            .and_then(|c| c.get_text().ok())
-                            .map(|t| t.trim().to_string())
-                            .unwrap_or_default();
                     }
                 } else if st.listening {
                     let _ = RemoveClipboardFormatListener(hwnd);
@@ -1286,42 +1388,28 @@ unsafe extern "system" fn clip_wnd_proc(
         return 0;
     }
     if msg == WM_CLIPBOARDUPDATE {
-        if !CLIP_ENABLED.load(Ordering::Relaxed) {
+        if !CLIP_ENABLED.load(Ordering::Relaxed) || should_skip_clipboard_read() {
             return 0;
         }
-        CLIP_STATE.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            if let Some(st) = slot.as_mut() {
-                if st.cb.is_none() {
-                    st.cb = arboard::Clipboard::new().ok();
-                }
-                if let Some(cb) = st.cb.as_mut() {
-                    if let Ok(text) = cb.get_text() {
-                        let text = text.trim().to_string();
-                        if CLIP_RESEED.swap(false, Ordering::Relaxed) {
-                            st.last = text;
-                            return;
-                        }
-                        if !text.is_empty() && text != st.last && text.chars().count() <= 500 {
-                            st.last = text.clone();
-                            if let Some(pet) = st.app.get_webview_window("pet") {
-                                let _ = pet.emit("clip", serde_json::json!({ "text": text }));
-                            }
-                        }
-                    }
-                }
-            }
-        });
+        if let Some(tx) = CLIP_TX.get() {
+            let seq = CLIP_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+            let _ = tx.send(seq);
+        }
         return 0;
     }
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
 pub fn start_clipboard_listener(app: AppHandle) {
+    let (tx, rx) = mpsc::channel::<u64>();
+    if CLIP_TX.set(tx).is_err() {
+        return;
+    }
+    // 工作线程延迟读取剪贴板，避免阻塞 WM_CLIPBOARDUPDATE 或与 Excel/WPS 延迟渲染冲突
     std::thread::spawn(move || {
-        let mut cb = arboard::Clipboard::new().ok();
-        let initial_on = CLIP_ENABLED.load(Ordering::Relaxed);
-        let seed = if initial_on {
+        let mut cb: Option<arboard::Clipboard> = None;
+        let mut last = if CLIP_ENABLED.load(Ordering::Relaxed) && !should_skip_clipboard_read() {
+            cb = arboard::Clipboard::new().ok();
             cb.as_mut()
                 .and_then(|c| c.get_text().ok())
                 .map(|t| t.trim().to_string())
@@ -1329,13 +1417,52 @@ pub fn start_clipboard_listener(app: AppHandle) {
         } else {
             String::new()
         };
+        while let Ok(mut seq) = rx.recv() {
+            if CLIP_STOP.load(Ordering::Relaxed) {
+                break;
+            }
+            for _ in 0..4 {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                let mut newer = false;
+                while let Ok(next) = rx.try_recv() {
+                    if next > seq {
+                        seq = next;
+                        newer = true;
+                    }
+                }
+                if !newer || CLIP_STOP.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+            if CLIP_STOP.load(Ordering::Relaxed) {
+                break;
+            }
+            if !CLIP_ENABLED.load(Ordering::Relaxed) || should_skip_clipboard_read() {
+                continue;
+            }
+            if cb.is_none() {
+                cb = arboard::Clipboard::new().ok();
+            }
+            if let Some(c) = cb.as_mut() {
+                if let Ok(text) = c.get_text() {
+                    let text = text.trim().to_string();
+                    if CLIP_RESEED.swap(false, Ordering::Relaxed) {
+                        last = text;
+                        continue;
+                    }
+                    if !text.is_empty() && text != last && text.chars().count() <= 500 {
+                        last = text.clone();
+                        if let Some(pet) = app.get_webview_window("pet") {
+                            let _ = pet.emit("clip", serde_json::json!({ "text": text }));
+                        }
+                    }
+                }
+            }
+        }
+    });
+    std::thread::spawn(move || {
         CLIP_STATE.with(|slot| {
-            *slot.borrow_mut() = Some(ClipState {
-                app,
-                last: seed,
-                cb,
-                listening: false,
-            });
+            *slot.borrow_mut() = Some(ClipState { listening: false });
         });
         unsafe {
             let hmod = GetModuleHandleW(std::ptr::null());
@@ -1372,7 +1499,7 @@ pub fn start_clipboard_listener(app: AppHandle) {
                 return;
             }
             CLIP_HWND.store(hwnd, Ordering::Relaxed);
-            if initial_on {
+            if CLIP_ENABLED.load(Ordering::Relaxed) {
                 let ok = AddClipboardFormatListener(hwnd) != 0;
                 CLIP_STATE.with(|slot| {
                     if let Some(st) = slot.borrow_mut().as_mut() {

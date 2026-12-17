@@ -27,8 +27,8 @@ android {
         applicationId = "com.dazhuang.pet"
         minSdk = 26
         targetSdk = 34
-        versionCode = 20061
-        versionName = "2.3.0-5-Dev.17"
+        versionCode = 20062
+        versionName = "2.3.0-5-Dev.18"
     }
 
     signingConfigs {
