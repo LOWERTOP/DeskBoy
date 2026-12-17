@@ -287,11 +287,6 @@ export async function initPanel(container, opts = {}) {
     if (b) b.style.display = 'none';
     setUpdateStatus('下载失败：' + ((p && p.msg) || '下载失败'));
   });
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && !captureHotkey && !document.querySelector('dialog[open]')) {
-      bridge.closePanel();
-    }
-  });
   window.addEventListener('blur', () => { if (endHoverPreview) endHoverPreview(); });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && endHoverPreview) endHoverPreview();
@@ -409,7 +404,7 @@ function save() {
     'autostart', 'backlight', 'music_peak', 'right_click',
     'key_log', 'pin_topmost', 'beta_update',
     'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_enabled', 'shot_key',
-    'summon_menu', 'instances'];
+    'summon_menu', 'instances', 'proxy_mode', 'proxy_url'];
   const pet = {};
   for (const k of keep) pet[k] = Array.isArray(cfg.pet[k]) ? cfg.pet[k].slice() : cfg.pet[k];
   const patch = {
@@ -616,12 +611,10 @@ function renderHome() {
       scope.querySelector('#btn-hide').addEventListener('click', async () => {
         await bridge.emit('panel-cmd', { cmd: 'set-hidden', hidden: true });
         toast(embedded ? '已隐藏，可在 APP 首页重新显示' : `已隐藏，按快捷键 ${cfg.pet.hide_key || 'Ctrl+Alt+H'} 唤回`);
-        setTimeout(() => bridge.closePanel(), 250);
       });
       scope.querySelector('#btn-recall').addEventListener('click', async () => {
         await bridge.emit('panel-cmd', { cmd: 'recall' });
         toast('已经把人叫回屏幕右下角');
-        setTimeout(() => bridge.closePanel(), 250);
       });
       scope.querySelector('#btn-quit').addEventListener('click', async () => {
         await save();
@@ -1564,6 +1557,19 @@ function renderSetup() {
         <div id="up-actions" style="display:flex;gap:8px;margin-top:8px">${updateInfo ? `<button class="btn primary" id="up-dl" ${updateBusy ? 'disabled' : ''}>下载并安装</button><button class="btn ghost" id="up-note">更新说明</button>` : ''}</div>
         <div class="row"><div class="grow"><div class="label">检查测试版更新</div>
           <div class="desc">打开后检查辅助开发仓库最新测试版；关闭则仅更新正式版本</div></div>${switchHtml(!!p.beta_update, 'beta_update')}</div>
+        <div class="row"><div class="grow"><div class="label">网络代理</div>
+          <div class="desc">控制检查更新与下载安装包时是否跟随系统代理或指定代理服务器</div></div>
+          <select class="input" id="proxy-mode" style="width:170px">
+            <option value="system" ${(p.proxy_mode || 'system') === 'system' ? 'selected' : ''}>跟随系统代理</option>
+            <option value="direct" ${p.proxy_mode === 'direct' ? 'selected' : ''}>直连（不用代理）</option>
+            <option value="custom" ${p.proxy_mode === 'custom' ? 'selected' : ''}>自定义代理</option>
+          </select>
+        </div>
+        <div class="row" id="proxy-url-row" style="display:${p.proxy_mode === 'custom' ? 'flex' : 'none'}"><div class="grow">
+          <div class="label">代理地址</div>
+          <div class="desc">支持 http://、https://、socks5://、socks5h://</div></div>
+          <input class="input" id="proxy-url" placeholder="http://127.0.0.1:7890" value="${esc(p.proxy_url || '')}" style="width:230px">
+        </div>
       </div>
       ${bridge.isAndroid() ? '' : `
       <div class="section">
@@ -1642,6 +1648,24 @@ function renderSetup() {
           });
         }
       };
+      const proxyModeEl = scope.querySelector('#proxy-mode');
+      const proxyUrlRow = scope.querySelector('#proxy-url-row');
+      const proxyUrlEl = scope.querySelector('#proxy-url');
+      if (proxyModeEl) {
+        proxyModeEl.addEventListener('change', () => {
+          cfg.pet.proxy_mode = proxyModeEl.value;
+          if (proxyUrlRow) proxyUrlRow.style.display = cfg.pet.proxy_mode === 'custom' ? 'flex' : 'none';
+          scheduleSave();
+        });
+      }
+      if (proxyUrlEl) {
+        const onProxyUrl = () => {
+          cfg.pet.proxy_url = proxyUrlEl.value.trim();
+          scheduleSave();
+        };
+        proxyUrlEl.addEventListener('input', onProxyUrl);
+        proxyUrlEl.addEventListener('change', onProxyUrl);
+      }
       wireUpdateActions(scope.querySelector('#up-actions'));
       scope.querySelector('#up-check').addEventListener('click', async () => {
         if (updateBusy) return; // 单飞：检查/下载中重复点击直接忽略（S8）

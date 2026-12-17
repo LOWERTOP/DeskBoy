@@ -610,7 +610,7 @@ async function getRawActionMedia(spec, variantId, act) {
       const mf = media.frames[mi];
       const rawW = mf.source.naturalWidth || mf.source.width || 1;
       const rawH = mf.source.naturalHeight || mf.source.height || 1;
-      const effRef = inferLegacyRefSize(f.file, rawW, rawH, f);
+      const effRef = inferLegacyRefSize(f.file, rawW, rawH, f, effectiveFrameParams(act, i));
       if (effRef && !f.refSize) {
         f.refSize = effRef;
         if (!userTouchedSinceLoad) {
@@ -965,8 +965,9 @@ function buildExportManifest(variantIds = null) {
         const fo = { file: f.file };
         if (Number.isFinite(f.ax)) fo.ax = Math.round(f.ax);
         if (Number.isFinite(f.ay)) fo.ay = Math.round(f.ay);
-        if (Number.isFinite(f.s)) fo.s = Math.round(f.s * 100) / 100;
+        if (Number.isFinite(f.s)) fo.s = Math.round(f.s * 10000) / 10000;
         if (Number.isFinite(f.dur)) fo.dur = f.dur;
+        if (f.noLegacyRef) fo.noLegacyRef = true;
         if (Array.isArray(f.refSize) && f.refSize.length >= 2) {
           fo.refSize = [Math.round(f.refSize[0]), Math.round(f.refSize[1])];
         }
@@ -1758,7 +1759,7 @@ async function syncInputs() {
     $('inAx').value = Math.round(f.ax);
     $('inAy').value = Math.round(f.ay);
   }
-  $('inS').value = f.s.toFixed(2);
+  $('inS').value = String(Number(f.s.toFixed(4)));
   $('inSRange').value = clamp(f.s, 0.02, 8);
   $('btnClearGrab').style.display = effectiveGrabPoint(act) ? 'inline-block' : 'none';
   syncMicroInputs();
@@ -3625,6 +3626,11 @@ async function replaceCurrentImageFile(file) {
   const prevRaw = rawList[Math.min(safeIdx, rawList.length - 1)];
   const prevW = prevRaw ? prevRaw.w : 0;
   const prevH = prevRaw ? prevRaw.h : 0;
+  const prevParams = effectiveFrameParams(act, safeIdx);
+  let prevBounds = null;
+  if (prevRaw && prevRaw.source) {
+    try { prevBounds = computeOpaqueBounds(prevRaw.source); } catch (_) { prevBounds = null; }
+  }
   const canvas = sourceToCanvas(decoded.frames[0].source);
   const pngBytes = await canvasToPngBytes(canvas);
   const url = blobUrlFromBytes(pngBytes);
@@ -3663,6 +3669,7 @@ async function replaceCurrentImageFile(file) {
   });
 
   f.file = newRel;
+  f.noLegacyRef = true;
   delete f.refSize;
   if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
   if (curSpec.blobMap instanceof Map) {
@@ -3678,16 +3685,57 @@ async function replaceCurrentImageFile(file) {
   }
 
   act.userEdited = true;
-  if (prevW !== canvas.width || prevH !== canvas.height) {
-    const fit = computeAutoFit(canvas, curSpec.canvas);
-    const slot = ensureWritableFrameParams(act, safeIdx);
-    slot.ax = fit.ax;
-    slot.ay = fit.ay;
-    const cw = curSpec.canvas.width, ch = curSpec.canvas.height;
-    if (!Number.isFinite(slot.s) || canvas.width > cw * 0.92 || canvas.height > ch * 0.92
-      || (fit.bounds.w < cw * 0.22 && fit.bounds.h < ch * 0.22)) {
-      slot.s = fit.s;
+  const slot = ensureWritableFrameParams(act, safeIdx);
+  slot.noLegacyRef = true;
+  if (prevW > 0 && prevH > 0 && (prevW !== canvas.width || prevH !== canvas.height)) {
+    const prevS = Number.isFinite(prevParams.s) && prevParams.s > 0 ? prevParams.s : 1.0;
+    const prevAx = Number.isFinite(prevParams.ax) ? prevParams.ax : prevW * 0.5;
+    const prevAy = Number.isFinite(prevParams.ay) ? prevParams.ay : prevH * 0.85;
+    let newBounds = null;
+    try { newBounds = computeOpaqueBounds(canvas); } catch (_) { newBounds = null; }
+    let scaleK, mapX, mapY;
+    if (prevBounds && !prevBounds.empty && newBounds && !newBounds.empty
+      && prevBounds.w > 0 && prevBounds.h > 0 && newBounds.w > 0 && newBounds.h > 0) {
+      // 保持替换前后在标准画布上的实际视觉大小，并按主体包围盒相对位置继承锚点
+      scaleK = Math.min(prevBounds.w / newBounds.w, prevBounds.h / newBounds.h);
+      mapX = x => newBounds.minX + ((x - prevBounds.minX) / prevBounds.w) * newBounds.w;
+      mapY = y => newBounds.minY + ((y - prevBounds.minY) / prevBounds.h) * newBounds.h;
+    } else {
+      scaleK = Math.min(prevW / Math.max(1, canvas.width), prevH / Math.max(1, canvas.height));
+      const kx = canvas.width / Math.max(1, prevW);
+      const ky = canvas.height / Math.max(1, prevH);
+      mapX = x => x * kx;
+      mapY = y => y * ky;
     }
+    slot.s = clamp(Math.round(prevS * scaleK * 10000) / 10000, 0.01, 20);
+    slot.ax = Math.round(mapX(prevAx));
+    slot.ay = Math.round(mapY(prevAy));
+    const curEyes = effectiveEyeFixedList(act, safeIdx);
+    if (Array.isArray(curEyes) && curEyes.length) {
+      const eyeList = ensureEditableEyeList(act, safeIdx);
+      for (let ei = 0; ei < eyeList.length; ei++) {
+        const eb = eyeList[ei];
+        if (!Array.isArray(eb) || eb.length < 4) continue;
+        const nx0 = Math.round(clamp(mapX(eb[0]), 0, canvas.width));
+        const ny0 = Math.round(clamp(mapY(eb[1]), 0, canvas.height));
+        const nx1 = Math.round(clamp(mapX(eb[2]), 0, canvas.width));
+        const ny1 = Math.round(clamp(mapY(eb[3]), 0, canvas.height));
+        const nextBox = [Math.min(nx0, nx1), Math.min(ny0, ny1), Math.max(nx0, nx1), Math.max(ny0, ny1)];
+        if (eb.length >= 5 && Number.isFinite(Number(eb[4]))) nextBox.push(Number(eb[4]));
+        eyeList[ei] = nextBox;
+      }
+    }
+    if (safeIdx === 0) {
+      const gp = effectiveGrabPoint(act);
+      if (gp && Number.isFinite(gp.x) && Number.isFinite(gp.y)) {
+        setWritableGrabPoint(act, { x: Math.round(mapX(gp.x)), y: Math.round(mapY(gp.y)) });
+      }
+    }
+  } else if (!Number.isFinite(slot.ax) || !Number.isFinite(slot.ay) || !Number.isFinite(slot.s)) {
+    const fit = computeAutoFit(canvas, curSpec.canvas);
+    if (!Number.isFinite(slot.ax)) slot.ax = fit.ax;
+    if (!Number.isFinite(slot.ay)) slot.ay = fit.ay;
+    if (!Number.isFinite(slot.s)) slot.s = fit.s;
   }
 
   mediaCache.clear();
@@ -3759,17 +3807,33 @@ async function importFramesToCurrentAction(fileList) {
       if (curSpec.rawFileMap instanceof Map) curSpec.rawFileMap.set(rel, pngBytes);
 
       let ax = curParams.ax, ay = curParams.ay, s = curParams.s;
-      if (canvas.width !== refW || canvas.height !== refH || !Number.isFinite(ax) || !Number.isFinite(ay)) {
-        const fit = computeAutoFit(canvas, curSpec.canvas);
-        ax = fit.ax;
-        ay = fit.ay;
-        if (!Number.isFinite(s) || canvas.width > curSpec.canvas.width * 0.92 || canvas.height > curSpec.canvas.height * 0.92) {
-          s = fit.s;
+      if (refW > 0 && refH > 0 && (canvas.width !== refW || canvas.height !== refH)) {
+        const refS = Number.isFinite(s) && s > 0 ? s : 1.0;
+        const refAx = Number.isFinite(ax) ? ax : refW * 0.5;
+        const refAy = Number.isFinite(ay) ? ay : refH * 0.85;
+        let refB = null, newB = null;
+        try { if (curRaw && curRaw.source) refB = computeOpaqueBounds(curRaw.source); } catch (_) { refB = null; }
+        try { newB = computeOpaqueBounds(canvas); } catch (_) { newB = null; }
+        if (refB && !refB.empty && newB && !newB.empty && refB.w > 0 && refB.h > 0 && newB.w > 0 && newB.h > 0) {
+          const sk = Math.min(refB.w / newB.w, refB.h / newB.h);
+          s = clamp(Math.round(refS * sk * 10000) / 10000, 0.01, 20);
+          ax = Math.round(newB.minX + ((refAx - refB.minX) / refB.w) * newB.w);
+          ay = Math.round(newB.minY + ((refAy - refB.minY) / refB.h) * newB.h);
+        } else {
+          const sk = Math.min(refW / Math.max(1, canvas.width), refH / Math.max(1, canvas.height));
+          s = clamp(Math.round(refS * sk * 10000) / 10000, 0.01, 20);
+          ax = Math.round(refAx * (canvas.width / Math.max(1, refW)));
+          ay = Math.round(refAy * (canvas.height / Math.max(1, refH)));
         }
+      } else if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(s)) {
+        const fit = computeAutoFit(canvas, curSpec.canvas);
+        if (!Number.isFinite(ax)) ax = fit.ax;
+        if (!Number.isFinite(ay)) ay = fit.ay;
+        if (!Number.isFinite(s)) s = fit.s;
       }
-      act.frames.push({ file: rel, ax, ay, s, dur });
+      act.frames.push({ file: rel, ax, ay, s, dur, noLegacyRef: true });
       const slot = ensureWritableFrameParams(act, frameIdx);
-      slot.ax = ax; slot.ay = ay; slot.s = s;
+      slot.ax = ax; slot.ay = ay; slot.s = s; slot.noLegacyRef = true;
       added++;
     }
   }

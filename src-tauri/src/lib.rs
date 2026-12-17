@@ -518,6 +518,9 @@ fn apply_switches(state: &AppState, text: &str) {
     state
         .follow_on
         .store(ini_bool(text, "follow", false), Ordering::Relaxed);
+    let proxy_mode = config::ini_get(text, "pet", "proxy_mode").unwrap_or_else(|| "system".to_string());
+    let proxy_url = config::ini_get(text, "pet", "proxy_url").unwrap_or_default();
+    updater::set_proxy(proxy_mode, proxy_url);
     #[cfg(windows)]
     {
         platform::set_key_enabled(key);
@@ -1396,6 +1399,9 @@ const UPDATE_URL: &str = "https://kejiruanku.cc.cd/dazhuang/latest.json";
 #[tauri::command]
 async fn check_update(state: State<'_, AppState>) -> Result<Option<updater::UpdateInfo>, String> {
     let text = config::read(state.cfg_path());
+    let proxy_mode = config::ini_get(&text, "pet", "proxy_mode").unwrap_or_else(|| "system".to_string());
+    let proxy_url = config::ini_get(&text, "pet", "proxy_url").unwrap_or_default();
+    updater::set_proxy(proxy_mode, proxy_url);
     let beta = config::ini_get(&text, "pet", "beta_update").as_deref() == Some("1");
     let custom = config::ini_get(&text, "pet", "update_url").unwrap_or_default();
     let info = tauri::async_runtime::spawn_blocking(move || {
@@ -1423,6 +1429,10 @@ async fn check_update(state: State<'_, AppState>) -> Result<Option<updater::Upda
 
 #[tauri::command]
 async fn download_update(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let text = config::read(state.cfg_path());
+    let proxy_mode = config::ini_get(&text, "pet", "proxy_mode").unwrap_or_else(|| "system".to_string());
+    let proxy_url = config::ini_get(&text, "pet", "proxy_url").unwrap_or_default();
+    updater::set_proxy(proxy_mode, proxy_url);
     let info = {
         let slot = state.update.lock().map_err(|e| e.to_string())?;
         slot.clone().ok_or_else(|| "请先检查更新".to_string())?
@@ -2747,6 +2757,7 @@ fn spawn_poller(app: AppHandle) {
         let mut z_tick: u32 = 0;
         let mut sleep_ms: u64 = 33;
         let mut last_any_visible: Option<bool> = None;
+        let mut prev_any_inside = false;
         loop {
             std::thread::sleep(Duration::from_millis(sleep_ms));
             let state = app.state::<AppState>();
@@ -2834,7 +2845,7 @@ fn spawn_poller(app: AppHandle) {
                     cur_rects.insert(label.clone(), (p.x, p.y, s.width, s.height));
                 }
             }
-            let hit_dirty = state.hit_dirty.load(Ordering::Relaxed);
+            let hit_dirty = state.hit_dirty.swap(false, Ordering::AcqRel);
             let cursor_unchanged = prev_cursor_btn
                 .map(|(px, py, pb)| {
                     (cx - px).abs() < 0.5 && (cy - py).abs() < 0.5 && btn_now == pb
@@ -2846,22 +2857,27 @@ fn spawn_poller(app: AppHandle) {
                 && dragging_map == prev_dragging
                 && cur_rects == prev_rects
             {
+                sleep_ms = if prev_any_inside { 10 } else { 33 };
                 continue;
             }
             prev_cursor_btn = Some((cx, cy, btn_now));
             prev_dragging = dragging_map.clone();
             prev_rects = cur_rects.clone();
-            if hit_dirty {
-                state.hit_dirty.store(false, Ordering::Relaxed);
-            }
 
             let pressed_now = btn_now && !lbtn_prev;
+            let mut any_cursor_inside = false;
             for (label, win) in visible_wins.iter() {
                 if dragging_map.get(label).copied().unwrap_or(false) {
+                    any_cursor_inside = true;
+                    #[cfg(windows)]
+                    if let Ok(hwnd) = win.hwnd() {
+                        platform::set_click_through(hwnd.0 as isize, false);
+                    }
+                    #[cfg(not(windows))]
                     if last_ignore.get(label) != Some(&false) {
                         let _ = win.set_ignore_cursor_events(false);
-                        last_ignore.insert(label.clone(), false);
                     }
+                    last_ignore.insert(label.clone(), false);
                     continue;
                 }
                 let Some(&(px, py, pw, ph)) = cur_rects.get(label) else {
@@ -2879,6 +2895,9 @@ fn spawn_poller(app: AppHandle) {
                 let lx = cx - wx;
                 let ly = cy - wy;
                 let inside = lx >= 0.0 && ly >= 0.0 && lx < ww && ly < wh;
+                if inside {
+                    any_cursor_inside = true;
+                }
                 let mut opaque = false;
                 if inside {
                     if let Ok(hit) = state.hit.lock() {
@@ -2914,7 +2933,12 @@ fn spawn_poller(app: AppHandle) {
                 // 光标必然会有几帧落在人物轮廓外，若这时按当前像素判穿透，
                 // 窗口立刻变成点击穿透，前端收不到 pointermove/pointerup，人就彻底拖不动了
                 let ignore = if lbtn { !held_inside } else { !opaque };
+                #[cfg(windows)]
+                if let Ok(hwnd) = win.hwnd() {
+                    platform::set_click_through(hwnd.0 as isize, ignore);
+                }
                 if last_ignore.get(label) != Some(&ignore) {
+                    #[cfg(not(windows))]
                     let _ = win.set_ignore_cursor_events(ignore);
                     let _ = app.emit_to(
                         label,
@@ -2924,6 +2948,8 @@ fn spawn_poller(app: AppHandle) {
                     last_ignore.insert(label.clone(), ignore);
                 }
             }
+            prev_any_inside = any_cursor_inside;
+            sleep_ms = if any_cursor_inside { 10 } else { 33 };
             lbtn_prev = btn_now;
             if !btn_now {
                 press_inside.clear();
@@ -3665,26 +3691,6 @@ pub fn run() {
                             entry.1 = pos.y;
                         }
                     };
-                }
-            }
-            if let tauri::WindowEvent::Focused(false) = event {
-                if window.label() == "panel" {
-                    let st = window.app_handle().state::<AppState>();
-                    let now_ms = epoch_ms();
-                    let dialog_busy = st.dialog_open.load(Ordering::Relaxed) > 0
-                        || now_ms < st.dialog_grace_until_ms.load(Ordering::Relaxed)
-                        || now_ms < st.panel_open_grace_until_ms.load(Ordering::Relaxed);
-                    #[cfg(windows)]
-                    let keep_open = dialog_busy
-                        || window
-                            .hwnd()
-                            .map(|h| platform::is_panel_or_owned_foreground(h.0 as isize))
-                            .unwrap_or(false);
-                    #[cfg(not(windows))]
-                    let keep_open = dialog_busy;
-                    if !keep_open {
-                        hide_panel_restore(&window.app_handle());
-                    }
                 }
             }
             #[cfg(windows)]

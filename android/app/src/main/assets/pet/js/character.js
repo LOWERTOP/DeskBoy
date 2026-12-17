@@ -28,7 +28,8 @@ for (const [actKey, ref] of Object.entries(POSE_REF)) {
   }
 }
 
-export function inferLegacyRefSize(filePath, rawW, rawH, frame = null) {
+export function inferLegacyRefSize(filePath, rawW, rawH, frame = null, skinPose = null) {
+  if ((frame && frame.noLegacyRef) || (skinPose && skinPose.noLegacyRef)) return null;
   if (frame && Array.isArray(frame.refSize) && frame.refSize.length >= 2) {
     const rw = Number(frame.refSize[0]) || 0;
     const rh = Number(frame.refSize[1]) || 0;
@@ -41,10 +42,11 @@ export function inferLegacyRefSize(filePath, rawW, rawH, frame = null) {
   if (!ref) return null;
   const [refW, refH] = ref;
   if (rawW <= refW * 1.3 || rawH <= refH * 1.3) return null;
-  if (frame) {
-    if (Number.isFinite(frame.ax) && frame.ax > refW * 1.15) return null;
-    if (Number.isFinite(frame.ay) && frame.ay > refH * 1.15) return null;
-    if (Number.isFinite(frame.s) && frame.s < 0.65) return null;
+  for (const pose of [frame, skinPose]) {
+    if (!pose) continue;
+    if (Number.isFinite(pose.ax) && pose.ax > refW * 1.15) return null;
+    if (Number.isFinite(pose.ay) && pose.ay > refH * 1.15) return null;
+    if (Number.isFinite(pose.s) && pose.s < 0.65) return null;
   }
   return [refW, refH];
 }
@@ -231,7 +233,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '2.3.0-5-Dev.18',
+    version: '2.3.0-5-Dev.19',
     builtin: true,
     avatar: 'avatar_shy.png',
     defaultScale: DEFAULT_SCALE,
@@ -327,7 +329,8 @@ export function normalizeManifest(raw, meta = {}) {
           dur: durN !== null && durN > 0 ? durN : null,
           refSize: (refW !== null && refW > 0 && refH !== null && refH > 0)
             ? [Math.round(refW), Math.round(refH)]
-            : null
+            : null,
+          ...(f.noLegacyRef ? { noLegacyRef: true } : {})
         };
       });
     if (!frames.length) continue;

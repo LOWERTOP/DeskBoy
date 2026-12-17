@@ -3,8 +3,32 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+
+static PROXY_CFG: OnceLock<Mutex<(String, String)>> = OnceLock::new();
+
+pub fn set_proxy(mode: String, url: String) {
+    let m = match mode.trim().to_ascii_lowercase().as_str() {
+        "direct" => "direct".to_string(),
+        "custom" => "custom".to_string(),
+        _ => "system".to_string(),
+    };
+    let u = url.trim().to_string();
+    let cell = PROXY_CFG.get_or_init(|| Mutex::new(("system".to_string(), String::new())));
+    if let Ok(mut g) = cell.lock() {
+        *g = (m, u);
+    }
+}
+
+fn current_proxy() -> (String, String) {
+    PROXY_CFG
+        .get()
+        .and_then(|c| c.lock().ok())
+        .map(|g| g.clone())
+        .unwrap_or_else(|| ("system".to_string(), String::new()))
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Asset {
@@ -124,12 +148,39 @@ fn strict_https_client(timeout: Duration) -> Result<reqwest::blocking::Client, S
         }
         attempt.follow()
     });
-    reqwest::blocking::Client::builder()
+    let mut builder = reqwest::blocking::Client::builder()
         .timeout(timeout)
         .user_agent("DeskBoy")
-        .redirect(policy)
-        .build()
-        .map_err(|e| e.to_string())
+        .redirect(policy);
+    let (mode, url) = current_proxy();
+    match mode.as_str() {
+        "direct" => {
+            builder = builder.no_proxy();
+        }
+        "custom" => {
+            if url.is_empty() {
+                return Err("已选择自定义代理，但未填写代理地址".into());
+            }
+            let normalized = if url.contains("://") {
+                url
+            } else {
+                format!("http://{url}")
+            };
+            let lower = normalized.to_ascii_lowercase();
+            if !(lower.starts_with("http://")
+                || lower.starts_with("https://")
+                || lower.starts_with("socks5://")
+                || lower.starts_with("socks5h://"))
+            {
+                return Err("代理地址仅支持 http://、https://、socks5:// 或 socks5h://".into());
+            }
+            let proxy = reqwest::Proxy::all(&normalized)
+                .map_err(|e| format!("代理地址无效: {e}"))?;
+            builder = builder.no_proxy().proxy(proxy);
+        }
+        _ => {}
+    }
+    builder.build().map_err(|e| e.to_string())
 }
 
 pub fn fetch(url: &str) -> Result<Manifest, String> {

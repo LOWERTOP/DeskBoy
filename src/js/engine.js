@@ -170,6 +170,8 @@ export class Engine {
     this.microCache = new Map();
     this.hitMaskCache = new Map();
     this._stageMaskKey = '';
+    this._lastRenderSway = 0;
+    this._lastRenderTilt = 0;
     this.history = [];
     this.shuffleBag = []; // 随机模式公平轮播袋：勾选动作每轮各播一次再洗牌
     this.seqMode = false;
@@ -279,15 +281,19 @@ export class Engine {
 
     const missingFrames = [];
     const loadedActions = await Promise.all(charSpec.actions.map(async act => {
+      const ovAct = (act.skinOverrides && act.skinOverrides[variantId]) || null;
       const frameEntries = [];
-      for (const f of act.frames) {
+      for (let fi = 0; fi < act.frames.length; fi++) {
+        const f = act.frames[fi];
+        const skinPose = fi === 0 ? ovAct
+          : (ovAct && Array.isArray(ovAct.frames) ? ovAct.frames[fi] : null);
         const urls = resolveAssetUrls(charSpec, variantId, f.file, urlOpts);
         const media = await loadMediaFrames(urls, f.file, { staticOnly });
         if (!media || !media.frames.length) { missingFrames.push(`${act.id}:${f.file}`); continue; }
         for (const mf of media.frames) {
           const rawW = sourceWidth(mf.source);
           const rawH = sourceHeight(mf.source);
-          const effRef = inferLegacyRefSize(f.file, rawW, rawH, f);
+          const effRef = inferLegacyRefSize(f.file, rawW, rawH, f, skinPose);
           const source = normalizeRefCanvas(mf.source, effRef);
           const [ax, ay] = (Number.isFinite(f.ax) && Number.isFinite(f.ay))
             ? normPt(source, f.ax, f.ay) : [f.ax, f.ay];
@@ -2010,19 +2016,22 @@ export class Engine {
     } else {
       this._lastMicroKey = '';
     }
-    const mirror = this.isThrowMirrorFrame(meta, frame.idx) ? 1 : 0;
-    this._stageMaskKey = (!directDragDrawn && !this.dragging && !this.phys && !this.blend
-      && this.squashK >= 0.995 && !this.portal && !padL && !padT && !this.spinPadR && !this.spinPadB)
-      ? `${this.charRev}|${this.act}#${frame.idx}@${this.W}x${this.H}@${mirror}`
-      : '';
-    ctx.save();
-    ctx.translate(padL, padT);
     // 鼠标摇晃不再驱动身体抖动；只保留「委屈抱腿」自身的轻晃
     let sway = 0;
     if (eff.hugSway && eff.hugSway.enabled && !this.dragging && !this.phys) {
       sway = Math.sin(now * 2.4) * 1.6 + Math.sin(now * 5.1) * 0.5;
     }
     const tilt = this.peekTilt || 0;
+    this._lastRenderSway = sway;
+    this._lastRenderTilt = tilt;
+    const mirror = this.isThrowMirrorFrame(meta, frame.idx) ? 1 : 0;
+    this._stageMaskKey = (!directDragDrawn && !this.dragging && !this.phys && !this.blend
+      && Math.abs(sway) <= 0.2 && Math.abs(tilt) <= 0.002
+      && this.squashK >= 0.995 && !this.portal && !padL && !padT && !this.spinPadR && !this.spinPadB)
+      ? `${this.charRev}|${this.act}#${frame.idx}@${this.W}x${this.H}@${mirror}`
+      : '';
+    ctx.save();
+    ctx.translate(padL, padT);
     if (!directDragDrawn) {
       if (Math.abs(sway) > 0.2) {
         const ay = this.hip * petH;
@@ -2465,8 +2474,28 @@ export class Engine {
       this._hitSrc = makeCanvas(cw, ch);
       this._hitSrcCtx = this._hitSrc.getContext('2d');
     }
-    this._hitSrcCtx.clearRect(0, 0, cw, ch);
-    this._hitSrcCtx.drawImage(this.stage, this.spinPadL || 0, (this.spinPadT || 0) + this.headroom);
+    const hctx = this._hitSrcCtx;
+    hctx.clearRect(0, 0, cw, ch);
+    hctx.save();
+    hctx.translate(this.spinPadL || 0, this.spinPadT || 0);
+    const sway = this._lastRenderSway || 0;
+    const tilt = this._lastRenderTilt || 0;
+    if (Math.abs(sway) > 0.2) {
+      const ay = this.hip * this.petH;
+      hctx.translate(this.W * 0.5 + sway, this.headroom + ay);
+      hctx.rotate(sway * 0.0028);
+      hctx.drawImage(this.stage, -this.W * 0.5, -ay);
+    } else if (Math.abs(tilt) > 0.002) {
+      const pm = this.peekMetrics();
+      const px = pm.cx * (this.dpr || 1);
+      const py = pm.cy * (this.dpr || 1);
+      hctx.translate(px, py);
+      hctx.rotate(tilt);
+      hctx.drawImage(this.stage, -px, -py + this.headroom);
+    } else {
+      hctx.drawImage(this.stage, 0, this.headroom);
+    }
+    hctx.restore();
     if (!this._hitSmall || this._hitSmall.width !== cols || this._hitSmall.height !== rows) {
       this._hitSmall = makeCanvas(cols, rows);
       this._hitSmallCtx = this._hitSmall.getContext('2d', { willReadFrequently: true });
@@ -2477,7 +2506,25 @@ export class Engine {
     sx.clearRect(0, 0, cols, rows);
     sx.drawImage(this._hitSrc, 0, 0, cw, ch, 0, 0, cols, rows);
     const d = sx.getImageData(0, 0, cols, rows).data;
-    for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3] > 36 ? 1 : 0;
+    const raw = new Uint8Array(m.length);
+    for (let i = 0; i < raw.length; i++) raw[i] = d[i * 4 + 3] > 36 ? 1 : 0;
+    // 对透明包围边缘做 1 格（3×3）膨胀，减少发丝、肢体缝隙或边缘处的鼠标穿透漏抓
+    for (let y = 0; y < rows; y++) {
+      const y0 = Math.max(0, y - 1), y1 = Math.min(rows - 1, y + 1);
+      for (let x = 0; x < cols; x++) {
+        const idx = y * cols + x;
+        if (raw[idx]) { m[idx] = 1; continue; }
+        const x0 = Math.max(0, x - 1), x1 = Math.min(cols - 1, x + 1);
+        let hit = 0;
+        for (let yy = y0; yy <= y1 && !hit; yy++) {
+          const rowOff = yy * cols;
+          for (let xx = x0; xx <= x1; xx++) {
+            if (raw[rowOff + xx]) { hit = 1; break; }
+          }
+        }
+        m[idx] = hit;
+      }
+    }
     if (ckey) {
       if (this.hitMaskCache.size >= 64) this.hitMaskCache.clear();
       this.hitMaskCache.set(ckey, m);

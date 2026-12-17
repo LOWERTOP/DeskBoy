@@ -334,6 +334,7 @@ const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
+const SWP_FRAMECHANGED: u32 = 0x0020;
 const SWP_SHOWWINDOW: u32 = 0x0040;
 const SWP_NOOWNERZORDER: u32 = 0x0200;
 const SWP_ASYNCWINDOWPOS: u32 = 0x4000;
@@ -717,6 +718,7 @@ pub fn set_hwnd_rect(hwnd: isize, x: i32, y: i32, w: i32, h: i32, resize: bool) 
 }
 
 /// 判断当前前台窗口是否仍属于设置面板或其原生子弹出框（如日期/时间选择器）
+#[allow(dead_code)]
 pub fn is_panel_or_owned_foreground(panel_hwnd: isize) -> bool {
     let fg = unsafe { GetForegroundWindow() };
     if fg == 0 {
@@ -726,6 +728,35 @@ pub fn is_panel_or_owned_foreground(panel_hwnd: isize) -> bool {
         return true;
     }
     unsafe { GetWindow(fg, GW_OWNER) == panel_hwnd }
+}
+
+/// 同步切换窗口的 WS_EX_TRANSPARENT 穿透标志并强制刷新 Win32 命中缓存
+pub fn set_click_through(hwnd: isize, ignore: bool) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    unsafe {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        let next = if ignore {
+            ex | WS_EX_TRANSPARENT
+        } else {
+            ex & !WS_EX_TRANSPARENT
+        };
+        if next != ex {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, next);
+            SetWindowPos(
+                hwnd,
+                0,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+            return true;
+        }
+    }
+    false
 }
 
 fn is_taskbar_or_preview_class(cls: &str) -> bool {
