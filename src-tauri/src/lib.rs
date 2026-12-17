@@ -77,6 +77,7 @@ pub struct AppState {
     pub music_on: AtomicBool,
     pub peek_folder: AtomicBool,
     pub shot_enabled: AtomicBool,
+    pub follow_on: AtomicBool,
     pub calibrator_closing: AtomicBool,
     pub calibrator_close_gen: AtomicU64,
     pub sock_ready: AtomicBool,
@@ -123,6 +124,7 @@ impl AppState {
             music_on: AtomicBool::new(true),
             peek_folder: AtomicBool::new(false),
             shot_enabled: AtomicBool::new(false),
+            follow_on: AtomicBool::new(false),
             calibrator_closing: AtomicBool::new(false),
             calibrator_close_gen: AtomicU64::new(0),
             sock_ready: AtomicBool::new(false),
@@ -513,6 +515,9 @@ fn apply_switches(state: &AppState, text: &str) {
         .store(ini_bool(text, "shot_enabled", false), Ordering::Relaxed);
     let pin = ini_bool(text, "pin_topmost", false);
     state.pin_topmost.store(pin, Ordering::Relaxed);
+    state
+        .follow_on
+        .store(ini_bool(text, "follow", false), Ordering::Relaxed);
     #[cfg(windows)]
     {
         platform::set_key_enabled(key);
@@ -862,6 +867,7 @@ fn show_pet(window: WebviewWindow, show: bool) {
         let _ = window.show();
         #[cfg(windows)]
         {
+            platform::set_pet_visible(true);
             platform::restore_foreground(prev);
             if let Ok(hwnd) = window.hwnd() {
                 platform::ensure_above_taskbar(hwnd.0 as isize, None, platform::taskbar_guard());
@@ -875,6 +881,8 @@ fn show_pet(window: WebviewWindow, show: bool) {
 /// 显示 / 隐藏所有桌宠窗口（主窗口的隐藏快捷键对多只大壮一起生效）
 #[tauri::command]
 fn set_pets_hidden(app: AppHandle, state: State<AppState>, hidden: bool) {
+    #[cfg(windows)]
+    platform::set_pet_visible(!hidden);
     #[cfg(windows)]
     let prev = if !hidden { platform::foreground() } else { 0 };
     #[cfg(windows)]
@@ -1038,7 +1046,19 @@ async fn sock_start(
     let _ = sock.set_always_on_top(true);
     let _ = sock.set_focusable(false);
     let _ = sock.set_ignore_cursor_events(true);
-    let _ = sock.show();
+    #[cfg(windows)]
+    {
+        if let Ok(hwnd) = sock.hwnd() {
+            platform::show_window_no_activate(hwnd.0 as isize, true, true);
+        } else {
+            let _ = sock.show();
+        }
+        let _ = sock.set_ignore_cursor_events(true);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = sock.show();
+    }
     let is_ready = existed && state.sock_ready.load(Ordering::SeqCst);
     let _ = app.emit_to("sock", "sock-fly", payload);
     if is_ready {
@@ -2726,6 +2746,7 @@ fn spawn_poller(app: AppHandle) {
         let mut prev_rects: HashMap<String, (i32, i32, u32, u32)> = HashMap::new();
         let mut z_tick: u32 = 0;
         let mut sleep_ms: u64 = 33;
+        let mut last_any_visible: Option<bool> = None;
         loop {
             std::thread::sleep(Duration::from_millis(sleep_ms));
             let state = app.state::<AppState>();
@@ -2735,6 +2756,10 @@ fn spawn_poller(app: AppHandle) {
                 .filter(|w| w.label().starts_with("pet"))
                 .collect();
             if wins.is_empty() {
+                if last_any_visible != Some(false) {
+                    last_any_visible = Some(false);
+                    platform::set_pet_visible(false);
+                }
                 last_ignore.clear();
                 press_inside.clear();
                 prev_cursor_btn = None;
@@ -2754,9 +2779,17 @@ fn spawn_poller(app: AppHandle) {
                 }
             }
             if visible_wins.is_empty() {
+                if last_any_visible != Some(false) {
+                    last_any_visible = Some(false);
+                    platform::set_pet_visible(false);
+                }
                 prev_cursor_btn = None;
                 sleep_ms = 200;
                 continue;
+            }
+            if last_any_visible != Some(true) {
+                last_any_visible = Some(true);
+                platform::set_pet_visible(true);
             }
             sleep_ms = 33;
             z_tick = z_tick.wrapping_add(1);
@@ -2977,7 +3010,8 @@ fn spawn_follow(app: AppHandle) {
         let mut fullscreen = false;
         let mut prev_fg_id: i64 = 0;
         loop {
-            std::thread::sleep(Duration::from_millis(150));
+            let follow = app.state::<AppState>().follow_on.load(Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(if follow { 150 } else { 400 }));
             let Some(win) = app.get_webview_window("pet") else {
                 continue;
             };

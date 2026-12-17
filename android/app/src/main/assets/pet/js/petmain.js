@@ -546,7 +546,7 @@ async function boot() {
       }
     } catch (e) { /* ignore */ }
   }, 3000);
-  requestAnimationFrame(tick);
+  wakeTick();
   await bridge.showPet(true);
   log('boot: shown');
   if (!IS_MAIN) reportInstState();
@@ -932,11 +932,7 @@ function bindEvents() {
 
 function setHidden(hidden) {
   S.hidden = hidden;
-  if (!hidden && S._tickTimer) {
-    clearTimeout(S._tickTimer);
-    S._tickTimer = 0;
-    requestAnimationFrame(tick);
-  }
+  if (!hidden) wakeTick();
   if (IS_MAIN) {
     bridge.setPetsHidden(hidden);
     // 同步额外大壮的 hidden 状态（它们只记状态、不再各自 show/hide 竞态）
@@ -1645,6 +1641,7 @@ function onPointerDown(e) {
   S.lastPtrAt = now();
   S.dragPrev = isLoopAction(engine.act) ? engine.act : (engine.resolveBinding('default') || 'glance');
   bridge.setDragging(true);
+  wakeTick();
   try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
 
   if (bridge.isDesktop()) {
@@ -2506,6 +2503,7 @@ async function onPanelCmd(p) {
     return;
   }
   if (!IS_MAIN) return;
+  wakeTick();
   switch (p.cmd) {
     case 'reload': {
       await registry.refresh();
@@ -2670,7 +2668,29 @@ function changeScale(dir) {
 // ---------- 主循环 ----------
 let lastWall = wall();
 
+function isHighRateTick() {
+  return !!(S.dragging || S.slide || S.phys || engine.blend || S.holdStartAt || S.ring);
+}
+function scheduleTick(delayMs) {
+  if (S._rafId || S._tickTimer) return;
+  if (delayMs <= 0) {
+    S._rafId = requestAnimationFrame(tick);
+  } else {
+    S._tickTimer = setTimeout(() => {
+      S._tickTimer = 0;
+      if (!S._rafId) S._rafId = requestAnimationFrame(tick);
+    }, delayMs);
+  }
+}
+function wakeTick() {
+  if (S._tickTimer) {
+    clearTimeout(S._tickTimer);
+    S._tickTimer = 0;
+  }
+  if (!S._rafId) S._rafId = requestAnimationFrame(tick);
+}
 function tick() {
+  S._rafId = 0;
   try {
     tickInner();
   } catch (e) {
@@ -2679,16 +2699,7 @@ function tick() {
       log('TICK ERROR ' + (e && (e.stack || e.message || e)));
     }
   }
-  if (S.hidden) {
-    if (!S._tickTimer) {
-      S._tickTimer = setTimeout(() => {
-        S._tickTimer = 0;
-        requestAnimationFrame(tick);
-      }, 250);
-    }
-  } else {
-    requestAnimationFrame(tick);
-  }
+  scheduleTick(S.hidden ? 250 : (isHighRateTick() ? 0 : 32));
 }
 
 function maskChanged(data) {
@@ -2846,8 +2857,9 @@ function tickInner() {
   // 多只大壮互相碰撞
   updateCollide(t);
 
-  // 听歌音符（真实播放或动作轮播/预览进入 music 时都飘音符）
-  if (musicAct && engine.act === musicAct && !busy) {
+  // 听歌音符（真实播放或动作轮播/预览进入 music 时都飘音符；悬停预览期间同样放行）
+  const noteBlocked = engine.blend || S.dragging || S.phys || S.remind || S.show;
+  if (musicAct && engine.act === musicAct && !noteBlocked) {
     if (t >= S.noteAt) {
       engine.addNote(t);
       S.noteAt = t + NOTE_GAP[0] + Math.random() * (NOTE_GAP[1] - NOTE_GAP[0]);
@@ -2925,17 +2937,19 @@ function tickInner() {
   }
   if (curWall - S.statSaveAt > 20) { S.statSaveAt = curWall; S.dirty = true; }
 
-  // 命中掩膜（透明区域穿透；拖拽中与静止微动帧跳过 getImageData，切动作/缩放/多帧/物理/松手才刷新）
-  const isMultiFrame = (engine.actionFrames.get(engine.act)?.length || 0) > 1;
+  // 命中掩膜（透明区域穿透；相同静态帧掩膜key复用缓存避免反复 getImageData 回读 GPU）
+  const curMaskKey = engine._stageMaskKey || '';
+  const frameMaskChanged = !curMaskKey || curMaskKey !== S.lastMaskKey;
   const maskDue = S.maskForce
     || engine.act !== S.lastMaskAct
     || engine.scale !== S.lastMaskScale
-    || ((isMultiFrame || S.phys || engine.blend) && t - S.maskAt > 0.3);
+    || (frameMaskChanged && (!curMaskKey ? ((S.phys || engine.blend) && t - S.maskAt > 0.3) : true));
   if (!S.hidden && !S.dragging && maskDue && rendered) {
     S.maskForce = false;
     S.maskAt = t;
     S.lastMaskAct = engine.act;
     S.lastMaskScale = engine.scale;
+    S.lastMaskKey = curMaskKey;
     const m = engine.hitMask(96, 144);
     if (maskChanged(m.data)) {
       S.lastMask = new Uint8Array(m.data);

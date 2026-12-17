@@ -168,6 +168,8 @@ export class Engine {
     this.legBoxCache = new Map();
     this.legSwingCache = new Map();
     this.microCache = new Map();
+    this.hitMaskCache = new Map();
+    this._stageMaskKey = '';
     this.history = [];
     this.shuffleBag = []; // 随机模式公平轮播袋：勾选动作每轮各播一次再洗牌
     this.seqMode = false;
@@ -537,6 +539,8 @@ export class Engine {
     this.legBoxCache.clear();
     this.legSwingCache.clear();
     this._clearCache(this.microCache);
+    this.hitMaskCache.clear();
+    this._stageMaskKey = '';
     this.resize();
     this._dirty = true;
     if (kept) {
@@ -762,6 +766,8 @@ export class Engine {
     this.legBoxCache.clear();
     this.legSwingCache.clear();
     this._clearCache(this.microCache);
+    this.hitMaskCache.clear();
+    this._stageMaskKey = '';
     this.blend = null;
     this._lastMicroKey = '';
     this._dirty = true;
@@ -924,6 +930,8 @@ export class Engine {
     const changed = padLc !== this.spinPadLc || padRc !== this.spinPadRc
       || padTc !== this.spinPadTc || padBc !== this.spinPadBc;
     if (!changed) return { padLc, padRc, padTc, padBc, changed: false };
+    this.hitMaskCache.clear();
+    this._stageMaskKey = '';
     const dpr = this.dpr || 1;
     const webDpr = this._webDpr || dpr;
     const cssK = dpr / webDpr;
@@ -2002,6 +2010,11 @@ export class Engine {
     } else {
       this._lastMicroKey = '';
     }
+    const mirror = this.isThrowMirrorFrame(meta, frame.idx) ? 1 : 0;
+    this._stageMaskKey = (!directDragDrawn && !this.dragging && !this.phys && !this.blend
+      && this.squashK >= 0.995 && !this.portal && !padL && !padT && !this.spinPadR && !this.spinPadB)
+      ? `${this.charRev}|${this.act}#${frame.idx}@${this.W}x${this.H}@${mirror}`
+      : '';
     ctx.save();
     ctx.translate(padL, padT);
     // 鼠标摇晃不再驱动身体抖动；只保留「委屈抱腿」自身的轻晃
@@ -2440,6 +2453,10 @@ export class Engine {
   }
 
   hitMask(cols = 96, rows = 144) {
+    const ckey = this._stageMaskKey ? `${this._stageMaskKey}:${cols}x${rows}` : '';
+    if (ckey && this.hitMaskCache.has(ckey)) {
+      return { w: cols, h: rows, data: this.hitMaskCache.get(ckey) };
+    }
     const m = new Uint8Array(cols * rows);
     const cw = this.canvas.width, ch = this.canvas.height;
     if (!cw || !ch || !this.stage) return { w: cols, h: rows, data: m };
@@ -2461,6 +2478,10 @@ export class Engine {
     sx.drawImage(this._hitSrc, 0, 0, cw, ch, 0, 0, cols, rows);
     const d = sx.getImageData(0, 0, cols, rows).data;
     for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3] > 36 ? 1 : 0;
+    if (ckey) {
+      if (this.hitMaskCache.size >= 64) this.hitMaskCache.clear();
+      this.hitMaskCache.set(ckey, m);
+    }
     return { w: cols, h: rows, data: m };
   }
 }
