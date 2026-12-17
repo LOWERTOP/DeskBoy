@@ -2869,15 +2869,14 @@ fn spawn_poller(app: AppHandle) {
             for (label, win) in visible_wins.iter() {
                 if dragging_map.get(label).copied().unwrap_or(false) {
                     any_cursor_inside = true;
-                    #[cfg(windows)]
-                    if let Ok(hwnd) = win.hwnd() {
-                        platform::set_click_through(hwnd.0 as isize, false);
-                    }
-                    #[cfg(not(windows))]
                     if last_ignore.get(label) != Some(&false) {
                         let _ = win.set_ignore_cursor_events(false);
+                        #[cfg(windows)]
+                        if let Ok(hwnd) = win.hwnd() {
+                            platform::refresh_window_frame(hwnd.0 as isize);
+                        }
+                        last_ignore.insert(label.clone(), false);
                     }
-                    last_ignore.insert(label.clone(), false);
                     continue;
                 }
                 let Some(&(px, py, pw, ph)) = cur_rects.get(label) else {
@@ -2933,13 +2932,12 @@ fn spawn_poller(app: AppHandle) {
                 // 光标必然会有几帧落在人物轮廓外，若这时按当前像素判穿透，
                 // 窗口立刻变成点击穿透，前端收不到 pointermove/pointerup，人就彻底拖不动了
                 let ignore = if lbtn { !held_inside } else { !opaque };
-                #[cfg(windows)]
-                if let Ok(hwnd) = win.hwnd() {
-                    platform::set_click_through(hwnd.0 as isize, ignore);
-                }
                 if last_ignore.get(label) != Some(&ignore) {
-                    #[cfg(not(windows))]
                     let _ = win.set_ignore_cursor_events(ignore);
+                    #[cfg(windows)]
+                    if let Ok(hwnd) = win.hwnd() {
+                        platform::refresh_window_frame(hwnd.0 as isize);
+                    }
                     let _ = app.emit_to(
                         label,
                         "hover",

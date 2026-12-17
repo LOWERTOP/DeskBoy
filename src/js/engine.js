@@ -170,6 +170,7 @@ export class Engine {
     this.microCache = new Map();
     this.hitMaskCache = new Map();
     this._stageMaskKey = '';
+    this._lastMaskObj = null;
     this._lastRenderSway = 0;
     this._lastRenderTilt = 0;
     this.history = [];
@@ -560,6 +561,7 @@ export class Engine {
     this._clearCache(this.microCache);
     this.hitMaskCache.clear();
     this._stageMaskKey = '';
+    this._lastMaskObj = null;
     this.resize();
     this._dirty = true;
     if (kept) {
@@ -788,6 +790,7 @@ export class Engine {
     this._clearCache(this.microCache);
     this.hitMaskCache.clear();
     this._stageMaskKey = '';
+    this._lastMaskObj = null;
     this.blend = null;
     this._lastMicroKey = '';
     this._dirty = true;
@@ -2475,10 +2478,12 @@ export class Engine {
     return frameIdx >= startIdx && frameIdx <= launchIdx;
   }
 
-  hitMask(cols = 96, rows = 144) {
+  hitMask(cols = 144, rows = 216) {
     const ckey = this._stageMaskKey ? `${this._stageMaskKey}:${cols}x${rows}` : '';
     if (ckey && this.hitMaskCache.has(ckey)) {
-      return { w: cols, h: rows, data: this.hitMaskCache.get(ckey) };
+      const obj = { w: cols, h: rows, data: this.hitMaskCache.get(ckey) };
+      this._lastMaskObj = obj;
+      return obj;
     }
     const m = new Uint8Array(cols * rows);
     const cw = this.canvas.width, ch = this.canvas.height;
@@ -2520,29 +2525,28 @@ export class Engine {
     sx.clearRect(0, 0, cols, rows);
     sx.drawImage(this._hitSrc, 0, 0, cw, ch, 0, 0, cols, rows);
     const d = sx.getImageData(0, 0, cols, rows).data;
-    const raw = new Uint8Array(m.length);
-    for (let i = 0; i < raw.length; i++) raw[i] = d[i * 4 + 3] > 36 ? 1 : 0;
-    // 对透明包围边缘做 1 格（3×3）膨胀，减少发丝、肢体缝隙或边缘处的鼠标穿透漏抓
-    for (let y = 0; y < rows; y++) {
-      const y0 = Math.max(0, y - 1), y1 = Math.min(rows - 1, y + 1);
-      for (let x = 0; x < cols; x++) {
-        const idx = y * cols + x;
-        if (raw[idx]) { m[idx] = 1; continue; }
-        const x0 = Math.max(0, x - 1), x1 = Math.min(cols - 1, x + 1);
-        let hit = 0;
-        for (let yy = y0; yy <= y1 && !hit; yy++) {
-          const rowOff = yy * cols;
-          for (let xx = x0; xx <= x1; xx++) {
-            if (raw[rowOff + xx]) { hit = 1; break; }
-          }
-        }
-        m[idx] = hit;
-      }
-    }
+    // 严格仅按实际可见像素（alpha > 96）判定命中，不做向外膨胀，避免遮挡背后桌面与窗口
+    for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3] > 96 ? 1 : 0;
     if (ckey) {
       if (this.hitMaskCache.size >= 64) this.hitMaskCache.clear();
       this.hitMaskCache.set(ckey, m);
     }
-    return { w: cols, h: rows, data: m };
+    const obj = { w: cols, h: rows, data: m };
+    this._lastMaskObj = obj;
+    return obj;
+  }
+
+  isOpaqueAtClient(clientX, clientY) {
+    const rect = this.canvas && this.canvas.getBoundingClientRect
+      ? this.canvas.getBoundingClientRect() : null;
+    if (!rect || rect.width <= 0 || rect.height <= 0) return true;
+    const lx = clientX - rect.left;
+    const ly = clientY - rect.top;
+    if (lx < 0 || ly < 0 || lx >= rect.width || ly >= rect.height) return false;
+    const mask = this._lastMaskObj || this.hitMask(144, 216);
+    if (!mask || !mask.w || !mask.h || !mask.data || !mask.data.length) return true;
+    const gx = clamp(Math.floor((lx / rect.width) * mask.w), 0, mask.w - 1);
+    const gy = clamp(Math.floor((ly / rect.height) * mask.h), 0, mask.h - 1);
+    return mask.data[gy * mask.w + gx] === 1;
   }
 }

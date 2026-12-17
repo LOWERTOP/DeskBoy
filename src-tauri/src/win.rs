@@ -730,33 +730,27 @@ pub fn is_panel_or_owned_foreground(panel_hwnd: isize) -> bool {
     unsafe { GetWindow(fg, GW_OWNER) == panel_hwnd }
 }
 
-/// 同步切换窗口的 WS_EX_TRANSPARENT 穿透标志并强制刷新 Win32 命中缓存
-pub fn set_click_through(hwnd: isize, ignore: bool) -> bool {
+/// 刷新 Win32 窗口样式与命中测试缓存（配合 Tauri set_ignore_cursor_events 使用，不私自改写 GWL_EXSTYLE）
+pub fn refresh_window_frame(hwnd: isize) {
     if hwnd == 0 {
-        return false;
+        return;
     }
     unsafe {
-        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
-        let next = if ignore {
-            ex | WS_EX_TRANSPARENT
-        } else {
-            ex & !WS_EX_TRANSPARENT
-        };
-        if next != ex {
-            SetWindowLongW(hwnd, GWL_EXSTYLE, next);
-            SetWindowPos(
-                hwnd,
-                0,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
-            return true;
-        }
+        SetWindowPos(
+            hwnd,
+            0,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE
+                | SWP_NOSIZE
+                | SWP_NOZORDER
+                | SWP_NOACTIVATE
+                | SWP_FRAMECHANGED
+                | SWP_ASYNCWINDOWPOS,
+        );
     }
-    false
 }
 
 fn is_taskbar_or_preview_class(cls: &str) -> bool {
