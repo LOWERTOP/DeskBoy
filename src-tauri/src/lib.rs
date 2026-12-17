@@ -29,15 +29,25 @@ mod platform {
     pub fn audio_reset() {}
     pub fn lbutton_down() -> bool { false }
     pub fn virtual_screen() -> Option<(i32, i32, i32, i32)> { None }
-    pub fn set_panel_open(_open: bool) {}
-    pub fn panel_open() -> bool { false }
+    pub fn cursor_monitor_rect() -> Option<(i32, i32, i32, i32)> { None }
+    pub fn set_fx_hwnd(_hwnd: isize) {}
+    pub fn set_shot_hwnd(_hwnd: isize) {}
+    pub fn bring_topmost_no_activate(_hwnd: isize) {}
+    pub fn set_pin_topmost(_on: bool) {}
+    pub fn force_pin_topmost(_hwnd: isize) {}
+    pub fn rbutton_down() -> bool { false }
+    pub fn bring_window_to_front(_hwnd: isize) {}
+    pub fn register_pet_hwnd(_hwnd: isize) {}
+    pub fn local_timestamp() -> Option<String> { None }
+    pub fn known_folder_path(_kind: &str) -> Option<std::path::PathBuf> { None }
+    pub fn shutdown_hooks() {}
 }
 
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 #[cfg(not(windows))]
 use tauri::LogicalPosition;
@@ -54,13 +64,34 @@ use tauri_plugin_global_shortcut::GlobalShortcutExt;
 static EXITING: AtomicBool = AtomicBool::new(false);
 
 pub struct AppState {
-    pub config_path: PathBuf,
-    pub characters_dir: PathBuf,
-    pub dialog_open: AtomicBool,
+    pub config_path: OnceLock<PathBuf>,
+    pub characters_dir: OnceLock<PathBuf>,
+    pub dialog_open: AtomicUsize,
     /// 文件对话框关闭后的失焦宽限截止（epoch 毫秒）：焦点回 panel 前的
     /// Focused(false) 不得隐藏 panel，否则 modal 被关、已选图片丢失
     pub dialog_grace_until_ms: AtomicU64,
     pub pin_topmost: AtomicBool,
+    /// 采集开关下沉 Rust：关掉时后台线程不采集/不上报（见 S5/M4）
+    pub key_log: AtomicBool,
+    pub clip_on: AtomicBool,
+    pub music_on: AtomicBool,
+    pub peek_folder: AtomicBool,
+    pub shot_enabled: AtomicBool,
+    pub follow_on: AtomicBool,
+    pub calibrator_closing: AtomicBool,
+    pub calibrator_close_gen: AtomicU64,
+    pub sock_ready: AtomicBool,
+    pub fx_hide_gen: AtomicU64,
+    pub sock_hide_gen: AtomicU64,
+    pub shot_hide_gen: AtomicU64,
+    pub panel_hide_gen: AtomicU64,
+    pub panel_open_grace_until_ms: AtomicU64,
+    pub shot_seq: AtomicU64,
+    pub config_gen: AtomicU64,
+    pub hit_dirty: AtomicBool,
+    pub pending_fx: Mutex<Vec<serde_json::Value>>,
+    pub pending_sock: Mutex<Option<serde_json::Value>>,
+    pub pending_sock_preload: Mutex<Option<serde_json::Value>>,
     /// 每只桌宠窗口一份命中掩膜（多只大壮互不干扰）
     pub hit: Mutex<HashMap<String, HitMask>>,
     /// 每只桌宠窗口一份拖拽状态
@@ -68,10 +99,109 @@ pub struct AppState {
     /// 多只大壮碰撞用：各窗口上报的实时矩形
     pub inst: Mutex<HashMap<String, InstRect>>,
     pub update: Mutex<Option<updater::UpdateInfo>>,
+    pub verified_installer_path: Mutex<Option<PathBuf>>,
+    pub pending_remind_prefill: Mutex<Option<String>>,
+    pub monitor_cache: Mutex<Option<(u64, Vec<MonitorRect>)>>,
     pub desired_rects: Mutex<HashMap<String, (i32, i32, f64, f64)>>,
     pub hotkey: Mutex<String>,
     pub shot_hotkey: Mutex<String>,
-    pub shot: Mutex<Option<serde_json::Value>>,
+    /// 飞袜窗口来源仲裁（M17）：单 sock 窗口多只桌宠共用，记录当前
+    /// owner 窗口 label 与代次；非 owner 的 hide/move 不得干扰在飞的袜子
+    pub sock_owner: Mutex<Option<(String, u64)>>,
+    pub shot: Mutex<Option<ShotData>>,
+}
+
+impl AppState {
+    fn new() -> Self {
+        Self {
+            config_path: OnceLock::new(),
+            characters_dir: OnceLock::new(),
+            dialog_open: AtomicUsize::new(0),
+            dialog_grace_until_ms: AtomicU64::new(0),
+            pin_topmost: AtomicBool::new(false),
+            key_log: AtomicBool::new(true),
+            clip_on: AtomicBool::new(true),
+            music_on: AtomicBool::new(true),
+            peek_folder: AtomicBool::new(false),
+            shot_enabled: AtomicBool::new(false),
+            follow_on: AtomicBool::new(false),
+            calibrator_closing: AtomicBool::new(false),
+            calibrator_close_gen: AtomicU64::new(0),
+            sock_ready: AtomicBool::new(false),
+            fx_hide_gen: AtomicU64::new(0),
+            sock_hide_gen: AtomicU64::new(0),
+            shot_hide_gen: AtomicU64::new(0),
+            panel_hide_gen: AtomicU64::new(0),
+            panel_open_grace_until_ms: AtomicU64::new(0),
+            shot_seq: AtomicU64::new(0),
+            config_gen: AtomicU64::new(0),
+            hit_dirty: AtomicBool::new(true),
+            pending_fx: Mutex::new(Vec::new()),
+            pending_sock: Mutex::new(None),
+            pending_sock_preload: Mutex::new(None),
+            hit: Mutex::new(HashMap::new()),
+            dragging: Mutex::new(HashMap::new()),
+            inst: Mutex::new(HashMap::new()),
+            update: Mutex::new(None),
+            verified_installer_path: Mutex::new(None),
+            pending_remind_prefill: Mutex::new(None),
+            monitor_cache: Mutex::new(None),
+            desired_rects: Mutex::new(HashMap::new()),
+            hotkey: Mutex::new(String::new()),
+            shot_hotkey: Mutex::new(String::new()),
+            sock_owner: Mutex::new(None),
+            shot: Mutex::new(None),
+        }
+    }
+
+    fn cfg_path(&self) -> &PathBuf {
+        self.config_path.get_or_init(config::resolve)
+    }
+
+    fn chars_dir(&self) -> &PathBuf {
+        self.characters_dir
+            .get_or_init(|| characters::characters_dir(self.cfg_path()))
+    }
+}
+
+fn async_lock(
+    cell: &'static OnceLock<tauri::async_runtime::Mutex<()>>,
+) -> &'static tauri::async_runtime::Mutex<()> {
+    cell.get_or_init(|| tauri::async_runtime::Mutex::new(()))
+}
+
+fn decode_percent(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+pub struct ShotData {
+    pub seq: u64,
+    pub bmp: Vec<u8>,
+    pub w: i32,
+    pub h: i32,
+    pub x: i32,
+    pub y: i32,
+    pub mon_x: i32,
+    pub mon_y: i32,
+    pub mon_w: i32,
+    pub mon_h: i32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -93,14 +223,14 @@ fn epoch_ms() -> u64 {
 }
 
 struct DialogGuard<'a> {
-    flag: &'a AtomicBool,
+    count: &'a AtomicUsize,
     grace_until_ms: &'a AtomicU64,
 }
 impl<'a> DialogGuard<'a> {
     fn new(state: &'a AppState) -> Self {
-        state.dialog_open.store(true, Ordering::Relaxed);
+        state.dialog_open.fetch_add(1, Ordering::Relaxed);
         Self {
-            flag: &state.dialog_open,
+            count: &state.dialog_open,
             grace_until_ms: &state.dialog_grace_until_ms,
         }
     }
@@ -110,7 +240,7 @@ impl Drop for DialogGuard<'_> {
         // 先开宽限再清标志，避免两者之间失焦事件把 panel 隐藏
         self.grace_until_ms
             .store(epoch_ms() + 1200, Ordering::Relaxed);
-        self.flag.store(false, Ordering::Relaxed);
+        self.count.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -127,6 +257,7 @@ struct EnvInfo {
     platform: String,
     config: String,
     char_protocol_base: String,
+    shot_protocol_base: String,
     characters_dir: String,
 }
 
@@ -203,6 +334,25 @@ fn collect_monitors(window: &WebviewWindow) -> Vec<MonitorRect> {
     mons.iter()
         .map(|m| monitor_to_rect(m, primary.as_ref()))
         .collect()
+}
+
+fn collect_monitors_cached(window: &WebviewWindow, state: Option<&AppState>) -> Vec<MonitorRect> {
+    if let Some(st) = state {
+        let now = epoch_ms();
+        if let Ok(cache) = st.monitor_cache.lock() {
+            if let Some((ts, ref mons)) = *cache {
+                if !mons.is_empty() && now.saturating_sub(ts) < 500 {
+                    return mons.clone();
+                }
+            }
+        }
+        let mons = collect_monitors(window);
+        if let Ok(mut cache) = st.monitor_cache.lock() {
+            *cache = Some((now, mons.clone()));
+        }
+        return mons;
+    }
+    collect_monitors(window)
 }
 
 fn dist_sq_to_rect(px: f64, py: f64, rx: f64, ry: f64, rw: f64, rh: f64) -> f64 {
@@ -287,7 +437,7 @@ fn apply_rect_on_window(
 
     #[cfg(windows)]
     {
-        let mons = collect_monitors(window);
+        let mons = collect_monitors_cached(window, state);
         let cur_scale = window.scale_factor().unwrap_or(1.0);
         let target_scale = monitor_for_rect(&mons, x, y, lw * cur_scale, lh * cur_scale)
             .map(|m| m.scale)
@@ -332,13 +482,136 @@ fn apply_rect_on_window(
     }
 }
 
-// 版本号从 Cargo.toml 自动派生（2.2.6-16 → 2.2.6.16），不再手写：
-// 2.2.6.10 发布时曾漏改此处写死值，导致更新后设置里仍显示旧版本、
-// 更新检查反复提示有新版。发版只需改 Cargo.toml/tauri.conf.json 等
-// 带连字符的版本号，本处自动跟随。
+// 版本号跟随上游并加开发号：上游 2.3.0-5 → 本仓 2.3.0-5-Dev.01。
+// Cargo/tauri/package 内部 semver 写 2.3.0-5-Dev.1（.01 前导零不合
+// semver），此处派生显示版时把开发号补零到两位；不再手写死版本号，
+// 避免漏改导致设置里显示旧版本、更新检查反复提示。
 fn app_version() -> &'static str {
     static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    V.get_or_init(|| env!("CARGO_PKG_VERSION").replacen('-', ".", 1))
+    V.get_or_init(|| {
+        let v = env!("CARGO_PKG_VERSION");
+        match v.rsplit_once("-Dev.") {
+            Some((base, n)) => match n.parse::<u32>() {
+                Ok(n) => format!("{base}-Dev.{n:02}"),
+                Err(_) => v.to_string(),
+            },
+            None => format!("{}-Dev", v.replacen('-', ".", 1)),
+        }
+    })
+}
+
+/// 把配置里的采集开关同步到 Rust 状态与 Windows 钩子
+fn apply_switches(state: &AppState, text: &str) {
+    let key = ini_bool(text, "key_log", true);
+    let clip = ini_bool(text, "clip", true);
+    state.key_log.store(key, Ordering::Relaxed);
+    state.clip_on.store(clip, Ordering::Relaxed);
+    state.music_on.store(ini_bool(text, "music", true), Ordering::Relaxed);
+    state
+        .peek_folder
+        .store(ini_bool(text, "peek_folder", false), Ordering::Relaxed);
+    state
+        .shot_enabled
+        .store(ini_bool(text, "shot_enabled", false), Ordering::Relaxed);
+    let pin = ini_bool(text, "pin_topmost", false);
+    state.pin_topmost.store(pin, Ordering::Relaxed);
+    state
+        .follow_on
+        .store(ini_bool(text, "follow", false), Ordering::Relaxed);
+    let proxy_mode = config::ini_get(text, "pet", "proxy_mode").unwrap_or_else(|| "system".to_string());
+    let proxy_url = config::ini_get(text, "pet", "proxy_url").unwrap_or_default();
+    updater::set_proxy(proxy_mode, proxy_url);
+    #[cfg(windows)]
+    {
+        platform::set_key_enabled(key);
+        platform::set_clip_enabled(clip);
+        platform::set_pin_topmost(pin);
+    }
+}
+
+/// 统一的面板隐藏并闲置延迟销毁路径：
+/// 立即隐藏避免视觉延迟，保留 20 秒热缓存让右键/圆环二次打开瞬开，超时无操作再 destroy 释放 WebView2 内存
+fn hide_panel_restore(app: &AppHandle) {
+    let gen = app
+        .state::<AppState>()
+        .panel_hide_gen
+        .fetch_add(1, Ordering::SeqCst)
+        + 1;
+    if let Some(panel) = app.get_webview_window("panel") {
+        let _ = panel.hide();
+        let h = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(20));
+            loop {
+                if h.state::<AppState>().panel_hide_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                if !updater::is_downloading() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            if let Some(p) = h.get_webview_window("panel") {
+                if !p.is_visible().unwrap_or(false) {
+                    let _ = p.destroy();
+                }
+            }
+        });
+    }
+    let _ = app.emit_to("panel", "panel-close", serde_json::json!({}));
+    for (label, w) in app.webview_windows() {
+        if label.starts_with("pet") {
+            let _ = w.emit("panel-close", serde_json::json!({}));
+            let _ = w.set_always_on_top(true);
+            #[cfg(windows)]
+            if let Ok(hwnd) = w.hwnd() {
+                platform::ensure_above_taskbar(hwnd.0 as isize, None, platform::taskbar_guard());
+            }
+        }
+    }
+}
+
+/// 召唤目标校验：拒绝通配符/控制字符/根目录，必须是真实存在的路径，返回规范化路径
+fn validate_summon_path(raw: &str) -> Option<String> {
+    let p = raw.trim().trim_matches('"');
+    if p.is_empty()
+        || p.contains('*')
+        || p.contains('?')
+        || p.chars().any(|c| c.is_control())
+    {
+        return None;
+    }
+    let canon = Path::new(p).canonicalize().ok()?;
+    if canon.parent().is_none() {
+        return None;
+    }
+    let s = canon.to_string_lossy().to_string();
+    // Windows canonicalize 的 \\?\ 前缀前端/回收站都不认，剥掉
+    let clean = s
+        .strip_prefix(r"\\?\UNC\")
+        .map(|r| format!(r"\\{}", r))
+        .or_else(|| s.strip_prefix(r"\\?\").map(|r| r.to_string()))
+        .unwrap_or(s);
+    Some(clean)
+}
+
+/// 把召唤事件只发给主宠（走单实例参数传递，不再用可伪造的 summon.cmd 文件轮询）
+fn emit_summon(app: &AppHandle, raw: &str) {
+    let Some(path) = validate_summon_path(raw) else {
+        return;
+    };
+    let cur = platform::cursor_desktop().unwrap_or((0.0, 0.0));
+    if let Some(pet) = app.get_webview_window("pet") {
+        let _ = pet.emit(
+            "summon",
+            serde_json::json!({ "path": path, "x": cur.0, "y": cur.1 }),
+        );
+    }
+}
+
+fn summon_arg(args: &[String]) -> Option<String> {
+    let i = args.iter().position(|a| a == "--summon")?;
+    args.get(i + 1).cloned()
 }
 
 #[tauri::command]
@@ -348,18 +621,24 @@ fn get_env(state: State<AppState>) -> EnvInfo {
     } else {
         "petchar://localhost".to_string()
     };
+    let shot_protocol_base = if cfg!(windows) {
+        "http://petshot.localhost".to_string()
+    } else {
+        "petshot://localhost".to_string()
+    };
     EnvInfo {
         version: app_version().to_string(),
         platform: std::env::consts::OS.to_string(),
-        config: config::read(&state.config_path),
+        config: config::read(state.cfg_path()),
         char_protocol_base,
-        characters_dir: state.characters_dir.to_string_lossy().to_string(),
+        shot_protocol_base,
+        characters_dir: state.chars_dir().to_string_lossy().to_string(),
     }
 }
 
 #[tauri::command]
 fn load_config(state: State<AppState>) -> String {
-    config::read(&state.config_path)
+    config::read(state.cfg_path())
 }
 
 fn ini_bool(text: &str, key: &str, default: bool) -> bool {
@@ -369,11 +648,25 @@ fn ini_bool(text: &str, key: &str, default: bool) -> bool {
 }
 
 #[tauri::command]
-fn save_config(state: State<AppState>, text: String) {
-    state
-        .pin_topmost
-        .store(ini_bool(&text, "pin_topmost", false), Ordering::Relaxed);
-    config::write(&state.config_path, &text);
+fn save_config(app: AppHandle, state: State<AppState>, text: String) -> Result<(), String> {
+    let prev_pin = state.pin_topmost.load(Ordering::Relaxed);
+    apply_switches(&state, &text);
+    let next_pin = state.pin_topmost.load(Ordering::Relaxed);
+    #[cfg(windows)]
+    if next_pin && !prev_pin {
+        for (label, w) in app.webview_windows() {
+            if label.starts_with("pet") {
+                if let Ok(hwnd) = w.hwnd() {
+                    platform::force_pin_topmost(hwnd.0 as isize);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = &app;
+    state.config_gen.fetch_add(1, Ordering::SeqCst);
+    // 保存失败回传前端，不再静默吞掉（只读/杀软拦截时用户能看到提示）
+    config::write(state.cfg_path(), &text)
 }
 
 #[tauri::command]
@@ -415,7 +708,7 @@ fn request_seat(app: AppHandle, window: WebviewWindow) -> Option<serde_json::Val
             "h": work.h.round() as i64
         }
     });
-    let _ = app.emit("seat", payload.clone());
+    let _ = app.emit_to("pet", "seat", payload.clone());
     Some(payload)
 }
 
@@ -443,12 +736,12 @@ fn set_window_rect(
 }
 
 #[tauri::command]
-fn get_layout(window: WebviewWindow) -> LayoutInfo {
+fn get_layout(window: WebviewWindow, state: State<AppState>) -> LayoutInfo {
     let dpr = window.scale_factor().unwrap_or(1.0);
     let div = if cfg!(windows) { 1.0 } else { dpr };
     let pos = window.outer_position().unwrap_or(PhysicalPosition::new(0, 0));
     let size = window.outer_size().unwrap_or_default();
-    let monitors = collect_monitors(&window);
+    let monitors = collect_monitors_cached(&window, Some(&state));
     let primary = window.primary_monitor().ok().flatten();
     let cur = window
         .current_monitor()
@@ -489,12 +782,69 @@ fn get_layout(window: WebviewWindow) -> LayoutInfo {
 }
 
 #[tauri::command]
-fn set_hit_mask(state: State<AppState>, window: WebviewWindow, w: u32, h: u32, cells: Vec<u8>) {
-    if let Ok(mut m) = state.hit.lock() {
-        m.insert(
-            window.label().to_string(),
-            HitMask { w, h, cells },
-        );
+fn set_hit_mask(state: State<AppState>, window: WebviewWindow, request: tauri::ipc::Request<'_>) {
+    let mask: Option<HitMask> = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => {
+            let hdr_u32 = |k: &str| -> u32 {
+                request
+                    .headers()
+                    .get(k)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse().ok())
+                    .unwrap_or(0)
+            };
+            let w = hdr_u32("x-w");
+            let h = hdr_u32("x-h");
+            let n = (w as usize).saturating_mul(h as usize);
+            let packed = request
+                .headers()
+                .get("x-packed")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim() == "1")
+                .unwrap_or(false);
+            if w > 0 && h > 0 && n <= 65536 {
+                if packed || (bytes.len() == (n + 7) / 8 && bytes.len() < n) {
+                    let mut cells = vec![0u8; n];
+                    for (i, cell) in cells.iter_mut().enumerate() {
+                        if let Some(&b) = bytes.get(i >> 3) {
+                            *cell = (b >> (i & 7)) & 1;
+                        }
+                    }
+                    Some(HitMask { w, h, cells })
+                } else if bytes.len() == n {
+                    Some(HitMask { w, h, cells: bytes.clone() })
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+        tauri::ipc::InvokeBody::Json(val) => {
+            let w = val.get("w").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let h = val.get("h").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let n = (w as usize).saturating_mul(h as usize);
+            if w > 0 && h > 0 && n <= 65536 {
+                let cells: Vec<u8> = val
+                    .get("cells")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|x| if x.as_u64().unwrap_or(0) != 0 { 1 } else { 0 })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Some(HitMask { w, h, cells })
+            } else {
+                None
+            }
+        }
+    };
+    if let Some(hm) = mask {
+        if let Ok(mut m) = state.hit.lock() {
+            m.insert(window.label().to_string(), hm);
+            state.hit_dirty.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -520,6 +870,7 @@ fn show_pet(window: WebviewWindow, show: bool) {
         let _ = window.show();
         #[cfg(windows)]
         {
+            platform::set_pet_visible(true);
             platform::restore_foreground(prev);
             if let Ok(hwnd) = window.hwnd() {
                 platform::ensure_above_taskbar(hwnd.0 as isize, None, platform::taskbar_guard());
@@ -532,7 +883,15 @@ fn show_pet(window: WebviewWindow, show: bool) {
 
 /// 显示 / 隐藏所有桌宠窗口（主窗口的隐藏快捷键对多只大壮一起生效）
 #[tauri::command]
-fn set_pets_hidden(app: AppHandle, hidden: bool) {
+fn set_pets_hidden(app: AppHandle, state: State<AppState>, hidden: bool) {
+    #[cfg(windows)]
+    platform::set_pet_visible(!hidden);
+    #[cfg(windows)]
+    let prev = if !hidden { platform::foreground() } else { 0 };
+    #[cfg(windows)]
+    let pin_top = state.pin_topmost.load(Ordering::Relaxed);
+    #[cfg(not(windows))]
+    let _ = &state;
     for (label, win) in app.webview_windows() {
         if !label.starts_with("pet") {
             continue;
@@ -545,6 +904,23 @@ fn set_pets_hidden(app: AppHandle, hidden: bool) {
             let _ = win.show();
         }
     }
+    #[cfg(windows)]
+    if !hidden {
+        platform::restore_foreground(prev);
+        let guard = platform::taskbar_guard();
+        for (label, win) in app.webview_windows() {
+            if !label.starts_with("pet") {
+                continue;
+            }
+            if let Ok(hwnd) = win.hwnd() {
+                if pin_top {
+                    platform::ensure_pin_topmost(hwnd.0 as isize, None);
+                } else {
+                    platform::ensure_above_taskbar(hwnd.0 as isize, None, guard);
+                }
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -552,12 +928,80 @@ fn cursor_pos() -> Option<(f64, f64)> {
     platform::cursor_desktop()
 }
 
-const SOCK_BOX: f64 = 120.0;
+const SOCK_BOX: f64 = 180.0; // 与 sock.js BOX 同步,命中特效大窗
+
+static SOCK_GEN: AtomicU64 = AtomicU64::new(0);
+static SOCK_BUILD_LOCK: OnceLock<tauri::async_runtime::Mutex<()>> = OnceLock::new();
+static PANEL_BUILD_LOCK: OnceLock<tauri::async_runtime::Mutex<()>> = OnceLock::new();
+static CALIBRATOR_BUILD_LOCK: OnceLock<tauri::async_runtime::Mutex<()>> = OnceLock::new();
+static FX_BUILD_LOCK: OnceLock<tauri::async_runtime::Mutex<()>> = OnceLock::new();
+static SHOT_BUILD_LOCK: OnceLock<tauri::async_runtime::Mutex<()>> = OnceLock::new();
+
+fn encode_query_val(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+fn build_hidden_sock_window(app: &AppHandle, state: &AppState) -> Result<WebviewWindow, String> {
+    state.sock_ready.store(false, Ordering::SeqCst);
+    let built = WebviewWindowBuilder::new(app, "sock", WebviewUrl::App("sock.html".into()))
+        .title("sock")
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focusable(false)
+        .visible(false)
+        .inner_size(SOCK_BOX, SOCK_BOX)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let _ = built.set_ignore_cursor_events(true);
+    Ok(built)
+}
 
 #[tauri::command]
-fn sock_start(
+async fn sock_prepare(
     app: AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    skin: String,
+    sprite_url: Option<String>,
+    sprite_urls: Option<Vec<String>>,
+) -> Result<(), String> {
+    let _g = async_lock(&SOCK_BUILD_LOCK).lock().await;
+    state.sock_hide_gen.fetch_add(1, Ordering::SeqCst);
+    let preload = serde_json::json!({
+        "skin": skin,
+        "spriteUrl": sprite_url,
+        "spriteUrls": sprite_urls
+    });
+    let existed = app.get_webview_window("sock").is_some();
+    if !existed {
+        let _ = build_hidden_sock_window(&app, &state)?;
+    }
+    let is_ready = existed && state.sock_ready.load(Ordering::SeqCst);
+    if !is_ready {
+        if let Ok(mut pre) = state.pending_sock_preload.lock() {
+            *pre = Some(preload.clone());
+        }
+    }
+    let _ = app.emit_to("sock", "sock-preload", preload);
+    Ok(())
+}
+
+#[tauri::command]
+async fn sock_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    window: WebviewWindow,
     x0: f64,
     y0: f64,
     tx: f64,
@@ -566,11 +1010,37 @@ fn sock_start(
     skin: String,
     _sock_black: Option<bool>,
     sprite_url: Option<String>,
-) {
-    let Some(sock) = app.get_webview_window("sock") else {
-        return;
+    sprite_urls: Option<Vec<String>>,
+) -> Result<u64, String> {
+    // 先取建窗锁，避免重叠调用之间交错写 owner / pending_sock
+    let _g = async_lock(&SOCK_BUILD_LOCK).lock().await;
+    // 来源仲裁（M17）：记录发起窗口与代次，后到者接管单 sock 窗口，
+    // 先到者的 hide/move 带旧代次会被忽略，不误关接管者的飞袜
+    let gen = SOCK_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    state.sock_hide_gen.fetch_add(1, Ordering::SeqCst);
+    let source = window.label().to_string();
+    let payload = serde_json::json!({
+        "x0": x0, "y0": y0, "tx": tx, "ty": ty,
+        "scale": scale, "skin": skin,
+        "spriteUrl": sprite_url, "spriteUrls": sprite_urls,
+        "source": source, "gen": gen
+    });
+    if let Ok(mut owner) = state.sock_owner.lock() {
+        *owner = Some((source, gen));
+    }
+    if let Ok(mut pre) = state.pending_sock_preload.lock() {
+        *pre = None;
+    }
+    if let Ok(mut pending) = state.pending_sock.lock() {
+        *pending = Some(payload.clone());
+    }
+    let existed = app.get_webview_window("sock").is_some();
+    let sock = if let Some(w) = app.get_webview_window("sock") {
+        w
+    } else {
+        build_hidden_sock_window(&app, &state)?
     };
-    let mons = collect_monitors(&sock);
+    let mons = collect_monitors_cached(&sock, Some(&state));
     let mon_scale = monitor_for_point(&mons, x0, y0)
         .map(|m| m.scale)
         .unwrap_or_else(|| if cfg!(windows) { sock.scale_factor().unwrap_or(1.0) } else { 1.0 });
@@ -579,21 +1049,65 @@ fn sock_start(
     let _ = sock.set_always_on_top(true);
     let _ = sock.set_focusable(false);
     let _ = sock.set_ignore_cursor_events(true);
-    let _ = sock.show();
-    let _ = sock.emit(
-        "sock-fly",
-        serde_json::json!({
-            "x0": x0, "y0": y0, "tx": tx, "ty": ty,
-            "scale": scale, "skin": skin,
-            "spriteUrl": sprite_url
-        }),
-    );
+    #[cfg(windows)]
+    {
+        if let Ok(hwnd) = sock.hwnd() {
+            platform::show_window_no_activate(hwnd.0 as isize, true, true);
+        } else {
+            let _ = sock.show();
+        }
+        let _ = sock.set_ignore_cursor_events(true);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = sock.show();
+    }
+    let is_ready = existed && state.sock_ready.load(Ordering::SeqCst);
+    let _ = app.emit_to("sock", "sock-fly", payload);
+    if is_ready {
+        // 窗口已就绪、emit 已投递：清 pending，防窗口异常重载时重放旧飞袜；
+        // 刚建窗或页面尚未 take_pending 时保留 pending，避免丢失第二次起飞事件
+        if let Ok(mut pending) = state.pending_sock.lock() {
+            *pending = None;
+        }
+    }
+    Ok(gen)
 }
 
 #[tauri::command]
-fn sock_move(app: AppHandle, state: State<AppState>, cx: f64, cy: f64) {
+fn sock_take_pending(state: State<AppState>) -> Option<serde_json::Value> {
+    state.sock_ready.store(true, Ordering::SeqCst);
+    state.pending_sock.lock().ok().and_then(|mut s| s.take())
+}
+
+#[tauri::command]
+fn sock_take_preload(state: State<AppState>) -> Option<serde_json::Value> {
+    state.pending_sock_preload.lock().ok().and_then(|mut s| s.take())
+}
+
+#[tauri::command]
+fn sock_move(
+    app: AppHandle,
+    state: State<AppState>,
+    window: WebviewWindow,
+    cx: f64,
+    cy: f64,
+    gen: Option<u64>,
+) {
+    // 仲裁：sock 窗口自身带当前代次才可移动；桌宠窗口只有 owner 可移动
+    if let Ok(owner) = state.sock_owner.lock() {
+        if let Some((label, cur_gen)) = owner.as_ref() {
+            let is_sock = window.label() == "sock";
+            if gen.map_or(false, |g| g != *cur_gen) {
+                return;
+            }
+            if !is_sock && window.label() != label {
+                return;
+            }
+        }
+    }
     if let Some(sock) = app.get_webview_window("sock") {
-        let mons = collect_monitors(&sock);
+        let mons = collect_monitors_cached(&sock, Some(&state));
         let mon_scale = monitor_for_point(&mons, cx, cy)
             .map(|m| m.scale)
             .unwrap_or_else(|| if cfg!(windows) { sock.scale_factor().unwrap_or(1.0) } else { 1.0 });
@@ -603,19 +1117,58 @@ fn sock_move(app: AppHandle, state: State<AppState>, cx: f64, cy: f64) {
 }
 
 #[tauri::command]
-fn sock_hide(app: AppHandle) {
+fn sock_hide(
+    app: AppHandle,
+    state: State<AppState>,
+    window: WebviewWindow,
+    gen: Option<u64>,
+) {
+    // 仲裁（M17）：只有 owner 桌宠或 sock 窗口自身（代次匹配时）可隐藏；
+    // 一只大壮提醒取消的 sockHide 不再关掉另一只正在飞的袜子。
+    // 无 owner 记录时放行（兼容旧调用/异常残留清理）。
+    if let Ok(mut owner) = state.sock_owner.lock() {
+        if let Some((label, cur_gen)) = owner.clone() {
+            if gen.map_or(false, |g| g != cur_gen) {
+                return;
+            }
+            if window.label() != "sock" && window.label() != label {
+                return;
+            }
+            *owner = None;
+        }
+    }
+    if let Ok(mut pending) = state.pending_sock.lock() {
+        *pending = None;
+    }
     if let Some(sock) = app.get_webview_window("sock") {
         let _ = sock.hide();
+        let hide_gen = state.sock_hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let h = app.clone();
+        std::thread::spawn(move || {
+            // 热缓存 90 秒：4 秒销毁会让每次自动轮播首发都冷建 WebView，
+            // 飞行被页面加载延迟推入第二循环（观感为第一轮没扔）
+            std::thread::sleep(Duration::from_secs(90));
+            let st = h.state::<AppState>();
+            if st.sock_hide_gen.load(Ordering::SeqCst) == hide_gen {
+                if let Some(w) = h.get_webview_window("sock") {
+                    if !w.is_visible().unwrap_or(false) {
+                        st.sock_ready.store(false, Ordering::SeqCst);
+                        let _ = w.destroy();
+                    }
+                }
+            }
+        });
     }
 }
 
 #[tauri::command]
-fn open_panel(app: AppHandle, state: State<AppState>, page: String) {
-    let Some(panel) = app.get_webview_window("panel") else {
-        return;
-    };
+async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) -> Result<(), String> {
+    let _g = async_lock(&PANEL_BUILD_LOCK).lock().await;
     let pet = app.get_webview_window("pet");
-    let primary = panel.primary_monitor().ok().flatten();
+    let primary = pet
+        .as_ref()
+        .and_then(|p| p.primary_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten());
     let pet_mon = pet
         .as_ref()
         .and_then(|p| p.current_monitor().ok().flatten())
@@ -653,7 +1206,18 @@ fn open_panel(app: AppHandle, state: State<AppState>, page: String) {
             px = x + w * 0.5 - pw * 0.5;
             py = y - ph - margin;
             if py < wy + margin {
-                py = y + h - 40.0 * cs;
+                // 桌宠保持置顶，不与设置面板互相压盖：顶部放不下时依次尝试下方 / 右侧 / 左侧
+                if y + h + margin + ph <= wy + wh - margin {
+                    py = y + h + margin;
+                } else if x + w + margin + pw <= wx + ww - margin {
+                    px = x + w + margin;
+                    py = y + h * 0.5 - ph * 0.5;
+                } else if x - margin - pw >= wx + margin {
+                    px = x - margin - pw;
+                    py = y + h * 0.5 - ph * 0.5;
+                } else {
+                    py = y + h - 40.0 * cs;
+                }
             }
         }
     }
@@ -665,43 +1229,91 @@ fn open_panel(app: AppHandle, state: State<AppState>, page: String) {
     px = px.clamp(min_x, max_x);
     py = py.clamp(min_y, max_y);
 
+    state.panel_hide_gen.fetch_add(1, Ordering::SeqCst);
+    state
+        .panel_open_grace_until_ms
+        .store(epoch_ms() + 700, Ordering::Relaxed);
+    let mut created = false;
+    let panel = if let Some(p) = app.get_webview_window("panel") {
+        p
+    } else {
+        created = true;
+        let url = format!("panel.html?page={}", encode_query_val(&page));
+        let build_once = || {
+            WebviewWindowBuilder::new(&app, "panel", WebviewUrl::App(url.clone().into()))
+                .title("大壮 · 设置")
+                .transparent(true)
+                .decorations(false)
+                .shadow(false)
+                .resizable(false)
+                .skip_taskbar(true)
+                .always_on_top(false)
+                .focused(true)
+                .visible(false)
+                .inner_size(pw_log, ph_log)
+                .build()
+        };
+        let built = match build_once() {
+            Ok(w) => w,
+            Err(first_err) => {
+                // 上一个 panel 可能正处于异步 destroy 收尾阶段，短暂等待后重试一次
+                std::thread::sleep(Duration::from_millis(80));
+                if let Some(existing) = app.get_webview_window("panel") {
+                    existing
+                } else {
+                    build_once().map_err(|e| format!("打开设置窗口失败: {first_err}; {e}"))?
+                }
+            }
+        };
+        let _ = built.set_ignore_cursor_events(false);
+        built
+    };
+
     apply_rect_on_window(&panel, Some(&state), px, py, pw_log, ph_log);
-    // 面板置顶 + 桌宠临时退出置顶层：不然置顶的桌宠会浮在面板上面
-    // 盖住按钮、把点击全吃掉（「多只大壮」点不动就是被它挡的）
-    platform::set_panel_open(true);
-    let _ = panel.set_always_on_top(true);
-    for (label, w) in app.webview_windows() {
-        if label.starts_with("pet") {
-            let _ = w.set_always_on_top(false);
-        }
-    }
+    // 设置页面不需要始终置顶，桌宠本体始终保持置顶（不被任务栏或普通窗口遮挡）
+    let _ = panel.set_always_on_top(false);
     let _ = panel.show();
     // 跨屏打开面板时 WM_DPICHANGED 可能在 show 前后改写大小/位置，再同步一次确保贴合
     apply_rect_on_window(&panel, Some(&state), px, py, pw_log, ph_log);
+    #[cfg(windows)]
+    if let Ok(hwnd) = panel.hwnd() {
+        platform::bring_window_to_front(hwnd.0 as isize);
+    }
     let _ = panel.set_focus();
-    let _ = app.emit("panel-open", serde_json::json!({ "page": page }));
+    let open_payload = serde_json::json!({ "page": page });
+    let _ = app.emit_to("panel", "panel-open", open_payload.clone());
+    for (label, w) in app.webview_windows() {
+        if label.starts_with("pet") {
+            let _ = w.emit("panel-open", open_payload.clone());
+        }
+    }
+    let _ = created;
+    Ok(())
 }
 
 #[tauri::command]
 fn close_panel(app: AppHandle) {
-    if let Some(panel) = app.get_webview_window("panel") {
-        let _ = panel.hide();
-    }
-    platform::set_panel_open(false);
-    let _ = app.emit("panel-close", serde_json::json!({}));
-    // 面板关掉：桌宠重新回到置顶层
-    for (label, w) in app.webview_windows() {
-        if label.starts_with("pet") {
-            let _ = w.set_always_on_top(true);
-            #[cfg(windows)]
-            if let Ok(hwnd) = w.hwnd() {
-                platform::ensure_above_taskbar(hwnd.0 as isize, None, platform::taskbar_guard());
-            }
-        }
+    hide_panel_restore(&app);
+}
+
+#[tauri::command]
+fn set_panel_prefill(state: State<AppState>, text: String) {
+    if let Ok(mut g) = state.pending_remind_prefill.lock() {
+        let t = text.trim().to_string();
+        *g = if t.is_empty() { None } else { Some(t) };
     }
 }
 
-fn try_bind_shortcut(app: &AppHandle, accel: &str) -> bool {
+#[tauri::command]
+fn take_panel_prefill(state: State<AppState>) -> Option<String> {
+    state
+        .pending_remind_prefill
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take())
+}
+
+fn try_bind_shortcut(app: &AppHandle, accel: &str, event_name: &'static str) -> bool {
     if accel.trim().is_empty() {
         return false;
     }
@@ -709,33 +1321,62 @@ fn try_bind_shortcut(app: &AppHandle, accel: &str) -> bool {
     let handle = app.clone();
     gs.on_shortcut(accel, move |_app, _shortcut, event| {
         if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-            let _ = handle.emit("hotkey", serde_json::json!({}));
+            // 只发主宠：多只大壮时不广播，避免每只都响应隐藏/截图
+            if let Some(pet) = handle.get_webview_window("pet") {
+                let _ = pet.emit(event_name, serde_json::json!({}));
+            }
         }
     })
     .is_ok()
 }
 
-fn register_hotkey_impl(app: &AppHandle, state: Option<&AppState>, accel: &str) -> bool {
-    let prev = state
-        .and_then(|s| s.hotkey.lock().ok().map(|g| g.clone()))
-        .unwrap_or_default();
+/// 隐藏/截图热键共用注册逻辑：注册前先注销旧键，空 accel 表示禁用（注销并成功），
+/// 与当前键相同且已注册直接成功，失败时恢复旧键。
+fn register_shortcut_slot(
+    app: &AppHandle,
+    slot: &Mutex<String>,
+    accel: &str,
+    event_name: &'static str,
+) -> bool {
+    let prev = slot.lock().ok().map(|g| g.clone()).unwrap_or_default();
     let gs = app.global_shortcut();
-    // 只注销自己这一个快捷键：截图等其它全局快捷键不能被连坐清掉
-    if !prev.is_empty() {
-        let _ = gs.unregister(prev.as_str());
-    }
-    if try_bind_shortcut(app, accel) {
-        if let Some(st) = state {
-            if let Ok(mut g) = st.hotkey.lock() {
-                *g = accel.to_string();
-            }
+    if accel.trim().is_empty() {
+        if !prev.is_empty() {
+            let _ = gs.unregister(prev.as_str());
+        }
+        if let Ok(mut g) = slot.lock() {
+            *g = String::new();
         }
         return true;
     }
-    if !prev.is_empty() && prev != accel {
-        let _ = try_bind_shortcut(app, &prev);
+    if prev == accel && gs.is_registered(accel) {
+        return true;
+    }
+    // 只注销自己这一个快捷键：其它全局快捷键不能被连坐清掉
+    if !prev.is_empty() {
+        let _ = gs.unregister(prev.as_str());
+    }
+    if try_bind_shortcut(app, accel, event_name) {
+        if let Ok(mut g) = slot.lock() {
+            *g = accel.to_string();
+        }
+        return true;
+    }
+    if !prev.is_empty() && prev != accel && try_bind_shortcut(app, &prev, event_name) {
+        if let Ok(mut g) = slot.lock() {
+            *g = prev;
+        }
+    } else if let Ok(mut g) = slot.lock() {
+        *g = String::new();
     }
     false
+}
+
+fn register_hotkey_impl(app: &AppHandle, state: Option<&AppState>, accel: &str) -> bool {
+    match state {
+        Some(st) => register_shortcut_slot(app, &st.hotkey, accel, "hotkey"),
+        None => try_bind_shortcut(app, accel, "hotkey"),
+    }
 }
 
 #[tauri::command]
@@ -748,28 +1389,38 @@ fn set_autostart(app: AppHandle, on: bool) -> bool {
     use tauri_plugin_autostart::ManagerExt;
     let manager = app.autolaunch();
     let res = if on { manager.enable() } else { manager.disable() };
-    res.is_ok()
+    // 返回系统实际状态，前端能发现与预期不一致
+    res.is_ok() && manager.is_enabled().unwrap_or(on) == on
 }
 
 // 在线更新地址固定内置，不再暴露给用户配置
 const UPDATE_URL: &str = "https://kejiruanku.cc.cd/dazhuang/latest.json";
 
 #[tauri::command]
-fn check_update(state: State<AppState>) -> Result<Option<updater::UpdateInfo>, String> {
-    let text = config::read(&state.config_path);
-    // 测试版更新开关（默认关闭）：打开后只检查 LOWERTOP/DeskBoy 仓库的
-    // 最新发行版/预发行版，详见 updater.rs 中 BETA_REPO_API 的注释，
-    // 该地址不得改到其他仓库。
-    if config::ini_get(&text, "pet", "beta_update").as_deref() == Some("1") {
-        let info = updater::check_beta(app_version())?;
-        if let Ok(mut slot) = state.update.lock() {
-            *slot = info.clone();
-        }
-        return Ok(info);
-    }
+async fn check_update(state: State<'_, AppState>) -> Result<Option<updater::UpdateInfo>, String> {
+    let text = config::read(state.cfg_path());
+    let proxy_mode = config::ini_get(&text, "pet", "proxy_mode").unwrap_or_else(|| "system".to_string());
+    let proxy_url = config::ini_get(&text, "pet", "proxy_url").unwrap_or_default();
+    updater::set_proxy(proxy_mode, proxy_url);
+    let beta = config::ini_get(&text, "pet", "beta_update").as_deref() == Some("1");
     let custom = config::ini_get(&text, "pet", "update_url").unwrap_or_default();
-    let url = if custom.trim().is_empty() { UPDATE_URL } else { custom.trim() };
-    let info = updater::check(url, app_version())?;
+    let info = tauri::async_runtime::spawn_blocking(move || {
+        // 测试版更新开关（默认关闭）：打开后只检查 LOWERTOP/DeskBoy 仓库的
+        // 最新发行版/预发行版，详见 updater.rs 中 BETA_REPO_API 的注释，
+        // 该地址不得改到其他仓库。
+        if beta {
+            updater::check_beta(app_version())
+        } else {
+            let url = if custom.trim().is_empty() {
+                UPDATE_URL
+            } else {
+                custom.trim()
+            };
+            updater::check(url, app_version())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     if let Ok(mut slot) = state.update.lock() {
         *slot = info.clone();
     }
@@ -777,23 +1428,50 @@ fn check_update(state: State<AppState>) -> Result<Option<updater::UpdateInfo>, S
 }
 
 #[tauri::command]
-fn download_update(app: AppHandle, state: State<AppState>) -> Result<String, String> {
+async fn download_update(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let text = config::read(state.cfg_path());
+    let proxy_mode = config::ini_get(&text, "pet", "proxy_mode").unwrap_or_else(|| "system".to_string());
+    let proxy_url = config::ini_get(&text, "pet", "proxy_url").unwrap_or_default();
+    updater::set_proxy(proxy_mode, proxy_url);
     let info = {
         let slot = state.update.lock().map_err(|e| e.to_string())?;
         slot.clone().ok_or_else(|| "请先检查更新".to_string())?
     };
-    let path = updater::download(&app, &info)?;
-    Ok(path.to_string_lossy().to_string())
+    let app_c = app.clone();
+    let path = tauri::async_runtime::spawn_blocking(move || updater::download(&app_c, &info))
+        .await
+        .map_err(|e| e.to_string())??;
+    let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    if let Ok(mut vp) = state.verified_installer_path.lock() {
+        *vp = Some(canon.clone());
+    }
+    Ok(updater::strip_verbatim(&canon))
 }
 
 #[tauri::command]
-fn install_update(app: AppHandle, path: String) -> Result<(), String> {
-    updater::install(&app, &path)
+fn install_update(app: AppHandle, state: State<AppState>, path: String) -> Result<(), String> {
+    // 只接受本会话经过 download_update 校验且在下载目录内的安装包
+    let dir = std::env::temp_dir().join("dazhuang-update");
+    let canon = std::fs::canonicalize(&path).map_err(|_| "安装包不存在".to_string())?;
+    let dir_canon = std::fs::canonicalize(&dir).map_err(|_| "安装包不存在".to_string())?;
+    if !canon.starts_with(&dir_canon) {
+        return Err("安装包路径不在更新下载目录内，已拒绝".into());
+    }
+    let verified = state
+        .verified_installer_path
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    if verified.as_ref() != Some(&canon) {
+        return Err("安装包未经过本会话下载校验，已拒绝".into());
+    }
+    let clean = updater::strip_verbatim(&canon);
+    updater::install(&app, &clean)
 }
 
 #[tauri::command]
 fn list_characters(state: State<AppState>) -> Vec<characters::CharacterEntry> {
-    characters::list_characters(&state.characters_dir)
+    characters::list_characters(state.chars_dir())
 }
 
 #[tauri::command]
@@ -802,16 +1480,32 @@ async fn import_character_folder(
     state: State<'_, AppState>,
 ) -> Result<Option<characters::CharacterEntry>, String> {
     let _guard = DialogGuard::new(&state);
-    let picked = app
-        .dialog()
-        .file()
-        .set_title("选择角色文件夹（含 character.json 或纯图片目录）")
-        .blocking_pick_folder();
+    let app_c = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut builder = app_c
+            .dialog()
+            .file()
+            .set_title("选择角色文件夹（含 character.json 或纯图片目录）");
+        if let Some(panel) = app_c.get_webview_window("panel") {
+            builder = builder.set_parent(&panel);
+        }
+        builder.blocking_pick_folder()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some(panel) = app.get_webview_window("panel") {
+        let _ = panel.set_focus();
+    }
     let Some(fp) = picked else {
         return Ok(None);
     };
     let path = fp.into_path().map_err(|e| e.to_string())?;
-    let entry = characters::import_from_folder(&state.characters_dir, &path)?;
+    let chars_dir = state.chars_dir().clone();
+    let entry = tauri::async_runtime::spawn_blocking(move || {
+        characters::import_from_folder(&chars_dir, &path)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let _ = app.emit("characters-changed", serde_json::json!({ "id": entry.id }));
     Ok(Some(entry))
 }
@@ -822,17 +1516,33 @@ async fn import_character_zip(
     state: State<'_, AppState>,
 ) -> Result<Option<characters::CharacterEntry>, String> {
     let _guard = DialogGuard::new(&state);
-    let picked = app
-        .dialog()
-        .file()
-        .set_title("选择角色包 (.zip / .deskboy)")
-        .add_filter("角色压缩包", &["zip", "deskboy"])
-        .blocking_pick_file();
+    let app_c = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut builder = app_c
+            .dialog()
+            .file()
+            .set_title("选择角色包 (.zip / .deskboy)")
+            .add_filter("角色压缩包", &["zip", "deskboy"]);
+        if let Some(panel) = app_c.get_webview_window("panel") {
+            builder = builder.set_parent(&panel);
+        }
+        builder.blocking_pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some(panel) = app.get_webview_window("panel") {
+        let _ = panel.set_focus();
+    }
     let Some(fp) = picked else {
         return Ok(None);
     };
     let path = fp.into_path().map_err(|e| e.to_string())?;
-    let entry = characters::import_from_zip(&state.characters_dir, &path)?;
+    let chars_dir = state.chars_dir().clone();
+    let entry = tauri::async_runtime::spawn_blocking(move || {
+        characters::import_from_zip(&chars_dir, &path)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let _ = app.emit("characters-changed", serde_json::json!({ "id": entry.id }));
     Ok(Some(entry))
 }
@@ -844,12 +1554,23 @@ async fn create_character(
     name: String,
 ) -> Result<Option<characters::CharacterEntry>, String> {
     let _guard = DialogGuard::new(&state);
-    let picked = app
-        .dialog()
-        .file()
-        .set_title("选择至少一张初始角色图片（支持多选）")
-        .add_filter("图片或动图", &["png", "gif", "webp", "jpg", "jpeg"])
-        .blocking_pick_files();
+    let app_c = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut builder = app_c
+            .dialog()
+            .file()
+            .set_title("选择至少一张初始角色图片（支持多选）")
+            .add_filter("图片或动图", &["png", "gif", "webp", "jpg", "jpeg"]);
+        if let Some(panel) = app_c.get_webview_window("panel") {
+            builder = builder.set_parent(&panel);
+        }
+        builder.blocking_pick_files()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some(panel) = app.get_webview_window("panel") {
+        let _ = panel.set_focus();
+    }
     let Some(fps) = picked else {
         return Ok(None);
     };
@@ -857,7 +1578,12 @@ async fn create_character(
     for fp in fps {
         paths.push(fp.into_path().map_err(|e| e.to_string())?);
     }
-    let entry = characters::create_blank_character(&state.characters_dir, &name, paths)?;
+    let chars_dir = state.chars_dir().clone();
+    let entry = tauri::async_runtime::spawn_blocking(move || {
+        characters::create_blank_character(&chars_dir, &name, paths)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let _ = app.emit("characters-changed", serde_json::json!({ "id": entry.id }));
     Ok(Some(entry))
 }
@@ -869,40 +1595,45 @@ async fn pick_action_files(
     multiple: bool,
 ) -> Result<Vec<String>, String> {
     let _guard = DialogGuard::new(&state);
-    let mut builder = app
-        .dialog()
-        .file()
-        .set_title("选择动作图片或动图")
-        .add_filter("图片或动图", &["png", "gif", "webp", "jpg", "jpeg"]);
-    if let Some(panel) = app.get_webview_window("panel") {
-        builder = builder.set_parent(&panel);
-    }
-    let result = if multiple {
-        match builder.blocking_pick_files() {
-            Some(fps) => {
-                let mut out = Vec::new();
-                for fp in fps {
-                    out.push(
-                        fp.into_path()
-                            .map_err(|e| e.to_string())?
-                            .to_string_lossy()
-                            .to_string(),
-                    );
+    let app_c = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<String>, String> {
+        let mut builder = app_c
+            .dialog()
+            .file()
+            .set_title("选择动作图片或动图")
+            .add_filter("图片或动图", &["png", "gif", "webp", "jpg", "jpeg"]);
+        if let Some(panel) = app_c.get_webview_window("panel") {
+            builder = builder.set_parent(&panel);
+        }
+        if multiple {
+            match builder.blocking_pick_files() {
+                Some(fps) => {
+                    let mut out = Vec::new();
+                    for fp in fps {
+                        out.push(
+                            fp.into_path()
+                                .map_err(|e| e.to_string())?
+                                .to_string_lossy()
+                                .to_string(),
+                        );
+                    }
+                    Ok(out)
                 }
-                out
+                None => Ok(Vec::new()),
             }
-            None => Vec::new(),
+        } else {
+            match builder.blocking_pick_file() {
+                Some(fp) => Ok(vec![fp
+                    .into_path()
+                    .map_err(|e| e.to_string())?
+                    .to_string_lossy()
+                    .to_string()]),
+                None => Ok(Vec::new()),
+            }
         }
-    } else {
-        match builder.blocking_pick_file() {
-            Some(fp) => vec![fp
-                .into_path()
-                .map_err(|e| e.to_string())?
-                .to_string_lossy()
-                .to_string()],
-            None => Vec::new(),
-        }
-    };
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     // 对话框关闭后焦点先回 panel，避免失焦隐藏把 modal 关掉、已选图片丢失
     if let Some(panel) = app.get_webview_window("panel") {
         let _ = panel.set_focus();
@@ -922,7 +1653,7 @@ fn upsert_character_action(
     bindings_patch: Option<HashMap<String, bool>>,
 ) -> Result<characters::CharacterEntry, String> {
     let entry = characters::upsert_action(
-        &state.characters_dir,
+        state.chars_dir(),
         &char_id,
         action,
         frame_sources,
@@ -941,7 +1672,7 @@ fn delete_character_action(
     char_id: String,
     action_id: String,
 ) -> Result<characters::CharacterEntry, String> {
-    let entry = characters::delete_action(&state.characters_dir, &char_id, &action_id)?;
+    let entry = characters::delete_action(state.chars_dir(), &char_id, &action_id)?;
     let _ = app.emit("characters-changed", serde_json::json!({ "id": char_id }));
     Ok(entry)
 }
@@ -953,21 +1684,78 @@ fn save_character_manifest(
     char_id: String,
     manifest: serde_json::Value,
 ) -> Result<characters::CharacterEntry, String> {
-    let entry = characters::save_manifest(&state.characters_dir, &char_id, manifest)?;
+    let entry = characters::save_manifest(state.chars_dir(), &char_id, manifest)?;
     let _ = app.emit("characters-changed", serde_json::json!({ "id": char_id }));
     Ok(entry)
 }
 
 #[tauri::command]
-fn save_character_asset(
+async fn save_character_asset(
     app: AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<characters::CharacterEntry, String> {
+    let (char_id, rel_path, emit_event, bytes) = match request.body() {
+        tauri::ipc::InvokeBody::Raw(raw) => {
+            let hdr_str = |k: &str| -> String {
+                request
+                    .headers()
+                    .get(k)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| decode_percent(s.trim()))
+                    .unwrap_or_default()
+            };
+            let emit_ev = request
+                .headers()
+                .get("x-emit-event")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| !matches!(s.trim(), "0" | "false"))
+                .unwrap_or(true);
+            (hdr_str("x-char-id"), hdr_str("x-rel-path"), emit_ev, raw.clone())
+        }
+        tauri::ipc::InvokeBody::Json(val) => {
+            let cid = val.get("charId").or_else(|| val.get("char_id")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let rel = val.get("relPath").or_else(|| val.get("rel_path")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let emit_ev = val.get("emitEvent").or_else(|| val.get("emit_event")).and_then(|v| v.as_bool()).unwrap_or(true);
+            let b: Vec<u8> = val
+                .get("bytes")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().map(|x| x.as_u64().unwrap_or(0) as u8).collect())
+                .unwrap_or_default();
+            (cid, rel, emit_ev, b)
+        }
+    };
+    if char_id.is_empty() || rel_path.is_empty() {
+        return Err("缺少角色或资源路径参数".into());
+    }
+    let dir = state.chars_dir().clone();
+    let cid = char_id.clone();
+    let entry = tauri::async_runtime::spawn_blocking(move || {
+        characters::save_asset_bytes(&dir, &cid, &rel_path, &bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if emit_event {
+        let _ = app.emit("characters-changed", serde_json::json!({ "id": char_id }));
+    }
+    Ok(entry)
+}
+
+#[tauri::command]
+async fn delete_character_asset(
+    app: AppHandle,
+    state: State<'_, AppState>,
     char_id: String,
     rel_path: String,
-    bytes: Vec<u8>,
     emit_event: Option<bool>,
 ) -> Result<characters::CharacterEntry, String> {
-    let entry = characters::save_asset_bytes(&state.characters_dir, &char_id, &rel_path, &bytes)?;
+    let dir = state.chars_dir().clone();
+    let cid = char_id.clone();
+    let entry = tauri::async_runtime::spawn_blocking(move || {
+        characters::delete_asset(&dir, &cid, &rel_path)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     if emit_event.unwrap_or(true) {
         let _ = app.emit("characters-changed", serde_json::json!({ "id": char_id }));
     }
@@ -981,21 +1769,28 @@ fn rename_character(
     char_id: String,
     name: String,
 ) -> Result<characters::CharacterEntry, String> {
-    let entry = characters::rename_character(&state.characters_dir, &char_id, &name)?;
+    let entry = characters::rename_character(state.chars_dir(), &char_id, &name)?;
     let _ = app.emit("characters-changed", serde_json::json!({ "id": char_id }));
     Ok(entry)
 }
 
 #[tauri::command]
 fn delete_character(app: AppHandle, state: State<AppState>, char_id: String) -> Result<(), String> {
-    characters::delete_character(&state.characters_dir, &char_id)?;
+    characters::delete_character(state.chars_dir(), &char_id)?;
     let _ = app.emit("characters-changed", serde_json::json!({ "deleted": char_id }));
     Ok(())
 }
 
 #[tauri::command]
+fn reset_builtin_character(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    characters::reset_builtin_character(state.chars_dir())?;
+    let _ = app.emit("characters-changed", serde_json::json!({ "reset": "dazhuang" }));
+    Ok(())
+}
+
+#[tauri::command]
 fn open_characters_dir(state: State<AppState>) -> Result<(), String> {
-    characters::open_dir_in_os(&state.characters_dir)
+    characters::open_dir_in_os(state.chars_dir())
 }
 
 fn calibrator_prefs_path(config_path: &Path) -> PathBuf {
@@ -1056,31 +1851,49 @@ fn write_export_dir(config_path: &Path, dir: &str) -> Result<String, String> {
 
 #[tauri::command]
 fn get_export_dir(state: State<AppState>) -> String {
-    read_export_dir(&state.config_path)
+    read_export_dir(state.cfg_path())
 }
 
 #[tauri::command]
 fn set_export_dir(state: State<AppState>, dir: String) -> Result<String, String> {
-    write_export_dir(&state.config_path, &dir)
+    write_export_dir(state.cfg_path(), &dir)
 }
 
 #[tauri::command]
 async fn pick_export_dir(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
     let _guard = DialogGuard::new(&state);
-    let mut builder = app
-        .dialog()
-        .file()
-        .set_title("选择角色助手默认导出文件夹");
-    let cur = read_export_dir(&state.config_path);
-    if !cur.is_empty() {
-        builder = builder.set_directory(PathBuf::from(&cur));
+    let cur = read_export_dir(state.cfg_path());
+    let app_c = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut builder = app_c
+            .dialog()
+            .file()
+            .set_title("选择角色助手默认导出文件夹");
+        if !cur.is_empty() {
+            builder = builder.set_directory(PathBuf::from(&cur));
+        }
+        if let Some(win) = app_c
+            .get_webview_window("calibrator")
+            .or_else(|| app_c.get_webview_window("panel"))
+        {
+            builder = builder.set_parent(&win);
+        }
+        builder.blocking_pick_folder()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some(win) = app
+        .get_webview_window("calibrator")
+        .or_else(|| app.get_webview_window("panel"))
+    {
+        let _ = win.set_focus();
     }
-    let Some(fp) = builder.blocking_pick_folder() else {
+    let Some(fp) = picked else {
         return Ok(None);
     };
     let path = fp.into_path().map_err(|e| e.to_string())?;
     let path_str = path.to_string_lossy().to_string();
-    write_export_dir(&state.config_path, &path_str)?;
+    write_export_dir(state.cfg_path(), &path_str)?;
     Ok(Some(path_str))
 }
 
@@ -1088,26 +1901,98 @@ async fn pick_export_dir(app: AppHandle, state: State<'_, AppState>) -> Result<O
 async fn save_export_file(
     app: AppHandle,
     state: State<'_, AppState>,
-    default_name: String,
-    filter_name: String,
-    filter_exts: Vec<String>,
-    bytes: Vec<u8>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<Option<String>, String> {
+    let (default_name, filter_name, filter_exts, bytes) = match request.body() {
+        tauri::ipc::InvokeBody::Raw(raw) => {
+            let hdr_str = |k: &str| -> String {
+                request
+                    .headers()
+                    .get(k)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| decode_percent(s.trim()))
+                    .unwrap_or_default()
+            };
+            let exts: Vec<String> = hdr_str("x-filter-exts")
+                .split(',')
+                .map(|s| s.trim().trim_start_matches('.').to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            (
+                hdr_str("x-default-name"),
+                hdr_str("x-filter-name"),
+                exts,
+                raw.clone(),
+            )
+        }
+        tauri::ipc::InvokeBody::Json(val) => {
+            let dname = val
+                .get("defaultName")
+                .or_else(|| val.get("default_name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let fname = val
+                .get("filterName")
+                .or_else(|| val.get("filter_name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let exts = val
+                .get("filterExts")
+                .or_else(|| val.get("filter_exts"))
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let b: Vec<u8> = val
+                .get("bytes")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().map(|x| x.as_u64().unwrap_or(0) as u8).collect())
+                .unwrap_or_default();
+            (dname, fname, exts, b)
+        }
+    };
     let _guard = DialogGuard::new(&state);
-    let mut builder = app
-        .dialog()
-        .file()
-        .set_title("选择导出保存位置")
-        .set_file_name(default_name.trim());
-    let cur_dir = read_export_dir(&state.config_path);
-    if !cur_dir.is_empty() {
-        builder = builder.set_directory(PathBuf::from(&cur_dir));
+    let cur_dir = read_export_dir(state.cfg_path());
+    let app_c = app.clone();
+    let dname_c = default_name.trim().to_string();
+    let fname_c = filter_name.clone();
+    let exts_c = filter_exts.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut builder = app_c
+            .dialog()
+            .file()
+            .set_title("选择导出保存位置")
+            .set_file_name(&dname_c);
+        if !cur_dir.is_empty() {
+            builder = builder.set_directory(PathBuf::from(&cur_dir));
+        }
+        let ext_refs: Vec<&str> = exts_c.iter().map(|s| s.as_str()).collect();
+        if !ext_refs.is_empty() {
+            builder = builder.add_filter(&fname_c, &ext_refs);
+        }
+        if let Some(win) = app_c
+            .get_webview_window("calibrator")
+            .or_else(|| app_c.get_webview_window("panel"))
+        {
+            builder = builder.set_parent(&win);
+        }
+        builder.blocking_save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some(win) = app
+        .get_webview_window("calibrator")
+        .or_else(|| app.get_webview_window("panel"))
+    {
+        let _ = win.set_focus();
     }
-    let ext_refs: Vec<&str> = filter_exts.iter().map(|s| s.as_str()).collect();
-    if !ext_refs.is_empty() {
-        builder = builder.add_filter(&filter_name, &ext_refs);
-    }
-    let Some(fp) = builder.blocking_save_file() else {
+    let Some(fp) = picked else {
         return Ok(None);
     };
     let mut path = fp.into_path().map_err(|e| e.to_string())?;
@@ -1116,52 +2001,155 @@ async fn save_export_file(
             path.set_extension(first_ext);
         }
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let tmp = path.with_extension(format!(
-        "{}.tmp",
-        path.extension().and_then(|e| e.to_str()).unwrap_or("dat")
-    ));
-    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-    if std::fs::rename(&tmp, &path).is_err() {
-        std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_file(&tmp);
-    }
-    Ok(Some(path.to_string_lossy().to_string()))
+    let path_ret = path.to_string_lossy().to_string();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let tmp = path.with_extension(format!(
+            "{}.{}.tmp",
+            path.extension().and_then(|e| e.to_str()).unwrap_or("dat"),
+            std::process::id()
+        ));
+        std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+        if std::fs::rename(&tmp, &path).is_err() {
+            std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(Some(path_ret))
 }
 
 #[tauri::command]
-fn open_calibrator(app: AppHandle, char_id: Option<String>) {
+async fn open_calibrator(app: AppHandle, state: State<'_, AppState>, char_id: Option<String>) -> Result<(), String> {
+    state.calibrator_close_gen.fetch_add(1, Ordering::SeqCst);
+    state.calibrator_closing.store(false, Ordering::SeqCst);
+    let _g = async_lock(&CALIBRATOR_BUILD_LOCK).lock().await;
     if let Some(win) = app.get_webview_window("calibrator") {
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
+        let _ = app.emit_to("calibrator", "calibrator-open", serde_json::json!({ "charId": char_id }));
+        return Ok(());
     }
-    let _ = app.emit("calibrator-open", serde_json::json!({ "charId": char_id }));
+    let url = match char_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => format!("calibrator.html?char={}", encode_query_val(id)),
+        None => "calibrator.html".to_string(),
+    };
+    let build_once = || {
+        WebviewWindowBuilder::new(&app, "calibrator", WebviewUrl::App(url.clone().into()))
+            .title("DeskBoy · 角色助手")
+            .transparent(false)
+            .decorations(true)
+            .shadow(true)
+            .resizable(true)
+            .skip_taskbar(false)
+            .always_on_top(false)
+            .focused(true)
+            .visible(true)
+            .inner_size(1240.0, 780.0)
+            .build()
+    };
+    let win = match build_once() {
+        Ok(w) => w,
+        Err(first_err) => {
+            std::thread::sleep(Duration::from_millis(80));
+            if let Some(existing) = app.get_webview_window("calibrator") {
+                existing
+            } else {
+                build_once().map_err(|e| format!("打开角色助手失败: {first_err}; {e}"))?
+            }
+        }
+    };
+    let _ = win.set_focus();
+    let _ = app.emit_to("calibrator", "calibrator-open", serde_json::json!({ "charId": char_id }));
+    Ok(())
+}
+
+#[tauri::command]
+fn destroy_calibrator(app: AppHandle, state: State<AppState>) {
+    state.calibrator_close_gen.fetch_add(1, Ordering::SeqCst);
+    state.calibrator_closing.store(false, Ordering::SeqCst);
+    if let Some(win) = app.get_webview_window("calibrator") {
+        let _ = win.destroy();
+    }
 }
 
 // ---------- 特效覆盖层（圆环菜单 / 召唤动画） ----------
 #[tauri::command]
-fn fx_show(app: AppHandle) -> Result<serde_json::Value, String> {
-    let win = app
-        .get_webview_window("fx")
-        .ok_or_else(|| "特效窗口不存在".to_string())?;
+async fn fx_show(app: AppHandle, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    state.fx_hide_gen.fetch_add(1, Ordering::SeqCst);
+    let _g = async_lock(&FX_BUILD_LOCK).lock().await;
+    let win = if let Some(w) = app.get_webview_window("fx") {
+        w
+    } else {
+        let built = WebviewWindowBuilder::new(&app, "fx", WebviewUrl::App("fx.html".into()))
+            .title("大壮 · 特效")
+            .transparent(true)
+            .decorations(false)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .focusable(false)
+            .visible(false)
+            .inner_size(200.0, 200.0)
+            .build()
+            .map_err(|e| e.to_string())?;
+        let _ = built.set_ignore_cursor_events(true);
+        built
+    };
     let (x, y, w, h) = platform::virtual_screen().ok_or_else(|| "取不到屏幕范围".to_string())?;
-    let _ = win.set_position(PhysicalPosition::new(x, y));
-    let _ = win.set_size(tauri::PhysicalSize::new(w as u32, h as u32));
+    #[cfg(windows)]
+    if let Ok(hwnd) = win.hwnd() {
+        platform::set_hwnd_rect(hwnd.0 as isize, x, y, w, h, true);
+    } else {
+        let _ = win.set_position(PhysicalPosition::new(x, y));
+        let _ = win.set_size(tauri::PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = win.set_position(PhysicalPosition::new(x, y));
+        let _ = win.set_size(tauri::PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
+    }
     let _ = win.set_always_on_top(true);
     let _ = win.set_focusable(false);
     win.show().map_err(|e| e.to_string())?;
     // 显示之后再设一次穿透：覆盖层必须完全不接收鼠标，否则松手事件会被它吃掉
     let _ = win.set_ignore_cursor_events(true);
+    #[cfg(windows)]
+    if let Ok(hwnd) = win.hwnd() {
+        let h = hwnd.0 as isize;
+        platform::set_fx_hwnd(h);
+        platform::bring_topmost_no_activate(h);
+    }
     Ok(serde_json::json!({ "x": x, "y": y, "w": w, "h": h }))
 }
 
 #[tauri::command]
-fn fx_hide(app: AppHandle) {
+fn fx_hide(app: AppHandle, state: State<AppState>) {
+    if let Ok(mut pending) = state.pending_fx.lock() {
+        pending.clear();
+    }
+    platform::set_fx_hwnd(0);
     if let Some(win) = app.get_webview_window("fx") {
         let _ = win.hide();
+        let hide_gen = state.fx_hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let h = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(4));
+            let st = h.state::<AppState>();
+            if st.fx_hide_gen.load(Ordering::SeqCst) == hide_gen {
+                if let Some(w) = h.get_webview_window("fx") {
+                    if !w.is_visible().unwrap_or(false) {
+                        let _ = w.destroy();
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -1172,52 +2160,205 @@ fn lbutton_down() -> bool {
 }
 
 #[tauri::command]
-fn fx_send(app: AppHandle, payload: serde_json::Value) {
-    let _ = app.emit("fx-cmd", payload);
+fn fx_send(app: AppHandle, state: State<AppState>, payload: serde_json::Value) {
+    if let Ok(mut q) = state.pending_fx.lock() {
+        let typ = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if typ == "clear" {
+            let layer = payload.get("layer").and_then(|v| v.as_str()).unwrap_or("");
+            if layer == "ring" {
+                q.retain(|p| p.get("type").and_then(|v| v.as_str()) != Some("ring"));
+            } else if layer == "fx" {
+                q.retain(|p| p.get("type").and_then(|v| v.as_str()) == Some("ring"));
+            } else {
+                q.clear();
+            }
+        } else {
+            let is_ring = typ == "ring";
+            q.retain(|p| (p.get("type").and_then(|v| v.as_str()) == Some("ring")) != is_ring);
+            q.push(payload.clone());
+        }
+    }
+    let _ = app.emit_to("fx", "fx-cmd", payload);
+}
+
+#[tauri::command]
+fn fx_take_pending(state: State<AppState>) -> Vec<serde_json::Value> {
+    state
+        .pending_fx
+        .lock()
+        .map(|mut q| std::mem::take(&mut *q))
+        .unwrap_or_default()
 }
 
 // ---------- 截图 ----------
 #[tauri::command]
-fn start_shot(app: AppHandle, state: State<AppState>) -> bool {
+async fn start_shot(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
+    if !state.shot_enabled.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
     #[cfg(windows)]
     {
-        let Some(shot) = platform::capture_screen() else {
-            return false;
-        };
-        let data = serde_json::json!({
-            "bmp": b64(&shot.bmp), "w": shot.w, "h": shot.h, "x": shot.x, "y": shot.y
-        });
-        if let Ok(mut s) = state.shot.lock() {
-            *s = Some(data);
+        state.shot_hide_gen.fetch_add(1, Ordering::SeqCst);
+        if let Some(old) = app.get_webview_window("shot") {
+            let was_vis = old.is_visible().unwrap_or(false);
+            platform::set_shot_hwnd(0);
+            let _ = old.hide();
+            if was_vis {
+                std::thread::sleep(Duration::from_millis(30));
+            }
         }
-        let Some(win) = app.get_webview_window("shot") else {
-            return false;
+        let Some(shot) = tauri::async_runtime::spawn_blocking(platform::capture_screen)
+            .await
+            .ok()
+            .flatten()
+        else {
+            return Ok(false);
+        };
+        let (mon_x, mon_y, mon_w, mon_h) =
+            platform::cursor_monitor_rect().unwrap_or((shot.x, shot.y, shot.w, shot.h));
+        let seq = state.shot_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Ok(mut s) = state.shot.lock() {
+            *s = Some(ShotData {
+                seq,
+                bmp: shot.bmp,
+                w: shot.w,
+                h: shot.h,
+                x: shot.x,
+                y: shot.y,
+                mon_x,
+                mon_y,
+                mon_w,
+                mon_h,
+            });
+        }
+        let _g = async_lock(&SHOT_BUILD_LOCK).lock().await;
+        let win = if let Some(w) = app.get_webview_window("shot") {
+            w
+        } else {
+            let Ok(built) = WebviewWindowBuilder::new(&app, "shot", WebviewUrl::App("shot.html".into()))
+                .title("大壮 · 截图")
+                .transparent(false)
+                .decorations(false)
+                .shadow(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .resizable(false)
+                .focused(true)
+                .visible(false)
+                .inner_size(800.0, 600.0)
+                .build()
+            else {
+                if let Ok(mut s) = state.shot.lock() {
+                    *s = None;
+                }
+                return Ok(false);
+            };
+            built
         };
         let (x, y, w, h) = platform::virtual_screen().unwrap_or((shot.x, shot.y, shot.w, shot.h));
-        let _ = win.set_position(PhysicalPosition::new(x, y));
-        let _ = win.set_size(tauri::PhysicalSize::new(w as u32, h as u32));
+        if let Ok(hwnd) = win.hwnd() {
+            platform::set_hwnd_rect(hwnd.0 as isize, x, y, w, h, true);
+        } else {
+            let _ = win.set_position(PhysicalPosition::new(x, y));
+            let _ = win.set_size(tauri::PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
+        }
         let _ = win.set_always_on_top(true);
         let _ = win.show();
         let _ = win.set_focus();
-        let _ = app.emit("shot-open", serde_json::json!({}));
-        true
+        if let Ok(hwnd) = win.hwnd() {
+            let h = hwnd.0 as isize;
+            platform::set_shot_hwnd(h);
+            platform::bring_topmost_no_activate(h);
+        }
+        let _ = app.emit_to("shot", "shot-open", serde_json::json!({}));
+        Ok(true)
     }
     #[cfg(not(windows))]
     {
         let _ = (app, state);
-        false
+        Ok(false)
     }
 }
 
 #[tauri::command]
 fn take_shot_data(state: State<AppState>) -> Option<serde_json::Value> {
-    state.shot.lock().ok().and_then(|mut s| s.take())
+    state.shot.lock().ok().and_then(|s| {
+        s.as_ref().map(|d| {
+            serde_json::json!({
+                "seq": d.seq, "w": d.w, "h": d.h, "x": d.x, "y": d.y,
+                "monX": d.mon_x, "monY": d.mon_y, "monW": d.mon_w, "monH": d.mon_h
+            })
+        })
+    })
 }
 
 #[tauri::command]
-fn close_shot(app: AppHandle) {
+fn release_shot_raw(state: State<AppState>) {
+    if let Ok(mut s) = state.shot.lock() {
+        if let Some(ref mut d) = *s {
+            d.bmp.clear();
+            d.bmp.shrink_to_fit();
+        }
+    }
+}
+
+#[tauri::command]
+fn close_shot(app: AppHandle, state: State<AppState>) {
+    if let Ok(mut s) = state.shot.lock() {
+        *s = None;
+    }
+    platform::set_shot_hwnd(0);
     if let Some(win) = app.get_webview_window("shot") {
+        let gen = state.shot_hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = win.hide();
+        let h = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            if h.state::<AppState>().shot_hide_gen.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            if let Some(w) = h.get_webview_window("shot") {
+                if !w.is_visible().unwrap_or(false) {
+                    let _ = w.destroy();
+                }
+            }
+        });
+    }
+}
+
+fn serve_shot_protocol(
+    state: &AppState,
+    req: tauri::http::Request<Vec<u8>>,
+) -> tauri::http::Response<Vec<u8>> {
+    if req.method() == tauri::http::Method::OPTIONS {
+        return tauri::http::Response::builder()
+            .status(204)
+            .header("Access-Control-Allow-Origin", "*")
+            .header("Access-Control-Allow-Methods", "GET, OPTIONS")
+            .header("Access-Control-Allow-Headers", "*")
+            .body(Vec::new())
+            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()));
+    }
+    let bytes = state
+        .shot
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| s.bmp.clone()))
+        .filter(|b| !b.is_empty());
+    match bytes {
+        Some(b) => tauri::http::Response::builder()
+            .status(200)
+            .header("Content-Type", "image/bmp")
+            .header("Access-Control-Allow-Origin", "*")
+            .header("Cache-Control", "no-store")
+            .body(b)
+            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+        None => tauri::http::Response::builder()
+            .status(404)
+            .header("Content-Type", "text/plain; charset=utf-8")
+            .header("Access-Control-Allow-Origin", "*")
+            .body(b"no shot".to_vec())
+            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
     }
 }
 
@@ -1232,18 +2373,9 @@ fn open_path(path: String) -> Result<(), String> {
     {
         // 先走 ShellExecute：网址、文件、文件夹都交给系统关联程序，
         // 路径里带 & ^ % " 也不会被命令解释器拆坏
-        match platform::shell_open(p) {
-            Ok(()) => return Ok(()),
-            Err(err) => {
-                use std::os::windows::process::CommandExt;
-                std::process::Command::new("cmd")
-                    .args(["/C", "start", "", p])
-                    .creation_flags(0x0800_0000)
-                    .spawn()
-                    .map_err(|e| format!("{err} / {e}"))?;
-                return Ok(());
-            }
-        }
+        // ShellExecute 失败直接报错：旧的 cmd /C start 回退会把带引号路径拆坏，
+        // 与「不经命令解释器」的设计目标矛盾
+        return platform::shell_open(p);
     }
     #[cfg(target_os = "macos")]
     {
@@ -1263,15 +2395,27 @@ fn open_path(path: String) -> Result<(), String> {
 #[tauri::command]
 async fn pick_path(app: AppHandle, state: State<'_, AppState>, kind: String) -> Result<Option<String>, String> {
     let _guard = DialogGuard::new(&state);
-    let builder = app.dialog().file().set_title(match kind.as_str() {
-        "dir" => "选择文件夹",
-        _ => "选择文件",
-    });
-    let picked = if kind == "dir" {
-        builder.blocking_pick_folder()
-    } else {
-        builder.blocking_pick_file()
-    };
+    let app_c = app.clone();
+    let kind_c = kind.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut builder = app_c.dialog().file().set_title(match kind_c.as_str() {
+            "dir" => "选择文件夹",
+            _ => "选择文件",
+        });
+        if let Some(panel) = app_c.get_webview_window("panel") {
+            builder = builder.set_parent(&panel);
+        }
+        if kind_c == "dir" {
+            builder.blocking_pick_folder()
+        } else {
+            builder.blocking_pick_file()
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some(panel) = app.get_webview_window("panel") {
+        let _ = panel.set_focus();
+    }
     let Some(fp) = picked else {
         return Ok(None);
     };
@@ -1279,108 +2423,148 @@ async fn pick_path(app: AppHandle, state: State<'_, AppState>, kind: String) -> 
     Ok(Some(path.to_string_lossy().to_string()))
 }
 
-// ---------- 截图 ----------
-fn b64(bytes: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len() / 3 * 4 + 4);
-    for chunk in bytes.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    out
-}
-
+// ---------- 截图保存与剪贴板 ----------
 #[tauri::command]
-fn capture_screen() -> Result<serde_json::Value, String> {
-    #[cfg(windows)]
-    {
-        let shot = platform::capture_screen().ok_or_else(|| "抓屏失败".to_string())?;
-        return Ok(serde_json::json!({
-            "bmp": b64(&shot.bmp),
-            "w": shot.w, "h": shot.h, "x": shot.x, "y": shot.y
-        }));
+async fn save_shot_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Option<String>, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes_ref) = request.body() else {
+        return Err("截图数据格式错误".to_string());
+    };
+    if bytes_ref.is_empty() {
+        return Err("截图数据为空".to_string());
     }
-    #[cfg(not(windows))]
-    Err("当前平台暂不支持截图".to_string())
-}
-
-#[tauri::command]
-fn save_shot_file(state: State<AppState>, bytes: Vec<u8>) -> Result<String, String> {
-    let base = std::env::var("USERPROFILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir())
-        .join("Pictures")
+    let bytes = bytes_ref.clone();
+    let _guard = DialogGuard::new(&state);
+    // 图片目录：优先系统 Shell Known Folder，其次 OneDrive 重定向与用户 Pictures
+    let pictures = platform::known_folder_path("pictures").or_else(|| {
+        for var in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
+            if let Ok(root) = std::env::var(var) {
+                let cand = PathBuf::from(root).join("Pictures");
+                if cand.is_dir() {
+                    return Some(cand);
+                }
+            }
+        }
+        None
+    });
+    let base = pictures
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .ok()
+                .map(|u| PathBuf::from(u).join("Pictures"))
+        })
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|u| PathBuf::from(u).join("Pictures"))
+        })
+        .unwrap_or_else(std::env::temp_dir)
         .join("大壮截图");
-    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
-    let stamp = {
+    let _ = std::fs::create_dir_all(&base);
+    // 本地时区时间戳（不再硬编码 UTC+8）；取不到才退回 UTC
+    let stamp = platform::local_timestamp().unwrap_or_else(|| {
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        // 简单本地时间戳：YYYYMMDD_HHMMSS（UTC+8）
-        let local = secs + 8 * 3600;
-        let days = local / 86400;
-        let rem = local % 86400;
-        let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
-        let mut y = 1970i64;
-        let mut d = days as i64;
-        loop {
-            let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-            let yd = if leap { 366 } else { 365 };
-            if d < yd {
-                break;
-            }
-            d -= yd;
-            y += 1;
-        }
-        let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-        let ml = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-        let mut mo = 0usize;
-        while mo < 11 && d >= ml[mo] {
-            d -= ml[mo];
-            mo += 1;
-        }
-        format!("{:04}{:02}{:02}_{:02}{:02}{:02}", y, mo + 1, d + 1, h, mi, s)
-    };
-    let _ = &state;
-    let mut path = base.join(format!("大壮截图_{}.png", stamp));
-    let mut n = 1;
-    while path.exists() {
-        path = base.join(format!("大壮截图_{}_{}.png", stamp, n));
-        n += 1;
+        format!("utc{}", secs)
+    });
+    let default_name = format!("大壮截图_{}.png", stamp);
+    let shot_win = app.get_webview_window("shot");
+    if let Some(ref w) = shot_win {
+        // 对话框打开期间暂时取消截图全屏窗置顶，防止 Z-order 守护把截图窗拉到保存对话框之上
+        platform::set_shot_hwnd(0);
+        let _ = w.set_always_on_top(false);
     }
-    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
-    Ok(path.to_string_lossy().to_string())
+    let app_c = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut builder = app_c
+            .dialog()
+            .file()
+            .set_title("选择截图保存位置")
+            .set_file_name(&default_name)
+            .set_directory(&base)
+            .add_filter("PNG 图片", &["png"]);
+        if let Some(w) = app_c.get_webview_window("shot") {
+            builder = builder.set_parent(&w);
+        }
+        builder.blocking_save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some(ref w) = shot_win {
+        let _ = w.set_always_on_top(true);
+        #[cfg(windows)]
+        if let Ok(hwnd) = w.hwnd() {
+            let h = hwnd.0 as isize;
+            platform::set_shot_hwnd(h);
+            platform::bring_topmost_no_activate(h);
+        }
+        let _ = w.set_focus();
+    }
+    let Some(fp) = picked else {
+        return Ok(None);
+    };
+    let mut path = fp.into_path().map_err(|e| e.to_string())?;
+    if path.extension().is_none() {
+        path.set_extension("png");
+    }
+    let path_ret = path.to_string_lossy().to_string();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(Some(path_ret))
 }
 
 #[tauri::command]
-fn copy_image(w: u32, h: u32, rgba: Vec<u8>) -> Result<(), String> {
+fn copy_image(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(rgba) = request.body() else {
+        return Err("图片数据格式错误".to_string());
+    };
+    let w: u32 = request
+        .headers()
+        .get("x-w")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let h: u32 = request
+        .headers()
+        .get("x-h")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    let expect = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| "图片尺寸溢出".to_string())?;
+    if w == 0 || h == 0 || rgba.len() != expect {
+        return Err(format!(
+            "图片数据长度不符: {}x{} 应为 {} 字节，实际 {}",
+            w,
+            h,
+            expect,
+            rgba.len()
+        ));
+    }
     let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
     let img = arboard::ImageData {
         width: w as usize,
         height: h as usize,
-        bytes: rgba.into(),
+        bytes: rgba.as_slice().into(),
     };
     cb.set_image(img).map_err(|e| e.to_string())
 }
 
-// ---------- 右键召唤 / 回收站 ----------
-#[tauri::command]
-fn trash_file(path: String) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        return platform::trash_file(&path);
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = path;
-        Err("当前平台暂不支持".to_string())
-    }
-}
+// ---------- 桌面右键菜单「召唤大壮」 ----------
 
 #[tauri::command]
 fn set_summon_menu(on: bool) -> Result<(), String> {
@@ -1451,10 +2635,14 @@ fn inst_peers(state: State<AppState>, window: WebviewWindow) -> Vec<serde_json::
 // 主线程自己等自己 → 当场死锁：新窗口的页面永远不加载，主线程卡死后设置面板关不掉、
 // 换肤/缩放/唤回全部失灵（表现为「多个大壮点了没反应，软件假死」）。
 // 声明成 async 后命令跑在运行时线程上，build() 才能正常等主线程建完。
+static INST_LOCK: OnceLock<tauri::async_runtime::Mutex<()>> = OnceLock::new();
+
 #[tauri::command]
 async fn set_instances(app: AppHandle, n: u32) -> Result<u32, String> {
+    // 串行化：并发调用（面板连点/启动恢复撞车）不重复建同 label 窗口
+    let _guard = async_lock(&INST_LOCK).lock().await;
     let want = n.min(5);
-    let cfg_path = app.state::<AppState>().config_path.clone();
+    let cfg_path = app.state::<AppState>().cfg_path().clone();
     for k in 2..=(want + 1) {
         let label = format!("pet{}", k);
         if app.get_webview_window(&label).is_some() {
@@ -1476,69 +2664,57 @@ async fn set_instances(app: AppHandle, n: u32) -> Result<u32, String> {
         let win = match built {
             Ok(w) => w,
             Err(e) => {
-                // 单个窗口建失败不要连累后面的，记一行日志继续
+                // 单个窗口建失败不要连累后面的，记一行日志继续；最终返回实际数量
                 log_line(&cfg_path, &format!("inst {} build failed: {}", label, e));
                 continue;
             }
         };
-        #[cfg(windows)]
-        {
-            // 面板正开着（用户在设置里点多只大壮）：新窗口不能置顶，否则又盖住面板
-            if platform::panel_open() {
-                let _ = win.set_always_on_top(false);
-            }
-        }
         let _ = win.set_ignore_cursor_events(true);
+        #[cfg(windows)]
+        if let Ok(hwnd) = win.hwnd() {
+            platform::register_pet_hwnd(hwnd.0 as isize);
+        }
         log_line(&cfg_path, &format!("inst {} created", label));
     }
-    // 多余的窗口关掉
+    // 多余的窗口关掉，并清理其命中/拖拽/碰撞/期望矩形状态
     for k in (want + 2)..=6 {
         let label = format!("pet{}", k);
         if let Some(win) = app.get_webview_window(&label) {
             let _ = win.destroy();
             log_line(&cfg_path, &format!("inst {} destroyed", label));
         }
+        let state = app.state::<AppState>();
+        if let Ok(mut m) = state.hit.lock() {
+            m.remove(&label);
+        }
+        if let Ok(mut m) = state.dragging.lock() {
+            m.remove(&label);
+        }
+        if let Ok(mut m) = state.inst.lock() {
+            m.remove(&label);
+        }
+        if let Ok(mut m) = state.desired_rects.lock() {
+            m.remove(&label);
+        };
     }
-    Ok(want)
+    // 返回实际存在的额外窗口数，建失败时面板能看到真实结果
+    // destroy 是异步的，只数目标范围内的窗口，避免把待销毁的也算进去
+    let actual = (2..=(want + 1))
+        .filter(|k| app.get_webview_window(&format!("pet{}", k)).is_some())
+        .count() as u32;
+    Ok(actual)
 }
 
 // ---------- 截图快捷键 ----------
 #[tauri::command]
 fn register_shot_hotkey(app: AppHandle, state: State<AppState>, accel: String) -> bool {
-    let prev = state.shot_hotkey.lock().ok().map(|g| g.clone()).unwrap_or_default();
-    if accel.trim().is_empty() {
-        if let Ok(mut g) = state.shot_hotkey.lock() {
-            *g = String::new();
-        }
-        return false;
-    }
-    let handle = app.clone();
-    let ok = app
-        .global_shortcut()
-        .on_shortcut(accel.as_str(), move |_app, _sc, event| {
-            if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                let _ = handle.emit("shot-hotkey", serde_json::json!({}));
-            }
-        })
-        .is_ok();
-    if ok {
-        if let Ok(mut g) = state.shot_hotkey.lock() {
-            *g = accel;
-        }
-    } else if !prev.is_empty() && prev != accel {
-        let h2 = app.clone();
-        let _ = app.global_shortcut().on_shortcut(prev.as_str(), move |_app, _sc, event| {
-            if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                let _ = h2.emit("shot-hotkey", serde_json::json!({}));
-            }
-        });
-    }
-    ok
+    register_shortcut_slot(&app, &state.shot_hotkey, &accel, "shot-hotkey")
 }
 
 #[tauri::command]
 fn quit_app(app: AppHandle) {
     EXITING.store(true, Ordering::SeqCst);
+    platform::shutdown_hooks();
     app.exit(0);
 }
 
@@ -1566,20 +2742,24 @@ fn log_line(config_path: &std::path::Path, msg: &str) {
 
 #[tauri::command]
 fn debug_log(state: State<AppState>, msg: String) {
-    log_line(&state.config_path, &msg);
+    log_line(state.cfg_path(), &msg);
 }
 
 fn spawn_poller(app: AppHandle) {
     std::thread::spawn(move || {
         let mut last_ignore: HashMap<String, bool> = HashMap::new();
         let mut lbtn_prev = false;
-        // 每只桌宠各自记录「按下这一刻是否压在人物本体上」：
-        // 旧实现是循环外一个共享布尔，多窗口/多显示器时会被后一个窗口覆盖，
-        // 主窗口明明点到人了也被判成「按在窗口外」，随后整段拖拽都穿透掉，表现为拖不动
+        // 每只桌宠各自记录「按下这一刻是否压在人物本体上」
         let mut press_inside: HashMap<String, bool> = HashMap::new();
+        let mut prev_cursor_btn: Option<(f64, f64, bool)> = None;
+        let mut prev_dragging: HashMap<String, bool> = HashMap::new();
+        let mut prev_rects: HashMap<String, (i32, i32, u32, u32)> = HashMap::new();
         let mut z_tick: u32 = 0;
+        let mut sleep_ms: u64 = 33;
+        let mut last_any_visible: Option<bool> = None;
+        let mut prev_any_inside = false;
         loop {
-            std::thread::sleep(Duration::from_millis(33));
+            std::thread::sleep(Duration::from_millis(sleep_ms));
             let state = app.state::<AppState>();
             let wins: Vec<WebviewWindow> = app
                 .webview_windows()
@@ -1587,26 +2767,56 @@ fn spawn_poller(app: AppHandle) {
                 .filter(|w| w.label().starts_with("pet"))
                 .collect();
             if wins.is_empty() {
+                if last_any_visible != Some(false) {
+                    last_any_visible = Some(false);
+                    platform::set_pet_visible(false);
+                }
+                last_ignore.clear();
+                press_inside.clear();
+                prev_cursor_btn = None;
+                prev_rects.clear();
+                sleep_ms = 200;
                 continue;
             }
+            let mut visible_wins: Vec<(String, WebviewWindow)> = Vec::with_capacity(wins.len());
+            for win in wins {
+                let label = win.label().to_string();
+                if win.is_visible().unwrap_or(false) {
+                    visible_wins.push((label, win));
+                } else {
+                    last_ignore.remove(&label);
+                    press_inside.remove(&label);
+                    prev_rects.remove(&label);
+                }
+            }
+            if visible_wins.is_empty() {
+                if last_any_visible != Some(false) {
+                    last_any_visible = Some(false);
+                    platform::set_pet_visible(false);
+                }
+                prev_cursor_btn = None;
+                sleep_ms = 200;
+                continue;
+            }
+            if last_any_visible != Some(true) {
+                last_any_visible = Some(true);
+                platform::set_pet_visible(true);
+            }
+            sleep_ms = 33;
             z_tick = z_tick.wrapping_add(1);
             #[cfg(windows)]
             {
                 let pin_top = state.pin_topmost.load(Ordering::Relaxed);
-                let step = if pin_top { 6 } else { 3 };
+                let step = if pin_top { 2 } else { 3 };
                 if z_tick % step == 0 {
-                    let panel_hwnd = app
-                        .get_webview_window("panel")
-                        .and_then(|p| p.hwnd().ok())
-                        .map(|h| h.0 as isize);
-                    for win in wins.iter() {
+                    for (_, win) in visible_wins.iter() {
                         if let Ok(pet_hwnd) = win.hwnd() {
                             if pin_top {
-                                platform::ensure_pin_topmost(pet_hwnd.0 as isize, panel_hwnd);
+                                platform::ensure_pin_topmost(pet_hwnd.0 as isize, None);
                             } else {
                                 platform::ensure_above_taskbar(
                                     pet_hwnd.0 as isize,
-                                    panel_hwnd,
+                                    None,
                                     platform::taskbar_guard(),
                                 );
                             }
@@ -1624,46 +2834,73 @@ fn spawn_poller(app: AppHandle) {
                 .map(|m| m.clone())
                 .unwrap_or_default();
             #[cfg(windows)]
-            let lbtn_now = platform::lbutton_down();
+            let btn_now = platform::lbutton_down() || platform::rbutton_down();
             #[cfg(not(windows))]
-            let lbtn_now = false;
-            for win in wins.iter() {
-                let label = win.label().to_string();
-                if !win.is_visible().unwrap_or(false) {
-                    last_ignore.remove(&label);
-                    continue;
+            let btn_now = false;
+
+            let mut cur_rects: HashMap<String, (i32, i32, u32, u32)> =
+                HashMap::with_capacity(visible_wins.len());
+            for (label, win) in visible_wins.iter() {
+                if let (Ok(p), Ok(s)) = (win.outer_position(), win.outer_size()) {
+                    cur_rects.insert(label.clone(), (p.x, p.y, s.width, s.height));
                 }
-                if dragging_map.get(&label).copied().unwrap_or(false) {
-                    if last_ignore.get(&label) != Some(&false) {
+            }
+            let hit_dirty = state.hit_dirty.swap(false, Ordering::AcqRel);
+            let cursor_unchanged = prev_cursor_btn
+                .map(|(px, py, pb)| {
+                    (cx - px).abs() < 0.5 && (cy - py).abs() < 0.5 && btn_now == pb
+                })
+                .unwrap_or(false);
+            if !hit_dirty
+                && cursor_unchanged
+                && !lbtn_prev
+                && dragging_map == prev_dragging
+                && cur_rects == prev_rects
+            {
+                sleep_ms = if prev_any_inside { 10 } else { 33 };
+                continue;
+            }
+            prev_cursor_btn = Some((cx, cy, btn_now));
+            prev_dragging = dragging_map.clone();
+            prev_rects = cur_rects.clone();
+
+            let pressed_now = btn_now && !lbtn_prev;
+            let mut any_cursor_inside = false;
+            for (label, win) in visible_wins.iter() {
+                if dragging_map.get(label).copied().unwrap_or(false) {
+                    any_cursor_inside = true;
+                    if last_ignore.get(label) != Some(&false) {
                         let _ = win.set_ignore_cursor_events(false);
+                        #[cfg(windows)]
+                        if let Ok(hwnd) = win.hwnd() {
+                            platform::refresh_window_frame(hwnd.0 as isize);
+                        }
                         last_ignore.insert(label.clone(), false);
                     }
                     continue;
                 }
-                let pos = match win.outer_position() {
-                    Ok(p) => p,
-                    Err(_) => continue,
-                };
-                let size = match win.outer_size() {
-                    Ok(s) => s,
-                    Err(_) => continue,
+                let Some(&(px, py, pw, ph)) = cur_rects.get(label) else {
+                    continue;
                 };
                 let div = if cfg!(windows) {
                     1.0
                 } else {
                     win.scale_factor().unwrap_or(1.0)
                 };
-                let wx = pos.x as f64 / div;
-                let wy = pos.y as f64 / div;
-                let ww = size.width as f64 / div;
-                let wh = size.height as f64 / div;
+                let wx = px as f64 / div;
+                let wy = py as f64 / div;
+                let ww = pw as f64 / div;
+                let wh = ph as f64 / div;
                 let lx = cx - wx;
                 let ly = cy - wy;
                 let inside = lx >= 0.0 && ly >= 0.0 && lx < ww && ly < wh;
+                if inside {
+                    any_cursor_inside = true;
+                }
                 let mut opaque = false;
                 if inside {
                     if let Ok(hit) = state.hit.lock() {
-                        if let Some(h) = hit.get(&label) {
+                        if let Some(h) = hit.get(label) {
                             if h.w > 0 && h.h > 0 && !h.cells.is_empty() {
                                 let gx = ((lx / ww.max(1.0)) * h.w as f64)
                                     .floor()
@@ -1684,29 +2921,35 @@ fn spawn_poller(app: AppHandle) {
                     }
                 }
                 #[cfg(windows)]
-                let lbtn = lbtn_now;
+                let lbtn = btn_now;
                 #[cfg(not(windows))]
                 let lbtn = false;
-                let pressed_now = lbtn && !lbtn_prev;
                 if pressed_now {
                     press_inside.insert(label.clone(), opaque);
                 }
-                let held_inside = press_inside.get(&label).copied().unwrap_or(false);
+                let held_inside = press_inside.get(label).copied().unwrap_or(false);
                 // 按住期间只认「按下那一刻是否压在人物上」：拖拽时窗口跟着光标跑，
                 // 光标必然会有几帧落在人物轮廓外，若这时按当前像素判穿透，
                 // 窗口立刻变成点击穿透，前端收不到 pointermove/pointerup，人就彻底拖不动了
                 let ignore = if lbtn { !held_inside } else { !opaque };
-                if last_ignore.get(&label) != Some(&ignore) {
+                if last_ignore.get(label) != Some(&ignore) {
                     let _ = win.set_ignore_cursor_events(ignore);
-                    let _ = app.emit(
+                    #[cfg(windows)]
+                    if let Ok(hwnd) = win.hwnd() {
+                        platform::refresh_window_frame(hwnd.0 as isize);
+                    }
+                    let _ = app.emit_to(
+                        label,
                         "hover",
                         serde_json::json!({ "inside": !ignore, "label": label }),
                     );
                     last_ignore.insert(label.clone(), ignore);
                 }
             }
-            lbtn_prev = lbtn_now;
-            if !lbtn_now {
+            prev_any_inside = any_cursor_inside;
+            sleep_ms = if any_cursor_inside { 10 } else { 33 };
+            lbtn_prev = btn_now;
+            if !btn_now {
                 press_inside.clear();
             }
         }
@@ -1720,7 +2963,8 @@ fn fg_same_monitor(win: &WebviewWindow, info: &platform::ForegroundInfo, pm: &Mo
             && (info.mon_bounds.2 - pm.w).abs() <= 2.0
             && (info.mon_bounds.3 - pm.h).abs() <= 2.0
     } else {
-        let mons = collect_monitors(win);
+        let state = win.app_handle().try_state::<AppState>();
+        let mons = collect_monitors_cached(win, state.as_deref());
         let cx = info.rect.0 + info.rect.2 * 0.5;
         let cy = info.rect.1 + info.rect.3 * 0.5;
         monitor_for_point(&mons, cx, cy)
@@ -1742,7 +2986,8 @@ fn fg_work_rect(
             h: info.mon_work.3,
         };
     }
-    let mons = collect_monitors(win);
+    let state = win.app_handle().try_state::<AppState>();
+    let mons = collect_monitors_cached(win, state.as_deref());
     let cx = info.rect.0 + info.rect.2 * 0.5;
     let cy = info.rect.1 + info.rect.3 * 0.5;
     if let Some(m) = monitor_for_point(&mons, cx, cy) {
@@ -1789,7 +3034,8 @@ fn spawn_follow(app: AppHandle) {
         let mut fullscreen = false;
         let mut prev_fg_id: i64 = 0;
         loop {
-            std::thread::sleep(Duration::from_millis(150));
+            let follow = app.state::<AppState>().follow_on.load(Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(if follow { 150 } else { 400 }));
             let Some(win) = app.get_webview_window("pet") else {
                 continue;
             };
@@ -1826,7 +3072,39 @@ fn spawn_follow(app: AppHandle) {
 
             if is_fs != fullscreen {
                 fullscreen = is_fs;
-                let _ = app.emit("fullscreen", serde_json::json!({ "on": fullscreen }));
+                let fs_payload = serde_json::json!({ "on": fullscreen });
+                for (label, w) in app.webview_windows() {
+                    if label.starts_with("pet") {
+                        let _ = w.emit("fullscreen", fs_payload.clone());
+                    }
+                }
+                #[cfg(windows)]
+                if fullscreen && app.state::<AppState>().pin_topmost.load(Ordering::Relaxed) {
+                    for (label, w) in app.webview_windows() {
+                        if label.starts_with("pet") {
+                            if let Ok(hwnd) = w.hwnd() {
+                                platform::force_pin_topmost(hwnd.0 as isize);
+                            }
+                        }
+                    }
+                    // 全屏应用刚启动时 DWM 会延迟切入独立全屏层，在 180ms / 550ms 后补拉两轮
+                    let h = app.clone();
+                    std::thread::spawn(move || {
+                        for delay in [180u64, 370u64] {
+                            std::thread::sleep(Duration::from_millis(delay));
+                            if !h.state::<AppState>().pin_topmost.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            for (label, w) in h.webview_windows() {
+                                if label.starts_with("pet") {
+                                    if let Ok(hwnd) = w.hwnd() {
+                                        platform::force_pin_topmost(hwnd.0 as isize);
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
             }
             if is_fs {
                 last = None;
@@ -1841,7 +3119,10 @@ fn spawn_follow(app: AppHandle) {
             let fg_id = fg.as_ref().map(|i| i.id).unwrap_or(0);
             // 吸附目标窗口关闭/最小化：发 gone 任务栏落座，前端重力掉落且不跳新前台窗口
             let gone = pet_mr.is_some() && prev_fg_id != 0 && fg_id != prev_fg_id && platform::window_gone(prev_fg_id);
-            if fg_id != 0 { prev_fg_id = fg_id; }
+            // 无条件更新：旧实现 fg 为桌面(0) 时不更新，prev 指向已关闭窗口，
+            // 之后用户切到任何新窗口都会再误报一次 gone，把新窗口误判为
+            // 「掉落后不自动跳过去」的目标，吸附跟随就此卡死
+            prev_fg_id = fg_id;
             let (rect, work, is_taskbar) = if gone {
                 let pm = pet_mr.as_ref().unwrap();
                 let work = WorkRect { x: pm.work_x, y: pm.work_y, w: pm.work_w, h: pm.work_h };
@@ -1881,7 +3162,7 @@ fn spawn_follow(app: AppHandle) {
                     "work": { "x": key.wx, "y": key.wy, "w": key.ww, "h": key.wh }
                 });
                 last = Some(key);
-                let _ = app.emit("seat", payload);
+                let _ = app.emit_to("pet", "seat", payload);
             }
         }
     });
@@ -1896,22 +3177,33 @@ fn spawn_clipboard(app: AppHandle) {
 fn spawn_clipboard(app: AppHandle) {
     std::thread::spawn(move || {
         let mut cb = arboard::Clipboard::new().ok();
-        let mut last = cb
-            .as_mut()
-            .and_then(|c| c.get_text().ok())
-            .map(|t| t.trim().to_string())
-            .unwrap_or_default();
+        let mut last = String::new();
+        let mut was_on = false;
         loop {
             std::thread::sleep(Duration::from_millis(900));
+            let on = app.state::<AppState>().clip_on.load(Ordering::Relaxed);
+            if !on {
+                // 开关关着：不读剪贴板
+                was_on = false;
+                continue;
+            }
             if cb.is_none() {
                 cb = arboard::Clipboard::new().ok();
             }
             if let Some(ref mut c) = cb {
                 if let Ok(text) = c.get_text() {
                     let text = text.trim().to_string();
+                    if !was_on {
+                        // 刚打开：当前内容只做基线，不当新复制上报
+                        last = text;
+                        was_on = true;
+                        continue;
+                    }
                     if !text.is_empty() && text != last && text.chars().count() <= 500 {
                         last = text.clone();
-                        let _ = app.emit("clip", serde_json::json!({ "text": text }));
+                        if let Some(pet) = app.get_webview_window("pet") {
+                            let _ = pet.emit("clip", serde_json::json!({ "text": text }));
+                        }
                     }
                 }
             }
@@ -1925,10 +3217,18 @@ fn spawn_volume(app: AppHandle) {
         let mut last = -1.0f64;
         loop {
             std::thread::sleep(Duration::from_millis(interval));
+            // 桌宠隐藏时不轮询音量（OSD 本来也不会显示），省掉无谓 COM 调用
+            let pet_visible = app
+                .get_webview_window("pet")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false);
+            if !pet_visible {
+                continue;
+            }
             if let Some(pct) = platform::volume_pct() {
                 if (pct - last).abs() >= 1.0 {
                     last = pct;
-                    let _ = app.emit("volume", serde_json::json!({ "pct": pct }));
+                    let _ = app.emit_to("pet", "volume", serde_json::json!({ "pct": pct }));
                 }
             }
         }
@@ -1938,11 +3238,23 @@ fn spawn_volume(app: AppHandle) {
 #[cfg(windows)]
 fn spawn_audio(app: AppHandle) {
     std::thread::spawn(move || {
-        // 始终按 300ms 心跳上报，取不到就报 0（当作静音）：
-        // 前端靠这个心跳判断监听是否还活着，断流时才会自动收起耳机
+        // 有声音时 300ms 实时追踪；连续静音时节流为 1.5s 发一次心跳（远小于前端 AUDIO_LOST = 2.5s），
+        // 桌宠隐藏或关掉听歌开关时不采 COM 音频接口
         let mut fails = 0u32;
+        let mut silent_ticks = 5u32;
+        let mut was_loud = false;
         loop {
             std::thread::sleep(Duration::from_millis(300));
+            let pet_visible = app
+                .get_webview_window("pet")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false);
+            if !pet_visible || !app.state::<AppState>().music_on.load(Ordering::Relaxed) {
+                fails = 0;
+                silent_ticks = 5;
+                was_loud = false;
+                continue;
+            }
             let peak = platform::audio_peak();
             if peak.is_none() {
                 fails += 1;
@@ -1952,7 +3264,19 @@ fn spawn_audio(app: AppHandle) {
             } else {
                 fails = 0;
             }
-            let _ = app.emit("audio", serde_json::json!({ "peak": peak.unwrap_or(0.0) }));
+            let val = peak.unwrap_or(0.0);
+            if val > 0.0005 {
+                was_loud = true;
+                silent_ticks = 0;
+                let _ = app.emit_to("pet", "audio", serde_json::json!({ "peak": val }));
+            } else {
+                silent_ticks += 1;
+                if was_loud || silent_ticks >= 5 {
+                    was_loud = false;
+                    silent_ticks = 0;
+                    let _ = app.emit_to("pet", "audio", serde_json::json!({ "peak": 0.0 }));
+                }
+            }
         }
     });
 }
@@ -1960,20 +3284,43 @@ fn spawn_audio(app: AppHandle) {
 #[cfg(not(windows))]
 fn spawn_audio(_app: AppHandle) {}
 
-/// 轮询桌面（个人桌面 + 公用桌面）新出现的文件夹 → folder-new 事件
+/// 轮询桌面新出现的文件夹 → folder-new 事件（peek_folder 开着才扫）
 fn spawn_folder_watch(app: AppHandle) {
     std::thread::spawn(move || {
         let mut dirs: Vec<PathBuf> = Vec::new();
-        if let Ok(up) = std::env::var("USERPROFILE") {
-            dirs.push(PathBuf::from(up).join("Desktop"));
+        if let Some(d) = platform::known_folder_path("desktop") {
+            let canon = d.canonicalize().unwrap_or_else(|_| d.clone());
+            if d.is_dir() && !dirs.contains(&canon) {
+                dirs.push(canon);
+            }
         }
-        if let Ok(p) = std::env::var("PUBLIC") {
-            dirs.push(PathBuf::from(p).join("Desktop"));
+        // OneDrive 重定向桌面优先，其次个人/公用桌面；去重
+        for var in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial", "USERPROFILE", "PUBLIC"] {
+            if let Ok(root) = std::env::var(var) {
+                let d = PathBuf::from(root).join("Desktop");
+                // 按规范化路径去重（重定向桌面与个人桌面可能是同一目录）
+                let canon = d.canonicalize().unwrap_or_else(|_| d.clone());
+                if d.is_dir() && !dirs.contains(&canon) {
+                    dirs.push(canon);
+                }
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let d = PathBuf::from(home).join("Desktop");
+            if d.is_dir() && !dirs.contains(&d) {
+                dirs.push(d);
+            }
         }
         let mut known: HashMap<PathBuf, std::collections::HashSet<String>> = HashMap::new();
         let mut seeded = false;
         loop {
             std::thread::sleep(Duration::from_millis(1200));
+            if !app.state::<AppState>().peek_folder.load(Ordering::Relaxed) {
+                // 开关关着：不扫桌面；重新打开时重新播种，已有文件夹不误报新建
+                seeded = false;
+                known.clear();
+                continue;
+            }
             for d in dirs.iter() {
                 let mut cur: std::collections::HashSet<String> = Default::default();
                 if let Ok(rd) = std::fs::read_dir(d) {
@@ -1987,13 +3334,27 @@ fn spawn_folder_watch(app: AppHandle) {
                 if seeded {
                     for name in cur.iter() {
                         if !prev.contains(name) {
-                            let _ = app.emit(
-                                "folder-new",
-                                serde_json::json!({
-                                    "dir": d.to_string_lossy().to_string(),
-                                    "name": name
-                                }),
-                            );
+                            // 改名/移动进桌面的旧文件夹创建时间很旧，不算新建；
+                            // 取不到创建时间时保守上报
+                            let fresh = std::fs::metadata(d.join(name))
+                                .and_then(|m| m.created())
+                                .map(|t| {
+                                    t.elapsed()
+                                        .map(|e| e < Duration::from_secs(20))
+                                        .unwrap_or(true)
+                                })
+                                .unwrap_or(true);
+                            if fresh {
+                                if let Some(pet) = app.get_webview_window("pet") {
+                                    let _ = pet.emit(
+                                        "folder-new",
+                                        serde_json::json!({
+                                            "dir": d.to_string_lossy().to_string(),
+                                            "name": name
+                                        }),
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -2004,81 +3365,67 @@ fn spawn_folder_watch(app: AppHandle) {
     });
 }
 
-/// 轮询 summon.cmd：桌面右键菜单「召唤大壮」拉起的新进程把目标路径写进来后直接退出
-fn spawn_summon_watch(app: AppHandle, config_path: PathBuf) {
-    let file = config_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("summon.cmd");
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_millis(350));
-        let Ok(raw) = std::fs::read_to_string(&file) else {
-            continue;
-        };
-        let _ = std::fs::remove_file(&file);
-        let path = raw.trim().to_string();
-        if path.is_empty() {
-            continue;
-        }
-        let cur = platform::cursor_desktop().unwrap_or((0.0, 0.0));
-        let _ = app.emit(
-            "summon",
-            serde_json::json!({ "path": path, "x": cur.0, "y": cur.1 }),
-        );
-    });
-}
-
 pub fn run() {
+    // 更新助手副本（自复制改名）只负责等旧进程退出后拉起安装器，
+    // 必须在任何初始化之前拦截，否则会多开一个桌宠实例。
+    if updater::maybe_run_update_helper() {
+        return;
+    }
     // 没有 WebView2 运行库的电脑先给中文提示并自动安装，避免弹出 Tauri 的英文报错
     #[cfg(windows)]
     platform::ensure_webview2();
-    let config_path = config::resolve();
-    if let Some(dir) = config_path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if !config_path.exists() {
-        let _ = std::fs::write(&config_path, "");
-    }
-    // 桌面右键菜单「召唤大壮」：把目标路径交给已在运行的主实例后立刻退出
-    {
-        let args: Vec<String> = std::env::args().collect();
-        if let Some(i) = args.iter().position(|a| a == "--summon") {
-            let target = args.get(i + 1).cloned().unwrap_or_default();
-            if !target.trim().is_empty() {
-                let f = config_path
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join("summon.cmd");
-                let _ = std::fs::write(&f, target.trim());
-            }
-            return;
-        }
-    }
-    let characters_dir = characters::characters_dir(&config_path);
-    let _ = std::fs::create_dir_all(&characters_dir);
-    let init_text = config::read(&config_path);
-    let init_pin_topmost = ini_bool(&init_text, "pin_topmost", false);
-    let setup_path = config_path.clone();
+    let startup_summon = summon_arg(&std::env::args().collect::<Vec<_>>());
     tauri::Builder::default()
-        .manage(AppState {
-            config_path,
-            characters_dir,
-            dialog_open: AtomicBool::new(false),
-            dialog_grace_until_ms: AtomicU64::new(0),
-            pin_topmost: AtomicBool::new(init_pin_topmost),
-            hit: Mutex::new(HashMap::new()),
-            dragging: Mutex::new(HashMap::new()),
-            inst: Mutex::new(HashMap::new()),
-            update: Mutex::new(None),
-            desired_rects: Mutex::new(HashMap::new()),
-            hotkey: Mutex::new(String::new()),
-            shot_hotkey: Mutex::new(String::new()),
-            shot: Mutex::new(None),
+        .manage(AppState::new())
+        .register_asynchronous_uri_scheme_protocol("petchar", |ctx, req, responder| {
+            let dir = ctx.app_handle().state::<AppState>().chars_dir().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(characters::serve_protocol(&dir, req));
+            });
         })
-        .register_uri_scheme_protocol("petchar", |ctx, req| {
+        .register_uri_scheme_protocol("petshot", |ctx, req| {
             let state = ctx.app_handle().state::<AppState>();
-            characters::serve_protocol(&state.characters_dir, req)
+            serve_shot_protocol(&state, req)
         })
+        // 单实例兜底：第二实例直接退出并唤起已有实例（配置与目录解析推迟到 setup，
+        // 第二实例不碰磁盘即退出）
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if let Some(target) = summon_arg(&args) {
+                emit_summon(app, &target);
+                return;
+            }
+            #[cfg(windows)]
+            let prev = platform::foreground();
+            #[cfg(windows)]
+            let (pin_top, guard) = (
+                app.state::<AppState>().pin_topmost.load(Ordering::Relaxed),
+                platform::taskbar_guard(),
+            );
+            // 第二进程唤起：给所有 pet* 同步 recall 并拉回可见且保持置顶（不抢前台焦点）
+            for (label, win) in app.webview_windows() {
+                if label.starts_with("pet") {
+                    let _ = win.emit("panel-cmd", serde_json::json!({ "cmd": "recall" }));
+                    let _ = win.set_always_on_top(true);
+                    let _ = win.set_focusable(false);
+                    let _ = win.show();
+                }
+            }
+            #[cfg(windows)]
+            {
+                platform::restore_foreground(prev);
+                for (label, win) in app.webview_windows() {
+                    if label.starts_with("pet") {
+                        if let Ok(hwnd) = win.hwnd() {
+                            if pin_top {
+                                platform::force_pin_topmost(hwnd.0 as isize);
+                            } else {
+                                platform::ensure_above_taskbar(hwnd.0 as isize, None, guard);
+                            }
+                        }
+                    }
+                }
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
@@ -2099,11 +3446,16 @@ pub fn run() {
             show_pet,
             set_pets_hidden,
             cursor_pos,
+            sock_prepare,
             sock_start,
             sock_move,
             sock_hide,
+            sock_take_pending,
+            sock_take_preload,
             open_panel,
             close_panel,
+            set_panel_prefill,
+            take_panel_prefill,
             register_hotkey,
             set_autostart,
             check_update,
@@ -2118,27 +3470,30 @@ pub fn run() {
             delete_character_action,
             save_character_manifest,
             save_character_asset,
+            delete_character_asset,
             rename_character,
             delete_character,
+            reset_builtin_character,
             open_characters_dir,
             get_export_dir,
             set_export_dir,
             pick_export_dir,
             save_export_file,
             open_calibrator,
+            destroy_calibrator,
             fx_show,
             fx_hide,
             fx_send,
+            fx_take_pending,
             lbutton_down,
             start_shot,
             take_shot_data,
+            release_shot_raw,
             close_shot,
             open_path,
             pick_path,
-            capture_screen,
             save_shot_file,
             copy_image,
-            trash_file,
             set_summon_menu,
             set_taskbar_guard,
             inst_report,
@@ -2150,26 +3505,25 @@ pub fn run() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
-            let path = setup_path.clone();
-            if let Some(panel) = app.get_webview_window("panel") {
-                let _ = panel.hide();
-                let _ = panel.set_ignore_cursor_events(false);
+            let state = handle.state::<AppState>();
+            let path = state.cfg_path().clone();
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+                let _ = std::fs::remove_file(dir.join("summon.cmd"));
             }
-            if let Some(sock) = app.get_webview_window("sock") {
-                let _ = sock.hide();
-                let _ = sock.set_ignore_cursor_events(true);
+            if !path.exists() {
+                let _ = std::fs::write(&path, "");
             }
-            if let Some(cal) = app.get_webview_window("calibrator") {
-                let _ = cal.hide();
-            }
+            let _ = std::fs::create_dir_all(state.chars_dir());
+            std::thread::spawn(updater::cleanup_stale_temp);
             let text = config::read(&path);
             let accel = config::ini_get(&text, "pet", "hide_key")
                 .unwrap_or_else(|| "Ctrl+Alt+H".to_string());
-            let state = handle.state::<AppState>();
+            apply_switches(&state, &text);
             register_hotkey_impl(&handle, Some(&state), &accel);
-            let shot_accel = config::ini_get(&text, "pet", "shot_key")
-                .unwrap_or_else(|| "Ctrl+Alt+S".to_string());
-            if !shot_accel.trim().is_empty() {
+            if ini_bool(&text, "shot_enabled", false) {
+                let shot_accel = config::ini_get(&text, "pet", "shot_key")
+                    .unwrap_or_else(|| "Ctrl+Alt+S".to_string());
                 let _ = register_shot_hotkey(handle.clone(), state, shot_accel);
             }
             #[cfg(windows)]
@@ -2179,18 +3533,10 @@ pub fn run() {
                     let _ = set_summon_menu(true);
                 }
             }
-            let inst_n = config::ini_get(&text, "pet", "instances")
-                .and_then(|v| v.trim().parse::<u32>().ok())
-                .unwrap_or(0);
-            if inst_n > 0 {
-                let h = handle.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(900));
-                    let _ = set_instances(h, inst_n);
-                });
-            }
-            let autostart_on = ini_bool(&text, "autostart", true);
-            if autostart_on {
+            // 开机自启只在首次运行（ini 里还没有 autostart 键）按默认开启一次；
+            // 之后以系统实际状态为准，不再每次启动把用户在系统设置里的禁用改回去，
+            // 也不主动 disable。用户在面板切换时由 set_autostart 写注册表。
+            if config::ini_get(&text, "pet", "autostart").is_none() {
                 use tauri_plugin_autostart::ManagerExt;
                 let manager = handle.autolaunch();
                 if !manager.is_enabled().unwrap_or(false) {
@@ -2203,7 +3549,14 @@ pub fn run() {
             spawn_volume(handle.clone());
             spawn_audio(handle.clone());
             spawn_folder_watch(handle.clone());
-            spawn_summon_watch(handle.clone(), path.clone());
+            if let Some(target) = startup_summon.clone() {
+                // 本进程就是主实例且带 --summon 启动：等前端监听就绪再发
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(2500));
+                    emit_summon(&h, &target);
+                });
+            }
             #[cfg(windows)]
             {
                 platform::start_keyboard_hook(handle.clone());
@@ -2212,13 +3565,8 @@ pub fn run() {
                     .and_then(|w| w.hwnd().ok())
                     .map(|h| h.0 as isize)
                     .unwrap_or(0);
-                let panel_hwnd = handle
-                    .get_webview_window("panel")
-                    .and_then(|w| w.hwnd().ok())
-                    .map(|h| h.0 as isize)
-                    .unwrap_or(0);
                 if pet_hwnd != 0 {
-                    platform::start_zorder_guard(pet_hwnd, panel_hwnd);
+                    platform::start_zorder_guard(pet_hwnd, 0);
                 }
             }
             // 系统托盘（桌面版）
@@ -2242,14 +3590,22 @@ pub fn run() {
                             let _ = app.emit("panel-cmd", serde_json::json!({ "cmd": "recall" }));
                         }
                         "open-panel-home" => {
-                            let _ = app.emit("tray-open-panel", serde_json::json!({}));
+                            let _ = app.emit_to("pet", "tray-open-panel", serde_json::json!({}));
                         }
                         "quit" => {
                             EXITING.store(true, Ordering::SeqCst);
+                            let before_gen = app.state::<AppState>().config_gen.load(Ordering::SeqCst);
                             let _ = app.emit("panel-cmd", serde_json::json!({ "cmd": "quit" }));
                             let handle_q = app.clone();
                             std::thread::spawn(move || {
-                                std::thread::sleep(Duration::from_millis(300));
+                                // 等前端 persist 落盘（config_gen 递增）再退出，最多等 2 秒
+                                for _ in 0..40 {
+                                    std::thread::sleep(Duration::from_millis(50));
+                                    if handle_q.state::<AppState>().config_gen.load(Ordering::SeqCst) != before_gen {
+                                        break;
+                                    }
+                                }
+                                platform::shutdown_hooks();
                                 handle_q.exit(0);
                             });
                         }
@@ -2262,13 +3618,57 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "panel" {
+                    // Alt+F4 与失焦/关闭按钮统一走隐藏+恢复 Z 序，不直接销毁
                     api.prevent_close();
-                    let _ = window.hide();
-                    let _ = window.app_handle().emit("panel-close", serde_json::json!({}));
+                    hide_panel_restore(&window.app_handle());
+                } else if window.label() == "fx" {
+                    platform::set_fx_hwnd(0);
+                    if let Ok(mut pending) = window.app_handle().state::<AppState>().pending_fx.lock() {
+                        pending.clear();
+                    }
+                } else if window.label() == "sock" {
+                    let st = window.app_handle().state::<AppState>();
+                    st.sock_ready.store(false, Ordering::SeqCst);
+                    if let Ok(mut pending) = st.pending_sock.lock() {
+                        *pending = None;
+                    };
+                    if let Ok(mut pre) = st.pending_sock_preload.lock() {
+                        *pre = None;
+                    };
+                } else if window.label() == "shot" {
+                    platform::set_shot_hwnd(0);
+                    if let Ok(mut s) = window.app_handle().state::<AppState>().shot.lock() {
+                        *s = None;
+                    }
                 } else if window.label() == "calibrator" {
-                    api.prevent_close();
-                    let _ = window.app_handle().emit("calibrator-hide", serde_json::json!({}));
-                    let _ = window.hide();
+                    let st = window.app_handle().state::<AppState>();
+                    if st
+                        .calibrator_closing
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        api.prevent_close();
+                        let cgen = st.calibrator_close_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                        let _ = window.app_handle().emit_to(
+                            "calibrator",
+                            "calibrator-close-req",
+                            serde_json::json!({}),
+                        );
+                        let h = window.app_handle().clone();
+                        std::thread::spawn(move || {
+                            // 前端保存完成后主动 destroy；这里只是长超时兜底，
+                            // 1.5 秒会中断大素材保存形成不一致角色包
+                            std::thread::sleep(Duration::from_secs(20));
+                            let st = h.state::<AppState>();
+                            if st.calibrator_close_gen.load(Ordering::SeqCst) == cgen
+                                && st.calibrator_closing.swap(false, Ordering::SeqCst)
+                            {
+                                if let Some(w) = h.get_webview_window("calibrator") {
+                                    let _ = w.destroy();
+                                }
+                            }
+                        });
+                    }
                 } else if window.label().starts_with("pet") && !EXITING.load(Ordering::SeqCst) {
                     // Alt+F4 / 任务栏关闭桌宠时不能真把窗口销毁：主宠窗口一没，
                     // 面板指令、命中掩膜、碰撞上报全断线，进程留在后台再也叫不回来。
@@ -2280,53 +3680,81 @@ pub fn run() {
                         .emit("pet-hidden", serde_json::json!({ "label": window.label() }));
                 }
             }
-            if let tauri::WindowEvent::Focused(false) = event {
+            if let tauri::WindowEvent::Moved(pos) = event {
                 if window.label() == "panel" {
                     let st = window.app_handle().state::<AppState>();
-                    let dialog_busy = st.dialog_open.load(Ordering::Relaxed)
-                        || epoch_ms() < st.dialog_grace_until_ms.load(Ordering::Relaxed);
-                    #[cfg(windows)]
-                    let keep_open = dialog_busy
-                        || window
-                            .hwnd()
-                            .map(|h| platform::is_panel_or_owned_foreground(h.0 as isize))
-                            .unwrap_or(false);
-                    #[cfg(not(windows))]
-                    let keep_open = dialog_busy;
-                    if !keep_open {
-                        let _ = window.hide();
-                        let _ = window.app_handle().emit("panel-close", serde_json::json!({}));
-                    }
+                    if let Ok(mut map) = st.desired_rects.lock() {
+                        if let Some(entry) = map.get_mut("panel") {
+                            entry.0 = pos.x;
+                            entry.1 = pos.y;
+                        }
+                    };
                 }
             }
             #[cfg(windows)]
             if let tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } = event {
                 let label = window.label().to_string();
                 let sf = *scale_factor;
+                if let Ok(mut c) = window.app_handle().state::<AppState>().monitor_cache.lock() {
+                    *c = None;
+                }
                 let w_clone = window.clone();
                 let _ = window.run_on_main_thread(move || {
                     let app = w_clone.app_handle();
+                    if label == "fx" || label == "shot" {
+                        if let Some((vx, vy, vw, vh)) = platform::virtual_screen() {
+                            if let Ok(hwnd) = w_clone.hwnd() {
+                                platform::set_hwnd_rect(hwnd.0 as isize, vx, vy, vw, vh, true);
+                            }
+                            let _ = w_clone.emit(
+                                "window-sync",
+                                serde_json::json!({
+                                    "x": vx, "y": vy, "scale": sf, "label": label
+                                }),
+                            );
+                        }
+                        return;
+                    }
                     let state = app.state::<AppState>();
                     let desired = state
                         .desired_rects
                         .lock()
                         .ok()
                         .and_then(|map| map.get(&label).copied());
-                    if let Some((dx, dy, lw, lh)) = desired {
-                        let pw = (lw * sf).round().max(1.0) as i32;
-                        let ph = (lh * sf).round().max(1.0) as i32;
-                        if let Ok(hwnd) = w_clone.hwnd() {
-                            platform::set_hwnd_rect(hwnd.0 as isize, dx, dy, pw, ph, true);
+                    let (dx, dy) = if label == "panel" {
+                        if let Some((_, _, lw, lh)) = desired {
+                            let pw = (lw * sf).round().max(1.0) as u32;
+                            let ph = (lh * sf).round().max(1.0) as u32;
+                            let _ = w_clone.set_size(tauri::PhysicalSize::new(pw, ph));
                         }
-                        if label == "pet" {
-                            let _ = app.emit(
-                                "window-sync",
-                                serde_json::json!({
-                                    "x": dx, "y": dy, "scale": sf
-                                }),
-                            );
+                        w_clone
+                            .outer_position()
+                            .map(|pos| (pos.x, pos.y))
+                            .unwrap_or((0, 0))
+                    } else {
+                        match desired {
+                            Some((dx, dy, lw, lh)) => {
+                                let pw = (lw * sf).round().max(1.0) as i32;
+                                let ph = (lh * sf).round().max(1.0) as i32;
+                                if let Ok(hwnd) = w_clone.hwnd() {
+                                    platform::set_hwnd_rect(hwnd.0 as isize, dx, dy, pw, ph, true);
+                                }
+                                (dx, dy)
+                            }
+                            None => w_clone
+                                .outer_position()
+                                .map(|pos| (pos.x, pos.y))
+                                .unwrap_or((0, 0)),
                         }
-                    }
+                    };
+                    // 定向发给发生 DPI 变化的窗口本身（pet2-pet6 也要更新 coordScale，
+                    // 旧实现只通知主宠，额外大壮拖拽抓点/hitMask 偏移）
+                    let _ = w_clone.emit(
+                        "window-sync",
+                        serde_json::json!({
+                            "x": dx, "y": dy, "scale": sf, "label": label
+                        }),
+                    );
                 });
             }
         })

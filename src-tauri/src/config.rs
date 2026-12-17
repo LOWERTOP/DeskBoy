@@ -1,20 +1,7 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-/// 配置位置：优先使用 exe 同目录的 pet.ini（绿色可迁移），不可写时回退到用户配置目录
-pub fn resolve() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let candidate = dir.join("pet.ini");
-            if candidate.exists() {
-                return candidate;
-            }
-            let probe = dir.join(".dazhuang_write_test");
-            if std::fs::write(&probe, b"1").is_ok() {
-                let _ = std::fs::remove_file(&probe);
-                return candidate;
-            }
-        }
-    }
+fn fallback_path() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         if let Ok(dir) = std::env::var("APPDATA") {
@@ -32,29 +19,182 @@ pub fn resolve() -> PathBuf {
     PathBuf::from("pet.ini")
 }
 
+fn file_writable(path: &Path) -> bool {
+    if std::fs::metadata(path).map(|m| m.permissions().readonly()).unwrap_or(true) {
+        return false;
+    }
+    // append 打开不截断内容，只验证真的能写（只读属性/杀软拦截都能测出来）
+    std::fs::OpenOptions::new().append(true).open(path).is_ok()
+}
+
+/// 配置位置：优先使用 exe 同目录的 pet.ini（绿色可迁移），不可写时回退到用户配置目录。
+/// 已有 pet.ini 但只读/不可写时同样回退，并把旧内容迁一份过去，避免设置静默丢失。
+pub fn resolve() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join("pet.ini");
+            if candidate.exists() {
+                if file_writable(&candidate) {
+                    return candidate;
+                }
+                let fb = fallback_path();
+                if fb != candidate && !fb.exists() {
+                    if let Some(parent) = fb.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let _ = std::fs::copy(&candidate, &fb);
+                }
+                return fb;
+            }
+            let probe = dir.join(".dazhuang_write_test");
+            if std::fs::write(&probe, b"1").is_ok() {
+                let _ = std::fs::remove_file(&probe);
+                return candidate;
+            }
+        }
+    }
+    fallback_path()
+}
+
 pub fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
-pub fn write(path: &Path, text: &str) {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+/// 把旧 ini 里新文本没有的 section/key 原样保留下来（update_url 等隐藏键、
+/// 用户手工加的未知键），前端序列化只写已知键，保存一次不能把它们抹掉。
+fn merge_unknown(old: &str, new: &str) -> String {
+    fn parse(text: &str) -> Vec<(String, Option<String>, String)> {
+        // (section, key, 原始行)；key 为 None 表示 section 头/注释/空行
+        let mut cur = String::new();
+        let mut out = Vec::new();
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.starts_with('[') && line.ends_with(']') && line.len() >= 2 {
+                cur = line[1..line.len() - 1].trim().to_string();
+                out.push((cur.clone(), None, raw.to_string()));
+                continue;
+            }
+            if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+                out.push((cur.clone(), None, raw.to_string()));
+                continue;
+            }
+            match line.find('=') {
+                Some(i) => out.push((
+                    cur.clone(),
+                    Some(line[..i].trim().to_ascii_lowercase()),
+                    raw.to_string(),
+                )),
+                None => out.push((cur.clone(), None, raw.to_string())),
+            }
+        }
+        out
     }
+
+    let new_rows = parse(new);
+    let new_keys: HashSet<(String, String)> = new_rows
+        .iter()
+        .filter_map(|(s, k, _)| k.clone().map(|k| (s.clone(), k)))
+        .collect();
+    let new_sections: HashSet<String> = new_rows.iter().map(|(s, _, _)| s.clone()).collect();
+
+    // 动态 section（提醒 rN、圆环 ring/ringN、角色 char:*、实例 inst:*）
+    // 由前端全量序列化，缺席/缺键就是已删除，不能保留未知键否则删掉的会复活；
+    // 只保留静态段与用户自加段的未知键（如 [pet] update_url）
+    fn is_dynamic(section: &str) -> bool {
+        section == "ring"
+            || section.starts_with("char:")
+            || section.starts_with("inst:")
+            || (section.len() > 1
+                && (section.starts_with('r') || section.starts_with("ring"))
+                && section
+                    .trim_start_matches("ring")
+                    .trim_start_matches('r')
+                    .chars()
+                    .all(|c| c.is_ascii_digit())
+                && section.chars().any(|c| c.is_ascii_digit()))
+    }
+    // 旧文本中未知键按 section 分组（保持原顺序）
+    let mut unknown: Vec<(String, Vec<String>)> = Vec::new();
+    for (section, key, raw) in parse(old) {
+        let Some(key) = key else { continue };
+        if is_dynamic(&section) {
+            continue;
+        }
+        if new_keys.contains(&(section.clone(), key)) {
+            continue;
+        }
+        match unknown.iter_mut().find(|(s, _)| *s == section) {
+            Some((_, lines)) => lines.push(raw),
+            None => unknown.push((section, vec![raw])),
+        }
+    }
+    if unknown.is_empty() {
+        return new.to_string();
+    }
+
+    let mut lines: Vec<String> = new.lines().map(|l| l.to_string()).collect();
+    for (section, extra) in unknown {
+        if section.is_empty() {
+            // 无 section 的键放回文件头
+            for (i, l) in extra.into_iter().enumerate() {
+                lines.insert(i, l);
+            }
+            continue;
+        }
+        if !new_sections.contains(&section) {
+            if !lines.is_empty() && !lines.last().map(|l| l.trim().is_empty()).unwrap_or(true) {
+                lines.push(String::new());
+            }
+            lines.push(format!("[{}]", section));
+            lines.extend(extra);
+            continue;
+        }
+        // 插到该 section 末尾（下一个 section 头之前）
+        let mut cur = String::new();
+        let mut insert_at = lines.len();
+        for (i, raw) in lines.iter().enumerate() {
+            let line = raw.trim();
+            if line.starts_with('[') && line.ends_with(']') && line.len() >= 2 {
+                let name = line[1..line.len() - 1].trim().to_string();
+                if cur == section {
+                    insert_at = i;
+                    break;
+                }
+                cur = name;
+            }
+        }
+        for (i, l) in extra.into_iter().enumerate() {
+            lines.insert(insert_at + i, l);
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+pub fn write(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("创建配置目录失败: {}", e))?;
+    }
+    let old = std::fs::read_to_string(path).unwrap_or_default();
     // 保险：旧文件明明有内容却丢了 [pet] 段（被别的程序截断 / 写坏），
     // 先留一份备份再覆盖，避免用户设置被默认值无声抹掉
-    if let Ok(old) = std::fs::read_to_string(path) {
+    if !old.is_empty() {
         let old_has_pet = old.lines().any(|l| l.trim() == "[pet]");
         if !old_has_pet && old.trim().len() > 40 {
             let _ = std::fs::write(path.with_extension("ini.bak"), &old);
         }
     }
+    let merged = merge_unknown(&old, text);
     let tmp = path.with_extension("ini.tmp");
-    if std::fs::write(&tmp, text.as_bytes()).is_ok() {
-        if std::fs::rename(&tmp, path).is_err() {
-            let _ = std::fs::write(path, text.as_bytes());
-            let _ = std::fs::remove_file(&tmp);
-        }
+    std::fs::write(&tmp, merged.as_bytes()).map_err(|e| format!("写入配置失败: {}", e))?;
+    if std::fs::rename(&tmp, path).is_err() {
+        // Windows 上目标被占用时 rename 会失败，退回直接覆盖
+        let res = std::fs::write(path, merged.as_bytes());
+        let _ = std::fs::remove_file(&tmp);
+        res.map_err(|e| format!("写入配置失败: {}", e))?;
     }
+    Ok(())
 }
 
 /// 从 ini 文本里取某个小节的键值

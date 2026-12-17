@@ -1,9 +1,10 @@
 // Windows：全局光标、DWM 前台窗口矩形、非阻塞键盘钩子、事件驱动剪贴板、系统音量与扬声器峰值
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, OnceLock};
 use std::time::Instant;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ForegroundInfo {
@@ -83,10 +84,12 @@ extern "system" {
     fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
     fn IsWindowVisible(hwnd: isize) -> i32;
     fn IsWindow(hwnd: isize) -> i32;
+    fn ShowWindow(hwnd: isize, cmd_show: i32) -> i32;
     fn IsIconic(hwnd: isize) -> i32;
     fn GetClassNameW(hwnd: isize, buf: *mut u16, max: i32) -> i32;
     fn GetCursorPos(p: *mut Point) -> i32;
     fn GetAsyncKeyState(vk: i32) -> i16;
+    fn GetKeyState(vk: i32) -> i16;
     fn ToUnicodeEx(
         vk: u32,
         scan: u32,
@@ -98,13 +101,20 @@ extern "system" {
     ) -> i32;
     fn GetKeyboardLayout(thread: u32) -> isize;
     fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+    fn MapVirtualKeyW(code: u32, map_type: u32) -> u32;
+    fn AttachThreadInput(id_attach: u32, id_attach_to: u32, attach: i32) -> i32;
     fn SetWindowsHookExW(id: i32, proc_: HookProc, hmod: isize, thread: u32) -> isize;
+    fn UnhookWindowsHookEx(hhk: isize) -> i32;
     fn CallNextHookEx(hook: isize, code: i32, wp: usize, lp: isize) -> isize;
     fn GetMessageW(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32;
     fn TranslateMessage(msg: *const Msg) -> i32;
     fn DispatchMessageW(msg: *const Msg) -> isize;
+    fn PostMessageW(hwnd: isize, msg: u32, wp: usize, lp: isize) -> i32;
+    fn PostThreadMessageW(id_thread: u32, msg: u32, wp: usize, lp: isize) -> i32;
     fn SetForegroundWindow(hwnd: isize) -> i32;
+    fn IsHungAppWindow(hwnd: isize) -> i32;
     fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
+    fn MonitorFromPoint(pt: Point, flags: u32) -> isize;
     fn GetMonitorInfoW(hmon: isize, info: *mut MonitorInfo) -> i32;
     fn SetWindowPos(
         hwnd: isize,
@@ -116,6 +126,7 @@ extern "system" {
         flags: u32,
     ) -> i32;
     fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
+    fn SetWindowLongW(hwnd: isize, index: i32, new_long: i32) -> i32;
     fn GetWindow(hwnd: isize, cmd: u32) -> isize;
     fn EnumWindows(cb: unsafe extern "system" fn(isize, isize) -> i32, param: isize) -> i32;
     fn RegisterClassW(wc: *const WndClassW) -> u16;
@@ -133,8 +144,12 @@ extern "system" {
         instance: isize,
         param: *const std::ffi::c_void,
     ) -> isize;
+    fn DestroyWindow(hwnd: isize) -> i32;
     fn DefWindowProcW(hwnd: isize, msg: u32, wp: usize, lp: isize) -> isize;
     fn AddClipboardFormatListener(hwnd: isize) -> i32;
+    fn RemoveClipboardFormatListener(hwnd: isize) -> i32;
+    fn IsClipboardFormatAvailable(format: u32) -> i32;
+    fn RegisterClipboardFormatW(name: *const u16) -> u32;
     fn GetDC(hwnd: isize) -> isize;
     fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
     fn GetSystemMetrics(index: i32) -> i32;
@@ -147,6 +162,7 @@ extern "system" {
         id_thread: u32,
         dw_flags: u32,
     ) -> isize;
+    fn UnhookWinEvent(hook: isize) -> i32;
 }
 
 #[link(name = "dwmapi")]
@@ -163,6 +179,7 @@ extern "system" {
 extern "system" {
     fn GetModuleHandleW(name: *const u16) -> isize;
     fn GetCurrentProcessId() -> u32;
+    fn GetCurrentThreadId() -> u32;
 }
 
 #[link(name = "gdi32")]
@@ -176,9 +193,16 @@ extern "system" {
     fn GetDIBits(hdc: isize, bmp: isize, start: u32, lines: u32, bits: *mut u8, bmi: *mut BitmapInfo, usage: u32) -> i32;
 }
 
+#[repr(C)]
+struct Guid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
 #[link(name = "shell32")]
 extern "system" {
-    fn SHFileOperationW(op: *mut ShFileOpStructW) -> i32;
     fn ShellExecuteW(
         hwnd: isize,
         op: *const u16,
@@ -187,6 +211,42 @@ extern "system" {
         dir: *const u16,
         show: i32,
     ) -> isize;
+    fn SHGetKnownFolderPath(
+        rfid: *const Guid,
+        flags: u32,
+        token: isize,
+        ppsz_path: *mut *mut u16,
+    ) -> i32;
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    fn CoTaskMemFree(pv: *mut std::ffi::c_void);
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn RegCreateKeyExW(
+        hkey: isize,
+        sub_key: *const u16,
+        reserved: u32,
+        class: *const u16,
+        options: u32,
+        sam_desired: u32,
+        sec_attr: *const std::ffi::c_void,
+        result: *mut isize,
+        disposition: *mut u32,
+    ) -> i32;
+    fn RegSetValueExW(
+        hkey: isize,
+        value_name: *const u16,
+        reserved: u32,
+        dw_type: u32,
+        data: *const u8,
+        cb_data: u32,
+    ) -> i32;
+    fn RegDeleteTreeW(hkey: isize, sub_key: *const u16) -> i32;
+    fn RegCloseKey(hkey: isize) -> i32;
 }
 
 /// 用系统默认程序打开文件 / 文件夹 / 网址。
@@ -233,34 +293,22 @@ struct BitmapInfo {
     colors: [u32; 3],
 }
 
-#[repr(C)]
-struct ShFileOpStructW {
-    hwnd: isize,
-    w_func: u32,
-    p_from: *const u16,
-    p_to: *const u16,
-    f_flags: u16,
-    f_any_operations_aborted: i32,
-    h_name_mappings: isize,
-    lpsz_progress_title: *const u16,
-}
-
 const SRCCOPY: u32 = 0x00CC_0020;
+const CAPTUREBLT: u32 = 0x4000_0000;
 const DIB_RGB_COLORS: u32 = 0;
+const SM_SWAPBUTTON: i32 = 23;
 const SM_XVIRTUALSCREEN: i32 = 76;
 const SM_YVIRTUALSCREEN: i32 = 77;
 const SM_CXVIRTUALSCREEN: i32 = 78;
 const SM_CYVIRTUALSCREEN: i32 = 79;
-const FO_DELETE: u32 = 0x0003;
-const FOF_ALLOWUNDO: u16 = 0x0040;
-const FOF_NOCONFIRMATION: u16 = 0x0010;
-const FOF_SILENT: u16 = 0x0004;
-const FOF_NOERRORUI: u16 = 0x0400;
 
 const WH_KEYBOARD_LL: i32 = 13;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_SYSKEYDOWN: u32 = 0x0104;
 const WM_CLIPBOARDUPDATE: u32 = 0x031D;
+const WM_APP_SYNC_CLIP: u32 = 0x8001;
+const WM_APP_TOGGLE_HOOK: u32 = 0x8002;
+const WM_APP_QUIT_HOOK: u32 = 0x8003;
 const HWND_MESSAGE: isize = -3;
 
 const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
@@ -270,32 +318,133 @@ const GWL_STYLE: i32 = -16;
 const GWL_EXSTYLE: i32 = -20;
 const WS_CAPTION: i32 = 0x00C00000;
 const WS_EX_TOPMOST: i32 = 0x0000_0008;
+const WS_EX_TRANSPARENT: i32 = 0x0000_0020;
+const WS_EX_TOOLWINDOW: i32 = 0x0000_0080;
+const WS_EX_LAYERED: i32 = 0x0008_0000;
+const WS_EX_NOACTIVATE: i32 = 0x0800_0000;
+const SW_SHOWNOACTIVATE: i32 = 4;
+const CF_UNICODETEXT: u32 = 13;
+const CF_HDROP: u32 = 15;
 const GW_HWNDPREV: u32 = 3;
 const GW_OWNER: u32 = 4;
 
 const HWND_TOPMOST: isize = -1;
+const HWND_NOTOPMOST: isize = -2;
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
+const SWP_FRAMECHANGED: u32 = 0x0020;
+const SWP_SHOWWINDOW: u32 = 0x0040;
 const SWP_NOOWNERZORDER: u32 = 0x0200;
+const SWP_ASYNCWINDOWPOS: u32 = 0x4000;
 
+const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 const EVENT_OBJECT_SHOW: u32 = 0x8002;
 const EVENT_OBJECT_REORDER: u32 = 0x8004;
 const OBJID_WINDOW: i32 = 0;
-const OBJID_CLIENT: i32 = -4;
 const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
 const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
+const MAPVK_VSC_TO_VK_EX: u32 = 3;
 
-static KEY_TX: OnceLock<mpsc::Sender<(u32, u32, isize)>> = OnceLock::new();
+#[derive(Clone, Copy)]
+struct KeyEvent {
+    vk: u32,
+    scan: u32,
+    flags: u32,
+    shift: bool,
+    ctrl: bool,
+    alt: bool,
+    caps: bool,
+}
+
+static KEY_TX: OnceLock<mpsc::Sender<KeyEvent>> = OnceLock::new();
+static KEY_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static Z_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static CLIP_HWND: AtomicIsize = AtomicIsize::new(0);
+static CLIP_TX: OnceLock<mpsc::Sender<u64>> = OnceLock::new();
+static CLIP_SEQ: AtomicU64 = AtomicU64::new(0);
+static CLIP_STOP: AtomicBool = AtomicBool::new(false);
+static Z_EVENT_LAST_MS: AtomicU64 = AtomicU64::new(0);
 static PET_HWND: AtomicIsize = AtomicIsize::new(0);
-static PANEL_HWND: AtomicIsize = AtomicIsize::new(0);
-static TASKBAR_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-/// 设置面板打开期间为 true：这段时间桌宠不能抢到面板之上，否则置顶的桌宠会
-/// 盖住面板、把按钮点击吃掉（"多只大壮"按钮点不动就是这个原因）
-static PANEL_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PET_HWNDS: OnceLock<std::sync::Mutex<Vec<isize>>> = OnceLock::new();
+static FX_HWND: AtomicIsize = AtomicIsize::new(0);
+static SHOT_HWND: AtomicIsize = AtomicIsize::new(0);
+static TASKBAR_GUARD: AtomicBool = AtomicBool::new(true);
+static PIN_TOPMOST: AtomicBool = AtomicBool::new(false);
+static PET_VISIBLE: AtomicBool = AtomicBool::new(true);
 static Z_EPOCH: OnceLock<Instant> = OnceLock::new();
-static Z_LAST_RAISE_MS: AtomicU64 = AtomicU64::new(0);
+/// 每只桌宠各自的抬升节流（旧实现全局共享，多只时同一轮只有第一只被抬）
+static Z_LAST_RAISE: OnceLock<std::sync::Mutex<std::collections::HashMap<isize, u64>>> =
+    OnceLock::new();
+/// 键盘/剪贴板采集开关下沉到 Rust：关掉或桌宠隐藏时钩子真正卸载，不拦截/不上报
+static KEY_ENABLED: AtomicBool = AtomicBool::new(true);
+static CLIP_ENABLED: AtomicBool = AtomicBool::new(true);
+/// 剪贴板开关刚打开时先把当前内容记为基线，避免把旧内容当新复制上报
+static CLIP_RESEED: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+fn key_hook_wanted() -> bool {
+    KEY_ENABLED.load(Ordering::Relaxed) && PET_VISIBLE.load(Ordering::Relaxed)
+}
+
+pub fn set_key_enabled(on: bool) {
+    let prev = KEY_ENABLED.swap(on, Ordering::Relaxed);
+    if prev != on {
+        let tid = KEY_THREAD_ID.load(Ordering::Relaxed);
+        if tid != 0 {
+            unsafe {
+                PostThreadMessageW(tid, WM_APP_TOGGLE_HOOK, if key_hook_wanted() { 1 } else { 0 }, 0);
+            }
+        }
+    }
+}
+
+pub fn set_pet_visible(visible: bool) {
+    let prev = PET_VISIBLE.swap(visible, Ordering::Relaxed);
+    if prev != visible {
+        let tid = KEY_THREAD_ID.load(Ordering::Relaxed);
+        if tid != 0 {
+            unsafe {
+                PostThreadMessageW(tid, WM_APP_TOGGLE_HOOK, if key_hook_wanted() { 1 } else { 0 }, 0);
+            }
+        }
+    }
+}
+
+pub fn set_clip_enabled(on: bool) {
+    let prev = CLIP_ENABLED.swap(on, Ordering::Relaxed);
+    if on && !prev {
+        CLIP_RESEED.store(true, Ordering::Relaxed);
+    }
+    if prev != on || on {
+        let hwnd = CLIP_HWND.load(Ordering::Relaxed);
+        if hwnd != 0 {
+            unsafe {
+                PostMessageW(hwnd, WM_APP_SYNC_CLIP, if on { 1 } else { 0 }, 0);
+            }
+        }
+    }
+}
+
+pub fn shutdown_hooks() {
+    CLIP_STOP.store(true, Ordering::Relaxed);
+    if let Some(tx) = CLIP_TX.get() {
+        let _ = tx.send(0);
+    }
+    let ktid = KEY_THREAD_ID.load(Ordering::Relaxed);
+    if ktid != 0 {
+        unsafe { PostThreadMessageW(ktid, WM_APP_QUIT_HOOK, 0, 0); }
+    }
+    let ztid = Z_THREAD_ID.load(Ordering::Relaxed);
+    if ztid != 0 {
+        unsafe { PostThreadMessageW(ztid, WM_APP_QUIT_HOOK, 0, 0); }
+    }
+    let chwnd = CLIP_HWND.load(Ordering::Relaxed);
+    if chwnd != 0 {
+        unsafe { PostMessageW(chwnd, WM_APP_QUIT_HOOK, 0, 0); }
+    }
+}
 
 /// 任务栏遮挡保护开关（pet.ini: taskbar_guard）
 pub fn set_taskbar_guard(on: bool) {
@@ -304,6 +453,38 @@ pub fn set_taskbar_guard(on: bool) {
 
 pub fn taskbar_guard() -> bool {
     TASKBAR_GUARD.load(Ordering::Relaxed)
+}
+
+/// 全屏置顶开关（pet.ini: pin_topmost）
+pub fn set_pin_topmost(on: bool) {
+    PIN_TOPMOST.store(on, Ordering::Relaxed);
+}
+
+pub fn register_pet_hwnd(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    let list = PET_HWNDS.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    if let Ok(mut v) = list.lock() {
+        if !v.contains(&hwnd) {
+            v.push(hwnd);
+        }
+        v.retain(|&h| unsafe { IsWindow(h) } != 0);
+    }
+}
+
+fn is_pet_hwnd(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    if hwnd == PET_HWND.load(Ordering::Relaxed) {
+        return true;
+    }
+    PET_HWNDS
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|v| v.contains(&hwnd))
+        .unwrap_or(false)
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -394,10 +575,16 @@ fn valid_target_rect(hwnd: isize) -> Option<Rect> {
     Some(r)
 }
 
-/// 窗口是否已关闭或最小化（吸附目标消失判定）
+/// 窗口是否已关闭、隐藏、最小化或处于其他虚拟桌面（吸附目标消失判定）
 pub fn window_gone(id: i64) -> bool {
     if id == 0 { return false; }
-    unsafe { IsWindow(id as isize) == 0 || IsIconic(id as isize) != 0 }
+    let hwnd = id as isize;
+    unsafe {
+        IsWindow(hwnd) == 0
+            || IsWindowVisible(hwnd) == 0
+            || IsIconic(hwnd) != 0
+            || is_cloaked(hwnd)
+    }
 }
 
 /// 全局光标物理像素坐标
@@ -464,22 +651,52 @@ pub fn foreground_info() -> Option<ForegroundInfo> {
     })
 }
 
-/// 顶边靠近锚点、且与桌宠水平区间重叠的最上层有效窗口（拖拽吸附用，z序枚举）。
-/// 注意不能按光标点探测：拖拽抓取点在头部附近，锚点贴近窗口顶边时光标
-/// 还在窗口上方约半个身高处，点在窗口外必然探测落空（旧实现窗口吸附从不触发）。
+/// 顶边靠近锚点、且与桌宠水平区间重叠的最上层未被遮挡有效窗口（拖拽吸附用，z序枚举）。
 pub fn window_at(x0: f64, x1: f64, y: f64, tol: f64) -> Option<ForegroundInfo> {
-    struct Ctx { x0: i32, x1: i32, y: i32, tol: i32, found: isize }
+    struct Ctx {
+        x0: i32,
+        x1: i32,
+        y: i32,
+        tol: i32,
+        found: isize,
+        occluders: Vec<Rect>,
+    }
+    fn top_edge_occluded(r: &Rect, x0: i32, x1: i32, occluders: &[Rect]) -> bool {
+        let sx0 = r.left.max(x0);
+        let sx1 = r.right.min(x1);
+        if sx1 <= sx0 {
+            return false;
+        }
+        // 检查桌面水平交叠段的顶边是否被任意上层不透明窗口完整遮挡
+        occluders.iter().any(|o| {
+            o.left <= sx0 && o.right >= sx1 && o.top <= r.top + 8 && o.bottom >= r.top + 8
+        })
+    }
     unsafe extern "system" fn cb(hwnd: isize, param: isize) -> i32 {
         let ctx = &mut *(param as *mut Ctx);
-        if let Some(r) = valid_target_rect(hwnd) {
-            if ctx.x1 > r.left && ctx.x0 < r.right && (ctx.y - r.top).abs() <= ctx.tol {
-                ctx.found = hwnd;
-                return 0;
+        if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 && !ours(hwnd) && !is_cloaked(hwnd) {
+            if let Some(r) = valid_target_rect(hwnd) {
+                if ctx.x1 > r.left && ctx.x0 < r.right && (ctx.y - r.top).abs() <= ctx.tol {
+                    if !top_edge_occluded(&r, ctx.x0, ctx.x1, &ctx.occluders) {
+                        ctx.found = hwnd;
+                        return 0;
+                    }
+                }
+                if ctx.occluders.len() < 32 {
+                    ctx.occluders.push(r);
+                }
             }
         }
         1
     }
-    let mut ctx = Ctx { x0: x0 as i32, x1: x1 as i32, y: y as i32, tol: tol.max(0.0) as i32, found: 0 };
+    let mut ctx = Ctx {
+        x0: x0 as i32,
+        x1: x1 as i32,
+        y: y as i32,
+        tol: tol.max(0.0) as i32,
+        found: 0,
+        occluders: Vec::new(),
+    };
     unsafe { EnumWindows(cb, &mut ctx as *mut Ctx as isize) };
     if ctx.found == 0 { return None; }
     let r = valid_target_rect(ctx.found)?;
@@ -501,12 +718,39 @@ pub fn set_hwnd_rect(hwnd: isize, x: i32, y: i32, w: i32, h: i32, resize: bool) 
 }
 
 /// 判断当前前台窗口是否仍属于设置面板或其原生子弹出框（如日期/时间选择器）
+#[allow(dead_code)]
 pub fn is_panel_or_owned_foreground(panel_hwnd: isize) -> bool {
     let fg = unsafe { GetForegroundWindow() };
-    if fg == 0 || fg == panel_hwnd || ours(fg) {
+    if fg == 0 {
+        return false;
+    }
+    if fg == panel_hwnd || ours(fg) {
         return true;
     }
     unsafe { GetWindow(fg, GW_OWNER) == panel_hwnd }
+}
+
+/// 刷新 Win32 窗口样式与命中测试缓存（配合 Tauri set_ignore_cursor_events 使用，不私自改写 GWL_EXSTYLE）
+pub fn refresh_window_frame(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            0,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE
+                | SWP_NOSIZE
+                | SWP_NOZORDER
+                | SWP_NOACTIVATE
+                | SWP_FRAMECHANGED
+                | SWP_ASYNCWINDOWPOS,
+        );
+    }
 }
 
 fn is_taskbar_or_preview_class(cls: &str) -> bool {
@@ -539,35 +783,130 @@ fn taskbar_rects() -> Vec<Rect> {
     out
 }
 
-/// 鼠标左键当前是否按下（用于判断用户是否在跨桌宠拖拽桌面文件/框选）
+/// 鼠标主键当前是否按下（兼容 Windows 左手习惯交换主副键）
 pub fn lbutton_down() -> bool {
-    unsafe { (GetAsyncKeyState(0x01) as i16) < 0 }
+    unsafe {
+        let vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { 0x02 } else { 0x01 };
+        (GetAsyncKeyState(vk) as i16) < 0
+    }
 }
 
-/// 设置面板打开/关闭：打开期间桌宠不再抢 Z 序（面板盖住桌宠，点击先给面板）
-pub fn set_panel_open(open: bool) {
-    PANEL_OPEN.store(open, Ordering::Relaxed);
+/// 鼠标副键（逻辑右键）当前是否按下
+pub fn rbutton_down() -> bool {
+    unsafe {
+        let vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { 0x01 } else { 0x02 };
+        (GetAsyncKeyState(vk) as i16) < 0
+    }
 }
 
-pub fn panel_open() -> bool {
-    PANEL_OPEN.load(Ordering::Relaxed)
+fn live_pet_hwnds() -> Vec<isize> {
+    let mut out = PET_HWNDS
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|v| v.clone())
+        .unwrap_or_default();
+    let main = PET_HWND.load(Ordering::Relaxed);
+    if main != 0 && !out.contains(&main) {
+        out.insert(0, main);
+    }
+    out.retain(|&h| h != 0 && unsafe { IsWindow(h) } != 0);
+    out
 }
 
-/// 防止鼠标悬停任务栏图标时任务栏把自身 Z-order 提到桌宠之上导致遮挡或闪烁。
-/// guard=true（任务栏遮挡保护）时，只要桌宠矩形与任务栏矩形相交就强制抬到任务栏之上，
-/// 不再因为「有其它置顶窗口在最前」而放弃抬升 —— 那个判断会让任务栏压住桌宠的腿。
-pub fn ensure_above_taskbar(pet_hwnd: isize, panel_hwnd: Option<isize>, guard: bool) {
-    if pet_hwnd == 0 || unsafe { IsWindowVisible(pet_hwnd) } == 0 {
+/// 把非置顶的设置面板拉到普通应用最前并尝试激活焦点，同时不遮挡置顶桌宠
+pub fn bring_window_to_front(hwnd: isize) {
+    if hwnd == 0 {
         return;
     }
-    // 设置面板开着：不去抢 Z 序，面板必须在桌宠之上
-    if PANEL_OPEN.load(Ordering::Relaxed) {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER;
+    unsafe {
+        // 先瞬时放进 TOPMOST 再撤回 NOTOPMOST：能干净地越过全屏/普通窗口 Z 序，
+        // 同时保证设置页本身不留 TOPMOST，让桌宠依然盖在设置页与任务栏之上
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags | SWP_NOACTIVATE);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+        let fg = GetForegroundWindow();
+        let target_tid = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+        let fg_tid = if fg != 0 {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
+        } else {
+            0
+        };
+        if fg != 0 && fg != hwnd && fg_tid != 0 && target_tid != 0 && fg_tid != target_tid && IsHungAppWindow(fg) == 0 {
+            let attached = AttachThreadInput(target_tid, fg_tid, 1) != 0;
+            SetForegroundWindow(hwnd);
+            if attached {
+                AttachThreadInput(target_tid, fg_tid, 0);
+            }
+        } else {
+            SetForegroundWindow(hwnd);
+        }
+    }
+    let pin = PIN_TOPMOST.load(Ordering::Relaxed);
+    let guard = TASKBAR_GUARD.load(Ordering::Relaxed);
+    for pet in live_pet_hwnds() {
+        if pin {
+            ensure_pin_topmost(pet, None);
+        } else {
+            ensure_above_taskbar(pet, None, guard);
+        }
+    }
+}
+
+pub fn set_fx_hwnd(hwnd: isize) {
+    FX_HWND.store(hwnd, Ordering::Relaxed);
+}
+
+pub fn set_shot_hwnd(hwnd: isize) {
+    SHOT_HWND.store(hwnd, Ordering::Relaxed);
+}
+
+pub fn bring_topmost_no_activate(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
+    unsafe {
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+    }
+}
+
+/// 以不抢焦点/不激活的方式显示窗口，并按需附加穿透样式（飞袜等覆盖窗避免触发 panel blur）
+pub fn show_window_no_activate(hwnd: isize, topmost: bool, click_through: bool) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let mut ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        ex |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        if click_through {
+            ex |= WS_EX_TRANSPARENT | WS_EX_LAYERED;
+        }
+        SetWindowLongW(hwnd, GWL_EXSTYLE, ex);
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let z = if topmost { HWND_TOPMOST } else { 0 };
+        let zflag = if topmost { 0 } else { SWP_NOZORDER };
+        SetWindowPos(
+            hwnd,
+            z,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER | zflag,
+        );
+    }
+}
+
+/// 防止任务栏或预览缩略图压住桌宠：只有当失去置顶或任务栏确实排在桌宠上方时才抬升，
+/// 避免坐于任务栏上时每秒10次反复抢 TOPMOST 压住输入法候选窗或画中画，且始终避让系统右键菜单。
+pub fn ensure_above_taskbar(pet_hwnd: isize, _panel_hwnd: Option<isize>, guard: bool) {
+    if pet_hwnd == 0 || unsafe { IsWindowVisible(pet_hwnd) } == 0 {
         return;
     }
     let ex_style = unsafe { GetWindowLongW(pet_hwnd, GWL_EXSTYLE) };
     let lost_topmost = (ex_style & WS_EX_TOPMOST) == 0;
     let mut behind_taskbar = false;
-    let mut other_topmost_above = false;
+    let mut menu_above = false;
     if !lost_topmost {
         let mut cur = unsafe { GetWindow(pet_hwnd, GW_HWNDPREV) };
         let mut steps = 0;
@@ -576,74 +915,104 @@ pub fn ensure_above_taskbar(pet_hwnd: isize, panel_hwnd: Option<isize>, guard: b
                 let top = (unsafe { GetWindowLongW(cur, GWL_EXSTYLE) } & WS_EX_TOPMOST) != 0;
                 if top {
                     let cls = class_of(cur);
-                    if is_taskbar_or_preview_class(&cls) {
-                        behind_taskbar = true;
-                    } else if cls == "#32768" {
-                        // 只有系统右键菜单这类临时弹窗允许压在上面
-                        other_topmost_above = true;
-                    } else {
-                        // 其它应用的常驻置顶窗口（播放器悬浮、输入法条、远程工具条…）
-                        // 不能把桌宠永久压在后面，否则用户就「看不见大壮，只能叫回」
+                    if cls == "#32768" {
+                        // 系统右键菜单等临时弹出菜单允许覆盖在桌宠之上
+                        menu_above = true;
+                        break;
+                    }
+                    if guard && is_taskbar_or_preview_class(&cls) {
                         behind_taskbar = true;
                     }
-                    break;
                 }
             }
             cur = unsafe { GetWindow(cur, GW_HWNDPREV) };
             steps += 1;
         }
     }
-    if guard {
-        // 与任务栏真正重叠时无条件抬升（腿被任务栏压住是最直观的缺陷）
-        if let Some(pr) = visual_rect(pet_hwnd) {
-            if taskbar_rects().iter().any(|t| rects_intersect(&pr, t)) {
-                behind_taskbar = true;
-                other_topmost_above = false;
-            }
-        }
-    }
-    if !other_topmost_above && (lost_topmost || behind_taskbar) {
-        raise_topmost_pair(pet_hwnd, panel_hwnd, 10);
+    if !menu_above && (lost_topmost || behind_taskbar) {
+        raise_topmost_pair(pet_hwnd, None, 10);
     }
 }
 
 /// 开启「全屏置顶」时：在避免抢夺系统右键菜单的前提下，定期将桌宠保持在最顶层
-pub fn ensure_pin_topmost(pet_hwnd: isize, panel_hwnd: Option<isize>) {
+pub fn ensure_pin_topmost(pet_hwnd: isize, _panel_hwnd: Option<isize>) {
     if pet_hwnd == 0 || unsafe { IsWindowVisible(pet_hwnd) } == 0 {
         return;
     }
-    if PANEL_OPEN.load(Ordering::Relaxed) {
-        return;
-    }
+    let ex_style = unsafe { GetWindowLongW(pet_hwnd, GWL_EXSTYLE) };
+    let lost_topmost = (ex_style & WS_EX_TOPMOST) == 0;
+    let mut obscured = false;
     let mut cur = unsafe { GetWindow(pet_hwnd, GW_HWNDPREV) };
     let mut steps = 0;
     while cur != 0 && steps < 64 {
-        if unsafe { IsWindowVisible(cur) } != 0 && !ours(cur) {
-            let top = (unsafe { GetWindowLongW(cur, GWL_EXSTYLE) } & WS_EX_TOPMOST) != 0;
-            if top && !is_taskbar_or_preview_class(&class_of(cur)) {
+        if unsafe { IsWindowVisible(cur) } != 0 && !ours(cur) && !is_cloaked(cur) {
+            let cls = class_of(cur);
+            if cls == "#32768" {
                 return;
             }
-            break;
+            if cls != "Progman" && cls != "WorkerW" {
+                obscured = true;
+                break;
+            }
         }
         cur = unsafe { GetWindow(cur, GW_HWNDPREV) };
         steps += 1;
     }
-    raise_topmost_pair(pet_hwnd, panel_hwnd, 150);
+    if lost_topmost || obscured {
+        // 全屏独占/无边框全屏启动时，Windows DWM 常在 HWND_TOPMOST 同层把桌宠压下去；
+        // 用 NOTOPMOST->TOPMOST 重申可把桌宠重新推回最前
+        raise_topmost_pair_ex(pet_hwnd, 80, true);
+    }
 }
 
-fn raise_topmost_pair(pet_hwnd: isize, panel_hwnd: Option<isize>, throttle_ms: u64) {
-    let epoch = Z_EPOCH.get_or_init(Instant::now);
-    let now_ms = epoch.elapsed().as_millis() as u64 + 1;
-    let prev_ms = Z_LAST_RAISE_MS.load(Ordering::Relaxed);
-    if now_ms.saturating_sub(prev_ms) < throttle_ms {
+/// 切换全屏窗口或刚开启全屏置顶时，立即重申一次 TOPMOST（不受 Z 序误判漏掉）
+pub fn force_pin_topmost(pet_hwnd: isize) {
+    if pet_hwnd == 0 || unsafe { IsWindowVisible(pet_hwnd) } == 0 {
         return;
     }
-    Z_LAST_RAISE_MS.store(now_ms, Ordering::Relaxed);
-    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-    // 设置窗口已取消置顶：只抬桌宠本体，不再连带 panel
-    let _ = panel_hwnd;
+    let mut cur = unsafe { GetWindow(pet_hwnd, GW_HWNDPREV) };
+    let mut steps = 0;
+    while cur != 0 && steps < 32 {
+        if unsafe { IsWindowVisible(cur) } != 0 && !ours(cur) && class_of(cur) == "#32768" {
+            return;
+        }
+        cur = unsafe { GetWindow(cur, GW_HWNDPREV) };
+        steps += 1;
+    }
+    raise_topmost_pair_ex(pet_hwnd, 0, true);
+}
+
+fn raise_topmost_pair(pet_hwnd: isize, _panel_hwnd: Option<isize>, throttle_ms: u64) {
+    raise_topmost_pair_ex(pet_hwnd, throttle_ms, false);
+}
+
+fn raise_topmost_pair_ex(pet_hwnd: isize, throttle_ms: u64, reassert: bool) {
+    if throttle_ms > 0 {
+        let epoch = Z_EPOCH.get_or_init(Instant::now);
+        let now_ms = epoch.elapsed().as_millis() as u64 + 1;
+        let map = Z_LAST_RAISE.get_or_init(|| std::sync::Mutex::new(Default::default()));
+        let Ok(mut map) = map.lock() else { return };
+        let prev_ms = map.get(&pet_hwnd).copied().unwrap_or(0);
+        if now_ms.saturating_sub(prev_ms) < throttle_ms {
+            return;
+        }
+        if map.len() > 64 {
+            map.retain(|_, t| now_ms.saturating_sub(*t) < 60_000);
+        }
+        map.insert(pet_hwnd, now_ms);
+    }
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
     unsafe {
+        if reassert {
+            SetWindowPos(pet_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+        }
         SetWindowPos(pet_hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        // 特效层（圆环菜单）与截图覆盖层必须保持在桌宠之上，不能被抬升的桌宠盖住
+        for overlay in [FX_HWND.load(Ordering::Relaxed), SHOT_HWND.load(Ordering::Relaxed)] {
+            if overlay != 0 && IsWindow(overlay) != 0 && IsWindowVisible(overlay) != 0 {
+                SetWindowPos(overlay, HWND_TOPMOST, 0, 0, 0, 0, flags);
+            }
+        }
     }
 }
 
@@ -656,32 +1025,72 @@ unsafe extern "system" fn z_event_proc(
     _event_thread: u32,
     _event_time: u32,
 ) {
-    let trigger = if event == EVENT_OBJECT_REORDER {
-        id_object == OBJID_WINDOW || id_object == OBJID_CLIENT
+    if id_object != OBJID_WINDOW || !PET_VISIBLE.load(Ordering::Relaxed) {
+        return;
+    }
+    let pin = PIN_TOPMOST.load(Ordering::Relaxed);
+    let guard = TASKBAR_GUARD.load(Ordering::Relaxed);
+    if !pin && !guard && event != EVENT_SYSTEM_FOREGROUND {
+        return;
+    }
+    let trigger = if event == EVENT_SYSTEM_FOREGROUND || event == EVENT_OBJECT_REORDER {
+        true
     } else if event == EVENT_OBJECT_SHOW {
-        id_object == OBJID_WINDOW && hwnd != 0 && is_taskbar_or_preview_class(&class_of(hwnd))
+        hwnd != 0 && is_taskbar_or_preview_class(&class_of(hwnd))
     } else {
         false
     };
     if !trigger {
         return;
     }
-    let pet = PET_HWND.load(Ordering::Relaxed);
-    if pet == 0 {
-        return;
+    if event != EVENT_SYSTEM_FOREGROUND {
+        let epoch = Z_EPOCH.get_or_init(Instant::now);
+        let now_ms = epoch.elapsed().as_millis() as u64 + 1;
+        let prev = Z_EVENT_LAST_MS.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(prev) < 80 {
+            return;
+        }
+        Z_EVENT_LAST_MS.store(now_ms, Ordering::Relaxed);
     }
-    let ph = PANEL_HWND.load(Ordering::Relaxed);
-    let panel_opt = if ph != 0 { Some(ph) } else { None };
-    ensure_above_taskbar(pet, panel_opt, TASKBAR_GUARD.load(Ordering::Relaxed));
+    for pet in live_pet_hwnds() {
+        if pin {
+            if event == EVENT_SYSTEM_FOREGROUND {
+                force_pin_topmost(pet);
+            } else {
+                ensure_pin_topmost(pet, None);
+            }
+        } else {
+            ensure_above_taskbar(pet, None, guard);
+        }
+    }
 }
 
-/// 通过 WinEventHook 实时监听任务栏 Z-order 重排与缩略图弹出，毫秒级将桌宠拉回任务栏之上
-pub fn start_zorder_guard(pet_hwnd: isize, panel_hwnd: isize) {
+/// 通过 WinEventHook 实时监听前台切换、任务栏 Z-order 重排与缩略图弹出，毫秒级保住置顶
+pub fn start_zorder_guard(pet_hwnd: isize, _panel_hwnd: isize) {
     PET_HWND.store(pet_hwnd, Ordering::Relaxed);
-    PANEL_HWND.store(panel_hwnd, Ordering::Relaxed);
+    register_pet_hwnd(pet_hwnd);
     std::thread::spawn(|| unsafe {
-        let hook = SetWinEventHook(
+        Z_THREAD_ID.store(GetCurrentThreadId(), Ordering::Relaxed);
+        let fg_hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            0,
+            z_event_proc,
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        let show_hook = SetWinEventHook(
             EVENT_OBJECT_SHOW,
+            EVENT_OBJECT_SHOW,
+            0,
+            z_event_proc,
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        let reorder_hook = SetWinEventHook(
+            EVENT_OBJECT_REORDER,
             EVENT_OBJECT_REORDER,
             0,
             z_event_proc,
@@ -689,18 +1098,38 @@ pub fn start_zorder_guard(pet_hwnd: isize, panel_hwnd: isize) {
             0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
-        if hook == 0 {
+        if fg_hook == 0 && show_hook == 0 && reorder_hook == 0 {
             return;
         }
         let mut msg: Msg = std::mem::zeroed();
         while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+            if msg.message == WM_APP_QUIT_HOOK {
+                break;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        if fg_hook != 0 { let _ = UnhookWinEvent(fg_hook); }
+        if show_hook != 0 { let _ = UnhookWinEvent(show_hook); }
+        if reorder_hook != 0 { let _ = UnhookWinEvent(reorder_hook); }
     });
 }
 
-fn vk_text(vk: u32, scan: u32, fg_hwnd: isize) -> Option<String> {
+fn vk_text(ev: KeyEvent, fg: isize) -> Option<String> {
+    // 中文输入法（IME）组词期间系统钩子会收到 VK_PROCESSKEY (0xE5)，
+    // 通过扫描码反解真实物理键，避免打开中文输入法时打字动画与气泡完全失效
+    let vk = if ev.vk == 0xE5 {
+        let vsc_ext = (ev.scan & 0xFF) | if (ev.flags & 0x01) != 0 { 0xE000 } else { 0 };
+        let m1 = unsafe { MapVirtualKeyW(vsc_ext, MAPVK_VSC_TO_VK_EX) };
+        if m1 != 0 && m1 != 0xE5 {
+            m1
+        } else {
+            let m2 = unsafe { MapVirtualKeyW(ev.scan & 0xFF, MAPVK_VSC_TO_VK_EX) };
+            if m2 != 0 && m2 != 0xE5 { m2 } else { ev.vk }
+        }
+    } else {
+        ev.vk
+    };
     let special = match vk {
         0x20 => Some("␣"),
         0x0D => Some("⏎"),
@@ -716,6 +1145,10 @@ fn vk_text(vk: u32, scan: u32, fg_hwnd: isize) -> Option<String> {
         0x23 => Some("End"),
         0x21 => Some("PgUp"),
         0x22 => Some("PgDn"),
+        0x60..=0x69 => {
+            const KP: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+            Some(KP[(vk - 0x60) as usize])
+        }
         0x6A => Some("*"),
         0x6B => Some("+"),
         0x6D => Some("-"),
@@ -735,27 +1168,27 @@ fn vk_text(vk: u32, scan: u32, fg_hwnd: isize) -> Option<String> {
     }
     unsafe {
         let mut state = [0u8; 256];
-        if GetAsyncKeyState(0x10) < 0 {
+        if ev.shift {
             state[0x10] = 0x80;
         }
-        if GetAsyncKeyState(0x11) < 0 {
+        if ev.ctrl {
             state[0x11] = 0x80;
         }
-        if GetAsyncKeyState(0x12) < 0 {
+        if ev.alt {
             state[0x12] = 0x80;
         }
-        if GetAsyncKeyState(0x14) & 1 != 0 {
+        if ev.caps {
             state[0x14] = 0x01;
         }
         let mut buf = [0u16; 8];
-        let tid = if fg_hwnd != 0 {
-            GetWindowThreadProcessId(fg_hwnd, std::ptr::null_mut())
+        let tid = if fg != 0 {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
         } else {
             0
         };
         let layout = GetKeyboardLayout(tid);
         // flags = 0x4 (Bit 2): 不改变当前线程键盘/死键状态
-        let n = ToUnicodeEx(vk, scan, state.as_ptr(), buf.as_mut_ptr(), 8, 1 << 2, layout);
+        let n = ToUnicodeEx(vk, ev.scan, state.as_ptr(), buf.as_mut_ptr(), 8, 1 << 2, layout);
         if n > 0 {
             let s = String::from_utf16_lossy(&buf[..n as usize]);
             let s = s.trim_matches(|c: char| c.is_control()).to_string();
@@ -766,9 +1199,7 @@ fn vk_text(vk: u32, scan: u32, fg_hwnd: isize) -> Option<String> {
         if (0x30..=0x5A).contains(&vk) {
             let ch = vk as u8 as char;
             if ch.is_ascii_alphanumeric() {
-                let shifted = GetAsyncKeyState(0x10) < 0;
-                let caps = GetAsyncKeyState(0x14) & 1 != 0;
-                let upper = shifted ^ caps;
+                let upper = ev.shift ^ ev.caps;
                 return Some(if upper {
                     ch.to_uppercase().to_string()
                 } else {
@@ -802,10 +1233,25 @@ fn vk_name(vk: u32) -> Option<&'static str> {
 }
 
 unsafe extern "system" fn hook_proc(code: i32, wp: usize, lp: isize) -> isize {
-    if code >= 0 && (wp as u32 == WM_KEYDOWN || wp as u32 == WM_SYSKEYDOWN) {
+    if code >= 0
+        && key_hook_wanted()
+        && (wp as u32 == WM_KEYDOWN || wp as u32 == WM_SYSKEYDOWN)
+    {
         let kb = &*(lp as *const KeyHook);
+        let shift = (GetKeyState(0x10) as u16 & 0x8000) != 0;
+        let ctrl = (GetKeyState(0x11) as u16 & 0x8000) != 0;
+        let alt = (GetKeyState(0x12) as u16 & 0x8000) != 0;
+        let caps = (GetKeyState(0x14) & 1) != 0;
         if let Some(tx) = KEY_TX.get() {
-            let _ = tx.send((kb.vk_code, kb.scan_code, GetForegroundWindow()));
+            let _ = tx.send(KeyEvent {
+                vk: kb.vk_code,
+                scan: kb.scan_code,
+                flags: kb.flags,
+                shift,
+                ctrl,
+                alt,
+                caps,
+            });
         }
     }
     CallNextHookEx(0, code, wp, lp)
@@ -825,41 +1271,96 @@ pub fn restore_foreground(prev: isize) {
 }
 
 pub fn start_keyboard_hook(app: AppHandle) {
-    let (tx, rx) = mpsc::channel::<(u32, u32, isize)>();
+    let (tx, rx) = mpsc::channel::<KeyEvent>();
     if KEY_TX.set(tx).is_err() {
         return;
     }
     std::thread::spawn(move || {
-        while let Ok((vk, scan, fg)) = rx.recv() {
-            if ours(fg) {
+        while let Ok(ev) = rx.recv() {
+            if !key_hook_wanted() {
                 continue;
             }
-            if let Some(ch) = vk_text(vk, scan, fg) {
+            let fg = unsafe { GetForegroundWindow() };
+            // 只跳过设置/校准器/截图等带输入的窗口，桌宠本体被点击激活时不抑制打字动画
+            if ours(fg) && !is_pet_hwnd(fg) {
+                continue;
+            }
+            if let Some(ch) = vk_text(ev, fg) {
                 if ch.chars().count() <= 5 {
-                    let _ = app.emit("key", serde_json::json!({ "ch": ch }));
+                    // 只发主宠窗口，不广播到 panel/calibrator 等每个 WebView
+                    if let Some(pet) = app.get_webview_window("pet") {
+                        let _ = pet.emit("key", serde_json::json!({ "ch": ch }));
+                    }
                 }
             }
         }
     });
     std::thread::spawn(|| unsafe {
+        KEY_THREAD_ID.store(GetCurrentThreadId(), Ordering::Relaxed);
         let hmod = GetModuleHandleW(std::ptr::null());
-        let hook = SetWindowsHookExW(WH_KEYBOARD_LL, hook_proc, hmod, 0);
-        if hook == 0 {
-            return;
-        }
+        let mut hook = if key_hook_wanted() {
+            SetWindowsHookExW(WH_KEYBOARD_LL, hook_proc, hmod, 0)
+        } else {
+            0
+        };
         let mut msg: Msg = std::mem::zeroed();
         while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+            if msg.message == WM_APP_QUIT_HOOK {
+                break;
+            }
+            if msg.message == WM_APP_TOGGLE_HOOK {
+                let want = key_hook_wanted();
+                if want && hook == 0 {
+                    hook = SetWindowsHookExW(WH_KEYBOARD_LL, hook_proc, hmod, 0);
+                } else if !want && hook != 0 {
+                    let _ = UnhookWindowsHookEx(hook);
+                    hook = 0;
+                }
+                continue;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+        if hook != 0 {
+            let _ = UnhookWindowsHookEx(hook);
         }
     });
 }
 
-// 事件驱动剪贴板监听（WM_CLIPBOARDUPDATE），避免定时轮询打开剪贴板与其它程序争抢
+// 事件驱动剪贴板监听（WM_CLIPBOARDUPDATE）：只向防抖工作线程投递序号，不在 WndProc 同步抢剪贴板锁
+fn spreadsheet_clip_formats() -> &'static [u32] {
+    static FMTS: OnceLock<Vec<u32>> = OnceLock::new();
+    FMTS.get_or_init(|| {
+        ["Biff12", "Biff8", "XML Spreadsheet", "ET.Sheet"]
+            .iter()
+            .filter_map(|name| {
+                let w = wide(name);
+                let id = unsafe { RegisterClipboardFormatW(w.as_ptr()) };
+                if id != 0 { Some(id) } else { None }
+            })
+            .collect()
+    })
+}
+
+fn should_skip_clipboard_read() -> bool {
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
+            return true;
+        }
+        if IsClipboardFormatAvailable(CF_HDROP) != 0 {
+            return true;
+        }
+        for &fmt in spreadsheet_clip_formats() {
+            if IsClipboardFormatAvailable(fmt) != 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 struct ClipState {
-    app: AppHandle,
-    last: String,
-    cb: Option<arboard::Clipboard>,
+    listening: bool,
 }
 
 thread_local! {
@@ -872,43 +1373,121 @@ unsafe extern "system" fn clip_wnd_proc(
     wp: usize,
     lp: isize,
 ) -> isize {
-    if msg == WM_CLIPBOARDUPDATE {
+    if msg == WM_APP_QUIT_HOOK {
+        CLIP_STOP.store(true, Ordering::Relaxed);
+        if let Some(tx) = CLIP_TX.get() {
+            let _ = tx.send(0);
+        }
         CLIP_STATE.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            if let Some(st) = slot.as_mut() {
-                if st.cb.is_none() {
-                    st.cb = arboard::Clipboard::new().ok();
-                }
-                if let Some(cb) = st.cb.as_mut() {
-                    if let Ok(text) = cb.get_text() {
-                        let text = text.trim().to_string();
-                        if !text.is_empty() && text != st.last && text.chars().count() <= 500 {
-                            st.last = text.clone();
-                            let _ = st.app.emit("clip", serde_json::json!({ "text": text }));
-                        }
-                    }
+            if let Some(st) = slot.borrow_mut().as_mut() {
+                if st.listening {
+                    let _ = RemoveClipboardFormatListener(hwnd);
+                    st.listening = false;
                 }
             }
         });
+        let _ = DestroyWindow(hwnd);
+        return 0;
+    }
+    if msg == WM_APP_SYNC_CLIP {
+        let on = CLIP_ENABLED.load(Ordering::Relaxed);
+        CLIP_STATE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if let Some(st) = slot.as_mut() {
+                if on {
+                    if !st.listening {
+                        st.listening = AddClipboardFormatListener(hwnd) != 0;
+                    }
+                    if CLIP_RESEED.load(Ordering::Relaxed) {
+                        if let Some(tx) = CLIP_TX.get() {
+                            let seq = CLIP_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+                            let _ = tx.send(seq);
+                        }
+                    }
+                } else if st.listening {
+                    let _ = RemoveClipboardFormatListener(hwnd);
+                    st.listening = false;
+                }
+            }
+        });
+        return 0;
+    }
+    if msg == WM_CLIPBOARDUPDATE {
+        if !CLIP_ENABLED.load(Ordering::Relaxed) || should_skip_clipboard_read() {
+            return 0;
+        }
+        if let Some(tx) = CLIP_TX.get() {
+            let seq = CLIP_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+            let _ = tx.send(seq);
+        }
         return 0;
     }
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
 pub fn start_clipboard_listener(app: AppHandle) {
+    let (tx, rx) = mpsc::channel::<u64>();
+    if CLIP_TX.set(tx).is_err() {
+        return;
+    }
+    // 工作线程延迟读取剪贴板，避免阻塞 WM_CLIPBOARDUPDATE 或与 Excel/WPS 延迟渲染冲突
     std::thread::spawn(move || {
-        let mut cb = arboard::Clipboard::new().ok();
-        let seed = cb
-            .as_mut()
-            .and_then(|c| c.get_text().ok())
-            .map(|t| t.trim().to_string())
-            .unwrap_or_default();
+        let mut cb: Option<arboard::Clipboard> = None;
+        let mut last = if CLIP_ENABLED.load(Ordering::Relaxed) && !should_skip_clipboard_read() {
+            cb = arboard::Clipboard::new().ok();
+            cb.as_mut()
+                .and_then(|c| c.get_text().ok())
+                .map(|t| t.trim().to_string())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        while let Ok(mut seq) = rx.recv() {
+            if CLIP_STOP.load(Ordering::Relaxed) {
+                break;
+            }
+            for _ in 0..4 {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                let mut newer = false;
+                while let Ok(next) = rx.try_recv() {
+                    if next > seq {
+                        seq = next;
+                        newer = true;
+                    }
+                }
+                if !newer || CLIP_STOP.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+            if CLIP_STOP.load(Ordering::Relaxed) {
+                break;
+            }
+            if !CLIP_ENABLED.load(Ordering::Relaxed) || should_skip_clipboard_read() {
+                continue;
+            }
+            if cb.is_none() {
+                cb = arboard::Clipboard::new().ok();
+            }
+            if let Some(c) = cb.as_mut() {
+                if let Ok(text) = c.get_text() {
+                    let text = text.trim().to_string();
+                    if CLIP_RESEED.swap(false, Ordering::Relaxed) {
+                        last = text;
+                        continue;
+                    }
+                    if !text.is_empty() && text != last && text.chars().count() <= 500 {
+                        last = text.clone();
+                        if let Some(pet) = app.get_webview_window("pet") {
+                            let _ = pet.emit("clip", serde_json::json!({ "text": text }));
+                        }
+                    }
+                }
+            }
+        }
+    });
+    std::thread::spawn(move || {
         CLIP_STATE.with(|slot| {
-            *slot.borrow_mut() = Some(ClipState {
-                app,
-                last: seed,
-                cb,
-            });
+            *slot.borrow_mut() = Some(ClipState { listening: false });
         });
         unsafe {
             let hmod = GetModuleHandleW(std::ptr::null());
@@ -941,11 +1520,24 @@ pub fn start_clipboard_listener(app: AppHandle) {
                 hmod,
                 std::ptr::null(),
             );
-            if hwnd == 0 || AddClipboardFormatListener(hwnd) == 0 {
+            if hwnd == 0 {
                 return;
+            }
+            CLIP_HWND.store(hwnd, Ordering::Relaxed);
+            if CLIP_ENABLED.load(Ordering::Relaxed) {
+                let ok = AddClipboardFormatListener(hwnd) != 0;
+                CLIP_STATE.with(|slot| {
+                    if let Some(st) = slot.borrow_mut().as_mut() {
+                        st.listening = ok;
+                    }
+                });
             }
             let mut msg: Msg = std::mem::zeroed();
             while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+                if msg.message == WM_APP_QUIT_HOOK {
+                    let _ = PostMessageW(hwnd, WM_APP_QUIT_HOOK, 0, 0);
+                    break;
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -967,6 +1559,7 @@ mod vol_com {
     struct Vol {
         en: IMMDeviceEnumerator,
         ep: Option<IAudioEndpointVolume>,
+        calls: u32,
     }
 
     thread_local! {
@@ -993,9 +1586,14 @@ mod vol_com {
             if slot.is_none() {
                 let en: IMMDeviceEnumerator =
                     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok()?;
-                *slot = Some(Vol { en, ep: None });
+                *slot = Some(Vol { en, ep: None, calls: 0 });
             }
             let v = slot.as_mut()?;
+            // 周期性丢弃缓存端点：默认输出设备切换（插耳机等）后重新取默认设备
+            v.calls = v.calls.wrapping_add(1);
+            if v.calls % 60 == 0 {
+                v.ep = None;
+            }
             if v.ep.is_none() {
                 let dev = match unsafe { v.en.GetDefaultAudioEndpoint(eRender, eMultimedia) } {
                     Ok(d) => d,
@@ -1047,6 +1645,7 @@ mod audio {
         en: IMMDeviceEnumerator,
         coll: Option<IMMDeviceCollection>,
         meters: Vec<IAudioMeterInformation>,
+        calls: u32,
     }
 
     thread_local! {
@@ -1106,9 +1705,15 @@ mod audio {
             if slot.is_none() {
                 let en: IMMDeviceEnumerator =
                     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok()?;
-                *slot = Some(Meter { en, coll: None, meters: Vec::new() });
+                *slot = Some(Meter { en, coll: None, meters: Vec::new(), calls: 0 });
             }
             let m = slot.as_mut()?;
+            // 周期性重枚举：新插耳机而旧设备仍存活时也能检测到新设备出声
+            m.calls = m.calls.wrapping_add(1);
+            if m.calls % 100 == 0 {
+                m.coll = None;
+                m.meters.clear();
+            }
             if m.meters.is_empty() && !rebuild(m) {
                 // 设备列表为空（全部拔出 / 音频服务重启中）：清缓存下次重试
                 *slot = None;
@@ -1155,6 +1760,36 @@ pub struct ScreenShot {
     pub y: i32,
 }
 
+/// 光标所在显示器的物理矩形（截图工具条/弹窗居中定位用）
+pub fn cursor_monitor_rect() -> Option<(i32, i32, i32, i32)> {
+    let mut pt = Point::default();
+    unsafe {
+        if GetCursorPos(&mut pt) == 0 {
+            return virtual_screen();
+        }
+        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if hmon == 0 {
+            return virtual_screen();
+        }
+        let mut mi = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            rc_monitor: Rect::default(),
+            rc_work: Rect::default(),
+            dw_flags: 0,
+        };
+        if GetMonitorInfoW(hmon, &mut mi) == 0 {
+            return virtual_screen();
+        }
+        let m = mi.rc_monitor;
+        let w = m.right - m.left;
+        let h = m.bottom - m.top;
+        if w <= 0 || h <= 0 {
+            return virtual_screen();
+        }
+        Some((m.left, m.top, w, h))
+    }
+}
+
 /// 虚拟屏幕（所有显示器合并）的物理矩形：特效 / 截图覆盖层用
 pub fn virtual_screen() -> Option<(i32, i32, i32, i32)> {
     unsafe {
@@ -1193,8 +1828,40 @@ pub fn capture_screen() -> Option<ScreenShot> {    unsafe {
             ReleaseDC(0, hdc);
             return None;
         }
+        // 像素缓冲大小先做溢出/上限检查，避免大虚拟屏乘法溢出或 OOM panic
+        let byte_len = match (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(4))
+        {
+            Some(n) if n <= 512 * 1024 * 1024 => n,
+            _ => {
+                DeleteObject(bmp);
+                DeleteDC(mem);
+                ReleaseDC(0, hdc);
+                return None;
+            }
+        };
+        // 单块缓冲同时容纳 54 字节 BMP 头 + 像素区，避免 2× 内存峰值与无保护分配
+        let total_len = match byte_len.checked_add(54) {
+            Some(n) => n,
+            None => {
+                DeleteObject(bmp);
+                DeleteDC(mem);
+                ReleaseDC(0, hdc);
+                return None;
+            }
+        };
+        let mut out: Vec<u8> = Vec::new();
+        if out.try_reserve_exact(total_len).is_err() {
+            DeleteObject(bmp);
+            DeleteDC(mem);
+            ReleaseDC(0, hdc);
+            return None;
+        }
+        out.resize(total_len, 0);
         let old = SelectObject(mem, bmp);
-        let ok = BitBlt(mem, 0, 0, w, h, hdc, x, y, SRCCOPY);
+        // CAPTUREBLT 才能抓到 layered/透明窗口
+        let ok = BitBlt(mem, 0, 0, w, h, hdc, x, y, SRCCOPY | CAPTUREBLT);
         let mut bi = BitmapInfo {
             header: BitmapInfoHeader {
                 bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
@@ -1203,7 +1870,7 @@ pub fn capture_screen() -> Option<ScreenShot> {    unsafe {
                 bi_planes: 1,
                 bi_bit_count: 32,
                 bi_compression: 0,
-                bi_size_image: (w * h * 4) as u32,
+                bi_size_image: u32::try_from(byte_len).unwrap_or(0),
                 bi_x_pels_per_meter: 0,
                 bi_y_pels_per_meter: 0,
                 bi_clr_used: 0,
@@ -1211,9 +1878,8 @@ pub fn capture_screen() -> Option<ScreenShot> {    unsafe {
             },
             colors: [0; 3],
         };
-        let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
         let lines = if ok != 0 {
-            GetDIBits(mem, bmp, 0, h as u32, pixels.as_mut_ptr(), &mut bi, DIB_RGB_COLORS)
+            GetDIBits(mem, bmp, 0, h as u32, out[54..].as_mut_ptr(), &mut bi, DIB_RGB_COLORS)
         } else {
             0
         };
@@ -1221,66 +1887,71 @@ pub fn capture_screen() -> Option<ScreenShot> {    unsafe {
         DeleteObject(bmp);
         DeleteDC(mem);
         ReleaseDC(0, hdc);
-        if lines == 0 {
+        if lines != h {
+            // 部分行成功也算失败，避免半张截图
             return None;
         }
+        // 抹平 CAPTUREBLT 可能带出的半透明桌面窗 Alpha，保证截图 100% 不透明
+        for px in out[54..].chunks_exact_mut(4) {
+            px[3] = 255;
+        }
         let hd = &bi.header;
-        let mut out: Vec<u8> = Vec::with_capacity(54 + pixels.len());
-        out.extend_from_slice(b"BM");
-        out.extend_from_slice(&((54 + pixels.len()) as u32).to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&54u32.to_le_bytes());
-        out.extend_from_slice(&hd.bi_size.to_le_bytes());
-        out.extend_from_slice(&hd.bi_width.to_le_bytes());
-        out.extend_from_slice(&hd.bi_height.to_le_bytes());
-        out.extend_from_slice(&hd.bi_planes.to_le_bytes());
-        out.extend_from_slice(&hd.bi_bit_count.to_le_bytes());
-        out.extend_from_slice(&hd.bi_compression.to_le_bytes());
-        out.extend_from_slice(&hd.bi_size_image.to_le_bytes());
-        out.extend_from_slice(&hd.bi_x_pels_per_meter.to_le_bytes());
-        out.extend_from_slice(&hd.bi_y_pels_per_meter.to_le_bytes());
-        out.extend_from_slice(&hd.bi_clr_used.to_le_bytes());
-        out.extend_from_slice(&hd.bi_clr_important.to_le_bytes());
-        out.extend_from_slice(&pixels);
+        out[0..2].copy_from_slice(b"BM");
+        out[2..6].copy_from_slice(&(total_len as u32).to_le_bytes());
+        out[6..10].copy_from_slice(&0u32.to_le_bytes());
+        out[10..14].copy_from_slice(&54u32.to_le_bytes());
+        out[14..18].copy_from_slice(&hd.bi_size.to_le_bytes());
+        out[18..22].copy_from_slice(&hd.bi_width.to_le_bytes());
+        out[22..26].copy_from_slice(&hd.bi_height.to_le_bytes());
+        out[26..28].copy_from_slice(&hd.bi_planes.to_le_bytes());
+        out[28..30].copy_from_slice(&hd.bi_bit_count.to_le_bytes());
+        out[30..34].copy_from_slice(&hd.bi_compression.to_le_bytes());
+        out[34..38].copy_from_slice(&hd.bi_size_image.to_le_bytes());
+        out[38..42].copy_from_slice(&hd.bi_x_pels_per_meter.to_le_bytes());
+        out[42..46].copy_from_slice(&hd.bi_y_pels_per_meter.to_le_bytes());
+        out[46..50].copy_from_slice(&hd.bi_clr_used.to_le_bytes());
+        out[50..54].copy_from_slice(&hd.bi_clr_important.to_le_bytes());
         Some(ScreenShot { bmp: out, w, h, x, y })
     }
 }
 
-// ---------- 丢进回收站 ----------
-pub fn trash_file(path: &str) -> Result<(), String> {
-    let p = std::path::Path::new(path);
-    if !p.exists() {
-        return Err("文件不存在或已被移动".to_string());
-    }
-    let mut from: Vec<u16> = path.encode_utf16().collect();
-    from.push(0);
-    from.push(0);
-    let mut op = ShFileOpStructW {
-        hwnd: 0,
-        w_func: FO_DELETE,
-        p_from: from.as_ptr(),
-        p_to: std::ptr::null(),
-        f_flags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
-        f_any_operations_aborted: 0,
-        h_name_mappings: 0,
-        lpsz_progress_title: std::ptr::null(),
-    };
-    let rc = unsafe { SHFileOperationW(&mut op) };
-    if rc != 0 {
-        return Err(format!("删除失败（错误码 {}）", rc));
-    }
-    Ok(())
-}
+// ---------- 桌面右键菜单「召唤大壮」（进程内注册表 API，避免每次派生 6 次 reg.exe） ----------
+const HKEY_CURRENT_USER: isize = -0x7FFF_FFFF; // 0x80000001 as isize
+const KEY_WRITE: u32 = 0x0002_0006;
+const REG_SZ: u32 = 1;
 
-// ---------- 桌面右键菜单「召唤大壮」 ----------
-fn reg_run(args: &[String]) -> bool {
-    use std::os::windows::process::CommandExt;
-    std::process::Command::new("reg")
-        .args(args)
-        .creation_flags(0x0800_0000)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+fn reg_set_default_sz(sub_key: &str, value: &str) -> bool {
+    let sub_w = wide(sub_key);
+    let val_w = wide(value);
+    let mut hkey: isize = 0;
+    unsafe {
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            sub_w.as_ptr(),
+            0,
+            std::ptr::null(),
+            0,
+            KEY_WRITE,
+            std::ptr::null(),
+            &mut hkey,
+            std::ptr::null_mut(),
+        ) != 0
+            || hkey == 0
+        {
+            return false;
+        }
+        let cb = (val_w.len() * 2) as u32;
+        let rc = RegSetValueExW(
+            hkey,
+            std::ptr::null(),
+            0,
+            REG_SZ,
+            val_w.as_ptr() as *const u8,
+            cb,
+        );
+        let _ = RegCloseKey(hkey);
+        rc == 0
+    }
 }
 
 pub fn set_summon_menu(exe: &str, on: bool) -> Result<(), String> {
@@ -1291,26 +1962,93 @@ pub fn set_summon_menu(exe: &str, on: bool) -> Result<(), String> {
     ];
     let mut ok = true;
     for r in roots {
-        let key = format!("HKCU\\{}", r);
         if on {
-            ok &= reg_run(&[
-                "add".into(), key.clone(), "/ve".into(), "/t".into(), "REG_SZ".into(),
-                "/d".into(), "召唤大壮".into(), "/f".into(),
-            ]);
-            let cmd_key = format!("{}\\command", key);
-            let val = format!("\"{}\" --summon \"%1\"", exe);
-            ok &= reg_run(&[
-                "add".into(), cmd_key, "/ve".into(), "/t".into(), "REG_SZ".into(),
-                "/d".into(), val, "/f".into(),
-            ]);
+            ok &= reg_set_default_sz(r, "召唤大壮");
+            let cmd_key = format!("{}\\command", r);
+            // 文件夹背景/桌面空白处 %1 为空，必须用 %V 表示当前文件夹
+            let placeholder = if r.contains("Background") { "%V" } else { "%1" };
+            let val = format!("\"{}\" --summon \"{}\"", exe, placeholder);
+            ok &= reg_set_default_sz(&cmd_key, &val);
         } else {
-            reg_run(&["delete".into(), key, "/f".into()]);
+            let sub_w = wide(r);
+            unsafe {
+                let _ = RegDeleteTreeW(HKEY_CURRENT_USER, sub_w.as_ptr());
+            }
         }
     }
     if on && !ok {
         return Err("写入注册表失败".to_string());
     }
     Ok(())
+}
+
+/// 解析 Windows 已知目录（支持桌面/图片目录重定向到非 C 盘）
+pub fn known_folder_path(kind: &str) -> Option<PathBuf> {
+    const FOLDERID_DESKTOP: Guid = Guid {
+        data1: 0xB4BF_CC3A,
+        data2: 0xDB2C,
+        data3: 0x424C,
+        data4: [0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41],
+    };
+    const FOLDERID_PICTURES: Guid = Guid {
+        data1: 0x33E2_8130,
+        data2: 0x4E1E,
+        data3: 0x4676,
+        data4: [0x83, 0x5A, 0x98, 0x39, 0x5C, 0x3B, 0xC3, 0xBB],
+    };
+    let guid = match kind {
+        "desktop" => &FOLDERID_DESKTOP,
+        "pictures" => &FOLDERID_PICTURES,
+        _ => return None,
+    };
+    let mut ptr: *mut u16 = std::ptr::null_mut();
+    let hr = unsafe { SHGetKnownFolderPath(guid, 0, 0, &mut ptr) };
+    if hr >= 0 && !ptr.is_null() {
+        let mut len = 0usize;
+        unsafe {
+            while *ptr.add(len) != 0 && len < 32768 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let s = String::from_utf16_lossy(slice);
+            CoTaskMemFree(ptr.cast());
+            if !s.is_empty() {
+                return Some(PathBuf::from(s));
+            }
+        }
+    } else if !ptr.is_null() {
+        unsafe { CoTaskMemFree(ptr.cast()); }
+    }
+    None
+}
+
+/// 本地时间戳 YYYYMMDD_HHMMSS（截图文件名用，不再硬编码 UTC+8）
+pub fn local_timestamp() -> Option<String> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemTimeW {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        millis: u16,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLocalTime(st: *mut SystemTimeW);
+    }
+    let mut st = SystemTimeW::default();
+    unsafe { GetLocalTime(&mut st) };
+    if st.year == 0 {
+        return None;
+    }
+    Some(format!(
+        "{:04}{:02}{:02}_{:02}{:02}{:02}",
+        st.year, st.month, st.day, st.hour, st.minute, st.second
+    ))
 }
 
 // ---------- WebView2 运行库自检 / 自动安装 ----------
@@ -1359,9 +2097,7 @@ pub fn ensure_webview2() {
 }
 
 fn open_url(url: &str) {
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .spawn();
+    let _ = shell_open(url);
 }
 
 /// 下载微软官方 Evergreen 引导程序（约 2MB）并运行它的安装界面

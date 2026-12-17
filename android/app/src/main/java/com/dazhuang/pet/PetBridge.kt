@@ -11,8 +11,12 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 原生 JS Bridge：悬浮桌宠服务和独立设置页 Activity 共用同一份配置（SharedPreferences）。
@@ -26,7 +30,7 @@ class PetBridge(
 ) {
 
     companion object {
-        const val VERSION = "2.3.0-5"
+        const val VERSION = "2.3.0-5-Dev.21"
         // 在线更新地址固定内置，不再暴露给用户配置
         const val UPDATE_URL = "https://kejiruanku.cc.cd/dazhuang/latest.json"
 
@@ -44,10 +48,23 @@ class PetBridge(
         // 中国内地 GitHub 加速 CDN 前缀（直连失败时自动切换，顺序即优先级）
         val BETA_CDN_PREFIXES = listOf("https://gh-proxy.com/", "https://ghfast.top/")
 
+        // checkUpdate 已选定的更新（版本/地址/校验）：downloadUpdate 直接用它，
+        // 不再二次拉清单，避免两次请求之间 release 变化导致下载与提示不一致。
+        // 两个 WebView（桌宠/设置页）各有 PetBridge 实例，故放 companion 共享。
+        @Volatile
+        var pendingUpdate: JSONObject? = null
+
+        @Volatile
+        var pendingBeta: Boolean = false
+
+        // 下载单飞：重复点击只允许一个在跑，避免写同一 .part 互相截断
+        val downloading = AtomicBoolean(false)
+
         fun emit(web: WebView, event: String, payload: String) {
+            val payloadObj = try { JSONObject(payload) } catch (e: Exception) { JSONObject() }
             val msg = JSONObject()
                 .put("event", event)
-                .put("payload", JSONObject(payload))
+                .put("payload", payloadObj)
                 .toString()
             val js = "window.__petEmit && window.__petEmit(" + JSONObject.quote(msg) + ")"
             web.post { web.evaluateJavascript(js, null) }
@@ -127,9 +144,49 @@ class PetBridge(
         if (ctx is PetOverlayService) ctx.quit()
     }
 
-    private fun betaEnabled(): Boolean {
+    /** 只认 [pet] 节字段，与桌面 Rust ini_get 按节解析一致 */
+    private fun readPetIni(key: String): String? {
         val ini = prefs.getString("ini", "") ?: ""
-        return ini.lineSequence().any { it.replace(" ", "") == "beta_update=1" }
+        var cur = ""
+        for (raw in ini.lineSequence()) {
+            val line = raw.trim()
+            if (line.isEmpty() || line.startsWith(";") || line.startsWith("#")) continue
+            if (line.startsWith("[") && line.endsWith("]")) {
+                cur = line.substring(1, line.length - 1).trim()
+                continue
+            }
+            if (cur != "pet") continue
+            val i = line.indexOf('=')
+            if (i > 0 && line.substring(0, i).trim() == key) {
+                return line.substring(i + 1).trim()
+            }
+        }
+        return null
+    }
+
+    private fun betaEnabled(): Boolean = readPetIni("beta_update") == "1"
+
+    private fun openHttp(url: String): HttpURLConnection {
+        val mode = (readPetIni("proxy_mode") ?: "system").lowercase()
+        return when (mode) {
+            "direct" -> URL(url).openConnection(Proxy.NO_PROXY) as HttpURLConnection
+            "custom" -> {
+                val raw = (readPetIni("proxy_url") ?: "").trim()
+                if (raw.isEmpty()) throw Exception("已选择自定义代理，但未填写代理地址")
+                val norm = if (raw.contains("://")) raw else "http://$raw"
+                val uri = try { URI(norm) } catch (_: Exception) { throw Exception("代理地址无效") }
+                val scheme = (uri.scheme ?: "http").lowercase()
+                val host = uri.host?.takeIf { it.isNotBlank() } ?: throw Exception("代理地址无效")
+                val type = when (scheme) {
+                    "socks", "socks5", "socks5h" -> Proxy.Type.SOCKS
+                    "http", "https" -> Proxy.Type.HTTP
+                    else -> throw Exception("代理地址仅支持 http://、https://、socks5://")
+                }
+                val port = if (uri.port > 0) uri.port else if (type == Proxy.Type.SOCKS) 1080 else 8080
+                URL(url).openConnection(Proxy(type, InetSocketAddress(host, port))) as HttpURLConnection
+            }
+            else -> URL(url).openConnection() as HttpURLConnection
+        }
     }
 
     /** GitHub 直连地址的「直连 + CDN 加速」尝试顺序 */
@@ -149,15 +206,67 @@ class PetBridge(
         throw last ?: Exception("网络请求失败")
     }
 
-    /** 测试版：取 LOWERTOP/DeskBoy Releases 最新一条（含预发行版）的 APK 资产 */
-    private fun betaRelease(): JSONObject? {
+    /**
+     * 测试版：遍历 LOWERTOP/DeskBoy Releases（含预发行版），取第一个
+     * 「版本比当前新且 APK 已上传」的；最新一条资产未就绪时回退上一条
+     * 可用版本。无更新返回 null；有新版但资产全未就绪抛错（不误报最新）。
+     */
+    private fun resolveBetaUpdate(): JSONObject? {
         val arr = org.json.JSONArray(httpGetFallback(BETA_REPO_API))
+        var anyRelease = false
+        var newerWithoutApk: String? = null
         for (i in 0 until arr.length()) {
             val rel = arr.getJSONObject(i)
-            if (!rel.optBoolean("draft", false)) return rel
+            if (rel.optBoolean("draft", false)) continue
+            anyRelease = true
+            val remote = rel.optString("tag_name", "").trimStart('v')
+            if (!newer(remote, VERSION)) continue
+            val asset = betaApk(rel)
+            if (asset == null) {
+                if (newerWithoutApk == null) newerWithoutApk = remote
+                continue
+            }
+            val url = asset.optString("browser_download_url", "")
+            val sha = asset.optString("digest", "").removePrefix("sha256:")
+            // 元数据可能经 CDN 获取：资产必须在本仓库 Releases 内且带有效 SHA256
+            if (!url.startsWith("https://github.com/LOWERTOP/DeskBoy/releases/download/") ||
+                sha.length != 64 || !sha.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+            ) throw Exception("测试版资产来源校验失败，已拒绝")
+            return JSONObject()
+                .put("version", remote)
+                .put("notes", rel.optString("body", ""))
+                .put("url", url)
+                .put("sha256", sha)
+                .put("size", asset.optLong("size", 0))
+        }
+        if (!anyRelease) throw Exception("仓库暂无发行版本")
+        if (newerWithoutApk != null) {
+            throw Exception("新版本 v$newerWithoutApk 的 Android 安装包尚未上传完成，请稍后再试")
         }
         return null
     }
+
+    /** 正式通道：拉 latest.json 并校验版本/资产；无更新返回 null，异常抛错 */
+    private fun resolveStableUpdate(): JSONObject? {
+        val manifest = JSONObject(httpGet(UPDATE_URL))
+        val remote = manifest.optString("version", "")
+        if (remote.isBlank()) throw Exception("更新清单缺少 version 字段")
+        if (!newer(remote, VERSION)) return null
+        val asset = manifest.optJSONObject("platforms")?.optJSONObject("android")
+            ?: throw Exception("新版本 v$remote 的更新清单缺少 android 安装包")
+        val url = asset.optString("url", "")
+        if (url.isBlank()) throw Exception("更新清单缺少下载地址")
+        if (!url.lowercase().startsWith("https://")) throw Exception("安装包地址必须为 HTTPS")
+        return JSONObject()
+            .put("version", remote)
+            .put("notes", manifest.optString("notes", ""))
+            .put("url", url)
+            .put("sha256", asset.optString("sha256", ""))
+            .put("size", asset.optLong("size", 0))
+    }
+
+    private fun resolveUpdate(): JSONObject? =
+        if (betaEnabled()) resolveBetaUpdate() else resolveStableUpdate()
 
     private fun betaApk(rel: JSONObject): JSONObject? {
         val assets = rel.optJSONArray("assets") ?: return null
@@ -168,42 +277,22 @@ class PetBridge(
         return null
     }
 
+    /**
+     * 检查更新：有更新返回信息 JSON，无更新返回 "null"，
+     * 失败返回 {"error": "..."}（此前所有异常都吞成 "null"，
+     * 网络失败/清单损坏/无 APK 全被误报「已是最新版本」）。
+     * 前端须把 error 当检查失败显示，不得当新版本。
+     */
     @JavascriptInterface
     fun checkUpdate(): String {
-        if (betaEnabled()) {
-            return try {
-                val rel = betaRelease() ?: return "null"
-                val remote = rel.optString("tag_name", "").trimStart('v')
-                if (!newer(remote, VERSION)) return "null"
-                val asset = betaApk(rel) ?: return "null"
-                JSONObject()
-                    .put("version", remote)
-                    .put("notes", rel.optString("body", ""))
-                    .put("url", asset.optString("browser_download_url", ""))
-                    .put("sha256", asset.optString("digest", "").removePrefix("sha256:"))
-                    .put("size", asset.optLong("size", 0))
-                    .toString()
-            } catch (e: Exception) {
-                "null"
-            }
-        }
         return try {
-            val url = UPDATE_URL
-            val text = httpGet(url)
-            val manifest = JSONObject(text)
-            val remote = manifest.optString("version", "")
-            if (!newer(remote, VERSION)) return "null"
-            val platforms = manifest.optJSONObject("platforms") ?: return "null"
-            val asset = platforms.optJSONObject("android") ?: return "null"
-            JSONObject()
-                .put("version", remote)
-                .put("notes", manifest.optString("notes", ""))
-                .put("url", asset.optString("url", ""))
-                .put("sha256", asset.optString("sha256", ""))
-                .put("size", asset.optLong("size", 0))
-                .toString()
+            val info = resolveUpdate()
+            pendingUpdate = info
+            pendingBeta = betaEnabled()
+            info?.toString() ?: "null"
         } catch (e: Exception) {
-            "null"
+            pendingUpdate = null
+            JSONObject().put("error", e.message ?: "检查更新失败").toString()
         }
     }
 
@@ -214,7 +303,7 @@ class PetBridge(
      */
     @JavascriptInterface
     fun downloadUpdate(): String {
-        val url = UPDATE_URL
+        if (!downloading.compareAndSet(false, true)) return "busy"
         val context = ctx.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             val part = File(context.filesDir, "update.apk.part")
@@ -222,24 +311,20 @@ class PetBridge(
             try {
                 part.delete()
                 final.delete()
-                // 测试版走 LOWERTOP/DeskBoy 仓库最新发行/预发行版，正式版走原清单
-                val apkUrl: String
-                val total: Long
-                val sha: String
-                if (betaEnabled()) {
-                    val rel = betaRelease() ?: throw Exception("仓库暂无发行版本")
-                    val asset = betaApk(rel) ?: throw Exception("该版本没有 Android 安装包")
-                    apkUrl = asset.optString("browser_download_url", "")
-                    total = asset.optLong("size", 0)
-                    sha = asset.optString("digest", "").removePrefix("sha256:")
-                } else {
-                    val manifest = JSONObject(httpGet(url))
-                    val asset = manifest.optJSONObject("platforms")?.optJSONObject("android")
-                        ?: throw Exception("更新清单缺少 android 字段")
-                    apkUrl = asset.optString("url", "")
-                    total = asset.optLong("size", 0)
-                    sha = asset.optString("sha256", "")
+                // 优先用 checkUpdate 已选定的资产（与提示版本一致）；
+                // 无缓存（未先检查）才重新解析，且必须复检确实比当前新。
+                // 通道开关已切换时缓存作废，避免关掉测试版还下测试版
+                val cached = if (pendingBeta == betaEnabled()) pendingUpdate else null
+                val info = cached ?: resolveUpdate()
+                    ?: throw Exception("已是最新版本，无需下载")
+                val version = info.optString("version", "")
+                if (!newer(version, VERSION)) {
+                    pendingUpdate = null
+                    throw Exception("已是最新版本，无需下载")
                 }
+                val apkUrl = info.optString("url", "")
+                val total = info.optLong("size", 0)
+                val sha = info.optString("sha256", "")
                 if (apkUrl.isBlank()) throw Exception("更新清单缺少下载地址")
 
                 // 直连失败自动切中国内地 CDN 加速地址重试
@@ -247,7 +332,7 @@ class PetBridge(
                 var lastErr: Exception? = null
                 for (u in betaCandidates(apkUrl)) {
                     try {
-                        val c = (URL(u).openConnection() as HttpURLConnection).apply {
+                        val c = openHttp(u).apply {
                             connectTimeout = 20000
                             readTimeout = 120000
                             setRequestProperty("User-Agent", "DeskBoy")
@@ -266,8 +351,11 @@ class PetBridge(
                         while (true) {
                             val n = input.read(buf)
                             if (n <= 0) break
-                            output.write(buf, 0, n)
                             got += n
+                            if (got > 512L * 1024 * 1024 || (total > 0 && got > total)) {
+                                throw Exception("更新包大小超出清单声明，已中止")
+                            }
+                            output.write(buf, 0, n)
                             if (got - last > 128 * 1024) {
                                 last = got
                                 val pct = if (total > 0) got * 100 / total else 0
@@ -278,6 +366,9 @@ class PetBridge(
                     }
                 }
 
+                if (total > 0 && part.length() < total) {
+                    throw Exception("下载不完整（${part.length()}/$total 字节），请重试")
+                }
                 if (sha.isNotBlank()) {
                     val digest = MessageDigest.getInstance("SHA-256")
                     part.inputStream().use { input ->
@@ -306,6 +397,8 @@ class PetBridge(
                 final.delete()
                 emit(web, "download-failed",
                     "{\"msg\":${JSONObject.quote(e.message ?: "未知错误")}}")
+            } finally {
+                downloading.set(false)
             }
         }
         return "ok"
@@ -313,38 +406,84 @@ class PetBridge(
 
     @JavascriptInterface
     fun installUpdate(path: String) {
-        if (ctx is PetOverlayService) {
-            ctx.installApk(path)
-        } else {
-            // Activity 场景：自己拿 FileProvider intent 启动安装器
-            val file = File(path)
-            if (!file.exists()) return
-            val uri = androidx.core.content.FileProvider.getUriForFile(
-                ctx, "${ctx.packageName}.fileprovider", file)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            // 只安装本应用 filesDir 下下载的 update.apk，任意路径不走 FileProvider
+            val file = File(path).canonicalFile
+            val base = ctx.filesDir.canonicalFile
+            if (!file.isFile || file.parentFile != base || file.name != "update.apk") {
+                throw Exception("安装包不存在，请重新下载")
             }
-            ctx.startActivity(intent)
+            if (ctx is PetOverlayService) {
+                if (!ctx.installApk(file.absolutePath)) {
+                    throw Exception("启动安装器失败")
+                }
+            } else {
+                // Activity 场景：自己拿 FileProvider intent 启动安装器
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    ctx, "${ctx.packageName}.fileprovider", file)
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                ctx.startActivity(intent)
+            }
+        } catch (e: Exception) {
+            // 失败必须让前端看见（panel 的 download-failed 显示），不能吞错/崩溃
+            emit(web, "download-failed",
+                "{\"msg\":${JSONObject.quote("启动安装失败：" + (e.message ?: "未知错误"))}}")
         }
     }
 
     private fun httpGet(url: String): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        val conn = openHttp(url).apply {
             connectTimeout = 15000
             readTimeout = 20000
             requestMethod = "GET"
+            setRequestProperty("User-Agent", "DeskBoy")
         }
-        return conn.inputStream.bufferedReader().use { it.readText() }
+        try {
+            // 404 等错误页不能当清单 JSON 解析后被吞成「已是最新」
+            if (conn.responseCode !in 200..299) {
+                throw Exception("服务器返回 HTTP " + conn.responseCode)
+            }
+            return conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
     }
 
+    /** 与桌面 updater.rs newer() 一致：核心段比较 + 预发布段语义，
+     *  使 2.3.0-5 > 2.3.0-5-Dev.02、Dev.02 > Dev.01 同时成立 */
     private fun newer(remote: String, local: String): Boolean {
-        val a = remote.trimStart('v').split('.', '-', '+').map { it.toIntOrNull() ?: 0 }
-        val b = local.trimStart('v').split('.', '-', '+').map { it.toIntOrNull() ?: 0 }
-        for (i in 0 until maxOf(a.size, b.size)) {
-            val x = a.getOrElse(i) { 0 }
-            val y = b.getOrElse(i) { 0 }
+        fun split(v: String): Pair<List<Int>, List<String>> {
+            val clean = v.trim().trimStart('v').substringBefore('+')
+            val core = clean.substringBefore('-')
+                .split('.').map { it.toIntOrNull() ?: 0 }
+            val pre = if ('-' in clean) {
+                clean.substringAfter('-').split('.', '-').filter { it.isNotEmpty() }
+            } else emptyList()
+            return core to pre
+        }
+        val (ac, ap) = split(remote)
+        val (bc, bp) = split(local)
+        for (i in 0 until maxOf(ac.size, bc.size)) {
+            val x = ac.getOrElse(i) { 0 }
+            val y = bc.getOrElse(i) { 0 }
             if (x != y) return x > y
+        }
+        if (ap.isEmpty() || bp.isEmpty()) return ap.isEmpty() && bp.isNotEmpty()
+        for (i in 0 until maxOf(ap.size, bp.size)) {
+            val x = ap.getOrNull(i) ?: return true   // 前缀全等，段少者更大
+            val y = bp.getOrNull(i) ?: return false
+            val xn = x.toIntOrNull()
+            val yn = y.toIntOrNull()
+            val ord = when {
+                xn != null && yn != null -> xn.compareTo(yn)
+                xn != null -> -1                     // 数字段 < 字母段
+                yn != null -> 1
+                else -> x.lowercase().compareTo(y.lowercase())
+            }
+            if (ord != 0) return ord > 0
         }
         return false
     }

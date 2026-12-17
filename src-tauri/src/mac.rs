@@ -132,9 +132,67 @@ pub fn audio_peak() -> Option<f64> {
     None
 }
 
-/// 设置面板 Z 序控制：macOS 上目前不需要（面板打开时桌宠不会压在上面）
-pub fn set_panel_open(_open: bool) {}
+pub fn audio_reset() {}
 
-pub fn panel_open() -> bool {
-    false
+/// 虚拟屏幕矩形：macOS 覆盖层坐标走逻辑点，这里取主屏逻辑尺寸近似。
+/// 之前缺这个函数，mac 构建直接编译失败（被 Dev 标签排除 mac 构建掩盖）。
+pub fn virtual_screen() -> Option<(i32, i32, i32, i32)> {
+    // CGMainDisplayID / CGDisplayBounds
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct CGSize { width: f64, height: f64 }
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct CGRect { origin: CGPoint, size: CGSize }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayBounds(display: u32) -> CGRect;
+    }
+    let r = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+    if r.size.width <= 0.0 || r.size.height <= 0.0 {
+        return None;
+    }
+    Some((
+        r.origin.x.round() as i32,
+        r.origin.y.round() as i32,
+        r.size.width.round() as i32,
+        r.size.height.round() as i32,
+    ))
+}
+
+/// 鼠标左键是否按住：CGEventSourceButtonState(kCGEventSourceStateHIDSystemState=1, kCGMouseButtonLeft=0)
+pub fn lbutton_down() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceButtonState(state_id: i32, button: u32) -> u8;
+    }
+    unsafe { CGEventSourceButtonState(1, 0) != 0 }
+}
+
+pub fn set_fx_hwnd(_hwnd: isize) {}
+pub fn set_shot_hwnd(_hwnd: isize) {}
+pub fn bring_topmost_no_activate(_hwnd: isize) {}
+pub fn show_window_no_activate(_hwnd: isize, _topmost: bool, _click_through: bool) {}
+pub fn refresh_window_frame(_hwnd: isize) {}
+pub fn set_pin_topmost(_on: bool) {}
+pub fn set_pet_visible(_visible: bool) {}
+pub fn force_pin_topmost(_hwnd: isize) {}
+pub fn rbutton_down() -> bool { false }
+pub fn bring_window_to_front(_hwnd: isize) {}
+pub fn register_pet_hwnd(_hwnd: isize) {}
+pub fn known_folder_path(_kind: &str) -> Option<std::path::PathBuf> { None }
+pub fn shutdown_hooks() {}
+pub fn cursor_monitor_rect() -> Option<(i32, i32, i32, i32)> {
+    virtual_screen()
+}
+
+/// 本地时间戳 YYYYMMDD_HHMMSS（截图文件名用）
+pub fn local_timestamp() -> Option<String> {
+    let out = Command::new("date").arg("+%Y%m%d_%H%M%S").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.len() == 15 { Some(s) } else { None }
 }

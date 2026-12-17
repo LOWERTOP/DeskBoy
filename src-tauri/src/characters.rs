@@ -1,12 +1,23 @@
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-static LAST_REV: AtomicU64 = AtomicU64::new(0);
+static CHAR_REV: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+static WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
+static CHAR_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn char_lock(id: &str) -> Arc<Mutex<()>> {
+    let map = CHAR_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut g = map.lock().unwrap_or_else(|e| e.into_inner());
+    g.entry(id.to_ascii_lowercase())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
 
 const RESERVED_ID: &str = "dazhuang";
 const RESERVED_IDS: &[&str] = &["dazhuang", "dazhuang_online", "builtin", "default", "assets"];
@@ -25,6 +36,8 @@ pub struct CharacterEntry {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    #[serde(default)]
+    pub override_files: Vec<String>,
 }
 
 pub fn characters_dir(config_path: &Path) -> PathBuf {
@@ -34,17 +47,51 @@ pub fn characters_dir(config_path: &Path) -> PathBuf {
         .join("characters")
 }
 
+fn is_win_device_name(id: &str) -> bool {
+    let stem = id.split('.').next().unwrap_or(id);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 pub fn is_valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && !is_win_device_name(id)
 }
 
 fn is_reserved_id(id: &str) -> bool {
     let low = id.to_ascii_lowercase();
     RESERVED_IDS.iter().any(|r| *r == low)
+}
+
+fn is_non_builtin_reserved_id(id: &str) -> bool {
+    is_reserved_id(id) && !id.eq_ignore_ascii_case(RESERVED_ID)
 }
 
 fn is_reserved_name(name: &str) -> bool {
@@ -74,20 +121,25 @@ fn sanitize_id(raw: &str, fallback: &str) -> String {
     };
     if out.is_empty() {
         out = format!("{}_custom", fallback);
-    } else if is_reserved_id(&out) {
+    } else if is_reserved_id(&out) || is_win_device_name(&out) {
         out = format!("{}_custom", out);
     }
     out
 }
 
+fn path_taken(p: &Path) -> bool {
+    // 断裂 symlink 的 exists() 为 false，但 rename 过去仍会失败/覆盖，必须算占用
+    fs::symlink_metadata(p).is_ok()
+}
+
 fn unique_id(root: &Path, desired: &str) -> String {
     let base = sanitize_id(desired, "character");
-    if !root.join(&base).exists() && !is_reserved_id(&base) {
+    if !path_taken(&root.join(&base)) && !is_reserved_id(&base) {
         return base;
     }
     for idx in 2..=999 {
         let cand = format!("{}-{}", base, idx);
-        if !root.join(&cand).exists() && !is_reserved_id(&cand) {
+        if !path_taken(&root.join(&cand)) && !is_reserved_id(&cand) {
             return cand;
         }
     }
@@ -172,19 +224,18 @@ fn file_rev(path: &Path) -> u64 {
         .unwrap_or_else(now_millis)
 }
 
-fn monotonic_rev(base: u64, bump: bool) -> u64 {
-    let mut cur = LAST_REV.load(Ordering::Relaxed);
-    loop {
-        let next = if bump {
-            base.max(cur.saturating_add(1))
-        } else {
-            base.max(cur)
-        };
-        match LAST_REV.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
-            Ok(_) => return next,
-            Err(actual) => cur = actual,
-        }
-    }
+fn monotonic_rev_for(id: &str, base: u64, bump: bool) -> u64 {
+    let map = CHAR_REV.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut g = map.lock().unwrap_or_else(|e| e.into_inner());
+    let key = id.to_ascii_lowercase();
+    let cur = g.get(&key).copied().unwrap_or(0);
+    let next = if bump {
+        base.max(cur.saturating_add(1))
+    } else {
+        base.max(cur)
+    };
+    g.insert(key, next);
+    next
 }
 
 fn percent_decode(input: &str) -> String {
@@ -234,14 +285,24 @@ fn has_allowed_ext(path: &Path, allow: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
-fn protocol_response(status: u16, content_type: &str, body: Vec<u8>) -> tauri::http::Response<Vec<u8>> {
+fn protocol_response(
+    status: u16,
+    content_type: &str,
+    body: Vec<u8>,
+    cache_immutable: bool,
+) -> tauri::http::Response<Vec<u8>> {
+    let cc = if status == 200 && cache_immutable {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
     tauri::http::Response::builder()
         .status(status)
         .header("Content-Type", content_type)
         .header("Access-Control-Allow-Origin", "*")
         .header("Access-Control-Allow-Methods", "GET, OPTIONS")
         .header("Access-Control-Allow-Headers", "*")
-        .header("Cache-Control", "no-cache")
+        .header("Cache-Control", cc)
         .body(body)
         .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
 }
@@ -251,15 +312,20 @@ pub fn serve_protocol(
     req: tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<Vec<u8>> {
     if req.method() == tauri::http::Method::OPTIONS {
-        return protocol_response(204, "text/plain", Vec::new());
+        return protocol_response(204, "text/plain", Vec::new(), false);
     }
+    let has_rev_query = req
+        .uri()
+        .query()
+        .map(|q| q.split('&').any(|kv| kv.starts_with("v=")))
+        .unwrap_or(false);
     let raw_path = req.uri().path().trim_start_matches('/');
     let mut parts = raw_path.splitn(2, '/');
     let char_id = percent_decode(parts.next().unwrap_or(""));
     let rel_raw = percent_decode(parts.next().unwrap_or(""));
 
     if !is_valid_id(&char_id) || rel_raw.is_empty() {
-        return protocol_response(400, "text/plain; charset=utf-8", b"bad character path".to_vec());
+        return protocol_response(400, "text/plain; charset=utf-8", b"bad character path".to_vec(), false);
     }
 
     let mut clean_rel = PathBuf::new();
@@ -267,28 +333,59 @@ pub fn serve_protocol(
         if seg.is_empty() || seg == "." {
             continue;
         }
-        if seg == ".." {
-            return protocol_response(403, "text/plain; charset=utf-8", b"forbidden".to_vec());
+        if seg == ".." || seg.contains(':') {
+            return protocol_response(403, "text/plain; charset=utf-8", b"forbidden".to_vec(), false);
         }
         clean_rel.push(seg);
     }
 
     let Ok(base) = root.join(&char_id).canonicalize() else {
-        return protocol_response(404, "text/plain; charset=utf-8", b"character not found".to_vec());
+        return protocol_response(404, "text/plain; charset=utf-8", b"character not found".to_vec(), false);
     };
     let Ok(target) = base.join(&clean_rel).canonicalize() else {
-        return protocol_response(404, "text/plain; charset=utf-8", b"asset not found".to_vec());
+        return protocol_response(404, "text/plain; charset=utf-8", b"asset not found".to_vec(), false);
     };
     if !target.starts_with(&base) || !target.is_file() {
-        return protocol_response(403, "text/plain; charset=utf-8", b"forbidden".to_vec());
+        return protocol_response(403, "text/plain; charset=utf-8", b"forbidden".to_vec(), false);
     }
     if !has_allowed_ext(&target, ALLOWED_EXTS) {
-        return protocol_response(403, "text/plain; charset=utf-8", b"unsupported file type".to_vec());
+        return protocol_response(403, "text/plain; charset=utf-8", b"unsupported file type".to_vec(), false);
     }
 
     match fs::read(&target) {
-        Ok(bytes) => protocol_response(200, content_type_for(&target), bytes),
-        Err(_) => protocol_response(404, "text/plain; charset=utf-8", b"read failed".to_vec()),
+        Ok(bytes) => protocol_response(200, content_type_for(&target), bytes, has_rev_query),
+        Err(_) => protocol_response(404, "text/plain; charset=utf-8", b"read failed".to_vec(), false),
+    }
+}
+
+fn collect_override_files_rec(base: &Path, cur: &Path, out: &mut Vec<String>) {
+    if out.len() >= MAX_ZIP_FILES {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(cur) else {
+        return;
+    };
+    for item in rd.flatten() {
+        if out.len() >= MAX_ZIP_FILES {
+            break;
+        }
+        let p = item.path();
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !name.starts_with('.') {
+                collect_override_files_rec(base, &p, out);
+            }
+        } else if meta.is_file() && has_allowed_ext(&p, IMAGE_EXTS) {
+            if let Ok(rel) = p.strip_prefix(base) {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
     }
 }
 
@@ -299,8 +396,10 @@ fn read_entry_with_rev(
     notice: Option<String>,
 ) -> CharacterEntry {
     let manifest_path = dir.join("character.json");
-    let rev = rev_override.unwrap_or_else(|| monotonic_rev(file_rev(&manifest_path), false));
+    let rev = rev_override.unwrap_or_else(|| monotonic_rev_for(id, file_rev(&manifest_path), false));
     let dir_str = dir.to_string_lossy().to_string();
+    let mut override_files = Vec::new();
+    collect_override_files_rec(dir, dir, &mut override_files);
     match fs::read_to_string(&manifest_path) {
         Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
             Ok(mut val) => {
@@ -315,6 +414,7 @@ fn read_entry_with_rev(
                     manifest: Some(val),
                     error: None,
                     notice,
+                    override_files,
                 }
             }
             Err(e) => CharacterEntry {
@@ -324,6 +424,7 @@ fn read_entry_with_rev(
                 manifest: None,
                 error: Some(format!("character.json 解析失败: {}", e)),
                 notice,
+                override_files,
             },
         },
         Err(e) => CharacterEntry {
@@ -333,6 +434,7 @@ fn read_entry_with_rev(
             manifest: None,
             error: Some(format!("缺少 character.json: {}", e)),
             notice,
+            override_files,
         },
     }
 }
@@ -354,7 +456,7 @@ pub fn list_characters(root: &Path) -> Vec<CharacterEntry> {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name.starts_with('.') || !is_valid_id(name) || name == RESERVED_ID {
+        if name.starts_with('.') || !is_valid_id(name) {
             continue;
         }
         if !path.join("character.json").exists() {
@@ -368,11 +470,21 @@ pub fn list_characters(root: &Path) -> Vec<CharacterEntry> {
 
 fn atomic_write_json(path: &Path, val: &serde_json::Value) -> Result<(), String> {
     let text = serde_json::to_string_pretty(val).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
+    let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!("character.json.tmp.{}.{}", std::process::id(), seq));
     fs::write(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
-    if fs::rename(&tmp, path).is_err() {
-        fs::write(path, text.as_bytes()).map_err(|e| e.to_string())?;
-        let _ = fs::remove_file(&tmp);
+    for attempt in 0..3 {
+        match fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                if attempt < 2 {
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+                let _ = fs::remove_file(&tmp);
+                return Err(e.to_string());
+            }
+        }
     }
     Ok(())
 }
@@ -652,10 +764,34 @@ pub fn auto_generate_manifest(
     }))
 }
 
+struct CopyBudget {
+    files: usize,
+    bytes: u64,
+}
+
 fn copy_dir_filtered(src: &Path, dst: &Path) -> Result<(), String> {
+    let mut budget = CopyBudget { files: 0, bytes: 0 };
+    copy_dir_inner(src, dst, 0, &mut budget)
+}
+
+fn copy_dir_inner(
+    src: &Path,
+    dst: &Path,
+    depth: usize,
+    budget: &mut CopyBudget,
+) -> Result<(), String> {
+    if depth > 16 {
+        return Err("角色文件夹层级过深".to_string());
+    }
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     let rd = fs::read_dir(src).map_err(|e| e.to_string())?;
     for entry in rd.flatten() {
+        // 不跟随 symlink：符号链接环会无限递归，链接到目录外也会把外部文件带进来
+        match entry.file_type() {
+            Ok(ft) if ft.is_symlink() => continue,
+            Ok(_) => {}
+            Err(_) => continue,
+        }
         let sp = entry.path();
         let Some(name) = sp.file_name().and_then(|n| n.to_str()) else {
             continue;
@@ -665,8 +801,17 @@ fn copy_dir_filtered(src: &Path, dst: &Path) -> Result<(), String> {
         }
         let dp = dst.join(name);
         if sp.is_dir() {
-            copy_dir_filtered(&sp, &dp)?;
+            copy_dir_inner(&sp, &dp, depth + 1, budget)?;
         } else if sp.is_file() && has_allowed_ext(&sp, ALLOWED_EXTS) {
+            budget.files += 1;
+            if budget.files > MAX_ZIP_FILES {
+                return Err(format!("角色文件数量过多（上限 {}）", MAX_ZIP_FILES));
+            }
+            let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            budget.bytes = budget.bytes.saturating_add(len);
+            if budget.bytes > MAX_ZIP_BYTES {
+                return Err("角色文件夹体积超过 200MB 上限".to_string());
+            }
             fs::copy(&sp, &dp).map_err(|e| e.to_string())?;
         }
     }
@@ -678,10 +823,20 @@ fn collect_all_images_recursive(
     cur: &Path,
     out: &mut Vec<(String, String)>,
 ) {
+    collect_images_inner(base, cur, out, 0);
+}
+
+fn collect_images_inner(base: &Path, cur: &Path, out: &mut Vec<(String, String)>, depth: usize) {
+    if depth > 16 {
+        return;
+    }
     let Ok(rd) = fs::read_dir(cur) else {
         return;
     };
     for entry in rd.flatten() {
+        if entry.file_type().map(|ft| ft.is_symlink()).unwrap_or(true) {
+            continue;
+        }
         let p = entry.path();
         let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
             continue;
@@ -690,7 +845,7 @@ fn collect_all_images_recursive(
             continue;
         }
         if p.is_dir() {
-            collect_all_images_recursive(base, &p, out);
+            collect_images_inner(base, &p, out, depth + 1);
         } else if p.is_file() && has_allowed_ext(&p, IMAGE_EXTS) {
             if let Ok(rel) = p.strip_prefix(base) {
                 let rel_str = rel.to_string_lossy().replace('\\', "/");
@@ -717,14 +872,18 @@ fn sanitize_manifest_assets(stage_dir: &Path, manifest: &mut serde_json::Value) 
     let mut exact_set: HashSet<String> = HashSet::new();
     let mut lower_map: HashMap<String, String> = HashMap::new();
     let mut basename_map: HashMap<String, String> = HashMap::new();
+    let mut basename_dup: HashSet<String> = HashSet::new();
     for (rel, fname) in &all_images {
         exact_set.insert(rel.clone());
         lower_map
             .entry(rel.to_ascii_lowercase())
             .or_insert_with(|| rel.clone());
-        basename_map
-            .entry(fname.to_ascii_lowercase())
-            .or_insert_with(|| rel.clone());
+        let key = fname.to_ascii_lowercase();
+        if basename_map.contains_key(&key) {
+            basename_dup.insert(key);
+        } else {
+            basename_map.insert(key, rel.clone());
+        }
     }
 
     // 1. 过滤无效的 variants（避免引用不存在的 standard/summer 子目录导致缩略图 404）
@@ -792,6 +951,10 @@ fn sanitize_manifest_assets(stage_dir: &Path, manifest: &mut serde_json::Value) 
     let fallback_by_basename = |candidate: &str| -> Option<String> {
         let c = norm_rel_str(candidate);
         let fname = c.rsplit('/').next().unwrap_or(&c).to_ascii_lowercase();
+        // 同名图在多个 variant 里都有时不猜，避免选错 variant 的图
+        if basename_dup.contains(&fname) {
+            return None;
+        }
         basename_map.get(&fname).cloned()
     };
 
@@ -914,15 +1077,68 @@ fn finalize_staged_import(
     }
 
     let repaired = sanitize_manifest_assets(staged, &mut manifest);
+    // actions 非空但帧全部指向不存在的文件时导入直接报错，
+    // 不留一个 registry 里无有效动作的角色
+    {
+        let mut images: Vec<(String, String)> = Vec::new();
+        collect_all_images_recursive(staged, staged, &mut images);
+        let basenames: HashSet<String> = images
+            .iter()
+            .map(|(_, f)| f.to_ascii_lowercase())
+            .collect();
+        let has_valid_frame = manifest
+            .get("actions")
+            .and_then(|v| v.as_array())
+            .map(|acts| {
+                acts.iter().any(|act| {
+                    act.get("frames")
+                        .and_then(|v| v.as_array())
+                        .map(|frames| {
+                            frames.iter().any(|f| {
+                                f.get("file")
+                                    .and_then(|v| v.as_str())
+                                    .map(|file| {
+                                        if file.starts_with("http://")
+                                            || file.starts_with("https://")
+                                            || file.starts_with("data:")
+                                            || file.starts_with("blob:")
+                                        {
+                                            return true;
+                                        }
+                                        let base = file
+                                            .replace('\\', "/")
+                                            .rsplit('/')
+                                            .next()
+                                            .unwrap_or(file)
+                                            .to_ascii_lowercase();
+                                        basenames.contains(&base)
+                                    })
+                                    .unwrap_or(false)
+                            })
+                        })
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false);
+        if !has_valid_frame {
+            return Err("角色包里没有可用的动作图片".to_string());
+        }
+    }
     atomic_write_json(&manifest_path, &manifest)?;
 
     let final_dir = root.join(&final_id);
-    if let Err(e) = fs::rename(staged, &final_dir) {
-        copy_dir_filtered(staged, &final_dir)?;
-        let _ = fs::remove_dir_all(staged);
-        let _ = e;
+    if path_taken(&final_dir) {
+        return Err("目标角色目录已存在，导入已取消".to_string());
     }
-    let rev = monotonic_rev(now_millis(), true);
+    if fs::rename(staged, &final_dir).is_err() {
+        // 跨盘 rename 失败才走复制；复制失败清掉半成品，不合并覆盖已有角色
+        if let Err(e) = copy_dir_filtered(staged, &final_dir) {
+            let _ = fs::remove_dir_all(&final_dir);
+            return Err(e);
+        }
+        let _ = fs::remove_dir_all(staged);
+    }
+    let rev = monotonic_rev_for(&final_id, now_millis(), true);
     let mut parts: Vec<String> = Vec::new();
     if name_changed || id_changed {
         parts.push(format!(
@@ -941,12 +1157,33 @@ fn finalize_staged_import(
     Ok(read_entry_with_rev(&final_dir, &final_id, Some(rev), notice))
 }
 
+static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn unique_stage_dir(root: &Path, prefix: &str) -> Result<PathBuf, String> {
+    for _ in 0..100 {
+        let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let cand = root.join(format!(
+            ".tmp-{}-{}-{}-{}",
+            prefix,
+            now_millis(),
+            std::process::id(),
+            seq
+        ));
+        match fs::create_dir(&cand) {
+            Ok(()) => return Ok(cand),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("无法创建导入临时目录".to_string())
+}
+
 pub fn import_from_folder(root: &Path, src_dir: &Path) -> Result<CharacterEntry, String> {
     if !src_dir.is_dir() {
         return Err("所选路径不是有效文件夹".to_string());
     }
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    let staged = root.join(format!(".tmp-import-{}", now_millis()));
+    let staged = unique_stage_dir(root, "import")?;
     let res = (|| {
         copy_dir_filtered(src_dir, &staged)?;
         let fallback = src_dir
@@ -1000,8 +1237,7 @@ pub fn import_from_zip(root: &Path, zip_path: &Path) -> Result<CharacterEntry, S
         return Err(format!("ZIP 文件数量过多（上限 {}）", MAX_ZIP_FILES));
     }
 
-    let staged = root.join(format!(".tmp-zip-{}", now_millis()));
-    fs::create_dir_all(&staged).map_err(|e| e.to_string())?;
+    let staged = unique_stage_dir(root, "zip")?;
 
     let res = (|| {
         let mut total_bytes: u64 = 0;
@@ -1022,15 +1258,20 @@ pub fn import_from_zip(root: &Path, zip_path: &Path) -> Result<CharacterEntry, S
             if !has_allowed_ext(&out_path, ALLOWED_EXTS) {
                 continue;
             }
-            total_bytes = total_bytes.saturating_add(entry.size());
-            if total_bytes > MAX_ZIP_BYTES {
+            if total_bytes.saturating_add(entry.size()) > MAX_ZIP_BYTES {
                 return Err("ZIP 解压体积超过 200MB 上限".to_string());
             }
             if let Some(parent) = out_path.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
+            let remaining = MAX_ZIP_BYTES.saturating_sub(total_bytes);
             let mut out_file = fs::File::create(&out_path).map_err(|e| e.to_string())?;
-            io::copy(&mut entry, &mut out_file).map_err(|e| e.to_string())?;
+            let mut limited = (&mut entry).take(remaining.saturating_add(1));
+            let written = io::copy(&mut limited, &mut out_file).map_err(|e| e.to_string())?;
+            if written > remaining {
+                return Err("ZIP 解压体积超过 200MB 上限".to_string());
+            }
+            total_bytes = total_bytes.saturating_add(written);
         }
         let inner = unwrap_single_root(&staged);
         let fallback = zip_path
@@ -1103,7 +1344,7 @@ pub fn create_blank_character(
             obj.remove("builtin");
         }
         atomic_write_json(&char_dir.join("character.json"), &manifest)?;
-        let rev = monotonic_rev(now_millis(), true);
+        let rev = monotonic_rev_for(&char_id, now_millis(), true);
         let notice = if name_changed {
             Some(format!("名称冲突，已自动重命名为「{}」", resolved_name))
         } else {
@@ -1117,6 +1358,27 @@ pub fn create_blank_character(
     res
 }
 
+fn sanitize_rel_asset_input(raw: &str) -> Result<String, String> {
+    let normalized = raw.trim().replace('\\', "/");
+    if normalized.starts_with('/') || normalized.contains(':') {
+        return Err("非法相对素材路径".to_string());
+    }
+    let mut segs = Vec::new();
+    for seg in normalized.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || is_win_device_name(seg) {
+            return Err("非法相对素材路径".to_string());
+        }
+        segs.push(seg);
+    }
+    if segs.is_empty() {
+        return Err("素材路径不能为空".to_string());
+    }
+    Ok(segs.join("/"))
+}
+
 pub fn upsert_action(
     root: &Path,
     char_id: &str,
@@ -1126,9 +1388,11 @@ pub fn upsert_action(
     projectile_source: Option<String>,
     bindings_patch: Option<HashMap<String, bool>>,
 ) -> Result<CharacterEntry, String> {
-    if !is_valid_id(char_id) || char_id == RESERVED_ID {
-        return Err("不允许修改内置角色".to_string());
+    if !is_valid_id(char_id) || is_non_builtin_reserved_id(char_id) {
+        return Err("非法角色 ID".to_string());
     }
+    let lock = char_lock(char_id);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let char_dir = root.join(char_id);
     let manifest_path = char_dir.join("character.json");
     let raw = fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?;
@@ -1146,7 +1410,7 @@ pub fn upsert_action(
         obj.insert("id".to_string(), serde_json::Value::String(act_id.clone()));
     }
 
-    // 处理帧图片路径：外部绝对路径拷入 actions/，已有相对路径保留
+    // 处理帧图片路径：外部绝对路径拷入 actions/，已有相对路径校验并保留
     if !frame_sources.is_empty() {
         let old_frames = action
             .get("frames")
@@ -1164,7 +1428,7 @@ pub fn upsert_action(
             let rel = if p.is_absolute() {
                 copy_asset_into_actions(&char_dir, p, &format!("{}_{}", act_id, idx + 1))?
             } else {
-                src_str.replace('\\', "/")
+                sanitize_rel_asset_input(src_str)?
             };
             fobj.insert("file".to_string(), serde_json::Value::String(rel));
             new_frames.push(serde_json::Value::Object(fobj));
@@ -1179,7 +1443,7 @@ pub fn upsert_action(
         let rel = if p.is_absolute() {
             copy_asset_into_actions(&char_dir, p, &format!("{}_closed", act_id))?
         } else {
-            cs.replace('\\', "/")
+            sanitize_rel_asset_input(&cs)?
         };
         action["blink"] = serde_json::json!({
             "mode": "frame",
@@ -1192,7 +1456,7 @@ pub fn upsert_action(
         let rel = if p.is_absolute() {
             copy_asset_into_actions(&char_dir, p, &format!("{}_fly", act_id))?
         } else {
-            ps.replace('\\', "/")
+            sanitize_rel_asset_input(&ps)?
         };
         let mut proj = action
             .get("projectile")
@@ -1239,7 +1503,7 @@ pub fn upsert_action(
         obj.remove("builtin");
     }
     atomic_write_json(&manifest_path, &manifest)?;
-    let rev = monotonic_rev(now_millis(), true);
+    let rev = monotonic_rev_for(char_id, now_millis(), true);
     Ok(read_entry_with_rev(&char_dir, char_id, Some(rev), None))
 }
 
@@ -1248,9 +1512,11 @@ pub fn delete_action(
     char_id: &str,
     action_id: &str,
 ) -> Result<CharacterEntry, String> {
-    if !is_valid_id(char_id) || char_id == RESERVED_ID {
-        return Err("不允许修改内置角色".to_string());
+    if !is_valid_id(char_id) || is_non_builtin_reserved_id(char_id) {
+        return Err("非法角色 ID".to_string());
     }
+    let lock = char_lock(char_id);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let char_dir = root.join(char_id);
     let manifest_path = char_dir.join("character.json");
     let raw = fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?;
@@ -1286,7 +1552,7 @@ pub fn delete_action(
         obj.remove("builtin");
     }
     atomic_write_json(&manifest_path, &manifest)?;
-    let rev = monotonic_rev(now_millis(), true);
+    let rev = monotonic_rev_for(char_id, now_millis(), true);
     Ok(read_entry_with_rev(&char_dir, char_id, Some(rev), None))
 }
 
@@ -1298,6 +1564,8 @@ pub fn rename_character(
     if !is_valid_id(char_id) || is_reserved_id(char_id) {
         return Err("内置角色不可重命名".to_string());
     }
+    let lock = char_lock(char_id);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let trimmed = new_name.trim();
     if trimmed.is_empty() {
         return Err("角色名称不能为空".to_string());
@@ -1320,7 +1588,7 @@ pub fn rename_character(
         obj.insert("name".to_string(), serde_json::Value::String(trimmed.to_string()));
     }
     atomic_write_json(&manifest_path, &manifest)?;
-    let rev = monotonic_rev(now_millis(), true);
+    let rev = monotonic_rev_for(char_id, now_millis(), true);
     Ok(read_entry_with_rev(&char_dir, char_id, Some(rev), None))
 }
 
@@ -1329,9 +1597,11 @@ pub fn save_manifest(
     char_id: &str,
     mut manifest: serde_json::Value,
 ) -> Result<CharacterEntry, String> {
-    if !is_valid_id(char_id) || is_reserved_id(char_id) {
-        return Err("不允许直接覆盖内置角色".to_string());
+    if !is_valid_id(char_id) || is_non_builtin_reserved_id(char_id) {
+        return Err("非法角色 ID".to_string());
     }
+    let lock = char_lock(char_id);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let char_dir = root.join(char_id);
     fs::create_dir_all(&char_dir).map_err(|e| e.to_string())?;
     if let Some(obj) = manifest.as_object_mut() {
@@ -1339,8 +1609,25 @@ pub fn save_manifest(
         obj.insert("id".to_string(), serde_json::Value::String(char_id.to_string()));
     }
     atomic_write_json(&char_dir.join("character.json"), &manifest)?;
-    let rev = monotonic_rev(now_millis(), true);
+    let rev = monotonic_rev_for(char_id, now_millis(), true);
     Ok(read_entry_with_rev(&char_dir, char_id, Some(rev), None))
+}
+
+fn validate_rel_image_path(rel_path: &str) -> Result<PathBuf, String> {
+    let mut clean_rel = PathBuf::new();
+    for seg in rel_path.replace('\\', "/").split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || seg.contains(':') || is_win_device_name(seg) {
+            return Err("非法素材路径".to_string());
+        }
+        clean_rel.push(seg);
+    }
+    if clean_rel.as_os_str().is_empty() || !has_allowed_ext(&clean_rel, IMAGE_EXTS) {
+        return Err("仅支持 PNG / GIF / WebP / JPG 图片路径".to_string());
+    }
+    Ok(clean_rel)
 }
 
 pub fn save_asset_bytes(
@@ -1349,56 +1636,135 @@ pub fn save_asset_bytes(
     rel_path: &str,
     bytes: &[u8],
 ) -> Result<CharacterEntry, String> {
-    if !is_valid_id(char_id) || is_reserved_id(char_id) {
-        return Err("不允许直接修改内置角色素材".to_string());
+    if !is_valid_id(char_id) || is_non_builtin_reserved_id(char_id) {
+        return Err("非法角色 ID".to_string());
     }
     if bytes.is_empty() || bytes.len() > 32 * 1024 * 1024 {
         return Err("素材体积超出限制（最大 32MB）".to_string());
     }
+    let lock = char_lock(char_id);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let raw_char_dir = root.join(char_id);
     fs::create_dir_all(&raw_char_dir).map_err(|e| e.to_string())?;
     let base = raw_char_dir
         .canonicalize()
         .map_err(|_| "目标角色目录不存在".to_string())?;
-    let mut clean_rel = PathBuf::new();
-    for seg in rel_path.replace('\\', "/").split('/') {
-        if seg.is_empty() || seg == "." {
-            continue;
-        }
-        if seg == ".." {
-            return Err("非法素材路径".to_string());
-        }
-        clean_rel.push(seg);
-    }
-    if clean_rel.as_os_str().is_empty() || !has_allowed_ext(&clean_rel, IMAGE_EXTS) {
-        return Err("仅支持保存 PNG / GIF / WebP / JPG 图片".to_string());
-    }
+    let clean_rel = validate_rel_image_path(rel_path)?;
     let target = base.join(&clean_rel);
+    // 逐段建目录并在每段后校验未越界：父目录是 symlink 时不在外部建目录
     if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        let parent_can = parent.canonicalize().map_err(|e| e.to_string())?;
-        if !parent_can.starts_with(&base) {
-            return Err("路径越界被拦截".to_string());
+        let mut cur = base.clone();
+        if let Ok(rel_parent) = parent.strip_prefix(&base) {
+            for seg in rel_parent.components() {
+                cur.push(seg.as_os_str());
+                if fs::symlink_metadata(&cur)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false)
+                {
+                    return Err("素材路径含符号链接，已拒绝".to_string());
+                }
+                fs::create_dir_all(&cur).map_err(|e| e.to_string())?;
+                let can = cur.canonicalize().map_err(|e| e.to_string())?;
+                if !can.starts_with(&base) {
+                    return Err("路径越界被拦截".to_string());
+                }
+            }
         }
     }
-    let tmp = target.with_extension(format!("tmp.{}", now_millis()));
+    if fs::symlink_metadata(&target)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err("素材目标是符号链接，已拒绝".to_string());
+    }
+    let fname = target.file_name().and_then(|n| n.to_str()).unwrap_or("asset");
+    let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = target.with_file_name(format!(".{}.tmp.{}.{}", fname, std::process::id(), seq));
     fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     if fs::rename(&tmp, &target).is_err() {
-        fs::write(&target, bytes).map_err(|e| e.to_string())?;
-        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(&target);
+        if let Err(e) = fs::rename(&tmp, &target) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
     }
-    let rev = monotonic_rev(now_millis(), true);
+    let rev = monotonic_rev_for(char_id, now_millis(), true);
+    Ok(read_entry_with_rev(&base, char_id, Some(rev), None))
+}
+
+pub fn delete_asset(
+    root: &Path,
+    char_id: &str,
+    rel_path: &str,
+) -> Result<CharacterEntry, String> {
+    if !is_valid_id(char_id) || is_non_builtin_reserved_id(char_id) {
+        return Err("非法角色 ID".to_string());
+    }
+    let lock = char_lock(char_id);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let raw_char_dir = root.join(char_id);
+    let Ok(base) = raw_char_dir.canonicalize() else {
+        return Err("目标角色目录不存在".to_string());
+    };
+    let clean_rel = validate_rel_image_path(rel_path)?;
+    let link = base.join(&clean_rel);
+    if fs::symlink_metadata(&link)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err("素材目标是符号链接，已拒绝".to_string());
+    }
+    if let Ok(target) = link.canonicalize() {
+        if !target.starts_with(&base) {
+            return Err("路径越界被拦截".to_string());
+        }
+        if target.is_file() {
+            let _ = fs::remove_file(&target);
+        }
+    }
+    let rev = monotonic_rev_for(char_id, now_millis(), true);
     Ok(read_entry_with_rev(&base, char_id, Some(rev), None))
 }
 
 pub fn delete_character(root: &Path, char_id: &str) -> Result<(), String> {
-    if !is_valid_id(char_id) || char_id == RESERVED_ID {
+    if !is_valid_id(char_id) || char_id.eq_ignore_ascii_case(RESERVED_ID) {
         return Err("内置角色不可删除".to_string());
     }
+    let lock = char_lock(char_id);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    remove_character_dir_checked(root, char_id)
+}
+
+/// 清除原装大壮的本地覆盖目录，使其恢复为安装包自带的默认参数与素材
+pub fn reset_builtin_character(root: &Path) -> Result<(), String> {
+    let lock = char_lock(RESERVED_ID);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let link = root.join(RESERVED_ID);
+    if fs::symlink_metadata(&link).is_err() {
+        return Ok(());
+    }
+    remove_character_dir_checked(root, RESERVED_ID)?;
+    let _ = monotonic_rev_for(RESERVED_ID, now_millis(), true);
+    Ok(())
+}
+
+fn remove_character_dir_checked(root: &Path, char_id: &str) -> Result<(), String> {
     let Ok(base) = root.canonicalize() else {
         return Err("角色目录不存在".to_string());
     };
-    let Ok(target) = base.join(char_id).canonicalize() else {
+    let link = base.join(char_id);
+    if fs::symlink_metadata(&link)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        // char 目录是 symlink 时只删链接本身，不能顺着删掉指向的另一个角色
+        #[cfg(windows)]
+        let res = fs::remove_dir(&link).or_else(|_| fs::remove_file(&link));
+        #[cfg(not(windows))]
+        let res = fs::remove_file(&link);
+        return res.map_err(|e| e.to_string());
+    }
+    let Ok(target) = link.canonicalize() else {
         return Err("目标角色不存在".to_string());
     };
     if !target.starts_with(&base) || target == base {

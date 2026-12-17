@@ -5,8 +5,10 @@ const ctx = canvas.getContext('2d');
 const TAURI = window.__TAURI__;
 
 let origin = { x: 0, y: 0 };
-let scene = null;
-let sceneT0 = performance.now();
+// 分层 scene（M11）：圆环与纸飞机/废纸团互不覆盖，clear 只清指定层；
+// 每层自带 t0，plane-ball 的 ball 阶段单独计时不跳变
+const scenes = { ring: null, fx: null };
+let rafId = 0;
 
 const KIND_ICON = { dir: '📁', file: '📄', url: '🌐', add: '＋' };
 const FONT = '"Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif';
@@ -49,10 +51,11 @@ function fitLabel(c, text, maxW, maxFont = 12, minFont = 9) {
 function drawRing(s, t) {
   const [cx, cy] = toLocal(s.cx, s.cy);
   const R = s.r || 112;
+  const u = R / 112; // 半径已按目标显示器 scale 放大，字号/偏移同步（M11）
   const r0 = R * 0.44;
   const items = Array.isArray(s.items) ? s.items : [];
   const n = items.length;
-  const appear = Math.min(1, (t - sceneT0) / 140);
+  const appear = Math.min(1, (t - s.t0) / 140);
   const k = 0.6 + 0.4 * appear;
   ctx.save();
   ctx.translate(cx, cy);
@@ -64,7 +67,7 @@ function drawRing(s, t) {
   ctx.arc(0, 0, r0, 0, Math.PI * 2, true);
   ctx.fillStyle = 'rgba(28,36,54,0.80)';
   ctx.fill('evenodd');
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1.5 * u;
   ctx.strokeStyle = 'rgba(255,255,255,0.28)';
   ctx.stroke();
 
@@ -101,13 +104,13 @@ function drawRing(s, t) {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = '#fff';
-      ctx.font = `600 20px ${FONT}`;
-      ctx.fillText(KIND_ICON[it.kind] || '📄', Math.cos(am) * rm, Math.sin(am) * rm - 9);
-      // 扇区可用宽度：该半径处的弦长（留一点内边距）
-      const chord = Math.max(26, 2 * rm * Math.sin(step / 2) - 10);
-      const fitted = fitLabel(ctx, it.label, Math.min(chord, 84), 12, 9);
+      ctx.font = `600 ${20 * u}px ${FONT}`;
+      ctx.fillText(KIND_ICON[it.kind] || '📄', Math.cos(am) * rm, Math.sin(am) * rm - 9 * u);
+      // 扇区可用宽度：该半径处的弦长（留一点内边距；单项时限制最大步角防 sin(π)=0）
+      const chord = Math.max(26 * u, 2 * rm * Math.sin(Math.min(step, Math.PI) / 2) - 10 * u);
+      const fitted = fitLabel(ctx, it.label, Math.min(chord, 84 * u), 12 * u, 9 * u);
       ctx.fillStyle = it.kind === 'add' ? 'rgba(206,228,255,0.96)' : '#fff';
-      ctx.fillText(fitted.str, Math.cos(am) * rm, Math.sin(am) * rm + 13);
+      ctx.fillText(fitted.str, Math.cos(am) * rm, Math.sin(am) * rm + 13 * u);
       ctx.restore();
     }
   }
@@ -119,7 +122,7 @@ function drawRing(s, t) {
   ctx.fillStyle = '#fff';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = `600 14px ${FONT}`;
+  ctx.font = `600 ${14 * u}px ${FONT}`;
   ctx.fillText('设置', 0, 0);
   ctx.restore();
 }
@@ -183,61 +186,85 @@ function drawBallAt(x, y, r, rot) {
 }
 
 function drawPlane(s, t) {
-  const p = Math.min(1, (t - sceneT0) / (s.dur || 900));
+  const p = Math.min(1, (t - s.t0) / (s.dur || 900));
   const e = p * p * (3 - 2 * p);
+  const sc = Math.max(1, s.scale || window.devicePixelRatio || 1);
   const a = toLocal(s.x0, s.y0);
   const b = toLocal(s.x1, s.y1);
-  const c = [(a[0] + b[0]) / 2, Math.min(a[1], b[1]) - 90];
+  const c = [(a[0] + b[0]) / 2, Math.min(a[1], b[1]) - 90 * sc];
   const [x, y] = bezier(a, c, b, e);
   const [x2, y2] = bezier(a, c, b, Math.min(1, e + 0.02));
-  drawPlaneAt(x, y, Math.atan2(y2 - y, x2 - x), s.size || 26);
+  drawPlaneAt(x, y, Math.atan2(y2 - y, x2 - x), (s.size || 26) * sc);
   return p >= 1;
 }
 
 function drawBall(s, t) {
-  const p = Math.min(1, (t - sceneT0) / (s.dur || 420));
+  const p = Math.min(1, (t - (s.ballT0 || s.t0)) / (s.dur || 420));
+  const sc = Math.max(1, s.scale || window.devicePixelRatio || 1);
   const [x, y] = toLocal(s.x, s.y);
-  drawBallAt(x, y, (s.size || 22) * (0.55 + 0.45 * p), p * 3.2);
+  drawBallAt(x, y, (s.size || 22) * sc * (0.55 + 0.45 * p), p * 3.2);
   return p >= 1;
 }
 
 function drawBallFly(s, t) {
-  const p = Math.min(1, (t - sceneT0) / (s.dur || 600));
+  const p = Math.min(1, (t - s.t0) / (s.dur || 600));
   const e = p * p;
+  const sc = Math.max(1, s.scale || window.devicePixelRatio || 1);
   const a = toLocal(s.x0, s.y0);
   const b = toLocal(s.x1, s.y1);
-  const c = [(a[0] + b[0]) / 2, Math.min(a[1], b[1]) - 120];
+  const c = [(a[0] + b[0]) / 2, Math.min(a[1], b[1]) - 120 * sc];
   const [x, y] = bezier(a, c, b, e);
-  drawBallAt(x, y, s.size || 20, p * 9);
+  drawBallAt(x, y, (s.size || 20) * sc, p * 9);
   return p >= 1;
 }
 
 function frame() {
+  rafId = 0;
   const t = performance.now();
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  if (scene) {
+  // 先画特效层再画圆环，圆环永远在最上
+  const fxScene = scenes.fx;
+  if (fxScene) {
     let done = false;
-    if (scene.type === 'ring') drawRing(scene, t);
-    else if (scene.type === 'plane') done = drawPlane(scene, t);
-    else if (scene.type === 'ball') done = drawBall(scene, t);
-    else if (scene.type === 'ball-fly') done = drawBallFly(scene, t);
-    else if (scene.type === 'plane-ball') {
-      const planeDone = drawPlane(scene, t);
-      if (planeDone) done = drawBall({ ...scene, x: scene.x1, y: scene.y1 }, t);
+    if (fxScene.type === 'plane') done = drawPlane(fxScene, t);
+    else if (fxScene.type === 'ball') done = drawBall(fxScene, t);
+    else if (fxScene.type === 'ball-fly') done = drawBallFly(fxScene, t);
+    else if (fxScene.type === 'plane-ball') {
+      const planeDone = drawPlane(fxScene, t);
+      if (planeDone) {
+        // ball 阶段从纸飞机结束时单独计时，进度不跳变（M11）
+        if (!fxScene.ballT0) fxScene.ballT0 = t;
+        done = drawBall({ ...fxScene, x: fxScene.x1, y: fxScene.y1, dur: 420 }, t);
+      }
     }
-    if (done && !scene.keep) scene = null;
+    if (done && !fxScene.keep) scenes.fx = null;
   }
-  requestAnimationFrame(frame);
+  if (scenes.ring) drawRing(scenes.ring, t);
+  // 圆环入场展开后处于静止态时不空转 rAF；有鼠标/指令变化时再由 apply() 触发单帧重绘
+  const ringAnimating = !!(scenes.ring && (t - scenes.ring.t0 < 160));
+  if (ringAnimating || scenes.fx) scheduleFrame();
+}
+
+function scheduleFrame() {
+  if (!rafId) rafId = requestAnimationFrame(frame);
 }
 
 function apply(payload) {
   if (!payload) return;
   if (payload.ox !== undefined) origin = { x: payload.ox || 0, y: payload.oy || 0 };
   if (payload.w && payload.h) resize(payload.w, payload.h);
-  if (payload.type === 'clear') { scene = null; return; }
-  const same = scene && scene.type === payload.type && scene.id === payload.id;
-  if (!same) sceneT0 = performance.now();
-  scene = payload;
+  if (payload.type === 'clear') {
+    // 只清指定层；旧调用无 layer 时两层都清（兼容）
+    if (payload.layer === 'ring' || payload.layer === 'fx') scenes[payload.layer] = null;
+    else { scenes.ring = null; scenes.fx = null; }
+    scheduleFrame();
+    return;
+  }
+  const layer = payload.type === 'ring' ? 'ring' : 'fx';
+  const prev = scenes[layer];
+  const same = prev && prev.type === payload.type && prev.id === payload.id;
+  scenes[layer] = { ...payload, t0: same ? prev.t0 : performance.now(), ballT0: same ? prev.ballT0 : 0 };
+  scheduleFrame();
 }
 
 async function boot() {
@@ -246,7 +273,12 @@ async function boot() {
   if (TAURI && TAURI.event) {
     await TAURI.event.listen('fx-cmd', e => apply(e.payload));
   }
-  requestAnimationFrame(frame);
+  if (TAURI && TAURI.core) {
+    try {
+      const pending = await TAURI.core.invoke('fx_take_pending');
+      if (Array.isArray(pending)) pending.forEach(apply);
+    } catch (_) { /* 忽略 */ }
+  }
 }
 
 boot();

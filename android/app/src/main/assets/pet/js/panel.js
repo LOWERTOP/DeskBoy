@@ -24,6 +24,37 @@ let embedded = false;
 let updateInfo = null;
 let updateState = '';
 let updateProgressPct = 0;
+let updateBusy = false; // 检查/下载单飞锁：忙时禁用按钮，防并发下载截断同一临时文件（S8）
+let installStartedFor = ''; // 已启动安装的包路径，防 download-done 事件与 await 返回双装
+function setUpdateStatus(text) {
+  updateState = text;
+  const el = document.getElementById('up-status'); // 切页/关面板后元素可能不存在，空守卫（S8）
+  if (el) el.textContent = text;
+}
+function setUpdateBusy(busy) {
+  updateBusy = busy;
+  for (const id of ['up-check', 'up-dl']) {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = busy;
+  }
+}
+async function handleDownloadDone(path) {
+  if (!path || installStartedFor === path) return;
+  installStartedFor = path;
+  updateProgressPct = 100;
+  const bar = document.getElementById('up-bar');
+  if (bar) bar.style.width = '100%';
+  setUpdateStatus('下载完成，正在启动安装…');
+  try {
+    await bridge.installUpdate(path);
+  } catch (e) {
+    // 启动安装器失败必须让用户看见（此前吞掉错误，表现为点了升级没反应）
+    installStartedFor = ''; // 允许重试
+    setUpdateStatus('启动安装失败：' + (e && e.message ? e.message : e) + '，请重试或手动运行安装包');
+  } finally {
+    setUpdateBusy(false);
+  }
+}
 let remindPrefill = '';
 let saveTimer = 0;
 let savePending = false;
@@ -31,7 +62,11 @@ let saveChain = Promise.resolve(); // 保存串行队列：防连续勾选的 ap
 let toastTimer = 0;
 let captureHotkey = false;
 let hotkeyHandler = null;
-let appliedWaiters = [];
+let appliedWaiters = new Map(); // reqId -> resolve，applied 带请求 id 对应（M21）
+let saveReqSeq = 0;
+let panelInitialized = false;
+const HOVER_PREVIEW_DELAY = 600;
+let endHoverPreview = null;
 
 function cancelHotkeyCapture() {
   if (hotkeyHandler) {
@@ -73,8 +108,12 @@ function actionBindingsMap(spec) {
 }
 
 function openModalDialog({ title, bodyHtml, footHtml, onMount }) {
+  if (endHoverPreview) endHoverPreview();
   const existing = document.getElementById('panel-modal');
-  if (existing) existing.remove();
+  if (existing) {
+    try { if (existing.open) existing.close(''); } catch (_) { /* 忽略 */ }
+    existing.remove();
+  }
   const dlg = document.createElement('dialog');
   dlg.id = 'panel-modal';
   dlg.className = 'modal-dialog';
@@ -163,27 +202,51 @@ function defaultTimeValue(offsetMin = 10) {
 }
 
 export async function initPanel(container, opts = {}) {
+  if (panelInitialized) return;
+  panelInitialized = true;
   rootEl = container || document.getElementById('panel-root');
   embedded = !!opts.embedded;
   rootEl.classList.toggle('embedded', embedded);
   if (embedded) rootEl.hidden = true;
+  if (!embedded) {
+    try {
+      const qPage = new URLSearchParams(location.search).get('page');
+      if (qPage && PAGES.some(x => x[0] === qPage)) page = qPage;
+    } catch (_) { /* 忽略 */ }
+  }
   const env = await bridge.init();
+  const initialPrefill = await bridge.takePanelPrefill().catch(() => null);
+  if (initialPrefill) {
+    remindPrefill = initialPrefill;
+    page = 'remind';
+  }
   await registry.refresh();
   const text = env && env.config !== undefined ? env.config : await bridge.loadConfig();
   cfg = loadConfig(text, []);
   syncActiveChar();
   await render();
   applyDprZoom();
-  bridge.on('panel-open', p => {
+  bridge.on('panel-open', async p => {
     if (embedded) rootEl.hidden = false;
+    cancelHotkeyCapture();
     page = (p && p.page) || 'home';
-    reload().then(render);
+    const pre = await bridge.takePanelPrefill().catch(() => null);
+    if (pre) {
+      remindPrefill = pre;
+      page = 'remind';
+    }
+    await reload();
+    await render();
   });
   bridge.on('panel-close', () => {
+    if (endHoverPreview) endHoverPreview();
     cancelHotkeyCapture();
     if (savePending) saveNow();
     const dlg = document.getElementById('panel-modal');
-    if (dlg && dlg.open) dlg.close('');
+    if (dlg) {
+      try { if (dlg.open) dlg.close(''); } catch (_) { /* 忽略 */ }
+      dlg.remove();
+    }
     if (embedded) rootEl.hidden = true;
   });
   bridge.on('characters-changed', async () => {
@@ -193,11 +256,18 @@ export async function initPanel(container, opts = {}) {
   bridge.on('panel-cmd', p => {
     if (!p) return;
     if (p.cmd === 'applied') {
-      const waiters = appliedWaiters;
-      appliedWaiters = [];
-      waiters.forEach(fn => fn());
+      if (p.reqId && appliedWaiters.has(p.reqId)) {
+        appliedWaiters.get(p.reqId)(true);
+        appliedWaiters.delete(p.reqId);
+      } else if (!p.reqId) {
+        // 旧版 applied 无 id：全部放行兼容
+        const waiters = Array.from(appliedWaiters.values());
+        appliedWaiters.clear();
+        waiters.forEach(fn => fn(true));
+      }
     } else if (p.cmd === 'prefill-remind') {
       remindPrefill = p.text || '';
+      bridge.takePanelPrefill().catch(() => null);
       switchPage('remind');
     }
   });
@@ -207,24 +277,19 @@ export async function initPanel(container, opts = {}) {
     const bar = document.getElementById('up-bar');
     if (bar) bar.style.width = updateProgressPct.toFixed(1) + '%';
   });
-  // Android 异步下载回调（Kotlin 协程 IO 线程跑，JsInterface 立即返回）
-  bridge.on('download-done', async p => {
-    const path = p && p.path;
-    if (!path) return;
-    updateState = '下载完成，正在启动安装…';
-    document.getElementById('up-status').textContent = updateState;
-    try { await bridge.installUpdate(path); } catch (e) { /* 安装 Intent 无法等待 */ }
-  });
+  // 下载完成回调：桌面端 download_update 完成时 emit，Android 协程完成时 emit。
+  // 桌面端 await 返回值也会走 handleDownloadDone，靠 installStartedFor 去重。
+  bridge.on('download-done', p => { handleDownloadDone(p && p.path); });
   bridge.on('download-failed', p => {
-    const msg = (p && p.msg) || '下载失败';
-    updateState = '下载失败：' + msg;
-    const el = document.getElementById('up-status');
-    if (el) el.textContent = updateState;
+    setUpdateBusy(false);
+    updateProgressPct = 0;
+    const b = document.getElementById('up-progress');
+    if (b) b.style.display = 'none';
+    setUpdateStatus('下载失败：' + ((p && p.msg) || '下载失败'));
   });
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && !captureHotkey && !document.querySelector('dialog[open]')) {
-      bridge.closePanel();
-    }
+  window.addEventListener('blur', () => { if (endHoverPreview) endHoverPreview(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && endHoverPreview) endHoverPreview();
   });
 }
 
@@ -292,11 +357,43 @@ function saveNow() {
   save();
 }
 
-function waitApplied(timeout = 2500) {
+function waitApplied(reqId, timeout = 2500) {
   return new Promise(resolve => {
-    appliedWaiters.push(resolve);
-    setTimeout(resolve, timeout);
+    appliedWaiters.set(reqId, resolve);
+    setTimeout(() => {
+      if (appliedWaiters.delete(reqId)) resolve(false); // 超时=未确认，不再当保存完成
+    }, timeout);
   });
+}
+
+// 热键名规范化（M21）：Space/Dead/Numpad/Meta/标点统一成 global-hotkey 可注册名
+function normalizeHotkey(e) {
+  const mods = [];
+  if (e.ctrlKey) mods.push('Ctrl');
+  if (e.altKey) mods.push('Alt');
+  if (e.shiftKey) mods.push('Shift');
+  if (e.metaKey) mods.push('Super');
+  const k = e.key;
+  if (['Control', 'Alt', 'Shift', 'Meta', 'OS'].includes(k)) return { mods, name: '' };
+  let name = '';
+  if (k === ' ' || k === 'Spacebar') name = 'Space';
+  else if (/^Numpad\d$/.test(e.code || '')) name = e.code;
+  else if (e.code === 'NumpadAdd') name = 'NumpadAdd';
+  else if (e.code === 'NumpadSubtract') name = 'NumpadSubtract';
+  else if (e.code === 'NumpadMultiply') name = 'NumpadMultiply';
+  else if (e.code === 'NumpadDivide') name = 'NumpadDivide';
+  else if (e.code === 'NumpadDecimal') name = 'NumpadDecimal';
+  else if (k === 'Dead' || k === 'Process' || k === 'Unidentified') {
+    // 死键/输入法组合键：用物理键位 code 还原
+    const m = /^Key([A-Z])$/.exec(e.code || '') || /^Digit(\d)$/.exec(e.code || '');
+    name = m ? m[1] : '';
+  } else if (k.length === 1) {
+    const punct = { '+': 'Plus', '-': 'Minus', '=': 'Equal', ',': 'Comma', '.': 'Period',
+      '/': 'Slash', '\\': 'Backslash', ';': 'Semicolon', "'": 'Quote',
+      '[': 'BracketLeft', ']': 'BracketRight', '`': 'Backquote' };
+    name = punct[k] || k.toUpperCase();
+  } else name = k;
+  return { mods, name };
 }
 
 function save() {
@@ -306,8 +403,8 @@ function save() {
     'music', 'remember', 'skin', 'hide_key',
     'autostart', 'backlight', 'music_peak', 'right_click',
     'key_log', 'pin_topmost', 'beta_update',
-    'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_key',
-    'summon_menu', 'instances'];
+    'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_enabled', 'shot_key',
+    'summon_menu', 'instances', 'proxy_mode', 'proxy_url'];
   const pet = {};
   for (const k of keep) pet[k] = Array.isArray(cfg.pet[k]) ? cfg.pet[k].slice() : cfg.pet[k];
   const patch = {
@@ -317,11 +414,13 @@ function save() {
     ring: (cfg.ring || []).map(it => ({ kind: it.kind, path: it.path, name: it.name || '' }))
   };
   savePending = true;
+  const reqId = 'save' + (++saveReqSeq) + '-' + Date.now();
   const run = async () => {
     try {
-      const wait = waitApplied();
-      await bridge.emit('panel-cmd', { cmd: 'apply', patch });
-      await wait;
+      const wait = waitApplied(reqId);
+      await bridge.emit('panel-cmd', { cmd: 'apply', patch, reqId });
+      const ok = await wait;
+      if (!ok) toast('保存未确认：桌宠窗口无响应，设置可能未生效');
     } catch (e) {
       toast('保存失败：' + e);
     }
@@ -334,6 +433,7 @@ function save() {
 }
 
 function switchPage(p) {
+  if (endHoverPreview) endHoverPreview();
   cancelHotkeyCapture();
   page = p;
   render();
@@ -341,9 +441,11 @@ function switchPage(p) {
 
 async function render() {
   if (!cfg) return;
+  if (endHoverPreview) endHoverPreview();
+  endHoverPreview = null;
   syncActiveChar();
   const v = bridge.version();
-  const verText = `全平台版 v${v}`;
+  const verText = `全平台版 v${esc(v)}`;
   const avatarUrls = resolveAvatarUrls(activeChar, charState.variant);
   const avatarUrl = avatarUrls[0] || resolveAvatarUrl(activeChar, charState.variant);
   rootEl.innerHTML = `
@@ -490,12 +592,8 @@ function renderHome() {
     },
     bind(scope) {
       bindSwitches(scope, (tag, val) => {
-        if (tag === 'autostart') {
-          cfg.pet.autostart = val ? 1 : 0;
-          bridge.setAutostart(val);
-        } else {
-          cfg.pet[tag] = val ? 1 : 0;
-        }
+        // autostart 只由 petmain 在 apply 时 setAutostart 一次，面板不再重复调用（M21）
+        cfg.pet[tag] = val ? 1 : 0;
         scheduleSave();
       });
       bindScaleRow(scope, 'mob-scale');
@@ -513,12 +611,10 @@ function renderHome() {
       scope.querySelector('#btn-hide').addEventListener('click', async () => {
         await bridge.emit('panel-cmd', { cmd: 'set-hidden', hidden: true });
         toast(embedded ? '已隐藏，可在 APP 首页重新显示' : `已隐藏，按快捷键 ${cfg.pet.hide_key || 'Ctrl+Alt+H'} 唤回`);
-        setTimeout(() => bridge.closePanel(), 250);
       });
       scope.querySelector('#btn-recall').addEventListener('click', async () => {
         await bridge.emit('panel-cmd', { cmd: 'recall' });
         toast('已经把人叫回屏幕右下角');
-        setTimeout(() => bridge.closePanel(), 250);
       });
       scope.querySelector('#btn-quit').addEventListener('click', async () => {
         await save();
@@ -723,6 +819,14 @@ function openActionEditorModal(existingAct) {
             ? { mode: 'frame', closedFile: closedSource }
             : { mode: 'none' }
         };
+        if (!isNew && actionObj.skinOverrides && typeof actionObj.skinOverrides === 'object') {
+          const curOv = actionObj.skinOverrides[charState.variant];
+          if (curOv && typeof curOv === 'object') {
+            if (Number.isFinite(axVal)) curOv.ax = Math.round(axVal);
+            if (Number.isFinite(ayVal)) curOv.ay = Math.round(ayVal);
+            if (Number.isFinite(sVal) && sVal > 0) curOv.s = sVal;
+          }
+        }
         if (!projectileSource) delete actionObj.projectile;
 
         try {
@@ -757,7 +861,7 @@ function renderActions() {
       <div class="section">
         <div class="row"><div class="grow"><div class="label">顺序播放</div>
           <div class="desc">按下面的顺序依次播放（当前角色：${esc(activeChar.name)}）</div></div>${switchHtml(!!cfg.pet.seq, 'seq')}</div>
-        <div class="hint">勾选参与循环的动作，按住左侧把手可拖动排序。</div>
+        <div class="hint">勾选参与循环的动作，按住左侧把手可拖动排序；鼠标停留 0.6 秒（触屏长按）动作项可循环预览，移开恢复。</div>
         ${bridge.isDesktop() ? `
         <div class="btn-row" style="margin-top:8px">
           ${canEdit ? '<button class="btn primary" id="btn-add-action">+ 添加动作</button>' : ''}
@@ -853,14 +957,62 @@ function renderActions() {
           saveNow();
         });
       });
+      const actList = scope.querySelector('#act-list');
+      let dragEl = null;
+      let hoverTimer = null, longTimer = null, hoverKey = null;
+      const cancelHoverWait = () => {
+        clearTimeout(hoverTimer); hoverTimer = null;
+        clearTimeout(longTimer); longTimer = null;
+      };
+      const startHover = key => {
+        if (dragEl) return;
+        clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(() => {
+          hoverTimer = null;
+          if (dragEl) return;
+          hoverKey = key;
+          bridge.emit('panel-cmd', { cmd: 'preview-hover', action: key });
+        }, HOVER_PREVIEW_DELAY);
+      };
+      const endHover = () => {
+        cancelHoverWait();
+        if (hoverKey) { hoverKey = null; bridge.emit('panel-cmd', { cmd: 'preview-end' }); }
+      };
+      endHoverPreview = endHover;
+
       scope.querySelectorAll('[data-preview]').forEach(el => {
         el.addEventListener('click', () => {
+          cancelHoverWait();
+          hoverKey = null;
           bridge.emit('panel-cmd', { cmd: 'preview', action: el.dataset.preview });
         });
       });
-      const list = scope.querySelector('#act-list');
+      // 停留预览：悬停动作项达到停留阈值后桌宠实时预览该动作，移开列表恢复；触屏长按等价
+      if (actList) {
+        actList.querySelectorAll('.list-item').forEach(item => {
+          item.addEventListener('mouseenter', () => startHover(item.dataset.key));
+          item.addEventListener('mouseleave', () => { clearTimeout(hoverTimer); hoverTimer = null; });
+          item.addEventListener('pointerdown', ev => {
+            if (ev.pointerType === 'mouse') return;
+            if (ev.target.closest('input,button,.grip')) return;
+            clearTimeout(longTimer);
+            longTimer = setTimeout(() => {
+              longTimer = null;
+              if (dragEl) return;
+              hoverKey = item.dataset.key;
+              bridge.emit('panel-cmd', { cmd: 'preview-hover', action: hoverKey });
+            }, 350);
+          });
+          item.addEventListener('pointerup', ev => {
+            if (ev.pointerType === 'mouse') return;
+            endHover();
+          });
+          item.addEventListener('pointercancel', endHover);
+        });
+        actList.addEventListener('mouseleave', endHover);
+      }
+      const list = actList;
       if (!list) return;
-      let dragEl = null;
       const items = () => Array.from(list.querySelectorAll('.list-item'));
       const onMove = ev => {
         if (!dragEl) return;
@@ -897,6 +1049,7 @@ function renderActions() {
         const grip = item.querySelector('.grip') || item;
         grip.addEventListener('pointerdown', ev => {
           if (ev.button !== 0) return;
+          endHover();
           dragEl = item;
           item.classList.add('dragging');
           window.addEventListener('pointermove', onMove, { passive: false });
@@ -1259,8 +1412,10 @@ function parseTimeText(s) {
 }
 
 function addReminder(text, due, daily) {
+  // 换行保留（serializeConfig 负责 ini 转义，S13），只统一 CRLF 并截断
+  const clean = String(text).replace(/\r\n?/g, '\n').slice(0, 200);
   cfg.reminders.push({
-    id: 'r' + cfg.nextRemindId++, due, text: String(text).slice(0, 200), daily: !!daily
+    id: 'r' + cfg.nextRemindId++, due, text: clean, daily: !!daily
   });
   cfg.reminders.sort((a, b) => a.due - b.due);
 }
@@ -1277,12 +1432,13 @@ function renderRing() {
             <div class="label">${esc(it.name || it.path)}</div>
             <div class="desc">${esc(KIND_LABEL[it.kind] || '文件')} · ${esc(it.path)}</div>
           </div>
+          <button class="icon-btn" data-rename="${i}" title="自定义名称">✎</button>
           <button class="icon-btn" data-del="${i}" title="删除">✕</button>
         </div>`).join('') : '<div class="hint">还没有快捷方式。点下面的按钮添加，按住桌宠后在圆环里选中即可打开。</div>';
       return `
       <div class="section">
         <div class="section-title">圆环快捷菜单</div>
-        <div class="row"><div class="grow"><div class="label">按住出现圆环菜单</div><div class="desc">按住角色约 0.35 秒出现圆环，拖到扇区松手即打开；拖到中心或「添加」打开本页；按住 3 秒照旧打开设置面板</div></div>${switchHtml(cfg.pet.ring_menu !== 0, 'ring_menu')}</div>
+        <div class="row"><div class="grow"><div class="label">按住出现圆环菜单</div><div class="desc">按住角色约 0.35 秒出现圆环，拖到扇区松手即打开；拖到中心或「添加」打开本页；按住 3 秒照旧打开设置面板</div></div>${switchHtml(!!cfg.pet.ring_menu, 'ring_menu')}</div>
         ${rows}
         <div class="btn-row">
           <button class="btn" id="ring-add-file">＋ 文件</button>
@@ -1323,18 +1479,51 @@ function renderRing() {
           path = picked;
           name = picked.replace(/^.*[\\/]/, '');
         }
+        const customName = await askText({
+          title: '自定义显示名称',
+          label: '圆环扇区上显示的名称（留空则使用默认名）',
+          placeholder: name || '快捷方式',
+          value: name || ''
+        });
+        if (customName === null) return;
+        const finalName = customName.trim() || name;
         if (!cfg.ring) cfg.ring = [];
         if (cfg.ring.length >= 7) {
           toast('最多 7 个快捷方式');
           return;
         }
-        cfg.ring.push({ kind, path, name });
+        // 路径/名称剔除控制字符（含换行），防写坏 ini（S13，serialize 另有转义兜底）
+        cfg.ring.push({
+          kind,
+          path: path.replace(/[\u0000-\u001f\u007f]/g, ''),
+          name: finalName.replace(/[\u0000-\u001f\u007f]/g, '')
+        });
         await save();
         render();
       };
       scope.querySelector('#ring-add-file').addEventListener('click', () => add('file'));
       scope.querySelector('#ring-add-dir').addEventListener('click', () => add('dir'));
       scope.querySelector('#ring-add-url').addEventListener('click', () => add('url'));
+      scope.querySelectorAll('[data-rename]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const i = Number(btn.dataset.rename);
+          const item = cfg.ring && cfg.ring[i];
+          if (!item) return;
+          const next = await askText({
+            title: '修改快捷方式名称',
+            label: `路径：${item.path}`,
+            placeholder: '输入圆环上显示的自定义名称',
+            value: item.name || ''
+          });
+          if (next === null) return;
+          const clean = next.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+          item.name = clean || (item.kind === 'url'
+            ? item.path.replace(/^https?:\/\//i, '').replace(/\/.*$/, '')
+            : item.path.replace(/^.*[\\/]/, '')) || item.path;
+          await save();
+          render();
+        });
+      });
       scope.querySelectorAll('[data-del]').forEach(btn => {
         btn.addEventListener('click', async () => {
           const i = Number(btn.dataset.del);
@@ -1357,17 +1546,30 @@ function renderSetup() {
       <div class="section">
         <div class="section-title">在线更新</div>
         <div class="row"><div class="grow">
-          <div class="label">当前版本 v${v}</div>
-          <div class="desc" id="up-status">${updateState || '点击右侧按钮检查是否有新版本'}</div>
+          <div class="label">当前版本 v${esc(v)}</div>
+          <div class="desc" id="up-status">${esc(updateState || '点击右侧按钮检查是否有新版本')}</div>
         </div>
-          <button class="btn primary" id="up-check">检查更新</button>
+          <button class="btn primary" id="up-check" ${updateBusy ? 'disabled' : ''}>检查更新</button>
         </div>
         <div class="progress" id="up-progress" style="display:${updateState ? 'block' : 'none'}">
           <i id="up-bar" style="width:${updateProgressPct}%"></i>
         </div>
-        <div id="up-actions" style="display:flex;gap:8px;margin-top:8px"></div>
+        <div id="up-actions" style="display:flex;gap:8px;margin-top:8px">${updateInfo ? `<button class="btn primary" id="up-dl" ${updateBusy ? 'disabled' : ''}>下载并安装</button><button class="btn ghost" id="up-note">更新说明</button>` : ''}</div>
         <div class="row"><div class="grow"><div class="label">检查测试版更新</div>
           <div class="desc">打开后检查辅助开发仓库最新测试版；关闭则仅更新正式版本</div></div>${switchHtml(!!p.beta_update, 'beta_update')}</div>
+        <div class="row"><div class="grow"><div class="label">网络代理</div>
+          <div class="desc">控制检查更新与下载安装包时是否跟随系统代理或指定代理服务器</div></div>
+          <select class="input" id="proxy-mode" style="width:170px">
+            <option value="system" ${(p.proxy_mode || 'system') === 'system' ? 'selected' : ''}>跟随系统代理</option>
+            <option value="direct" ${p.proxy_mode === 'direct' ? 'selected' : ''}>直连（不用代理）</option>
+            <option value="custom" ${p.proxy_mode === 'custom' ? 'selected' : ''}>自定义代理</option>
+          </select>
+        </div>
+        <div class="row" id="proxy-url-row" style="display:${p.proxy_mode === 'custom' ? 'flex' : 'none'}"><div class="grow">
+          <div class="label">代理地址</div>
+          <div class="desc">支持 http://、https://、socks5://、socks5h://</div></div>
+          <input class="input" id="proxy-url" placeholder="http://127.0.0.1:7890" value="${esc(p.proxy_url || '')}" style="width:230px">
+        </div>
       </div>
       ${bridge.isAndroid() ? '' : `
       <div class="section">
@@ -1377,17 +1579,19 @@ function renderSetup() {
           <input class="input" id="hotkey" readonly value="${esc(p.hide_key)}" style="width:130px">
           <button class="btn" id="hotkey-cap">${captureHotkey ? '请按组合键' : '修改'}</button>
         </div>
-        <div class="row"><div class="grow"><div class="label">截图</div>
-          <div class="desc">按下后进入截图编辑器：框选、矩形 / 箭头 / 画笔 / 文字 / 马赛克，保存到「图片 / 大壮截图」</div></div>
+        <div class="row"><div class="grow"><div class="label">启用截图功能</div>
+          <div class="desc">默认关闭；开启后可使用全局截图快捷键与「立即截图」</div></div>${switchHtml(!!p.shot_enabled, 'shot_enabled')}</div>
+        <div class="row" id="shot-key-row" style="opacity:${p.shot_enabled ? 1 : 0.52}"><div class="grow"><div class="label">截图</div>
+          <div class="desc">按下后进入截图编辑器：框选、矩形 / 箭头 / 画笔 / 文字 / 马赛克，支持自定义保存路径</div></div>
           <input class="input" id="shotkey" readonly value="${esc(p.shot_key || 'Ctrl+Alt+S')}" style="width:130px">
-          <button class="btn" id="shotkey-cap">修改</button>
-          <button class="btn primary" id="shot-now">立即截图</button>
+          <button class="btn" id="shotkey-cap" ${p.shot_enabled ? '' : 'disabled'}>修改</button>
+          <button class="btn primary" id="shot-now" ${p.shot_enabled ? '' : 'disabled'}>立即截图</button>
         </div>
       </div>
       <div class="section">
         <div class="section-title">桌面右键菜单</div>
-        <div class="row"><div class="grow"><div class="label">召唤大壮删除文件</div>
-          <div class="desc">在文件 / 文件夹 / 桌面空白处右键出现「召唤大壮」：纸飞机飞到文件处 → 文件团成废纸 → 大壮脱袜子把废纸扔出 → 传送门回原位 → 文件进回收站</div></div>${switchHtml(!!p.summon_menu, 'summon_menu')}</div>
+        <div class="row"><div class="grow"><div class="label">召唤大壮扔文件（纯互动动画）</div>
+          <div class="desc">在文件 / 文件夹 / 桌面空白处右键出现「召唤大壮」：纸飞机飞到文件处 → 文件团成废纸 → 大壮脱袜子把废纸扔出 → 传送门回原位（纯趣味互动，不会真的删除文件）</div></div>${switchHtml(!!p.summon_menu, 'summon_menu')}</div>
       </div>`}
       <div class="section">
         <div class="section-title">配置文件</div>
@@ -1395,48 +1599,109 @@ function renderSetup() {
       </div>`;
     },
     bind(scope) {
-      bindSwitches(scope, (tag, val) => { cfg.pet[tag] = val ? 1 : 0; scheduleSave(); });
-      const status = scope.querySelector('#up-status');
-      const actions = scope.querySelector('#up-actions');
-      const bar = scope.querySelector('#up-progress');
-      scope.querySelector('#up-check').addEventListener('click', async () => {
-        updateState = '正在检查更新…';
-        updateProgressPct = 0;
-        status.textContent = updateState;
-        bar.style.display = 'block';
-        actions.innerHTML = '';
-        try {
-          const info = await bridge.checkUpdate();
-          updateInfo = info;
-          if (!info) {
-            updateState = '已是最新版本';
-            status.textContent = updateState;
-            bar.style.display = 'none';
-            return;
+      bindSwitches(scope, (tag, val) => {
+        cfg.pet[tag] = val ? 1 : 0;
+        if (tag === 'shot_enabled') {
+          const on = !!cfg.pet.shot_enabled;
+          const row = scope.querySelector('#shot-key-row');
+          const capBtn = scope.querySelector('#shotkey-cap');
+          const shotBtn = scope.querySelector('#shot-now');
+          if (row) row.style.opacity = on ? '1' : '0.52';
+          if (capBtn) capBtn.disabled = !on;
+          if (shotBtn) shotBtn.disabled = !on;
+          if (!on && captureHotkey) {
+            cancelHotkeyCapture();
+            if (capBtn) capBtn.textContent = '修改';
           }
-          updateState = `发现新版本 v${info.version}`;
-          status.textContent = updateState;
-          actions.innerHTML = `
-            <button class="btn primary" id="up-dl">下载并安装</button>
-            <button class="btn ghost" id="up-note">更新说明</button>`;
-          const note = (info.notes || '').trim();
-          scope.querySelector('#up-note').addEventListener('click', () => {
+        }
+        scheduleSave();
+      });
+      const wireUpdateActions = act => {
+        if (!act || !updateInfo) return;
+        const note = (updateInfo.notes || '').trim();
+        const noteBtn = act.querySelector('#up-note');
+        const dlBtn = act.querySelector('#up-dl');
+        if (noteBtn) {
+          noteBtn.addEventListener('click', () => {
             toast(note || '该版本没有更新说明');
           });
-          scope.querySelector('#up-dl').addEventListener('click', () => {
-            updateState = '正在下载…';
-            status.textContent = updateState;
-            // Android 侧 downloadUpdate 立即返回（IO 线程异步跑），
-            // 进度靠 update-progress 事件推进，完成/失败分别触发 download-done / download-failed
-            try { bridge.downloadUpdate(); } catch (e) {
-              updateState = '下载失败：' + e;
-              status.textContent = updateState;
+        }
+        if (dlBtn) {
+          dlBtn.addEventListener('click', async () => {
+            if (updateBusy) return;
+            setUpdateBusy(true);
+            installStartedFor = '';
+            const bEl = document.getElementById('up-progress');
+            if (bEl) bEl.style.display = 'block';
+            setUpdateStatus('正在下载…');
+            try {
+              const res = await bridge.downloadUpdate();
+              if (typeof res === 'string' && /[\\/]/.test(res)) {
+                await handleDownloadDone(res);
+              } else if (res === 'busy') {
+                setUpdateStatus('更新正在下载中，请勿重复点击');
+              }
+            } catch (e) {
+              setUpdateBusy(false);
+              setUpdateStatus('下载失败：' + (e && e.message ? e.message : e));
             }
           });
+        }
+      };
+      const proxyModeEl = scope.querySelector('#proxy-mode');
+      const proxyUrlRow = scope.querySelector('#proxy-url-row');
+      const proxyUrlEl = scope.querySelector('#proxy-url');
+      if (proxyModeEl) {
+        proxyModeEl.addEventListener('change', () => {
+          cfg.pet.proxy_mode = proxyModeEl.value;
+          if (proxyUrlRow) proxyUrlRow.style.display = cfg.pet.proxy_mode === 'custom' ? 'flex' : 'none';
+          scheduleSave();
+        });
+      }
+      if (proxyUrlEl) {
+        const onProxyUrl = () => {
+          cfg.pet.proxy_url = proxyUrlEl.value.trim();
+          scheduleSave();
+        };
+        proxyUrlEl.addEventListener('input', onProxyUrl);
+        proxyUrlEl.addEventListener('change', onProxyUrl);
+      }
+      wireUpdateActions(scope.querySelector('#up-actions'));
+      scope.querySelector('#up-check').addEventListener('click', async () => {
+        if (updateBusy) return; // 单飞：检查/下载中重复点击直接忽略（S8）
+        setUpdateBusy(true);
+        try {
+          // 先落盘再检查：beta_update 等开关还在 350ms 防抖里时不能走旧通道（M21）
+          if (savePending) await save(); else await saveChain;
+          updateProgressPct = 0;
+          setUpdateStatus('正在检查更新…');
+          const barEl = document.getElementById('up-progress');
+          if (barEl) barEl.style.display = 'block';
+          const actEl = document.getElementById('up-actions');
+          if (actEl) actEl.innerHTML = '';
+          const info = await bridge.checkUpdate();
+          // Android 检查失败返回 {error}（M25）：当检查失败显示，不得误报最新/新版本
+          if (info && info.error) throw new Error(info.error);
+          updateInfo = info;
+          if (!info) {
+            setUpdateStatus('已是最新版本');
+            const b = document.getElementById('up-progress');
+            if (b) b.style.display = 'none';
+            return;
+          }
+          setUpdateStatus(`发现新版本 v${info.version}`);
+          const act = document.getElementById('up-actions');
+          if (!act) return; // 已切页：状态已记 updateState，回设置页可见
+          act.innerHTML = `
+            <button class="btn primary" id="up-dl">下载并安装</button>
+            <button class="btn ghost" id="up-note">更新说明</button>`;
+          wireUpdateActions(act);
         } catch (e) {
-          updateState = '检查失败：' + e;
-          status.textContent = updateState;
-          bar.style.display = 'none';
+          setUpdateStatus('检查失败：' + (e && e.message ? e.message : e));
+          const b = document.getElementById('up-progress');
+          if (b) b.style.display = 'none';
+        } finally {
+          setUpdateBusy(false);
         }
       });
       const hk = scope.querySelector('#hotkey');
@@ -1453,20 +1718,17 @@ function renderSetup() {
             cap.textContent = '修改';
             return;
           }
-          const mods = [];
-          if (e.ctrlKey) mods.push('Ctrl');
-          if (e.altKey) mods.push('Alt');
-          if (e.shiftKey) mods.push('Shift');
-          if (e.metaKey) mods.push('Meta');
-          const k = e.key;
-          const isModOnly = ['Control', 'Alt', 'Shift', 'Meta'].includes(k);
-          if (isModOnly) return;
-          let name = k.length === 1 ? k.toUpperCase() : k;
+          const { mods, name } = normalizeHotkey(e);
+          if (!name) return;
           if (!mods.length) {
             toast('请至少包含一个修饰键');
             return;
           }
           const accel = [...mods, name].join('+');
+          if (accel === cfg.pet.shot_key) {
+            toast('与截图快捷键相同，请换一个组合');
+            return;
+          }
           cancelHotkeyCapture();
           cap.textContent = '修改';
           const prev = cfg.pet.hide_key;
@@ -1488,6 +1750,7 @@ function renderSetup() {
       const scap = scope.querySelector('#shotkey-cap');
       const nowBtn = scope.querySelector('#shot-now');
       if (nowBtn) nowBtn.addEventListener('click', () => {
+        if (!cfg.pet.shot_enabled) return;
         bridge.closePanel();
         setTimeout(() => bridge.startShot(), 260);
       });
@@ -1503,18 +1766,17 @@ function renderSetup() {
             scap.textContent = '修改';
             return;
           }
-          const mods = [];
-          if (e.ctrlKey) mods.push('Ctrl');
-          if (e.altKey) mods.push('Alt');
-          if (e.shiftKey) mods.push('Shift');
-          if (e.metaKey) mods.push('Meta');
-          const k = e.key;
-          if (['Control', 'Alt', 'Shift', 'Meta'].includes(k)) return;
+          const { mods, name } = normalizeHotkey(e);
+          if (!name) return;
           if (!mods.length) {
             toast('请至少包含一个修饰键');
             return;
           }
-          const accel = [...mods, k.length === 1 ? k.toUpperCase() : k].join('+');
+          const accel = [...mods, name].join('+');
+          if (accel === cfg.pet.hide_key) {
+            toast('与显示/隐藏快捷键相同，请换一个组合');
+            return;
+          }
           cancelHotkeyCapture();
           scap.textContent = '修改';
           const prev = cfg.pet.shot_key;
@@ -1538,31 +1800,56 @@ function renderSetup() {
 
 // ---------------- 帮助 ----------------
 function renderHelp() {
+  const hideKey = (cfg && cfg.pet && cfg.pet.hide_key) || '未设置';
+  const shotKey = (cfg && cfg.pet && cfg.pet.shot_key) || 'Ctrl+Alt+S';
+  const shotOn = !!(cfg && cfg.pet && cfg.pet.shot_enabled);
+  const ringOn = !!(cfg && cfg.pet && cfg.pet.ring_menu);
   return {
     html() {
       return `
       <div class="section">
-        <div class="section-title">基础操作</div>
+        <div class="section-title">基础互动</div>
         <div class="list">
-          <div class="list-item"><div class="grow">拖动角色：移动到任意位置，快速甩出会抛出并落地翻滚</div></div>
-          <div class="list-item"><div class="grow">右键角色：打开这个设置面板</div></div>
-          <div class="list-item"><div class="grow">鼠标悬停 2 秒：害羞挠头</div></div>
-          <div class="list-item"><div class="grow">Ctrl + 滚轮：缩放桌宠大小</div></div>
-          <div class="list-item"><div class="grow">双击角色：取消正在展示的提醒</div></div>
-          <div class="list-item"><div class="grow">快捷键 ${esc(cfg.pet.hide_key)}：显示 / 隐藏桌宠</div></div>
+          <div class="list-item"><div class="grow">左键单击 / 拖拽：直接点击不会误切抓起动画；拖动移动时进入拎起摆动（支持 360° 旋转），松手可吸附窗口或快速甩出落地翻滚</div></div>
+          <div class="list-item"><div class="grow">右键角色：快速打开设置面板（可在「设置」关闭右键打开，避免与系统操作冲突）</div></div>
+          <div class="list-item"><div class="grow">鼠标悬停角色 2 秒：触发互动动作（默认害羞挠头）；双击角色可立即取消当前提醒与飞袜</div></div>
+          <div class="list-item"><div class="grow">Ctrl + 滚轮：以当前位置为中心自由缩放桌宠体型大小</div></div>
+          <div class="list-item"><div class="grow">显示 / 隐藏快捷键（${esc(hideKey)}）与系统托盘：支持一键隐藏、托盘「叫回大壮」以及调整同屏多只大壮（1~6 只）碰撞互动</div></div>
         </div>
       </div>
       <div class="section">
-        <div class="section-title">平台说明</div>
+        <div class="section-title">外观、动作与提醒</div>
+        <div class="list">
+          <div class="list-item"><div class="grow">外观与自定义角色：内置 9 套大壮服装，可导入本地角色文件夹、.zip / .deskboy 角色包，或创建全新自定义角色</div></div>
+          <div class="list-item"><div class="grow">动作编排与预览：支持勾选日常循环动作、拖动把手排序及「顺序 / 随机」播放；鼠标在动作项停留 0.6 秒会持续循环预览该动作并暂停后台自动切换，移开恢复</div></div>
+          <div class="list-item"><div class="grow">定时提醒：支持设定一次性或每日提醒，到点先举牌展示文字，随后触发扔袜子互动动画</div></div>
+        </div>
+      </div>
+      <div class="section">
+        <div class="section-title">陪伴与桌面功能</div>
+        <div class="list">
+          <div class="list-item"><div class="grow">窗口吸附与置顶：可开启跟随前台窗口顶边落座、任务栏防遮挡、全屏应用内强制置顶，以及屏幕边缘贴边偷看 / 新建文件夹围观</div></div>
+          <div class="list-item"><div class="grow">打字与声音响应：支持敲键盘弹出气泡互动、系统音量变化提示与扬声器播放音乐自动戴耳机听歌</div></div>
+          <div class="list-item"><div class="grow">长按圆环菜单（当前：${ringOn ? '已开启' : '默认关闭'}）：在「圆环」配置常用文件、文件夹或网址，按住角色 0.35 秒呼出径向菜单，拖到扇区或中心设置松手即可打开</div></div>
+          <div class="list-item"><div class="grow">全局截图与召唤（截图当前：${shotOn ? '已开启' : '默认关闭'}）：开启截图后按 ${esc(shotKey)} 可框选/复制/保存截图；桌面右键「召唤大壮」可触发纸飞机趣味互动（仅演出，绝不删除真实文件）</div></div>
+        </div>
+      </div>
+      <div class="section">
+        <div class="section-title">角色助手（编辑与制作）</div>
+        <div class="list">
+          <div class="list-item"><div class="grow">支持直接编辑并热保存原装大壮及自定义角色；原装支持一键恢复默认，自定义支持增删动作与绑定交互事件（日常 / 拎起 / 抛飞 / 落地 / 打字 / 悬停 / 听歌 / 举牌 / 投掷）</div></div>
+          <div class="list-item"><div class="grow">画布与点位：支持校准画布基准线、着地锚点、拎起抓点，以及可拖动旋转与缩放的微动区域（左右摆 / 点头 / 旋转 / 呼吸）和眨眼眼框</div></div>
+          <div class="list-item"><div class="grow">图片与撤销：支持替换当前帧图片、向当前动作导入多帧、导出当前帧 PNG、智能去底抠图与笔刷修边，全程支持 Ctrl+Z / Ctrl+Y 后退与前进及 ZIP / JSON 导出</div></div>
+        </div>
+      </div>
+      <div class="section">
+        <div class="section-title">平台差异与在线更新</div>
         <div class="hint">
-          Windows：支持跟随前台窗口、键盘打字互动、扬声器听歌检测、系统音量提示。<br>
-          macOS：支持跟随前台窗口（需要在系统设置中授予辅助功能权限）、音量提示；系统限制无法监听全局键盘与扬声器内容。<br>
-          Android：以悬浮窗运行，支持动作、拖拽、缩放、换肤与提醒；不支持跟随其它应用窗口与全局键盘监听。
+          Windows：完整支持跟随前台窗口、全屏置顶、键盘打字互动、扬声器听歌检测、音量提示、剪贴板快捷提醒、全局截图与召唤动画。<br>
+          macOS：支持跟随前台窗口（需在系统设置授予辅助功能权限）与音量提示；受系统权限限制，不支持全局键盘监听与系统音频捕获。<br>
+          Android：以悬浮窗模式运行，支持动作展示、拖拽、缩放、换肤与提醒，不支持跨应用窗口吸附与全局键盘监听。<br>
+          在线更新：在「设置」页点击「检查更新」即可获取新版（打开「检查测试版更新」可接收 Dev 测试版）；安装包下载后会强制校验 SHA256，校验通过后自动启动安装。
         </div>
-      </div>
-      <div class="section">
-        <div class="section-title">在线更新</div>
-        <div class="hint">在「设置」页填写自建服务器的 latest.json 地址即可检查更新。更新包会校验 SHA256，下载完成后自动启动安装程序。</div>
       </div>`;
     },
     bind() {}

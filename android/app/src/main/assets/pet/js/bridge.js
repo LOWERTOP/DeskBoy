@@ -52,18 +52,42 @@ export const bridge = {
 
   async init() {
     if (this._inited && this.info) return this.info;
-    this._inited = true;
+    // 单飞（M20）：并发 init 共用同一 Promise，防重复 listen/拿到 null info；
+    // 失败清掉 Promise 允许重试（此前先置 _inited，失败后重试会重复订阅）
+    if (this._initPromise) return this._initPromise;
+    this._initPromise = this._initOnce().then(info => {
+      this._inited = true;
+      return info;
+    }, err => {
+      this._initPromise = null;
+      throw err;
+    });
+    return this._initPromise;
+  },
+
+  async _ensureDesktopListen(ev) {
+    if (!hasTauri || !TAURI?.event?.listen) return;
+    if (!this._boundEvents) this._boundEvents = new Set();
+    if (!this._bindingPromises) this._bindingPromises = new Map();
+    if (this._boundEvents.has(ev)) return;
+    if (this._bindingPromises.has(ev)) return this._bindingPromises.get(ev);
+    const p = TAURI.event.listen(ev, e => dispatch(ev, e.payload)).then(() => {
+      this._boundEvents.add(ev);
+      this._bindingPromises.delete(ev);
+    }, err => {
+      this._bindingPromises.delete(ev);
+      throw err;
+    });
+    this._bindingPromises.set(ev, p);
+    return p;
+  },
+
+  async _initOnce() {
     const platform = platformDetect();
     if (platform === 'desktop') {
       this.info = await TAURI.core.invoke('get_env');
-      for (const ev of ['seat', 'hover', 'key', 'volume', 'audio', 'clip',
-        'fullscreen', 'panel-open', 'panel-close', 'update-progress',
-        'panel-cmd', 'hotkey', 'drag-state', 'window-sync',
-        'tray-open-panel', 'download-done', 'download-failed',
-        'characters-changed', 'calibrator-open', 'calibrator-hide',
-        'folder-new', 'summon', 'shot-hotkey', 'shot-open', 'shot-close']) {
-        await TAURI.event.listen(ev, e => dispatch(ev, e.payload));
-      }
+      // 仅懒订阅已通过 bridge.on() 注册的事件，避免每个辅窗盲目监听全部 ~30 个事件
+      await Promise.all([...listeners.keys()].map(ev => this._ensureDesktopListen(ev)));
     } else if (platform === 'android') {
       this.info = JSON.parse(window.PetBridge.getEnv());
       // 如果 addJavascriptInterface 延迟于 JS 加载，这里再补挂一次 __petEmit
@@ -82,7 +106,7 @@ export const bridge = {
       }
     } else {
       const cfg = localStorage.getItem('pet.ini') || '';
-      this.info = { version: '2.0.0-dev', platform: 'browser', config: cfg };
+      this.info = { version: 'preview', platform: 'browser', config: cfg };
     }
     // 桌面端事件监听里的 download-done / download-failed 也在 bridge.on 里处理
     // 无需额外订阅（dispatch 机制复用）
@@ -92,6 +116,9 @@ export const bridge = {
   on(event, cb) {
     if (!listeners.has(event)) listeners.set(event, []);
     listeners.get(event).push(cb);
+    if (hasTauri) {
+      this._ensureDesktopListen(event).catch(e => console.error(e));
+    }
     return () => this.off(event, cb);
   },
 
@@ -106,9 +133,10 @@ export const bridge = {
     if (hasTauri) {
       await TAURI.event.emit(event, payload);
     } else {
-      // 同页面内广播（安卓 / 浏览器）
+      // 同页面内广播（安卓 / 浏览器）：只 dispatch 一次。
+      // 此前 panel-cmd 额外再 dispatch 一次，面板自身监听（applied/
+      // prefill-remind）会双执行（M20）。
       dispatch(event, payload);
-      if (event === 'panel-cmd') dispatch('panel-cmd', payload);
       // 安卓的设置页与桌宠是两个独立 WebView，本地广播到不了桌宠，
       // 这里走原生转发（否则改服装、改开关会出现“点完不换装/不生效”）
       if (hasAndroid && window.PetBridge && window.PetBridge.notifyPet
@@ -158,6 +186,11 @@ export const bridge = {
     try { await TAURI.core.invoke('fx_send', { payload }); } catch (e) { /* 忽略 */ }
   },
 
+  async fxTakePending() {
+    if (!hasTauri) return [];
+    try { return await TAURI.core.invoke('fx_take_pending'); } catch (e) { return []; }
+  },
+
   async lbuttonDown() {
     if (!hasTauri) return false;
     try { return !!await TAURI.core.invoke('lbutton_down'); } catch (e) { return false; }
@@ -187,16 +220,28 @@ export const bridge = {
     try { return await TAURI.core.invoke('take_shot_data'); } catch (e) { return null; }
   },
 
+  async releaseShotRaw() {
+    if (!hasTauri) return;
+    try { await TAURI.core.invoke('release_shot_raw'); } catch (e) { /* 忽略 */ }
+  },
+
   async saveShotFile(bytes) {
     if (!hasTauri) return null;
-    const arr = bytes instanceof Uint8Array ? Array.from(bytes) : Array.from(new Uint8Array(bytes));
-    try { return await TAURI.core.invoke('save_shot_file', { bytes: arr }); } catch (e) { return null; }
+    const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return await TAURI.core.invoke('save_shot_file', buf);
   },
 
   async copyImage(w, h, rgba) {
-    if (!hasTauri) return false;
-    const arr = rgba instanceof Uint8Array ? Array.from(rgba) : Array.from(new Uint8Array(rgba));
-    try { await TAURI.core.invoke('copy_image', { w, h, rgba: arr }); return true; } catch (e) { return false; }
+    if (!hasTauri) return { ok: false, error: '当前平台不支持' };
+    const buf = rgba instanceof Uint8Array ? rgba : new Uint8Array(rgba);
+    try {
+      await TAURI.core.invoke('copy_image', buf, {
+        headers: { 'x-w': String(w), 'x-h': String(h) }
+      });
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
   },
 
   async closeShot() {
@@ -209,12 +254,7 @@ export const bridge = {
     try { return await TAURI.core.invoke('register_shot_hotkey', { accel }); } catch (e) { return false; }
   },
 
-  // ---------- 右键召唤 / 回收站 ----------
-  async trashFile(path) {
-    if (!hasTauri) return '当前平台不支持';
-    try { await TAURI.core.invoke('trash_file', { path }); return ''; } catch (e) { return String(e); }
-  },
-
+  // ---------- 桌面右键菜单 ----------
   async setSummonMenu(on) {
     if (!hasTauri) return false;
     try { await TAURI.core.invoke('set_summon_menu', { on: !!on }); return true; } catch (e) { return false; }
@@ -266,10 +306,27 @@ export const bridge = {
 
   async setHitMask(w, h, cells) {
     if (hasTauri) {
-      return await TAURI.core.invoke('set_hit_mask', { w, h, cells: Array.from(cells) });
+      const iw = w | 0;
+      const ih = h | 0;
+      const n = iw * ih;
+      const packed = new Uint8Array((n + 7) >> 3);
+      const len = Math.min(n, cells.length);
+      for (let i = 0; i < len; i++) {
+        if (cells[i]) packed[i >> 3] |= (1 << (i & 7));
+      }
+      return await TAURI.core.invoke('set_hit_mask', packed, {
+        headers: { 'x-w': String(iw), 'x-h': String(ih), 'x-packed': '1' }
+      });
     }
     if (hasAndroid && window.PetBridge.setHitMask) {
-      window.PetBridge.setHitMask(w | 0, h | 0, String.fromCharCode(...cells));
+      // 分块拼接：大数组展开 String.fromCharCode(...cells) 有栈溢出风险（M20）
+      let str = '';
+      const CHUNK = 8192;
+      for (let i = 0; i < cells.length; i += CHUNK) {
+        str += String.fromCharCode.apply(null, cells.subarray
+          ? cells.subarray(i, i + CHUNK) : cells.slice(i, i + CHUNK));
+      }
+      window.PetBridge.setHitMask(w | 0, h | 0, str);
     }
   },
 
@@ -308,20 +365,47 @@ export const bridge = {
     try { return await TAURI.core.invoke('cursor_pos'); } catch (e) { return null; }
   },
 
-  async sockStart(x0, y0, tx, ty, scale, skin, spriteOrSockBlack = '', maybeSpriteUrl = '') {
+  async sockPrepare(skin, spriteOrUrls = '') {
     if (!hasTauri) return;
-    const spriteUrl = typeof spriteOrSockBlack === 'string'
-      ? spriteOrSockBlack
-      : (typeof maybeSpriteUrl === 'string' ? maybeSpriteUrl : '');
+    const spriteUrls = (Array.isArray(spriteOrUrls) ? spriteOrUrls
+      : (typeof spriteOrUrls === 'string' && spriteOrUrls ? [spriteOrUrls] : []))
+      .filter(u => typeof u === 'string' && u);
     try {
-      await TAURI.core.invoke('sock_start',
-        { x0, y0, tx, ty, scale, skin, spriteUrl: spriteUrl || null });
+      await TAURI.core.invoke('sock_prepare',
+        { skin, spriteUrl: spriteUrls[0] || null, spriteUrls });
     } catch (e) { /* 忽略 */ }
+  },
+
+  // 飞袜窗口来源仲裁（M17）：sock_start 由 Rust 按调用窗口 label 记录
+  // owner 并返回代次 gen；本窗口记住自己的 gen，sockHide 带 gen，
+  // 别的桌宠的飞袜在飞时，本窗口的取消/收尾不会误关它。
+  async sockStart(x0, y0, tx, ty, scale, skin, spriteOrSockBlack = '', maybeSpriteUrl = '') {
+    if (!hasTauri) return null;
+    const spriteUrls = (Array.isArray(spriteOrSockBlack) ? spriteOrSockBlack
+      : (typeof spriteOrSockBlack === 'string' && spriteOrSockBlack ? [spriteOrSockBlack]
+        : (Array.isArray(maybeSpriteUrl) ? maybeSpriteUrl
+          : (typeof maybeSpriteUrl === 'string' && maybeSpriteUrl ? [maybeSpriteUrl] : []))))
+      .filter(u => typeof u === 'string' && u);
+    const seq = (this._sockReqSeq = (this._sockReqSeq || 0) + 1);
+    const req = TAURI.core.invoke('sock_start',
+      { x0, y0, tx, ty, scale, skin, spriteUrl: spriteUrls[0] || null, spriteUrls });
+    this._sockStartReq = req; // sockHide 先等它落定，拿到本轮 gen 再 hide
+    try {
+      const gen = await req;
+      if (seq === this._sockReqSeq && typeof gen === 'number') this._sockGen = gen;
+      return gen;
+    } catch (e) { return null; }
   },
 
   async sockHide() {
     if (!hasTauri) return;
-    try { await TAURI.core.invoke('sock_hide'); } catch (e) { /* 忽略 */ }
+    if (this._sockStartReq) {
+      try { await this._sockStartReq; } catch (e) { /* 忽略 */ }
+    }
+    try {
+      await TAURI.core.invoke('sock_hide',
+        { gen: typeof this._sockGen === 'number' ? this._sockGen : null });
+    } catch (e) { /* 忽略 */ }
   },
 
   async openPanel(page = 'home') {
@@ -334,6 +418,19 @@ export const bridge = {
     if (hasTauri) return await TAURI.core.invoke('close_panel');
     if (hasAndroid && window.PetBridge.closePanel) window.PetBridge.closePanel();
     else dispatch('panel-close', {});
+  },
+
+  async setPanelPrefill(text) {
+    if (hasTauri) {
+      try { await TAURI.core.invoke('set_panel_prefill', { text: String(text || '') }); } catch (e) { /* 忽略 */ }
+    }
+  },
+
+  async takePanelPrefill() {
+    if (hasTauri) {
+      try { return await TAURI.core.invoke('take_panel_prefill'); } catch (e) { return null; }
+    }
+    return null;
   },
 
   async registerHotkey(accel) {
@@ -420,8 +517,21 @@ export const bridge = {
 
   async saveCharacterAsset(charId, relPath, bytes, emitEvent = true) {
     if (hasTauri) {
-      const arr = bytes instanceof Uint8Array ? Array.from(bytes) : Array.from(new Uint8Array(bytes));
-      return await TAURI.core.invoke('save_character_asset', { charId, relPath, bytes: arr, emitEvent: !!emitEvent });
+      const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      return await TAURI.core.invoke('save_character_asset', buf, {
+        headers: {
+          'x-char-id': encodeURIComponent(String(charId || '')),
+          'x-rel-path': encodeURIComponent(String(relPath || '')),
+          'x-emit-event': emitEvent ? '1' : '0'
+        }
+      });
+    }
+    return null;
+  },
+
+  async deleteCharacterAsset(charId, relPath, emitEvent = true) {
+    if (hasTauri) {
+      return await TAURI.core.invoke('delete_character_asset', { charId, relPath, emitEvent: !!emitEvent });
     }
     return null;
   },
@@ -433,6 +543,10 @@ export const bridge = {
 
   async deleteCharacter(charId) {
     if (hasTauri) return await TAURI.core.invoke('delete_character', { charId });
+  },
+
+  async resetBuiltinCharacter() {
+    if (hasTauri) return await TAURI.core.invoke('reset_builtin_character');
   },
 
   async openCharactersDir() {
@@ -456,17 +570,23 @@ export const bridge = {
 
   async saveExportFile({ defaultName, filterName = '文件', filterExts = [], bytes }) {
     if (!hasTauri) return null;
-    const arr = bytes instanceof Uint8Array ? Array.from(bytes) : Array.from(new Uint8Array(bytes));
-    return await TAURI.core.invoke('save_export_file', {
-      defaultName: String(defaultName || 'export.bin'),
-      filterName: String(filterName || '文件'),
-      filterExts: Array.isArray(filterExts) ? filterExts : [],
-      bytes: arr
+    const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const exts = Array.isArray(filterExts) ? filterExts.join(',') : '';
+    return await TAURI.core.invoke('save_export_file', buf, {
+      headers: {
+        'x-default-name': encodeURIComponent(String(defaultName || 'export.bin')),
+        'x-filter-name': encodeURIComponent(String(filterName || '文件')),
+        'x-filter-exts': encodeURIComponent(exts)
+      }
     });
   },
 
   async openCalibrator(charId = null) {
     if (hasTauri) return await TAURI.core.invoke('open_calibrator', { charId });
+  },
+
+  async destroyCalibrator() {
+    if (hasTauri) return await TAURI.core.invoke('destroy_calibrator');
   },
 
   async quit() {
@@ -475,7 +595,7 @@ export const bridge = {
   },
 
   version() {
-    return (this.info && this.info.version) || '2.0.0';
+    return (this.info && this.info.version) || 'preview';
   },
 
   isDesktop() { return this.platform === 'desktop'; },

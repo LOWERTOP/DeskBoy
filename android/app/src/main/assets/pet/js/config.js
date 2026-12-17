@@ -1,8 +1,34 @@
 // 配置与动作定义：与旧版 pet.ini 完全兼容（单文件、可迁移）
 // 统一动作画布与“着地/屁股”定位基准（所有动作切换、拖拽放手均以 (anchorX, anchorY) 落坐对齐）
 export const POSE_CANVAS = { W: 600, H: 712, anchorX: 284, anchorY: 496 };
-// 被拎起（struggle）时白衣捏起尖端在原图中的精确坐标，拖拽时锁定跟随鼠标
-export const STRUGGLE_GRAB = { x: 169, y: 4 };
+// 被拎起（struggle）时捏起尖端/抓点在原图中的精确坐标，拖拽时锁定跟随鼠标
+export const STRUGGLE_GRAB = { x: 169, y: 6 };
+// 全部 9 套皮肤 struggle 抓取点（先生微调正装黑袜后按同一差值同步各皮肤）
+export const STRUGGLE_GRAB_BY_SKIN = {
+  std_black: { x: 165, y: 8 },
+  std_white: { x: 165, y: 8 },
+  vest_black: { x: 162, y: 7 },
+  vest_white: { x: 162, y: 7 },
+  summer_black_socks: { x: 192, y: 14 },
+  summer_white_socks: { x: 192, y: 14 },
+  summer_black_inner: { x: 192, y: 14 },
+  summer_white_inner: { x: 101, y: 84 },
+  summer_barefoot: { x: 192, y: 14 }
+};
+// 按皮肤覆盖落位锚点：清凉系 struggle 为正面直立姿态，裆部下缘与正装/背心斜身姿态不同
+export const POSE_LAYOUT_BY_SKIN = {
+  struggle: {
+    std_black: { ax: 171, ay: 293, s: 1.26 },
+    std_white: { ax: 171, ay: 293, s: 1.26 },
+    vest_black: { ax: 171, ay: 293, s: 1.26 },
+    vest_white: { ax: 171, ay: 293, s: 1.26 },
+    summer_black_socks: { ax: 211, ay: 320, s: 1.2 },
+    summer_white_socks: { ax: 214, ay: 320, s: 1.2 },
+    summer_black_inner: { ax: 215, ay: 328, s: 1.2 },
+    summer_white_inner: { ax: 217, ay: 324, s: 1.2 },
+    summer_barefoot: { ax: 217, ay: 324, s: 1.2 }
+  }
+};
 export const HIP_RATIO = POSE_CANVAS.anchorY / POSE_CANVAS.H;
 export const DEFAULT_SCALE = 0.3;
 export const SCALE_MIN = 0.15;
@@ -12,32 +38,39 @@ export const FPS = 30;
 
 // 各动作原图像素坐标系下的“着地/屁股”定位锚点 (ax, ay) 及等比例体型校正系数 s
 export const POSE_LAYOUT = {
-  glance:   { ax: 184, ay: 390, s: 1.00 },
-  doze:     { ax: 165, ay: 390, s: 1.00 },
-  sad:      { ax: 165, ay: 392, s: 0.97 },
-  phone:    { ax: 168, ay: 368, s: 0.97 },
-  bored:    { ax: 168, ay: 368, s: 0.98 },
-  blank:    { ax: 162, ay: 366, s: 1.00 },
-  surprise: { ax: 173, ay: 366, s: 0.92 },
-  stretch:  { ax: 152, ay: 375, s: 1.05 }, // 举手帧按躯干宽/头顶-锚点距校正，与坐姿体型一致
-  yawn:     { ax: 163, ay: 364, s: 0.98 },
-  laugh:    { ax: 180, ay: 386, s: 1.02 },
-  laugh2:   { ax: 175, ay: 385, s: 1.00 },
-  typing:   { ax: 165, ay: 370, s: 1.00 },
-  shy:      { ax: 203, ay: 392, s: 1.00 },
-  struggle: { ax: 144, ay: 283, s: 1.10 },
-  fall:     { ax: 160, ay: 352, s: 1.05 },
-  tumble:   { ax: 215, ay: 166, s: 1.05 },
-  sign:     { ax: 195, ay: 383, s: 1.00 },
-  sock1:    { ax: 258, ay: 352, s: 1.03 },
-  sock2:    { ax: 188, ay: 350, s: 1.05 },
-  sock3:    { ax: 243, ay: 354, s: 1.12 },
-  sock4:    { ax: 158, ay: 352, s: 1.00 },
-  sock5:    { ax: 171, ay: 340, s: 1.02 },
-  music:    { ax: 199, ay: 408, s: 0.98 },
-  music2:   { ax: 199, ay: 409, s: 0.98 },
-  music3:   { ax: 200, ay: 410, s: 0.98 },
-  huglegs:  { ax: 244, ay: 442, s: 0.88 } // 锚点=裆部下方（先生示例图蓝色十字换算，426x525基准）
+  glance: { ax: 184, ay: 390, s: 1 },
+  doze: { ax: 165, ay: 390, s: 1 },
+  sad: { ax: 165, ay: 392, s: 0.97 },
+  phone: { ax: 168, ay: 368, s: 1.05 },
+  bored: { ax: 168, ay: 368, s: 1.05 },
+  blank: { ax: 186, ay: 371, s: 1.06 },
+  surprise: { ax: 173, ay: 366, s: 1.08 },
+  stretch: { ax: 152, ay: 375, s: 1.25 },
+  yawn: { ax: 185, ay: 366, s: 1.07 },
+  laugh: { ax: 180, ay: 386, s: 1.05 },
+  laugh2: { ax: 175, ay: 385, s: 1.07 },
+  typing: { ax: 178, ay: 368, s: 1.07 },
+  shy: { ax: 203, ay: 392, s: 1 },
+  struggle: { ax: 152, ay: 298, s: 1.1 },
+  fall: { ax: 160, ay: 352, s: 1.26 },
+  tumble: { ax: 222, ay: 164, s: 1.27 },
+  sign: { ax: 195, ay: 383, s: 1.14 },
+  sock1: { ax: 258, ay: 352, s: 1.12 },
+  sock2: { ax: 205, ay: 349, s: 1.15 },
+  sock3: { ax: 243, ay: 354, s: 1.12 },
+  sock4: { ax: 178, ay: 346, s: 1.26 },
+  sock5: { ax: 171, ay: 340, s: 1.12 },
+  music: { ax: 199, ay: 408, s: 0.98 },
+  music2: { ax: 199, ay: 409, s: 0.98 },
+  music3: { ax: 200, ay: 410, s: 0.98 },
+  huglegs: { ax: 195, ay: 462, s: 0.88 },
+  sniff: { ax: 203, ay: 387, s: 1.07 },
+  sitgrieve: { ax: 212, ay: 395, s: 1.06 },
+  scratch: { ax: 210, ay: 396, s: 1.06 },
+  footup: { ax: 167, ay: 364, s: 1.16 },
+  liechin: { ax: 299, ay: 341, s: 0.99 },
+  liehead: { ax: 304, ay: 357, s: 0.99 },
+  lieknee: { ax: 301, ay: 373, s: 0.98 }
 };
 
 // 动作：键名 → 素材前缀
@@ -51,18 +84,31 @@ export const FILES = [
   ['sock1', 'sock1'], ['sock2', 'sock2'], ['sock3', 'sock3'],
   ['sock4', 'sock4'], ['sock5', 'sock5'],
   ['music', 'hp1'], ['music2', 'hp2'], ['music3', 'hp3'],
-  ['huglegs', 'huglegs']
+  ['huglegs', 'huglegs'], ['sniff', 'sniff'], ['sitgrieve', 'sitgrieve'],
+  ['scratch', 'scratch'], ['footup', 'footup'],
+  ['liechin', 'liechin'], ['liehead', 'liehead'], ['lieknee', 'lieknee']
 ];
 
+// 动作顺序：常规动作在前，触发动作（NO_LOOP）在后，物理交互（被拎起挣扎/松手飞出/落地翻滚）排在最后
 export const ACTIONS = [
   ['glance', '张望'], ['doze', '犯困托腮'], ['sad', '睡着'],
   ['phone', '玩手机'], ['bored', '刺眼'], ['blank', '发呆'],
   ['surprise', '惊讶'], ['stretch', '伸懒腰'], ['yawn', '打哈欠'],
-  ['laugh', '开心大笑'], ['laugh2', '开心大笑 B'], ['typing', '敲键盘'],
-  ['shy', '害羞挠头'], ['struggle', '被拎起挣扎'], ['fall', '松手飞出'],
-  ['tumble', '落地翻滚'], ['sign', '举牌提醒'], ['sock', '扔袜子'],
-  ['music', '戴耳机听歌'], ['huglegs', '委屈抱腿']
+  ['laugh', '开心大笑'], ['laugh2', '开心大笑 B'],
+  ['huglegs', '委屈抱腿'], ['sniff', '闻袜委屈'],
+  ['sitgrieve', '委屈静坐'], ['scratch', '挠头委屈'], ['footup', '抬脚委屈'],
+  ['liechin', '侧卧托腮'], ['liehead', '侧卧撑头'], ['lieknee', '侧卧扶膝'],
+  ['typing', '敲键盘'], ['shy', '害羞挠头'], ['sign', '举牌提醒'],
+  ['sock', '扔袜子'], ['music', '戴耳机听歌'],
+  ['struggle', '被拎起挣扎'], ['fall', '松手飞出'], ['tumble', '落地翻滚']
 ];
+
+const TAIL_ACTIONS = ['struggle', 'fall', 'tumble'];
+function moveTailActionsToEnd(list) {
+  const tail = new Set(TAIL_ACTIONS);
+  const tailOrder = TAIL_ACTIONS.filter(k => list.includes(k));
+  return [...list.filter(k => !tail.has(k)), ...tailOrder];
+}
 
 export const NO_LOOP = ['typing', 'shy', 'struggle', 'fall', 'tumble', 'sign',
   'sock', 'sock1', 'sock2', 'sock3', 'sock4', 'sock5', 'music', 'music2', 'music3'];
@@ -72,8 +118,8 @@ export const SKINS = [
   ['std_black', '正装 · 黑袜'], ['std_white', '正装 · 白袜'],
   ['vest_black', '背心 · 黑袜'], ['vest_white', '背心 · 白袜'],
   ['summer_black_socks', '清凉 · 黑袜'], ['summer_white_socks', '清凉 · 白袜'],
-  ['summer_black_inner', '清凉版·黑内'], ['summer_white_inner', '清凉版·白内'],
-  ['summer_barefoot', '清凉版·光脚']
+  ['summer_black_inner', '清凉 · 黑内'], ['summer_white_inner', '清凉 · 白内'],
+  ['summer_barefoot', '清凉 · 光脚']
 ];
 export const SKIN_DIRS = {
   std_black: 'standard/black_socks',
@@ -99,39 +145,236 @@ export const POSE_REF = {
   sock1: [426, 517], sock2: [426, 517], sock3: [426, 517],
   sock4: [394, 525], sock5: [394, 525],
   music: [412, 525], music2: [412, 525], music3: [412, 525],
-  huglegs: [426, 525]
+  huglegs: [426, 525], sniff: [426, 525], sitgrieve: [426, 525],
+  scratch: [426, 525], footup: [426, 525],
+  liechin: [640, 400], liehead: [640, 400], lieknee: [640, 400]
 };
 
-// 睁眼动作的粗略眼位（原图像素坐标），用于合成闭眼帧
-export const EYE_COARSE = {
-  phone: [[139, 132, 204, 187], [189, 127, 259, 182]],
-  blank: [[214, 96, 276, 150], [260, 104, 330, 170]],
-  surprise: [[168, 105, 218, 158], [222, 108, 278, 160]],
-  typing: [[138, 176, 196, 212], [240, 172, 296, 208]],
-  doze: [[186, 145, 243, 179], [253, 143, 306, 177]],
-  fall: [[157, 110, 197, 150], [192, 105, 232, 145]],
-  music: [[142, 108, 180, 148], [180, 122, 230, 162]],
-  music2: [[174, 124, 226, 160], [240, 126, 288, 162]],
-  music3: [[210, 120, 264, 156], [274, 120, 306, 152]],
-  sock1: [[205, 132, 247, 166], [255, 130, 301, 162]],
-  sock2: [[201, 98, 245, 132], [251, 100, 297, 134]],
-  sock3: [[225, 114, 263, 148], [271, 110, 308, 144]],
-  sock5: [[121, 66, 179, 102], [179, 68, 221, 102]]
-};
+// 睁眼动作的精确眼位 OBB（原帧像素坐标，与 POSE_REF 同坐标系，支持可选旋转角 [x0,y0,x1,y1,deg]）：
+// 全部 26 个睁眼静态帧均已按 9 套皮肤逐帧校准并覆盖闭合角度（sad/bored/stretch/yawn/laugh/laugh2/sign 本身闭眼）。
+export const EYE_COARSE = {};
 export const EYE_FIXED = {
-  typing: [[159, 167, 189, 190], [211, 164, 250, 187]],
-  shy: [[238, 137, 277, 163], [298, 136, 321, 162]],
-  glance: [[241, 127, 276, 155], [296, 127, 313, 154]],
-  huglegs: [[161, 192, 198, 215], [221, 188, 269, 210]],
-  sock4: [[209, 119, 231, 132], [246, 110, 275, 125]]
+  glance: [[178, 121, 210, 148], [231, 121, 248, 144]],
+  doze: [[119, 145, 158, 166, -10.6], [184, 143, 219, 161, 5.2]],
+  phone: [[104, 149, 124, 171, 5], [144, 142, 180, 168, -13.3]],
+  blank: [[160, 105, 191, 126, 20], [211, 127, 249, 152, 27.4]],
+  surprise: [[133, 118, 164, 147, -6.2], [188, 119, 224, 150, 12.1]],
+  typing: [[96, 161, 125, 182, 7.2], [150, 157, 184, 178, -8.5]],
+  shy: [[191, 131, 224, 154], [249, 128, 271, 153]],
+  struggle: [[274, 68, 300, 86, 42], [303, 92, 330, 113, 42]],
+  fall: [[74, 116, 100, 135, -28.3], [116, 107, 137, 127]],
+  tumble: [[386, 80, 410, 94, 37.5]],
+  sock1: [[190, 130, 221, 152, -3], [241, 128, 272, 150, -3]],
+  sock2: [[187, 94, 215, 119], [237, 95, 266, 121]],
+  sock3: [[207, 111, 236, 134], [254, 108, 282, 132]],
+  sock4: [[169, 118, 192, 133, -10], [207, 110, 233, 127, -10]],
+  sock5: [[99, 71, 130, 96], [146, 71, 172, 96]],
+  music: [[116, 114, 139, 139, 22], [157, 130, 192, 161, 22]],
+  music2: [[155, 131, 189, 155], [216, 132, 249, 157]],
+  music3: [[191, 126, 226, 150], [249, 124, 272, 149]],
+  huglegs: [[141, 194, 172, 211, 5], [203, 191, 242, 209, 10.8]],
+  sniff: [[190, 147, 219, 165, 14], [237, 155, 256, 173, 23.6]],
+  sitgrieve: [[220, 162, 252, 179, 8], [271, 167, 287, 183, 3.4]],
+  scratch: [[220, 163, 252, 178, 11.9], [272, 169, 289, 183, -0.3]],
+  footup: [[138, 113, 168, 130, 4.7], [187, 121, 208, 139, 19.7]],
+  liechin: [[494, 124, 527, 150, 28], [547, 150, 572, 174, 23]],
+  liehead: [[502, 174, 534, 203, 25], [550, 198, 580, 226, 25]],
+  lieknee: [[471, 78, 495, 106, 23], [519, 100, 552, 129, 23]]
 };
 
-export const DEFAULT_LOOP = ['glance', 'doze', 'sad', 'phone', 'bored', 'blank',
-  'surprise', 'stretch', 'yawn', 'laugh', 'laugh2', 'huglegs'];
+// 先生微调的眨眼开关与时序（character.json）：交互/动画动作关闭，单图睁眼动作开启
+export const BLINK_CONFIG = {
+  glance: { mode: 'auto' },
+  doze: { mode: 'auto' },
+  sad: { mode: 'none' },
+  phone: { mode: 'auto' },
+  bored: { mode: 'none' },
+  blank: { mode: 'auto' },
+  surprise: { mode: 'auto' },
+  stretch: { mode: 'none' },
+  yawn: { mode: 'none' },
+  laugh: { mode: 'none' },
+  laugh2: { mode: 'none' },
+  huglegs: { mode: 'auto', gap: [2, 6], dur: [0.12, 0.3] },
+  sniff: { mode: 'auto', gap: [2, 6], dur: [0.12, 0.3] },
+  sitgrieve: { mode: 'auto', gap: [2, 6], dur: [0.12, 0.3] },
+  scratch: { mode: 'auto', gap: [2, 6], dur: [0.12, 0.3] },
+  footup: { mode: 'auto', gap: [2, 6], dur: [0.12, 0.3] },
+  liechin: { mode: 'auto', gap: [2, 6], dur: [0.12, 0.3] },
+  liehead: { mode: 'auto', gap: [2, 6], dur: [0.12, 0.3] },
+  lieknee: { mode: 'auto' },
+  typing: { mode: 'auto' },
+  shy: { mode: 'auto' },
+  struggle: { mode: 'off' },
+  fall: { mode: 'off' },
+  tumble: { mode: 'off' },
+  sign: { mode: 'none' },
+  sock: { mode: 'off' },
+  music: { mode: 'off' }
+};
+
+const _VEST_AND_SUMMER = [
+  'vest_black', 'vest_white',
+  'summer_black_socks', 'summer_white_socks',
+  'summer_black_inner', 'summer_white_inner', 'summer_barefoot'
+];
+const _ALL_SUMMER = [
+  'summer_black_socks', 'summer_white_socks',
+  'summer_black_inner', 'summer_white_inner', 'summer_barefoot'
+];
+const _mapSkins = (skins, val) => Object.fromEntries(skins.map(s => [s, val]));
+
+// 按皮肤覆盖精确眼位（跨皮肤头位/体型偏移动作已全部对齐；未列出的皮肤沿用 EYE_FIXED）
+export const EYE_FIXED_BY_SKIN = {
+  glance: {
+    std_black: [[187, 119, 219, 147], [239, 120, 255, 142]],
+    std_white: [[187, 119, 219, 147], [239, 120, 255, 142]],
+    vest_black: [[183, 120, 215, 148], [235, 122, 252, 144]],
+    vest_white: [[182, 121, 215, 148], [237, 122, 252, 143]],
+    summer_white_socks: [[176, 121, 209, 149], [229, 121, 245, 144]],
+    summer_black_inner: [[176, 121, 208, 149], [229, 121, 245, 144]],
+    summer_white_inner: [[176, 121, 208, 149], [229, 121, 245, 144]],
+    summer_barefoot: [[175, 120, 207, 148], [228, 120, 244, 143]]
+  },
+  doze: {
+    std_black: [[125, 148, 165, 169, -10.6], [191, 146, 227, 164, 5.2]],
+    std_white: [[125, 148, 165, 169, -10.6], [191, 146, 227, 164, 5.2]],
+    vest_black: [[115, 149, 157, 170, -10.6], [185, 148, 222, 166, 5.2]],
+    vest_white: [[115, 149, 157, 170, -10.6], [185, 147, 222, 166, 5.2]],
+    summer_black_socks: [[119, 142, 158, 163, -10.6], [184, 140, 219, 158, 5.2]],
+    summer_white_socks: [[119, 142, 158, 163, -10.6], [184, 140, 219, 158, 5.2]],
+    summer_black_inner: [[117, 145, 157, 166, -10.6], [182, 143, 218, 161, 5.2]],
+    summer_white_inner: [[119, 142, 158, 163, -10.6], [184, 140, 219, 158, 5.2]]
+  },
+  phone: {
+    std_black: [[92, 149, 115, 171, 5], [136, 142, 172, 168, -13.3]],
+    std_white: [[92, 149, 115, 171, 5], [136, 142, 172, 168, -13.3]],
+    vest_black: [[104, 149, 124, 171, 5], [145, 142, 181, 171, -13.3]],
+    vest_white: [[104, 149, 124, 171, 5], [145, 142, 181, 171, -13.3]],
+    summer_black_socks: [[104, 149, 120, 171, 5], [144, 142, 180, 168, -13.3]],
+    summer_black_inner: [[90, 146, 128, 174, 5], [144, 142, 180, 168, -13.3]]
+  },
+  blank: {
+    std_black: [[160, 106, 191, 128, 20], [211, 128, 248, 154, 27.4]],
+    std_white: [[160, 106, 191, 128, 20], [211, 128, 248, 154, 27.4]],
+    vest_black: [[159, 106, 190, 128, 20], [209, 130, 247, 155, 27.4]],
+    vest_white: [[158, 106, 190, 128, 20], [209, 130, 247, 155, 27.4]],
+    summer_black_socks: [[160, 103, 192, 125, 20], [212, 125, 249, 151, 27.4]],
+    summer_white_socks: [[160, 103, 192, 125, 20], [212, 125, 249, 151, 27.4]],
+    summer_black_inner: [[160, 103, 191, 125, 20], [211, 126, 249, 151, 27.4]],
+    summer_white_inner: [[160, 103, 192, 125, 20], [212, 125, 249, 151, 27.4]]
+  },
+  surprise: {
+    summer_black_socks: [[134, 118, 170, 146, -6.2], [188, 116, 224, 147, 12.1]],
+    summer_white_socks: [[134, 118, 170, 146, -6.2], [188, 116, 224, 147, 12.1]],
+    summer_white_inner: [[134, 118, 170, 146, -6.2], [188, 116, 224, 147, 12.1]]
+  },
+  huglegs: {
+    std_black: [[186, 154, 219, 176, 5], [246, 161, 271, 182, 10.8]],
+    std_white: [[188, 154, 219, 176, 5], [245, 161, 269, 182, 10.8]]
+  },
+  liechin: {
+    std_black: [[494, 117, 526, 144, 28], [546, 144, 571, 168, 23]],
+    std_white: [[494, 118, 526, 145, 27], [546, 144, 572, 168, 22]]
+  },
+  liehead: {
+    vest_white: [[502, 172, 534, 203, 26], [550, 198, 580, 226, 26]]
+  },
+  lieknee: {
+    std_black: [[469, 78, 493, 105, 23], [517, 100, 550, 128, 23]],
+    std_white: [[470, 76, 494, 106, 24], [518, 100, 550, 129, 24]],
+    summer_white_socks: [[471, 74, 495, 102, 23], [520, 97, 553, 125, 23]]
+  },
+  typing: {
+    vest_black: [[101, 161, 130, 182, 7.2], [155, 158, 189, 179, -8.5]],
+    vest_white: [[101, 161, 130, 182, 7.2], [155, 158, 189, 179, -8.5]],
+    summer_black_socks: [[99, 159, 128, 180, 7.2], [153, 156, 187, 177, -8.5]],
+    summer_white_socks: [[99, 159, 128, 180, 7.2], [153, 156, 187, 177, -8.5]],
+    summer_black_inner: [[99, 159, 128, 180, 7.2], [153, 156, 187, 177, -8.5]],
+    summer_white_inner: [[99, 159, 128, 180, 7.2], [153, 156, 187, 177, -8.5]],
+    summer_barefoot: [[99, 159, 128, 180, 7.2], [153, 156, 187, 177, -8.5]]
+  },
+  shy: {
+    summer_black_socks: [[191, 127, 224, 150], [249, 124, 271, 149]],
+    summer_white_socks: [[191, 127, 224, 150], [249, 124, 271, 149]],
+    summer_black_inner: [[191, 127, 224, 150], [249, 124, 271, 149]],
+    summer_white_inner: [[191, 127, 224, 150], [249, 124, 271, 149]],
+    summer_barefoot: [[191, 127, 224, 150], [249, 124, 271, 149]]
+  },
+  struggle: {
+    summer_black_socks: [[186, 91, 217, 117, 6], [233, 96, 258, 122, 6]],
+    summer_white_socks: [[184, 86, 217, 115, 4], [232, 91, 258, 119, 4]],
+    summer_black_inner: [[190, 86, 222, 117], [237, 87, 264, 117]],
+    summer_white_inner: [[183, 81, 219, 111, 2], [233, 84, 261, 112, 2]],
+    summer_barefoot: [[175, 86, 210, 115, 4], [224, 89, 249, 117, 4]]
+  },
+  tumble: {
+    vest_black: [[385, 82, 409, 100, 15], [418, 91, 429, 106, 15]],
+    vest_white: [[385, 82, 409, 100, 15], [418, 91, 429, 106, 15]],
+    summer_black_socks: [[385, 82, 409, 100, 15], [418, 91, 429, 106, 15]],
+    summer_white_socks: [[385, 82, 409, 100, 15], [418, 91, 429, 106, 15]],
+    summer_black_inner: [[385, 82, 409, 100, 15], [418, 91, 429, 106, 15]],
+    summer_white_inner: [[385, 82, 409, 100, 15], [418, 91, 429, 106, 15]],
+    summer_barefoot: [[385, 82, 409, 100, 15], [418, 91, 429, 106, 15]]
+  },
+  sock5: {
+    vest_black: [[112, 70, 143, 95], [159, 70, 185, 95]],
+    vest_white: [[112, 70, 143, 95], [159, 70, 185, 95]],
+    summer_black_socks: [[112, 70, 143, 95], [159, 70, 185, 95]],
+    summer_white_socks: [[112, 70, 143, 95], [159, 70, 185, 95]],
+    summer_black_inner: [[114, 70, 145, 95], [161, 70, 187, 95]],
+    summer_white_inner: [[114, 70, 145, 95], [161, 70, 187, 95]],
+    summer_barefoot: [[114, 70, 145, 95], [161, 70, 187, 95]]
+  }
+};
+
+// 坐姿小腿以下微动选区（归一化原图坐标 + 旋转角）：严格位于膝盖下方，不触碰大腿、短裤、手部或小腿以外区域
+export const MICRO_MOTION = {
+  glance: { enabled: true, box: [0.208, 0.785, 0.88, 0.974], angle: -1, mode: 'sway', amp: 4.5, period: 3.2 },
+  doze: { enabled: true, box: [0.16, 0.79, 0.909, 0.99], angle: -1.2, mode: 'sway', amp: 4, period: 3.6 },
+  sad: { enabled: true, box: [0.16, 0.792, 0.894, 0.99], angle: -0.6, mode: 'sway', amp: 3, period: 4.2 },
+  phone: { enabled: true, box: [0.063, 0.779, 0.656, 0.968], angle: 6.5, mode: 'sway', amp: 4.5, period: 3.2 },
+  bored: { enabled: true, box: [0.059, 0.779, 0.646, 0.957], angle: 7.3, mode: 'sway', amp: 4, period: 3.4 },
+  blank: { enabled: true, box: [0.078, 0.785, 0.663, 0.959], angle: 10, mode: 'sway', amp: 4, period: 3.4 },
+  surprise: { enabled: true, box: [0.058, 0.782, 0.594, 0.96], angle: 8.5, mode: 'sway', amp: 4.5, period: 2.8 },
+  stretch: { enabled: true, box: [0.073, 0.81, 0.549, 0.966], angle: 8, mode: 'sway', amp: 4, period: 3.2 },
+  yawn: { enabled: true, box: [0.067, 0.784, 0.597, 0.967], angle: 10.8, mode: 'sway', amp: 4, period: 3.4 },
+  laugh: { enabled: true, box: [0.16, 0.77, 0.648, 0.955], angle: 0, mode: 'sway', amp: 5, period: 2.6 },
+  laugh2: { enabled: true, box: [0.16, 0.77, 0.609, 0.99], angle: 0, mode: 'sway', amp: 5, period: 2.6 },
+  typing: { enabled: true, box: [0.103, 0.784, 0.667, 0.969], angle: 5.2, mode: 'sway', amp: 4.5, period: 2.4 },
+  shy: { enabled: true, box: [0.2, 0.8, 0.88, 0.99], angle: 0, mode: 'sway', amp: 4.5, period: 3 },
+  sign: { enabled: true, box: [0.16, 0.79, 0.86, 0.99], angle: 0, mode: 'sway', amp: 4.5, period: 3 },
+  music: { enabled: true, box: [0.14, 0.8, 0.86, 0.99], angle: 0, mode: 'sway', amp: 5, period: 2.4 },
+  music2: { enabled: true, box: [0.14, 0.8, 0.86, 0.99], angle: 0, mode: 'sway', amp: 5, period: 2.4 },
+  music3: { enabled: true, box: [0.14, 0.8, 0.86, 0.99], angle: 0, mode: 'sway', amp: 5, period: 2.4 },
+  sock1: { enabled: true, box: [0.26, 0.78, 0.88, 0.99], angle: 0, mode: 'sway', amp: 4, period: 2.8 },
+  sock2: { enabled: true, box: [0.33, 0.78, 0.66, 0.99], angle: 0, mode: 'sway', amp: 4.5, period: 2.8 },
+  sock3: { enabled: true, box: [0.34, 0.75, 0.86, 0.99], angle: 5, mode: 'sway', amp: 4.5, period: 2.8 },
+  sock4: { enabled: true, box: [0.12, 0.77, 0.68, 0.99], angle: 5, mode: 'sway', amp: 4.5, period: 2.8 },
+  sock5: { enabled: true, box: [0.2, 0.77, 0.72, 0.99], angle: 4, mode: 'sway', amp: 4.5, period: 2.8 },
+  sitgrieve: { enabled: true, box: [0.12, 0.808, 0.88, 0.99], angle: 0, mode: 'nod', amp: 3.5, period: 3.6 },
+  scratch: { enabled: true, box: [0.12, 0.797, 0.88, 0.99], angle: -0.8, mode: 'nod', amp: 3.5, period: 3.6 },
+  sniff: { enabled: true, box: [0.543, 0.825, 0.737, 0.991], angle: -63.1, mode: 'nod', amp: 3.5, period: 3.4 },
+  footup: { enabled: true, box: [0.201, 0.779, 0.447, 0.989], angle: -22, mode: 'nod', amp: 4, period: 3.2 },
+  huglegs: { enabled: true, box: [0.531, 0.856, 0.891, 0.996], angle: -12.1, mode: 'nod', amp: 3, period: 3.6 },
+  liechin: { enabled: true, box: [0.105, 0.526, 0.309, 0.688], angle: -0.6, mode: 'sway', amp: 6, period: 3 },
+  liehead: { enabled: true, box: [0.109, 0.577, 0.278, 0.728], angle: 0, mode: 'sway', amp: 4, period: 3 },
+  lieknee: { enabled: true, box: [0.007, 0.536, 0.227, 1], angle: 0, mode: 'sway', amp: 6, period: 3 },
+  fall: { enabled: true, box: [0.156, 0.688, 0.683, 1], angle: 0, mode: 'sway', amp: 6, period: 3 },
+  tumble: { enabled: true, box: [0.002, 0.004, 0.386, 1], angle: 0, mode: 'nod', amp: 6, period: 3 }
+};
+
+export const MICRO_MOTION_BY_SKIN = {
+  huglegs: _mapSkins(_VEST_AND_SUMMER, { enabled: true, box: [0.109, 0.856, 0.469, 0.996], angle: 12.1, mode: 'nod', amp: 3, period: 3.6 }),
+  sock5:   _mapSkins(_VEST_AND_SUMMER, { enabled: true, box: [0.23, 0.77, 0.76, 0.99], angle: 4, mode: 'sway', amp: 4.5, period: 2.8 })
+};
+
+// 默认激活全部非触发动作（idle+oneshot，含新增委屈四动作）；触发动作（NO_LOOP）默认不进循环
+export const DEFAULT_LOOP = ACTIONS.map(a => a[0]).filter(k => !NO_LOOP.includes(k));
 
 export const DEFAULTS = {
   pet: {
-    ver: 4, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
+    ver: 8, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
     character: 'dazhuang',
     follow: 0, pin: 0, seq: 0, key_log: 1, pin_topmost: 0,
     loop: DEFAULT_LOOP.slice(),
@@ -148,14 +391,18 @@ export const DEFAULTS = {
     snap_edge: 0,
     // 新建文件夹时偷偷传送过来围观
     peek_folder: 0,
-    // 按住鼠标出现圆环快捷菜单
-    ring_menu: 1,
-    // 截图快捷键
+    // 按住鼠标出现圆环快捷菜单（默认关闭）
+    ring_menu: 0,
+    // 截图功能开关（默认关闭）与快捷键
+    shot_enabled: 0,
     shot_key: 'Ctrl+Alt+S',
     // 桌面右键菜单「召唤大壮」
     summon_menu: 0,
     // 额外的大壮数量（0~5）
-    instances: 0
+    instances: 0,
+    // 网络代理设置（system: 跟随系统代理 / direct: 直连 / custom: 自定义代理）
+    proxy_mode: 'system',
+    proxy_url: ''
   },
   stat: { date: '', touch: 0, keys: 0, secs: 0, total: 0 },
   chars: {},
@@ -165,13 +412,13 @@ export const DEFAULTS = {
 
 const BOOL_KEYS = new Set(['follow', 'pin', 'seq', 'clip', 'music', 'remember',
   'sock_black', 'autostart', 'right_click', 'key_log', 'pin_topmost', 'beta_update',
-  'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'summon_menu']);
+  'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_enabled', 'summon_menu']);
 const NUM_KEYS = new Set(['ver', 'x', 'y', 'scale', 'hip', 'music_peak',
   'backlight', 'instances']);
 const LIST_KEYS = new Set(['loop', 'action_order']);
 
 export function parseIni(text) {
-  const sections = {};
+  const sections = Object.create(null);
   const order = [];
   let cur = null;
   for (const raw of String(text || '').split(/\r?\n/)) {
@@ -180,7 +427,7 @@ export function parseIni(text) {
     const m = line.match(/^\[(.+)\]$/);
     if (m) {
       cur = m[1].trim();
-      if (!sections[cur]) { sections[cur] = {}; order.push(cur); }
+      if (!sections[cur]) { sections[cur] = Object.create(null); order.push(cur); }
       continue;
     }
     const i = line.indexOf('=');
@@ -191,9 +438,34 @@ export function parseIni(text) {
   return { sections, order };
 }
 
+// ini 单行值编码（S13）：提醒/圆环文本含换行、制表或首尾空格时，
+// 直接写入会把第二行解析成新键/伪造 section。需要转义时写成带
+// \u0001 标记的 JSON 字符串，读取时识别标记还原；普通文本（尤其
+// Windows 路径的反斜杠）原样写入，旧 ini 完全兼容、不误解码。
+const INI_ENC_MARK = '\u0001';
+export function encodeIniText(v) {
+  const t = String(v == null ? '' : v);
+  if (!/[\r\n\t]/.test(t) && t === t.trim()) return t;
+  return JSON.stringify(INI_ENC_MARK + t);
+}
+export function decodeIniText(v) {
+  const t = String(v == null ? '' : v);
+  if (t.startsWith('"')) {
+    try {
+      const parsed = JSON.parse(t);
+      if (typeof parsed === 'string' && parsed.startsWith(INI_ENC_MARK)) {
+        return parsed.slice(INI_ENC_MARK.length);
+      }
+    } catch (_) { /* 非编码值，原样返回 */ }
+  }
+  return t;
+}
+// 枚举/id 类单行字段：剔除换行与 section 括号，防写坏 ini 结构
+const iniSingleLine = v => String(v == null ? '' : v).replace(/[\r\n\[\]]+/g, ' ').trim();
+
 function boolOf(v, dflt) {
   if (v === undefined) return dflt;
-  return !['0', 'false', 'False', 'off'].includes(String(v));
+  return !['', '0', 'false', 'no', 'off'].includes(String(v).trim().toLowerCase());
 }
 
 export function loadConfig(text, availableKeys) {
@@ -231,6 +503,9 @@ export function loadConfig(text, availableKeys) {
   // 跟随窗口+固定到窗体合并为吸附窗口(follow)：旧配置 follow=1且pin=1 表示固定不动，迁移为吸附关
   if (cfg.pet.follow && cfg.pet.pin) cfg.pet.follow = 0;
   cfg.pet.pin = 0;
+  const pm = String(cfg.pet.proxy_mode || 'system').trim().toLowerCase();
+  cfg.pet.proxy_mode = ['system', 'direct', 'custom'].includes(pm) ? pm : 'system';
+  cfg.pet.proxy_url = String(cfg.pet.proxy_url || '').trim();
 
   const avail = availableKeys && availableKeys.length ? availableKeys : ACTIONS.map(a => a[0]);
   const allowed = new Set(avail);
@@ -238,6 +513,30 @@ export function loadConfig(text, availableKeys) {
   order = order.concat(avail.filter(k => !order.includes(k)));
   cfg.pet.action_order = order;
   let loop = (cfg.pet.loop || []).filter((k, i, a) => allowed.has(k) && a.indexOf(k) === i);
+  // ver<6 迁移：默认激活全部非触发动作，已有用户配置补入缺失的非触发动作（仅一次，保存后 ver=7 不再补）
+  const hasExplicitLoop = typeof pet.loop === 'string';
+  const migrateLoopV5 = (cfg.pet.ver || 0) < 6;
+  const migrateOrderV7 = (cfg.pet.ver || 0) < 7;
+  const migrateOrderV8 = (cfg.pet.ver || 0) < 8;
+  if (migrateLoopV5) {
+    if (!hasExplicitLoop || loop.length > 0) {
+      for (const k of DEFAULT_LOOP) if (allowed.has(k) && !loop.includes(k)) loop.push(k);
+    }
+    cfg.pet.ver = 6;
+  }
+  // ver<7 迁移：触发动作统一移到动作顺序最后（组内相对顺序不变，仅一次）
+  if (migrateOrderV7) {
+    cfg.pet.action_order = [
+      ...cfg.pet.action_order.filter(k => !NO_LOOP.includes(k)),
+      ...cfg.pet.action_order.filter(k => NO_LOOP.includes(k))
+    ];
+    cfg.pet.ver = 7;
+  }
+  // ver<8 迁移：被拎起挣扎/松手飞出/落地翻滚统一排到动作顺序最后（仅一次）
+  if (migrateOrderV8) {
+    cfg.pet.action_order = moveTailActionsToEnd(cfg.pet.action_order);
+    cfg.pet.ver = 8;
+  }
   if (!loop.length) {
     loop = DEFAULT_LOOP.filter(k => allowed.has(k));
     if (!loop.length) loop = order.slice(0, 1);
@@ -257,14 +556,14 @@ export function loadConfig(text, availableKeys) {
     const s = ini.sections[name];
     const due = parseFloat(s.due);
     if (!s.text || !Number.isFinite(due)) continue;
-    cfg.reminders.push({ id: name, due, text: s.text, daily: s.daily === '1' });
+    cfg.reminders.push({ id: name, due, text: decodeIniText(s.text), daily: s.daily === '1' });
   }
   cfg.reminders.sort((a, b) => a.due - b.due);
   cfg.nextRemindId = 1 + cfg.reminders.reduce((m, r) => {
     const n = parseInt(r.id.slice(1), 10) || 0;
     return Math.max(m, n);
   }, 0);
-  cfg.chars = {};
+  cfg.chars = Object.create(null);
   for (const name of ini.order) {
     if (!name.startsWith('char:')) continue;
     const cid = name.slice(5).trim();
@@ -292,6 +591,21 @@ export function loadConfig(text, availableKeys) {
       summer_white_shorts: 'summer_white_inner'
     };
     dz.variant = dzLegacy[dz.variant] || (SKIN_DIRS[dz.variant] ? dz.variant : cfg.pet.skin || DEFAULT_SKIN);
+    // ver<6 迁移同步补入角色级 loop（pet.loop 已在上方补齐并置 ver=5，此处以补齐后的为准合并）
+    if (migrateOrderV7 && Array.isArray(dz.action_order)) {
+      dz.action_order = [
+        ...dz.action_order.filter(k => !NO_LOOP.includes(k)),
+        ...dz.action_order.filter(k => NO_LOOP.includes(k))
+      ];
+    }
+    if (migrateOrderV8 && Array.isArray(dz.action_order)) {
+      dz.action_order = moveTailActionsToEnd(dz.action_order);
+    }
+    if (migrateLoopV5) {
+      if (Array.isArray(dz.loop)) {
+        for (const k of cfg.pet.loop) if (!dz.loop.includes(k)) dz.loop.push(k);
+      } else dz.loop = cfg.pet.loop.slice();
+    }
   } else {
     cfg.chars.dazhuang = {
       variant: cfg.pet.skin || DEFAULT_SKIN,
@@ -311,8 +625,8 @@ export function loadConfig(text, availableKeys) {
     if (!s.path) continue;
     cfg.ring.push({
       kind: ['file', 'dir', 'url'].includes(s.kind) ? s.kind : 'file',
-      path: s.path,
-      name: s.name || ''
+      path: decodeIniText(s.path),
+      name: decodeIniText(s.name || '')
     });
   }
   // 多只大壮：[inst:N] variant/action/scale/x/y
@@ -404,8 +718,8 @@ export function serializeConfig(cfg) {
     '; 桌宠唯一配置文件：[pet] 常规设置，[stat] 陪伴统计，[char:<id>] 各角色配置，[rN] 提醒事项（due=到期时间戳，text=内容）',
     '[pet]'
   ];
-  const push = (k, v) => lines.push(`${k} = ${v}`);
-  push('ver', Math.max(4, p.ver || 4));
+  const push = (k, v) => lines.push(`${k} = ${String(v == null ? '' : v).replace(/[\r\n]+/g, ' ')}`);
+  push('ver', Math.max(7, p.ver || 7));
   push('character', p.character || 'dazhuang');
   push('x', p.x);
   push('y', p.y);
@@ -416,14 +730,14 @@ export function serializeConfig(cfg) {
   push('seq', p.seq ? '1' : '0');
   push('loop', p.loop.join(','));
   push('action_order', p.action_order.join(','));
-  push('hide_key', p.hide_key || 'Ctrl+Alt+H');
+  push('hide_key', p.hide_key === undefined || p.hide_key === null ? 'Ctrl+Alt+H' : p.hide_key);
   push('clip', p.clip ? '1' : '0');
   push('music', p.music ? '1' : '0');
   push('remember', p.remember ? '1' : '0');
   push('right_click', p.right_click ? '1' : '0');
   push('key_log', p.key_log ? '1' : '0');
   push('pin_topmost', p.pin_topmost ? '1' : '0');
-  push('music_peak', Number(p.music_peak || 0.003).toFixed(5));
+  push('music_peak', (Number.isFinite(Number(p.music_peak)) ? Number(p.music_peak) : 0.003).toFixed(5));
   push('skin', p.skin || DEFAULT_SKIN);
   push('backlight', p.backlight || 0);
   push('action', p.action || 'glance');
@@ -434,9 +748,12 @@ export function serializeConfig(cfg) {
   push('snap_edge', p.snap_edge ? '1' : '0');
   push('peek_folder', p.peek_folder ? '1' : '0');
   push('ring_menu', p.ring_menu ? '1' : '0');
+  push('shot_enabled', p.shot_enabled ? '1' : '0');
   push('shot_key', p.shot_key || 'Ctrl+Alt+S');
   push('summon_menu', p.summon_menu ? '1' : '0');
   push('instances', Math.min(5, Math.max(0, Math.round(Number(p.instances) || 0))));
+  push('proxy_mode', ['system', 'direct', 'custom'].includes(p.proxy_mode) ? p.proxy_mode : 'system');
+  push('proxy_url', p.proxy_url || '');
   lines.push('', '[stat]');
   lines.push(`date = ${cfg.stat.date || ''}`);
   lines.push(`touch = ${cfg.stat.touch | 0}`);
@@ -446,19 +763,19 @@ export function serializeConfig(cfg) {
   for (const cid of Object.keys(cfg.chars || {})) {
     const cs = cfg.chars[cid];
     if (!cs) continue;
-    lines.push('', `[char:${cid}]`);
-    if (cs.variant) lines.push(`variant = ${cs.variant}`);
+    lines.push('', `[char:${iniSingleLine(cid)}]`);
+    if (cs.variant) lines.push(`variant = ${iniSingleLine(cs.variant)}`);
     if (cs.sock_black !== undefined) lines.push(`sock_black = ${cs.sock_black ? '1' : '0'}`);
     if (Number.isFinite(cs.scale)) lines.push(`scale = ${Number(cs.scale).toFixed(3)}`);
     if (Number.isFinite(cs.hip)) lines.push(`hip = ${Number(cs.hip).toFixed(4)}`);
-    if (cs.action) lines.push(`action = ${cs.action}`);
-    if (Array.isArray(cs.loop)) lines.push(`loop = ${cs.loop.join(',')}`);
-    if (Array.isArray(cs.action_order)) lines.push(`action_order = ${cs.action_order.join(',')}`);
+    if (cs.action) lines.push(`action = ${iniSingleLine(cs.action)}`);
+    if (Array.isArray(cs.loop)) lines.push(`loop = ${cs.loop.map(iniSingleLine).join(',')}`);
+    if (Array.isArray(cs.action_order)) lines.push(`action_order = ${cs.action_order.map(iniSingleLine).join(',')}`);
   }
   for (const r of cfg.reminders || []) {
-    lines.push('', `[${r.id}]`);
+    lines.push('', `[${iniSingleLine(r.id)}]`);
     lines.push(`due = ${Number(r.due).toFixed(3)}`);
-    lines.push(`text = ${r.text}`);
+    lines.push(`text = ${encodeIniText(r.text)}`);
     lines.push(`daily = ${r.daily ? '1' : '0'}`);
   }
   const ring = Array.isArray(cfg.ring) ? cfg.ring : [];
@@ -467,17 +784,17 @@ export function serializeConfig(cfg) {
     lines.push(`n = ${ring.length}`);
     ring.forEach((it, i) => {
       lines.push('', `[ring${i + 1}]`);
-      lines.push(`kind = ${it.kind || 'file'}`);
-      lines.push(`path = ${it.path || ''}`);
-      if (it.name) lines.push(`name = ${it.name}`);
+      lines.push(`kind = ${iniSingleLine(it.kind || 'file')}`);
+      lines.push(`path = ${encodeIniText(it.path || '')}`);
+      if (it.name) lines.push(`name = ${encodeIniText(it.name)}`);
     });
   }
   const inst = cfg.inst && typeof cfg.inst === 'object' ? cfg.inst : {};
   for (const k of Object.keys(inst)) {
     const it = inst[k] || {};
-    lines.push('', `[inst:${k}]`);
-    if (it.variant) lines.push(`variant = ${it.variant}`);
-    if (it.action) lines.push(`action = ${it.action}`);
+    lines.push('', `[inst:${iniSingleLine(k)}]`);
+    if (it.variant) lines.push(`variant = ${iniSingleLine(it.variant)}`);
+    if (it.action) lines.push(`action = ${iniSingleLine(it.action)}`);
     if (Number.isFinite(it.scale)) lines.push(`scale = ${Number(it.scale).toFixed(3)}`);
     if (Number.isFinite(it.x)) lines.push(`x = ${Math.round(it.x)}`);
     if (Number.isFinite(it.y)) lines.push(`y = ${Math.round(it.y)}`);

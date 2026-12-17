@@ -175,10 +175,15 @@
     flex: 1;
     overflow: auto;
     display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 20px;
     position: relative;
+  }
+  /* 用内层 margin:auto 替代 flex align/justify center：放大超屏时自动退回原点，
+     避免负向居中溢出导致顶部/左侧内容无法滚动到达 */
+  .canvas-stage {
+    margin: auto;
+    padding: 20px;
+    flex-shrink: 0;
+    display: inline-flex;
   }
   .canvas-wrap.dragover { outline: 2px dashed var(--accent); outline-offset: -8px; background: rgba(56,189,248,0.06); }
   .checker {
@@ -197,6 +202,7 @@
   .bg-magenta { background: #ff00ff; }
   #editCanvas {
     display: block;
+    flex-shrink: 0;
     cursor: crosshair;
     box-shadow: 0 12px 36px rgba(0,0,0,0.55);
     border: 1px solid var(--border);
@@ -321,6 +327,8 @@
     <input type="file" id="inZip" accept=".zip,.deskboy" hidden>
     <input type="file" id="inJson" accept=".json,application/json" hidden>
     <input type="file" id="inImgs" accept=".png,.gif,.webp,.jpg,.jpeg" multiple hidden>
+    <input type="file" id="inReplaceImg" accept=".png,.gif,.webp,.jpg,.jpeg" hidden>
+    <input type="file" id="inImportFrameImgs" accept=".png,.gif,.webp,.jpg,.jpeg" multiple hidden>
     <button id="btnPickDir" title="导入整个本地角色文件夹（支持含 character.json 或纯图片目录）">导入本地文件夹</button>
     <button id="btnPickZip" title="导入 .zip / .deskboy 完整角色压缩包">导入 ZIP 包</button>
     <button id="btnImportJson" title="从导出的 character.json 或 POSE_LAYOUT 文件读取锚点与缩放参数">导入 JSON</button>
@@ -335,6 +343,7 @@
     <select id="charSelect" style="min-width:165px"></select>
     <button id="btnRenameChar" title="重命名当前自定义角色" style="display:none">重命名</button>
     <button id="btnDeleteChar" class="danger" title="删除当前自定义角色" style="display:none">删除角色</button>
+    <button id="btnResetBuiltin" class="danger" title="清除已保存的自定义覆盖，恢复原装大壮默认参数与素材" style="display:none">恢复原装默认</button>
   </div>
   <div class="field">
     <span>变体</span>
@@ -364,6 +373,10 @@
   <section class="editor-pane">
     <div class="subbar">
       <div class="field">
+        <button id="btnUndo" title="后退：撤销上一步修改 (Ctrl+Z)" disabled>↶ 后退</button>
+        <button id="btnRedo" title="前进：重做已撤销的修改 (Ctrl+Y / Ctrl+Shift+Z)" disabled>↷ 前进</button>
+      </div>
+      <div class="field">
         <span>视图</span>
         <button id="btnZoomFit" title="自适应画布窗口大小">自适应</button>
         <button id="btnZoomOut" title="缩小视图">-</button>
@@ -378,6 +391,13 @@
         <button id="btnSyncFrames" title="把当前帧的 ax/ay/s 同步到本动作所有帧">同步全部帧</button>
       </div>
       <div class="field">
+        <span>当前图片</span>
+        <button id="btnReplaceImg" title="替换或变更当前动作当前帧的图片（支持 PNG/WebP/JPG/GIF）">替换图片</button>
+        <button id="btnImportFrame" title="向当前动作导入并追加一帧或多帧图片">导入帧</button>
+        <button id="btnDelFrame" class="danger" title="删除当前动作的这一帧（多帧动作可用）" style="display:none">删当前帧</button>
+        <button id="btnExportCurImg" title="导出当前帧图片为 PNG（包含已应用的抠图效果）">导出当前图</button>
+      </div>
+      <div class="field">
         <span>点位</span>
         <button id="modeAnchor" class="active">青色: 着地锚点</button>
         <button id="modeGrab">绿色: 拎起抓点</button>
@@ -385,8 +405,11 @@
       </div>
       <div class="field">
         <span>微动 / 眨眼</span>
-        <button id="modeMicro" title="在画布上拖出微动区域（腿部、头部等），再在下方选择方向与幅度">黄色: 微动区域</button>
-        <button id="modeEyes" title="在画布上依次拖出左右两只眼睛的范围（需要两个框）">品红: 眼睛范围</button>
+        <button id="modeMicro" title="在画布上拖出微动区域，也可直接拖动已添加选区的边框/角点缩放或顶部手柄旋转">黄色: 微动区域</button>
+        <button id="modeEyes" title="在画布上依次拖出左右两只眼睛的范围，也可直接拖动已添加选区缩放或旋转">品红: 眼睛范围</button>
+        <span>旋转</span><input type="number" id="inBoxAngle" min="-180" max="180" step="1" value="0" style="width:56px" title="当前选中选区的旋转角度（度）"><span>°</span>
+        <button id="btnBoxAngle0" title="重置当前选区角度为 0°">0°</button>
+        <button id="btnDelSelBox" title="删除当前选中的选区 (Delete)" style="display:none">删选区</button>
         <button id="btnClearMicro" title="清除当前动作的微动区域">清除微动</button>
         <button id="btnClearEyes" title="清除当前动作的眼睛范围（恢复自动找眼）">清除眼睛</button>
       </div>
@@ -504,11 +527,13 @@
     </div>
 
     <div class="canvas-wrap" id="canvasWrap">
-      <canvas id="editCanvas" class="checker"></canvas>
+      <div class="canvas-stage" id="canvasStage">
+        <canvas id="editCanvas" class="checker"></canvas>
+      </div>
     </div>
     <div class="statusbar">
       <span id="hoverInfo">鼠标坐标: -</span>
-      <span>滚轮缩放视图 · 点击/拖动定位 · 方向键 ±1px · Shift+方向键 ±5px · 拖入图片</span>
+      <span>直接点选锚点/抓点/微动框/眼睛框即可拖动 · 滚轮缩放 · Ctrl+Z/Y 后退前进 · 拖动选区控制点可缩放/旋转 · 方向键 ±1px (Shift ±5px) · 拖入图片</span>
     </div>
   </section>
 
@@ -533,6 +558,7 @@
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button id="btnSaveTauri" class="ok" style="display:none">保存到角色并热生效</button>
           <button id="btnExportZip">导出角色 ZIP</button>
+          <label title="不勾选：只导出当前变体；勾选：导出当前角色的全部变体，之后调整动画只需单独更新这个包" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none"><input type="checkbox" id="chkExportAllVariants">导出全部变体</label>
           <button id="btnDownload" class="primary">下载 JSON</button>
           <button id="btnCopy">复制 JSON</button>
         </div>
@@ -573,7 +599,7 @@
       </div>
       <div class="guide-step"><b>3. 保存、重命名与导出路径</b><br>
         • 导入后的临时角色可点顶部 <b>重命名</b> 或 <b>删除角色</b>，桌面端点 <b>保存并安装</b> 即可写入磁盘并热更新到桌宠。<br>
-        • 点击 <b>导出角色 ZIP</b> 或 <b>下载 JSON</b> 时均会弹出保存位置选择框；也可点右侧 <b>设置默认路径</b> 预设导出目录。
+        • 点击 <b>导出角色 ZIP</b> 时，不勾选「导出全部变体」只导出当前变体，勾选则导出当前角色的全部变体；导出 ZIP 或 <b>下载 JSON</b> 时均会弹出保存位置选择框；也可点右侧 <b>设置默认路径</b> 预设导出目录。
       </div>
       <div class="guide-step"><b>快捷键</b>：方向键微调 1px · Shift+方向键微调 5px · Ctrl+S 保存 · 画布滚轮缩放视图</div>
     </div>
