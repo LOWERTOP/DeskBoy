@@ -2563,7 +2563,9 @@ async function appendPickedImageFiles(fileList) {
     }
     if (curSpec.rawFileMap instanceof Map) curSpec.rawFileMap.set(rel, rawBytes);
     if (curSpec.installed || curSpec.builtin) {
-      pendingRawBlobs.set(diskRel, rawBytes);
+      // 原装多皮肤共用同一份动作清单:新动作素材存覆盖根目录,
+      // 各皮肤解析时都能命中;存当前皮肤目录则切到其他皮肤图片丢失
+      pendingRawBlobs.set(curSpec.builtin ? rel : diskRel, rawBytes);
     }
     frames.push({ file: rel, ax: null, ay: null, s: null, dur: null });
   }
@@ -2619,7 +2621,8 @@ async function ensureExpandedGifFrames(act, variantId, rawList) {
     const url = blobUrlFromBytes(pngBytes);
     curSpec.blobMap.set(rel, url);
     curSpec.blobMap.set(rel.toLowerCase(), url);
-    if (curSpec.installed) pendingRawBlobs.set(diskRel, pngBytes);
+    // 原装角色也要落盘,否则清单引用展开帧而覆盖目录里没有,重载后丢失
+    if (curSpec.installed || curSpec.builtin) pendingRawBlobs.set(diskRel, pngBytes);
     newFrames.push(frameObj);
   }
   act.frames = newFrames;
@@ -3455,7 +3458,10 @@ $('btnMatteRestore').onclick = async () => {
   const backup = rawSourceBackup.get(ak);
   if (backup && backup.origRel && backup.origRel !== f.file && ensurePngExt(backup.origRel) === f.file) {
     const oldRel = f.file;
-    f.file = backup.origRel;
+    // f 可能是 effectiveFrameParams 返回的副本,必须改真实帧,
+    // 否则清单仍指向已删除编辑图的 .png,保存后图片整张丢失
+    const realFrame = act.frames[Math.min(curFrameIdx, act.frames.length - 1)];
+    if (realFrame) realFrame.file = backup.origRel;
     if (curSpec.avatar === oldRel) curSpec.avatar = backup.origRel;
   }
   frameMatteMap.delete(frameKey(curVariant, curActId, curFrameIdx));

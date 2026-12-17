@@ -231,7 +231,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '2.3.0-5-Dev.13',
+    version: '2.3.0-5-Dev.14',
     builtin: true,
     avatar: 'avatar_shy.png',
     defaultScale: DEFAULT_SCALE,
@@ -455,6 +455,16 @@ function appendRev(url, rev) {
   return `${url}${sep}v=${rev}`;
 }
 
+// 抠图/编辑会把帧文件改名为 .png 并写进共享清单,但只有被编辑的变体目录里
+// 有这张 .png,其余变体仍是原 .webp;反之还原后清单回到 .webp、覆盖目录
+// 里可能只剩 .png。解析时把同名异扩展名作为回退候选,避免图片整张丢失。
+function swappedExtRel(rel) {
+  if (/\.png$/i.test(rel)) return rel.replace(/\.png$/i, '.webp');
+  if (/\.webp$/i.test(rel)) return rel.replace(/\.webp$/i, '.png');
+  if (/\.jpe?g$/i.test(rel)) return rel.replace(/\.jpe?g$/i, '.png');
+  return '';
+}
+
 export function resolveAssetUrls(charSpec, variantId, relFile, opts = {}) {
   if (!relFile) return [];
   const clean = String(relFile).replace(/\\/g, '/').replace(/^\/+/, '');
@@ -466,8 +476,10 @@ export function resolveAssetUrls(charSpec, variantId, relFile, opts = {}) {
     const assetRoot = opts.assetRoot || 'assets';
     const dir = SKIN_DIRS[variantId] || SKIN_DIRS[DEFAULT_SKIN];
     const out = [];
+    const swapped = swappedExtRel(clean);
     if (charSpec.blobMap instanceof Map) {
       const cands = [dir ? `${dir}/${clean}` : clean, clean];
+      if (swapped) cands.push(dir ? `${dir}/${swapped}` : swapped, swapped);
       for (const c of cands) {
         const hit = charSpec.blobMap.get(c) || charSpec.blobMap.get(c.toLowerCase());
         if (hit && !out.includes(hit)) out.push(hit);
@@ -476,13 +488,20 @@ export function resolveAssetUrls(charSpec, variantId, relFile, opts = {}) {
     if (charSpec.hasOverride || charSpec.installed) {
       const base = opts.baseUrl || charSpec.baseUrl
         || `${bridge.charProtocolBase()}/${encodeURIComponent(charSpec.id)}`;
-      for (const c of [dir ? `${dir}/${clean}` : clean, clean]) {
+      // 覆盖目录:先精确名、再同名异扩展名(编辑图),都排在随包原图之前
+      const rels = [dir ? `${dir}/${clean}` : clean, clean];
+      if (swapped) rels.push(dir ? `${dir}/${swapped}` : swapped, swapped);
+      for (const c of rels) {
         const u = appendRev(joinUrl(base, c), charSpec.rev);
         if (!out.includes(u)) out.push(u);
       }
     }
     const bundled = joinUrl(assetRoot, `${dir}/${clean}`);
     if (!out.includes(bundled)) out.push(bundled);
+    if (swapped) {
+      const bundledSwapped = joinUrl(assetRoot, `${dir}/${swapped}`);
+      if (!out.includes(bundledSwapped)) out.push(bundledSwapped);
+    }
     return out;
   }
 
@@ -496,6 +515,16 @@ export function resolveAssetUrls(charSpec, variantId, relFile, opts = {}) {
   }
   candidates.push(clean);
   if (fileName !== clean) candidates.push(fileName);
+  const swapped = swappedExtRel(clean);
+  if (swapped) {
+    const swappedName = swapped.split('/').pop();
+    if (vDir) {
+      candidates.push(`${vDir}/${swapped}`);
+      if (swappedName !== swapped) candidates.push(`${vDir}/${swappedName}`);
+    }
+    candidates.push(swapped);
+    if (swappedName !== swapped) candidates.push(swappedName);
+  }
 
   // 浏览器本地文件 / ZIP 导入场景：优先查 blobMap
   if (charSpec.blobMap instanceof Map) {
