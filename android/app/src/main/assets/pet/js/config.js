@@ -399,7 +399,10 @@ export const DEFAULTS = {
     // 桌面右键菜单「召唤大壮」
     summon_menu: 0,
     // 额外的大壮数量（0~5）
-    instances: 0
+    instances: 0,
+    // 网络代理设置（system: 跟随系统代理 / direct: 直连 / custom: 自定义代理）
+    proxy_mode: 'system',
+    proxy_url: ''
   },
   stat: { date: '', touch: 0, keys: 0, secs: 0, total: 0 },
   chars: {},
@@ -500,6 +503,9 @@ export function loadConfig(text, availableKeys) {
   // 跟随窗口+固定到窗体合并为吸附窗口(follow)：旧配置 follow=1且pin=1 表示固定不动，迁移为吸附关
   if (cfg.pet.follow && cfg.pet.pin) cfg.pet.follow = 0;
   cfg.pet.pin = 0;
+  const pm = String(cfg.pet.proxy_mode || 'system').trim().toLowerCase();
+  cfg.pet.proxy_mode = ['system', 'direct', 'custom'].includes(pm) ? pm : 'system';
+  cfg.pet.proxy_url = String(cfg.pet.proxy_url || '').trim();
 
   const avail = availableKeys && availableKeys.length ? availableKeys : ACTIONS.map(a => a[0]);
   const allowed = new Set(avail);
@@ -746,6 +752,8 @@ export function serializeConfig(cfg) {
   push('shot_key', p.shot_key || 'Ctrl+Alt+S');
   push('summon_menu', p.summon_menu ? '1' : '0');
   push('instances', Math.min(5, Math.max(0, Math.round(Number(p.instances) || 0))));
+  push('proxy_mode', ['system', 'direct', 'custom'].includes(p.proxy_mode) ? p.proxy_mode : 'system');
+  push('proxy_url', p.proxy_url || '');
   lines.push('', '[stat]');
   lines.push(`date = ${cfg.stat.date || ''}`);
   lines.push(`touch = ${cfg.stat.touch | 0}`);

@@ -1649,22 +1649,39 @@ function onPointerDown(e) {
     const startX = S.x, startY = S.y;
     const lay = layoutNow();
     const fromPeek = !!S.dragFromPeek;
+    const dpr = Math.max(1, S.coordScale || window.devicePixelRatio || 1);
+    const initFx = fromPeek
+      ? clamp((Number(e.clientX) * dpr) / Math.max(1, lay.W * dpr), 0, 1)
+      : clamp((Number.isFinite(lay.grabX) ? lay.grabX : lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
+    const initFy = fromPeek
+      ? clamp((Number(e.clientY) * dpr) / Math.max(1, lay.H * dpr), 0, 1)
+      : clamp((Number.isFinite(lay.grabY) ? lay.grabY : lay.H * 0.25) / Math.max(1, lay.H), 0, 1);
+    // 立即建立临时 dragGrab，消除等待异步 cursorPos() 返回期间的快拖起手空窗
+    S.dragGrab = {
+      fx: initFx, fy: initFy,
+      startX, startY,
+      startScreenX: Number.isFinite(e.screenX) ? e.screenX : NaN,
+      startScreenY: Number.isFinite(e.screenY) ? e.screenY : NaN,
+      startCurX: NaN, startCurY: NaN,
+      moved: false
+    };
     bridge.cursorPos().then(cur => {
-      if (!S.dragging || S.dragSeq !== seq || !cur) return;
+      if (!S.dragging || S.dragSeq !== seq || !cur || !S.dragGrab) return;
       const mon = monitorAt(cur[0], cur[1]);
       const s = mon.scale || S.coordScale || 1;
       S.coordScale = s;
-      // 仅记录抓点比例，不立即移动窗口或切换抓起动作；等鼠标移动超过阈值后再触发抓起动画与抓点对齐
       const fx = fromPeek
         ? clamp((cur[0] - startX) / Math.max(1, lay.W * s), 0, 1)
         : clamp((Number.isFinite(lay.grabX) ? lay.grabX : lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
       const fy = fromPeek
         ? clamp((cur[1] - startY) / Math.max(1, lay.H * s), 0, 1)
         : clamp((Number.isFinite(lay.grabY) ? lay.grabY : lay.H * 0.25) / Math.max(1, lay.H), 0, 1);
-      S.dragGrab = {
-        fx, fy, startX, startY, startCurX: cur[0], startCurY: cur[1], moved: false
-      };
+      S.dragGrab.fx = fx;
+      S.dragGrab.fy = fy;
+      S.dragGrab.startCurX = cur[0];
+      S.dragGrab.startCurY = cur[1];
       S.dragSamples = [{ t: now(), x: cur[0], y: cur[1] }];
+      if (S.dragGrab.moved) pollDragCursor();
     }).catch(() => {});
   } else {
     S.dragGrab = { startX: S.x, startY: S.y, screenX: e.screenX, screenY: e.screenY, moved: false };
@@ -1679,7 +1696,16 @@ function onPointerMove(e) {
   if (S.holdStartAt && Number.isFinite(S.holdScreenX)) {
     if (Math.hypot(e.screenX - S.holdScreenX, e.screenY - S.holdScreenY) > 10) cancelHold();
   }
-  if (!S.dragging || bridge.isDesktop() || !S.dragGrab) return;
+  // 桌面端在等待首个异步 cursorPos 返回前就收到位移时，立即响应抓起动作，不丢起手
+  if (bridge.isDesktop()) {
+    if (S.dragging && S.dragGrab && !S.dragGrab.moved && !S.holdStartAt
+      && Number.isFinite(S.dragGrab.startScreenX) && Number.isFinite(e.screenX)
+      && Math.hypot(e.screenX - S.dragGrab.startScreenX, e.screenY - S.dragGrab.startScreenY) >= 5) {
+      activateDragMotion(now());
+    }
+    return;
+  }
+  if (!S.dragging || !S.dragGrab) return;
   e.preventDefault();
   const t = now();
   S.lastPtrAt = t;
@@ -1704,7 +1730,7 @@ function onPointerMove(e) {
 }
 
 function pollDragCursor() {
-  if (!S.dragging || !S.dragGrab || S.dragPolling) return;
+  if (!S.dragging || !S.dragGrab || S.dragPolling || !Number.isFinite(S.dragGrab.startCurX)) return;
   const seq = S.dragSeq;
   S.dragPolling = true;
   bridge.cursorPos().then(cur => {

@@ -11,6 +11,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
@@ -27,7 +30,7 @@ class PetBridge(
 ) {
 
     companion object {
-        const val VERSION = "2.3.0-5-Dev.18"
+        const val VERSION = "2.3.0-5-Dev.19"
         // 在线更新地址固定内置，不再暴露给用户配置
         const val UPDATE_URL = "https://kejiruanku.cc.cd/dazhuang/latest.json"
 
@@ -141,8 +144,8 @@ class PetBridge(
         if (ctx is PetOverlayService) ctx.quit()
     }
 
-    /** 只认 [pet] 节的 beta_update，与桌面 Rust ini_get 按节解析一致 */
-    private fun betaEnabled(): Boolean {
+    /** 只认 [pet] 节字段，与桌面 Rust ini_get 按节解析一致 */
+    private fun readPetIni(key: String): String? {
         val ini = prefs.getString("ini", "") ?: ""
         var cur = ""
         for (raw in ini.lineSequence()) {
@@ -154,11 +157,36 @@ class PetBridge(
             }
             if (cur != "pet") continue
             val i = line.indexOf('=')
-            if (i > 0 && line.substring(0, i).trim() == "beta_update") {
-                return line.substring(i + 1).trim() == "1"
+            if (i > 0 && line.substring(0, i).trim() == key) {
+                return line.substring(i + 1).trim()
             }
         }
-        return false
+        return null
+    }
+
+    private fun betaEnabled(): Boolean = readPetIni("beta_update") == "1"
+
+    private fun openHttp(url: String): HttpURLConnection {
+        val mode = (readPetIni("proxy_mode") ?: "system").lowercase()
+        return when (mode) {
+            "direct" -> URL(url).openConnection(Proxy.NO_PROXY) as HttpURLConnection
+            "custom" -> {
+                val raw = (readPetIni("proxy_url") ?: "").trim()
+                if (raw.isEmpty()) throw Exception("已选择自定义代理，但未填写代理地址")
+                val norm = if (raw.contains("://")) raw else "http://$raw"
+                val uri = try { URI(norm) } catch (_: Exception) { throw Exception("代理地址无效") }
+                val scheme = (uri.scheme ?: "http").lowercase()
+                val host = uri.host?.takeIf { it.isNotBlank() } ?: throw Exception("代理地址无效")
+                val type = when (scheme) {
+                    "socks", "socks5", "socks5h" -> Proxy.Type.SOCKS
+                    "http", "https" -> Proxy.Type.HTTP
+                    else -> throw Exception("代理地址仅支持 http://、https://、socks5://")
+                }
+                val port = if (uri.port > 0) uri.port else if (type == Proxy.Type.SOCKS) 1080 else 8080
+                URL(url).openConnection(Proxy(type, InetSocketAddress(host, port))) as HttpURLConnection
+            }
+            else -> URL(url).openConnection() as HttpURLConnection
+        }
     }
 
     /** GitHub 直连地址的「直连 + CDN 加速」尝试顺序 */
@@ -304,7 +332,7 @@ class PetBridge(
                 var lastErr: Exception? = null
                 for (u in betaCandidates(apkUrl)) {
                     try {
-                        val c = (URL(u).openConnection() as HttpURLConnection).apply {
+                        val c = openHttp(u).apply {
                             connectTimeout = 20000
                             readTimeout = 120000
                             setRequestProperty("User-Agent", "DeskBoy")
@@ -407,7 +435,7 @@ class PetBridge(
     }
 
     private fun httpGet(url: String): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        val conn = openHttp(url).apply {
             connectTimeout = 15000
             readTimeout = 20000
             requestMethod = "GET"
