@@ -1,7 +1,7 @@
 ﻿<div align="center">
   <img src="scripts/icon.png" alt="DeskBoy 大壮桌宠图标" width="112" />
   <h1>DeskBoy · 大壮桌宠开发测试分支</h1>
-  <p><strong>基于 <code>dazhuang-pet/dazhuang</code> 的协作开发与前沿测试版仓库（LOWERTOP/DeskBoy）</strong></p>
+  <p><strong>基于 <code>dazhuang-pet/dazhuang</code> 的协作开发与前沿测试版仓库</strong></p>
   <p>
     <a href="https://github.com/LOWERTOP/DeskBoy/releases/latest"><img src="https://img.shields.io/badge/Dev%20Release-v2.3.0--5--Dev.21-7c3aed?style=flat-square" alt="Dev Release v2.3.0-5-Dev.21" /></a>
     <a href="https://github.com/dazhuang-pet/dazhuang"><img src="https://img.shields.io/badge/Upstream-dazhuang--pet%2Fdazhuang-2563eb?style=flat-square" alt="Upstream dazhuang-pet/dazhuang" /></a>
@@ -26,7 +26,7 @@
 ## 仓库定位与分支说明
 
 > [!IMPORTANT]
-> **请勿与官方源仓库混淆**：本仓库（[`LOWERTOP/DeskBoy`](https://github.com/LOWERTOP/DeskBoy)）是协作作者 [`LOWERTOP`](https://github.com/LOWERTOP) 维护的**社区协作开发与前沿测试版仓库**，也是客户端内「设置 → 检查测试版更新」功能的专属更新源。如需下载官方稳定正式版或 macOS 通用安装包，请前往官方源仓库 [`dazhuang-pet/dazhuang`](https://github.com/dazhuang-pet/dazhuang)。
+> **请勿与官方源仓库混淆**：本仓库协作维护的 **社区协作开发与前沿测试版仓库**，也是客户端内「设置 → 检查测试版更新」功能的专属更新源。如需下载官方稳定正式版或 macOS 通用安装包，请前往官方源仓库 [`dazhuang-pet/dazhuang`](https://github.com/dazhuang-pet/dazhuang)。
 
 | 项目维度 | 本仓库（`LOWERTOP/DeskBoy`） | 官方源仓库（`dazhuang-pet/dazhuang`） |
 | --- | --- | --- |
