@@ -89,7 +89,7 @@ export const FILES = [
   ['liechin', 'liechin'], ['liehead', 'liehead'], ['lieknee', 'lieknee']
 ];
 
-// 动作顺序：常规动作在前，触发动作（NO_LOOP）统一排在最后
+// 动作顺序：常规动作在前，触发动作（NO_LOOP）在后，物理交互（被拎起挣扎/松手飞出/落地翻滚）排在最后
 export const ACTIONS = [
   ['glance', '张望'], ['doze', '犯困托腮'], ['sad', '睡着'],
   ['phone', '玩手机'], ['bored', '刺眼'], ['blank', '发呆'],
@@ -98,10 +98,17 @@ export const ACTIONS = [
   ['huglegs', '委屈抱腿'], ['sniff', '闻袜委屈'],
   ['sitgrieve', '委屈静坐'], ['scratch', '挠头委屈'], ['footup', '抬脚委屈'],
   ['liechin', '侧卧托腮'], ['liehead', '侧卧撑头'], ['lieknee', '侧卧扶膝'],
-  ['typing', '敲键盘'], ['shy', '害羞挠头'], ['struggle', '被拎起挣扎'],
-  ['fall', '松手飞出'], ['tumble', '落地翻滚'], ['sign', '举牌提醒'],
-  ['sock', '扔袜子'], ['music', '戴耳机听歌']
+  ['typing', '敲键盘'], ['shy', '害羞挠头'], ['sign', '举牌提醒'],
+  ['sock', '扔袜子'], ['music', '戴耳机听歌'],
+  ['struggle', '被拎起挣扎'], ['fall', '松手飞出'], ['tumble', '落地翻滚']
 ];
+
+const TAIL_ACTIONS = ['struggle', 'fall', 'tumble'];
+function moveTailActionsToEnd(list) {
+  const tail = new Set(TAIL_ACTIONS);
+  const tailOrder = TAIL_ACTIONS.filter(k => list.includes(k));
+  return [...list.filter(k => !tail.has(k)), ...tailOrder];
+}
 
 export const NO_LOOP = ['typing', 'shy', 'struggle', 'fall', 'tumble', 'sign',
   'sock', 'sock1', 'sock2', 'sock3', 'sock4', 'sock5', 'music', 'music2', 'music3'];
@@ -367,7 +374,7 @@ export const DEFAULT_LOOP = ACTIONS.map(a => a[0]).filter(k => !NO_LOOP.includes
 
 export const DEFAULTS = {
   pet: {
-    ver: 7, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
+    ver: 8, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
     character: 'dazhuang',
     follow: 0, pin: 0, seq: 0, key_log: 1, pin_topmost: 0,
     loop: DEFAULT_LOOP.slice(),
@@ -504,6 +511,7 @@ export function loadConfig(text, availableKeys) {
   const hasExplicitLoop = typeof pet.loop === 'string';
   const migrateLoopV5 = (cfg.pet.ver || 0) < 6;
   const migrateOrderV7 = (cfg.pet.ver || 0) < 7;
+  const migrateOrderV8 = (cfg.pet.ver || 0) < 8;
   if (migrateLoopV5) {
     if (!hasExplicitLoop || loop.length > 0) {
       for (const k of DEFAULT_LOOP) if (allowed.has(k) && !loop.includes(k)) loop.push(k);
@@ -517,6 +525,11 @@ export function loadConfig(text, availableKeys) {
       ...cfg.pet.action_order.filter(k => NO_LOOP.includes(k))
     ];
     cfg.pet.ver = 7;
+  }
+  // ver<8 迁移：被拎起挣扎/松手飞出/落地翻滚统一排到动作顺序最后（仅一次）
+  if (migrateOrderV8) {
+    cfg.pet.action_order = moveTailActionsToEnd(cfg.pet.action_order);
+    cfg.pet.ver = 8;
   }
   if (!loop.length) {
     loop = DEFAULT_LOOP.filter(k => allowed.has(k));
@@ -578,6 +591,9 @@ export function loadConfig(text, availableKeys) {
         ...dz.action_order.filter(k => !NO_LOOP.includes(k)),
         ...dz.action_order.filter(k => NO_LOOP.includes(k))
       ];
+    }
+    if (migrateOrderV8 && Array.isArray(dz.action_order)) {
+      dz.action_order = moveTailActionsToEnd(dz.action_order);
     }
     if (migrateLoopV5) {
       if (Array.isArray(dz.loop)) {
