@@ -3088,11 +3088,6 @@ fn spawn_follow(app: AppHandle) {
         }
         let mut last: Option<SeatKey> = None;
         let mut fullscreen = false;
-        // 全屏判定去抖：TG 全屏看图等窗口在焦点/覆盖层切换时前台窗口会短暂
-        // 变为无效/非全屏，单采样跳变会让桌宠反复自动隐藏/显示而规律闪烁。
-        // 进入需连续 2 次为真，退出需连续 3 次为假；前台无效时保持原状态。
-        let mut fs_true_streak = 0u32;
-        let mut fs_false_streak = 0u32;
         let mut prev_fg_id: i64 = 0;
         loop {
             let follow = app.state::<AppState>().follow_on.load(Ordering::Relaxed);
@@ -3157,19 +3152,6 @@ fn spawn_follow(app: AppHandle) {
                 None => false,
             };
 
-            let is_fs = if fg.is_none() && fullscreen {
-                // 前台短暂无效（覆盖层/焦点切换）不退出全屏，避免闪烁
-                fs_false_streak = 0;
-                true
-            } else if is_fs {
-                fs_true_streak += 1;
-                fs_false_streak = 0;
-                fullscreen || fs_true_streak >= 2
-            } else {
-                fs_false_streak += 1;
-                fs_true_streak = 0;
-                fullscreen && fs_false_streak < 3
-            };
             if is_fs != fullscreen {
                 fullscreen = is_fs;
                 let fs_payload = serde_json::json!({ "on": fullscreen });
