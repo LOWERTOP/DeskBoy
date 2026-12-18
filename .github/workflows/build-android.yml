@@ -44,7 +44,13 @@ jobs:
           DAZHUANG_KEY_PASSWORD: ${{ secrets.DAZHUANG_KEY_PASSWORD }}
         run: |
           TMP_KS=""
-          cleanup() { [ -n "$TMP_KS" ] && rm -f "$TMP_KS"; }
+          cleanup() {
+            local rc=$?
+            if [ -n "$TMP_KS" ]; then
+              rm -f "$TMP_KS"
+            fi
+            return "$rc"
+          }
           trap cleanup EXIT
           if [ -z "$DAZHUANG_STORE_FILE" ] && [ -n "$DAZHUANG_KEYSTORE_BASE64" ]; then
             TMP_KS="${RUNNER_TEMP:-/tmp}/dazhuang-release.jks"

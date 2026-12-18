@@ -665,7 +665,7 @@ pub fn auto_generate_manifest(
             let low = base.to_ascii_lowercase();
             if seq_buckets.get(&low).map(|v| v.len()).unwrap_or(0) >= 2 {
                 let grp = seq_groups.entry(low.clone()).or_insert_with(|| ActionGroup {
-                    id: alloc_unique_id(base),
+                    id: alloc_unique_id(&base),
                     label: base.to_string(),
                     stem_low: low.clone(),
                     frames: Vec::new(),
@@ -759,7 +759,7 @@ pub fn auto_generate_manifest(
             if let Some(pr) = &projectile_rel {
                 act_obj["projectile"] = serde_json::json!({
                     "file": pr,
-                    "launchFrame": frames.len().saturating_sub(1),
+                    "launchFrame": frame_objs.len().saturating_sub(1),
                     "origin": [0.28, 0.3]
                 });
             }
