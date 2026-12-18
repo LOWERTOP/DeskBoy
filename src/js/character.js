@@ -233,7 +233,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '2.3.0-5-Dev.22',
+    version: '2.3.0-5-Dev.23',
     builtin: true,
     avatar: 'avatar_shy.png',
     defaultScale: DEFAULT_SCALE,
@@ -330,7 +330,10 @@ export function normalizeManifest(raw, meta = {}) {
           refSize: (refW !== null && refW > 0 && refH !== null && refH > 0)
             ? [Math.round(refW), Math.round(refH)]
             : null,
-          ...(f.noLegacyRef ? { noLegacyRef: true } : {})
+          ...(f.noLegacyRef ? { noLegacyRef: true } : {}),
+          ...(Number.isFinite(Number(f.rot)) && Number(f.rot) ? { rot: Number(f.rot) } : {}),
+          ...(f.flipX ? { flipX: true } : {}),
+          ...(f.flipY ? { flipY: true } : {})
         };
       });
     if (!frames.length) continue;

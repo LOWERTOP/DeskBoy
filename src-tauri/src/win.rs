@@ -936,7 +936,13 @@ pub fn ensure_above_taskbar(pet_hwnd: isize, _panel_hwnd: Option<isize>, guard: 
                         break;
                     }
                     if guard && is_taskbar_or_preview_class(&cls) {
-                        behind_taskbar = true;
+                        // 仅任务栏/预览确实与桌宠矩形相交时才抬升，避免全屏看图等
+                        // 场景下任务栏 Z 序在上就周期性抢 TOPMOST 与全屏窗交替闪烁
+                        if let (Some(pr), Some(cr)) = (&visual_rect(pet_hwnd), &visual_rect(cur)) {
+                            if rects_intersect(pr, cr) {
+                                behind_taskbar = true;
+                            }
+                        }
                     }
                 }
             }
@@ -945,7 +951,7 @@ pub fn ensure_above_taskbar(pet_hwnd: isize, _panel_hwnd: Option<isize>, guard: 
         }
     }
     if !menu_above && (lost_topmost || behind_taskbar) {
-        raise_topmost_pair(pet_hwnd, None, 10);
+        raise_topmost_pair(pet_hwnd, None, 500);
     }
 }
 
@@ -998,8 +1004,12 @@ pub fn ensure_pin_topmost(pet_hwnd: isize, _panel_hwnd: Option<isize>) {
     if lost_topmost || obscured {
         // 全屏独占/无边框全屏启动时，Windows DWM 常在 HWND_TOPMOST 同层把桌宠压下去；
         // 仅在失去置顶或实际被全屏窗压住时才 NOTOPMOST->TOPMOST 重申，普通 TOPMOST 层按 250ms 节流轻量抬升。
-        let need_reassert = lost_topmost || obscured_fullscreen;
-        raise_topmost_pair_ex(pet_hwnd, 250, need_reassert);
+        // 周期维护只做 TOPMOST 抬升，不做 NOTOPMOST->TOPMOST 重申：
+        // 全屏窗持续在上时每 250ms 重申会让桌宠瞬间掉到全屏窗下形成规律闪烁。
+        // 重申仅在失去置顶时，或由 force_pin_topmost 在前台/全屏切换时做一次。
+        let need_reassert = lost_topmost;
+        let throttle = if obscured_fullscreen { 1000 } else { 250 };
+        raise_topmost_pair_ex(pet_hwnd, throttle, need_reassert);
     }
 }
 

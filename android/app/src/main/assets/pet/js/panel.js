@@ -111,7 +111,7 @@ function actionBindingsMap(spec) {
   return map;
 }
 
-function openModalDialog({ title, bodyHtml, footHtml, onMount }) {
+function openModalDialog({ title, bodyHtml, footHtml, onMount, className = '' }) {
   if (endHoverPreview) endHoverPreview();
   const existing = document.getElementById('panel-modal');
   if (existing) {
@@ -120,7 +120,7 @@ function openModalDialog({ title, bodyHtml, footHtml, onMount }) {
   }
   const dlg = document.createElement('dialog');
   dlg.id = 'panel-modal';
-  dlg.className = 'modal-dialog';
+  dlg.className = 'modal-dialog' + (className ? ' ' + className : '');
   dlg.setAttribute('closedby', 'any');
   dlg.setAttribute('aria-labelledby', 'panel-modal-title');
   dlg.innerHTML = `
@@ -798,6 +798,7 @@ function openActionEditorModal(existingAct) {
     <button type="button" class="btn primary" id="act-save" autofocus>${isNew ? '添加动作' : '保存修改'}</button>`;
 
   openModalDialog({
+    className: 'no-frost',
     title: isNew ? `为「${activeChar.name}」添加动作` : `编辑动作 · ${existingAct.label}`,
     bodyHtml,
     footHtml,
@@ -868,6 +869,9 @@ function openActionEditorModal(existingAct) {
             if (Number.isFinite(prev.s)) entry.s = prev.s;
           }
           if (Number.isFinite(prev.dur)) entry.dur = prev.dur;
+          if (Number(prev.rot)) entry.rot = Number(prev.rot);
+          if (prev.flipX) entry.flipX = true;
+          if (prev.flipY) entry.flipY = true;
           return entry;
         });
 
@@ -914,6 +918,9 @@ function openActionEditorModal(existingAct) {
         }
 
         try {
+          if (activeChar.builtin && !activeChar.hasOverride && activeChar.raw) {
+            await bridge.saveCharacterManifest(activeChar.id, JSON.parse(JSON.stringify(activeChar.raw)));
+          }
           await bridge.upsertCharacterAction({
             charId: activeChar.id,
             action: actionObj,
@@ -936,7 +943,7 @@ function openActionEditorModal(existingAct) {
 
 function renderActions() {
   const bMap = actionBindingsMap(activeChar);
-  const canEdit = bridge.isDesktop() && !activeChar.builtin;
+  const canEdit = bridge.isDesktop(); // 原装角色也可增删改动作（写入覆盖清单，可恢复默认）
   return {
     html() {
       const order = charState.action_order.length ? charState.action_order : availKeys();
@@ -951,7 +958,7 @@ function renderActions() {
           ${canEdit ? '<button class="btn primary" id="btn-add-action">+ 添加动作</button>' : ''}
           <button class="btn" id="btn-open-cal">打开角色助手</button>
         </div>` : ''}
-        ${!canEdit && bridge.isDesktop() ? '<div class="hint">内置「大壮」动作集不可直接修改；在「外观」导入或新建自定义角色即可自由增删动作与绑定事件。</div>' : ''}
+        ${activeChar.builtin && bridge.isDesktop() ? '<div class="hint">原装角色动作修改写入本地覆盖清单，在角色助手可恢复原装默认。</div>' : ''}
       </div>
       <div class="section list" id="act-list">
         ${order.map(k => {
@@ -1005,6 +1012,9 @@ function renderActions() {
               dlg.querySelector('#del-cancel').addEventListener('click', () => dlg.close('cancel'));
               dlg.querySelector('#del-ok').addEventListener('click', async () => {
                 try {
+                  if (activeChar.builtin && !activeChar.hasOverride && activeChar.raw) {
+                    await bridge.saveCharacterManifest(activeChar.id, JSON.parse(JSON.stringify(activeChar.raw)));
+                  }
                   await bridge.deleteCharacterAction(activeChar.id, actId);
                   dlg.close('ok');
                   await reload();

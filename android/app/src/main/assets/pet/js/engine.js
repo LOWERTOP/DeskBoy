@@ -306,6 +306,9 @@ export class Engine {
             ax,
             ay,
             s: f.s,
+            rot: Number(f.rot) || 0,
+            flipX: !!f.flipX,
+            flipY: !!f.flipY,
             sourceFrameIdx: fi
           });
         }
@@ -474,7 +477,8 @@ export class Engine {
         const frameOv = sfi === 0 ? ovPose
           : (ovPose && Array.isArray(ovPose.frames) ? ovPose.frames[sfi] : null);
         const skinPose = (frameOv && (Number.isFinite(frameOv.ax) || Number.isFinite(frameOv.ay)
-          || Number.isFinite(frameOv.s))) ? frameOv : (sfi === 0 ? tablePose : null);
+          || Number.isFinite(frameOv.s) || Number.isFinite(Number(frameOv.rot))
+          || frameOv.flipX || frameOv.flipY)) ? frameOv : (sfi === 0 ? tablePose : null);
         let s = (skinPose && Number.isFinite(skinPose.s)) ? skinPose.s : fe.s;
         let ax = (skinPose && Number.isFinite(skinPose.ax)) ? skinPose.ax : fe.ax;
         let ay = (skinPose && Number.isFinite(skinPose.ay)) ? skinPose.ay : fe.ay;
@@ -488,6 +492,9 @@ export class Engine {
           if (!Number.isFinite(ax)) ax = fit.ax;
           if (!Number.isFinite(ay)) ay = fit.ay;
         }
+        const rot = (skinPose && Number.isFinite(Number(skinPose.rot))) ? Number(skinPose.rot) : (fe.rot || 0);
+        const flipX = skinPose && 'flipX' in skinPose ? !!skinPose.flipX : !!fe.flipX;
+        const flipY = skinPose && 'flipY' in skinPose ? !!skinPose.flipY : !!fe.flipY;
         const dw = iw * s;
         const dh = ih * s;
         const dx = Math.round(anchorX - ax * s);
@@ -498,7 +505,7 @@ export class Engine {
         const effS = isHiRes ? 1.0 : s;
         rawCW = Math.max(rawCW, Math.min(effW, CW * 1.15));
         rawCH = Math.max(rawCH, Math.min(effH, CH * 1.15));
-        return { idx, fe, iw, ih, s, effS, effW, effH, dw, dh, dx, dy };
+        return { idx, fe, iw, ih, s, effS, effW, effH, dw, dh, dx, dy, ax, ay, rot, flipX, flipY };
       });
       return { act, resolvedFrames, closedImg };
     });
@@ -509,12 +516,21 @@ export class Engine {
       rawCH = 525;
     }
 
+    const drawTransformed = (ctx2, src, sw, sh, rf) => {
+      const { iw, ih, s, ax, ay, rot, flipX, flipY } = rf;
+      ctx2.save();
+      ctx2.translate(anchorX, anchorY);
+      if (rot) ctx2.rotate(rot * Math.PI / 180);
+      ctx2.scale((flipX ? -1 : 1) * s, (flipY ? -1 : 1) * s);
+      ctx2.drawImage(src, 0, 0, sw, sh, -ax, -ay, iw, ih);
+      ctx2.restore();
+    };
     for (const item of resolvedItems) {
       const { act, resolvedFrames, closedImg } = item;
       const compiledFrames = [];
 
       for (const rf of resolvedFrames) {
-        const { idx, fe, iw, ih, s, effS, effW, effH, dw, dh, dx, dy } = rf;
+        const { idx, fe, iw, ih, s, effS, effW, effH, dw, dh, dx, dy, ax, ay, rot, flipX, flipY } = rf;
         const rawOffX = Math.floor((rawCW - effW) / 2);
         const rawOffY = rawCH - effH;
 
@@ -522,7 +538,7 @@ export class Engine {
         const cx = c.getContext('2d');
         cx.imageSmoothingEnabled = true;
         cx.imageSmoothingQuality = 'high';
-        cx.drawImage(fe.source, 0, 0, iw, ih, dx, dy, dw, dh);
+        drawTransformed(cx, fe.source, iw, ih, rf);
 
         let closedCanvas = null;
         if (idx === 0 && closedImg) {
@@ -531,17 +547,17 @@ export class Engine {
           const ccx = closedCanvas.getContext('2d');
           ccx.imageSmoothingEnabled = true;
           ccx.imageSmoothingQuality = 'high';
-          ccx.drawImage(closedImg, 0, 0, cw, ch, dx, dy, dw, dh);
+          drawTransformed(ccx, closedImg, cw, ch, rf);
         } else if (autoClosedRaw.has(`${act.id}#${idx}`) || (idx === 0 && autoClosedRaw.has(act.id))) {
           const rc = autoClosedRaw.get(`${act.id}#${idx}`) || autoClosedRaw.get(act.id);
           closedCanvas = makeCanvas(CW, CH);
           const ccx = closedCanvas.getContext('2d');
           ccx.imageSmoothingEnabled = true;
           ccx.imageSmoothingQuality = 'high';
-          ccx.drawImage(rc, 0, 0, iw, ih, dx, dy, dw, dh);
+          drawTransformed(ccx, rc, iw, ih, rf);
         }
 
-        const tr = { dx, dy, s, effS, rawOffX, rawOffY, rawCW, rawCH, iw, ih };
+        const tr = { dx, dy, s, effS, rawOffX, rawOffY, rawCW, rawCH, iw, ih, ax, ay, rot, flipX, flipY };
         compiledFrames.push({
           idx,
           sourceFrameIdx: Number.isInteger(fe.sourceFrameIdx) ? fe.sourceFrameIdx : idx,
@@ -670,11 +686,18 @@ export class Engine {
     const frames = this.actionFrames.get(key);
     const tr = (frames && frames[frameIdx] && frames[frameIdx].transform) || this.poseTransform.get(key);
     if (!tr || !tr.iw || !tr.ih) return [x0, y0, x1, y1];
-    const mx0 = (tr.dx + clamp(x0, 0, 1) * tr.iw * tr.s) / this.CW;
-    const my0 = (tr.dy + clamp(y0, 0, 1) * tr.ih * tr.s) / this.CH;
-    const mx1 = (tr.dx + clamp(x1, 0, 1) * tr.iw * tr.s) / this.CW;
-    const my1 = (tr.dy + clamp(y1, 0, 1) * tr.ih * tr.s) / this.CH;
-    return [Math.min(mx0, mx1), Math.min(my0, my1), Math.max(mx0, mx1), Math.max(my0, my1)];
+    const ax = Number.isFinite(tr.ax) ? tr.ax : tr.iw * 0.5;
+    const ay = Number.isFinite(tr.ay) ? tr.ay : tr.ih * 0.85;
+    const rad = (Number(tr.rot) || 0) * Math.PI / 180;
+    const cosA = Math.cos(rad), sinA = Math.sin(rad);
+    const pts = [[x0,y0],[x1,y0],[x0,y1],[x1,y1]].map(([nx,ny]) => {
+      let px = (clamp(nx,0,1) * tr.iw - ax) * (tr.flipX ? -1 : 1);
+      let py = (clamp(ny,0,1) * tr.ih - ay) * (tr.flipY ? -1 : 1);
+      const rx = px * cosA - py * sinA, ry = px * sinA + py * cosA;
+      return [(this.anchorX + rx * tr.s) / this.CW, (this.anchorY + ry * tr.s) / this.CH];
+    });
+    const xs = pts.map(p=>p[0]), ys = pts.map(p=>p[1]);
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
   }
 
   resetDragPendulum() {
@@ -1603,7 +1626,19 @@ export class Engine {
   _microMotion(now, cfg, frame) {
     const frameIdx = frame ? frame.idx : 0;
     const meta = this.getActionMeta(this.act);
-    const effCfg = this._effMicroCfg(meta, cfg, frameIdx);
+    const eff = this._effMicroCfg(meta, cfg, frameIdx);
+    const regions = eff && Array.isArray(eff.regions) && eff.regions.length ? eff.regions.slice(0, 8) : null;
+    if (!regions) { this._microMotionOne(now, cfg, frame); return; }
+    for (const r of regions) {
+      if (r && r.enabled !== false && Array.isArray(r.box)) this._microMotionOne(now, cfg, frame, r);
+    }
+  }
+
+  _microMotionOne(now, cfg, frame, region = null) {
+    const frameIdx = frame ? frame.idx : 0;
+    const meta = this.getActionMeta(this.act);
+    const baseCfg = this._effMicroCfg(meta, cfg, frameIdx);
+    const effCfg = region ? { ...(baseCfg || {}), ...region } : baseCfg;
     if (!effCfg || effCfg.enabled === false) return;
     const rawBox = Array.isArray(effCfg.box) && effCfg.box.length >= 4
       ? effCfg.box : [0.30, 0.52, 0.70, 0.98];
@@ -1617,8 +1652,10 @@ export class Engine {
     const angleDeg = Number.isFinite(Number(effCfg.angle))
       ? Number(effCfg.angle)
       : (rawBox.length >= 5 && Number.isFinite(Number(rawBox[4])) ? Number(rawBox[4]) : 0);
-    const rad = angleDeg * Math.PI / 180;
-    const hasRot = Math.abs(angleDeg) >= 0.25;
+    const trM = (() => { const fr = this.actionFrames.get(this.act); return (fr && fr[frameIdx] && fr[frameIdx].transform) || this.poseTransform.get(this.act) || {}; })();
+    const adjAngle = (trM.flipX ? -angleDeg : angleDeg) + (Number(trM.rot) || 0) * (trM.flipX ? -1 : 1);
+    const rad = adjAngle * Math.PI / 180;
+    const hasRot = Math.abs(adjAngle) >= 0.25;
     const cx = x0 + w * 0.5, cy = y0 + h * 0.5;
     const mode = ['sway', 'nod', 'rotate', 'breath'].includes(effCfg.mode) ? effCfg.mode : 'sway';
     const rawAmp = Number(effCfg.amp) > 0 ? Number(effCfg.amp) : 6;
@@ -1724,7 +1761,7 @@ export class Engine {
     const ay1 = clamp(Math.ceil(cy + extY), ay0 + 2, this.petH);
     const aw = ax1 - ax0, ah = ay1 - ay0;
     if (aw < 4 || ah < 4) return;
-    const cacheKey = `mmr|${this.act}|${frameIdx}|${mode}|${dx}|${dy}|${Math.round(angleDeg * 2)}|${ax0}|${ay0}|${aw}|${ah}|${nodTopHinge ? 1 : 0}`;
+    const cacheKey = `mmr|${this.act}|${frameIdx}|${mode}|${dx}|${dy}|${Math.round(adjAngle * 2)}|${ax0}|${ay0}|${aw}|${ah}|${nodTopHinge ? 1 : 0}`;
     if (useCache) {
       const hit = this._lruGet(this.microCache, cacheKey);
       if (hit && hit.tile) {

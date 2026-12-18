@@ -762,3 +762,10 @@ body.panel-page .toast { bottom: 54px; }
     padding-top: calc(10px + env(safe-area-inset-top, 0px));
   }
 }
+
+/* 添加/编辑动作窗口：取消背后磨砂遮罩 */
+dialog.modal-dialog.no-frost::backdrop {
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
