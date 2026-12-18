@@ -39,6 +39,27 @@ class PetOverlayService : Service() {
     private var imePx = 0
     private var imeAutoHidden = false
     private val main = Handler(Looper.getMainLooper())
+    // 拖拽布局更新合并：setWindowRect 高频调用时只排一个待执行更新
+    // （params 已是最新值），同矩形跳过，避免 updateViewLayout 塞满主线程
+    private var layoutUpdateScheduled = false
+    private var lastAppliedRect = IntArray(4) { Int.MIN_VALUE }
+
+    private fun scheduleLayoutUpdate() {
+        if (layoutUpdateScheduled) return
+        layoutUpdateScheduled = true
+        main.post {
+            layoutUpdateScheduled = false
+            if (!running || fullscreenPanel) return@post
+            val cur = intArrayOf(params.x, params.y, params.width, params.height)
+            if (cur.contentEquals(lastAppliedRect)) return@post
+            lastAppliedRect = cur
+            try {
+                wm.updateViewLayout(web, params)
+            } catch (e: Exception) {
+                // 忽略
+            }
+        }
+    }
 
     // 面板打开前的桌宠窗口尺寸与位置（单位：WebView 逻辑像素，和前端 layout.W/H 一致）
     private val lastPetRect = IntArray(4)
@@ -271,6 +292,14 @@ class PetOverlayService : Service() {
                     try { wm.updateViewLayout(web, params) } catch (_: Exception) {}
                 }
             }
+            ACTION_PREVIEW_VISIBLE -> ui {
+                // 设置页预览/换肤时临时显示悬浮窗（保持不可触摸，不挡设置页操作）
+                val show = intent.getBooleanExtra("show", false)
+                panelOverlayHidden = !show
+                web.visibility = if (show && !petHidden && !imeAutoHidden) View.VISIBLE else View.GONE
+                params.flags = petFlags() or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                try { wm.updateViewLayout(web, params) } catch (_: Exception) {}
+            }
             ACTION_QUIT -> stopSelf()
         }
         return START_STICKY
@@ -344,23 +373,20 @@ class PetOverlayService : Service() {
         val h = hIn.coerceIn(16, maxOf(16, sh * 2))
         val x = xIn.coerceIn(-sw, sw * 2)
         val y = yIn.coerceIn(-sh, sh * 2)
-        ui {
-            if (!running) return@ui
+        // 桥线程只更新 params 并排一个 main post（scheduleLayoutUpdate），不再 ui{} 叠一层
+        synchronized(this) {
+            if (!running) return
             // 面板打开期间前端算出来的仍是桌宠尺寸，先记下来，等面板关闭时按它还原
             lastPetRect[0] = x
             lastPetRect[1] = y
             lastPetRect[2] = w
             lastPetRect[3] = h
-            if (fullscreenPanel) return@ui
-            params.x = (x * d0).toInt()
-            params.y = (y * d0).toInt()
-            params.width = (w * d0).toInt()
-            params.height = (h * d0).toInt()
-            try {
-                wm.updateViewLayout(web, params)
-            } catch (e: Exception) {
-                // 忽略
-            }
+            if (fullscreenPanel) return
+            params.x = kotlin.math.round(x * d0).toInt()
+            params.y = kotlin.math.round(y * d0).toInt()
+            params.width = kotlin.math.round(w * d0).toInt()
+            params.height = kotlin.math.round(h * d0).toInt()
+            scheduleLayoutUpdate()
         }
     }
 
@@ -492,6 +518,15 @@ class PetOverlayService : Service() {
         // 上面两个 action：隐藏/还原悬浮窗（但不改 window 尺寸，只是设 NOT_TOUCHABLE + GONE/VISIBLE）
         const val ACTION_HIDE_PANEL = "com.dazhuang.pet.HIDE_PANEL"
         const val ACTION_SHOW_PANEL = "com.dazhuang.pet.SHOW_PANEL"
+        const val ACTION_PREVIEW_VISIBLE = "com.dazhuang.pet.PREVIEW_VISIBLE"
+
+        fun setPreviewVisible(ctx: Context, show: Boolean) {
+            if (!running) return
+            try {
+                ctx.startService(Intent(ctx, PetOverlayService::class.java)
+                    .setAction(ACTION_PREVIEW_VISIBLE).putExtra("show", show))
+            } catch (_: Exception) {}
+        }
 
         @Volatile
         private var appContext: android.content.Context? = null

@@ -30,7 +30,7 @@ class PetBridge(
 ) {
 
     companion object {
-        const val VERSION = "2.3.0-5-Dev.25"
+        const val VERSION = "2.3.0-5-Dev.25-merged.2"
         // 在线更新地址固定内置，不再暴露给用户配置
         const val UPDATE_URL = "https://kejiruanku.cc.cd/dazhuang/latest.json"
 
@@ -60,6 +60,9 @@ class PetBridge(
         // 下载单飞：重复点击只允许一个在跑，避免写同一 .part 互相截断
         val downloading = AtomicBoolean(false)
 
+        @Volatile
+        var panelWebRef: java.lang.ref.WeakReference<WebView>? = null
+
         fun emit(web: WebView, event: String, payload: String) {
             val payloadObj = try { JSONObject(payload) } catch (e: Exception) { JSONObject() }
             val msg = JSONObject()
@@ -75,12 +78,20 @@ class PetBridge(
     private fun optCleanString(obj: JSONObject, key: String): String =
         if (obj.isNull(key)) "" else obj.optString(key, "")
 
+    init {
+        // 设置页 Activity 的 WebView 注册为回执接收端（悬浮窗 Service 不注册）
+        if (ctx is android.app.Activity) panelWebRef = java.lang.ref.WeakReference(web)
+    }
+
     private val appCtx = ctx.applicationContext
     private val webRef = java.lang.ref.WeakReference(web)
     private val prefs = appCtx.getSharedPreferences("pet", Context.MODE_PRIVATE)
     private fun emitSelf(event: String, payload: String) {
         webRef.get()?.let { emit(it, event, payload) }
     }
+
+    @JavascriptInterface
+    fun log(msg: String) { android.util.Log.d("DaZhuangJS", msg) }
 
     @JavascriptInterface
     fun getEnv(): String = JSONObject()
@@ -103,8 +114,21 @@ class PetBridge(
     }
 
     @JavascriptInterface
-    fun saveConfig(text: String) {
-        prefs.edit().putString("ini", text).commit()
+    fun saveConfig(text: String): Boolean {
+        // apply 异步落盘避免拖拽/保存时 commit fsync 顿挫；回读校验保证 JS 能判失败
+        prefs.edit().putString("ini", text).apply()
+        return prefs.getString("ini", null) == text
+    }
+
+    @JavascriptInterface
+    fun notifyPanel(event: String, payload: String) {
+        // 桌宠 -> 设置页对称通道（applied 回执等）
+        panelWebRef?.get()?.let { emit(it, event, payload) }
+    }
+
+    @JavascriptInterface
+    fun setPetPreviewVisible(show: Boolean) {
+        PetOverlayService.setPreviewVisible(ctx, show)
     }
 
     @JavascriptInterface

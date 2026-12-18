@@ -106,6 +106,10 @@ function pushWindowRect(x, y, w, h) {
 
 function log(msg) {
   try {
+    // 安卓诊断：localStorage petDebug=1 时转发 logcat（tag DaZhuangJS），默认关
+    if (window.PetBridge && window.PetBridge.log && localStorage.getItem('petDebug') === '1') {
+      window.PetBridge.log(String(msg));
+    }
     if (window.__TAURI__ && window.__TAURI__.core) {
       window.__TAURI__.core.invoke('debug_log', { msg: String(msg) });
     }
@@ -329,6 +333,7 @@ function recallPet(reason) {
   S.cfg.pet.x = S.x;
   S.cfg.pet.y = S.y;
   S.dirty = true;
+  ensureLoopAction();
   log('recall ' + (reason || '') + ' -> ' + S.x + ',' + S.y);
   return true;
 }
@@ -575,7 +580,27 @@ function availableKeys() {
 function isLoopAction(key) {
   const spec = S.charSpec || BUILTIN_DAZHUANG;
   const cs = S.cfg ? getActiveCharState(S.cfg, spec) : null;
-  return (cs && cs.loop.includes(key)) || !isTriggerAction(spec, key);
+  // 自选动作（loop 勾选）非空时严格按勾选判定：旧逻辑把所有非触发
+  // 动作都算循环内，未勾选的默认动作会经落盘/恢复路径偶尔冒出
+  if (cs && Array.isArray(cs.loop) && cs.loop.length) return cs.loop.includes(key);
+  return !isTriggerAction(spec, key);
+}
+
+// 自选动作之外的回退：优先自选列表，绝不回退未勾选的默认动作
+function loopFallbackAction() {
+  const spec = S.charSpec || BUILTIN_DAZHUANG;
+  const cs = S.cfg ? getActiveCharState(S.cfg, spec) : null;
+  if (cs && Array.isArray(cs.loop) && cs.loop.length) {
+    return cs.loop.find(k => engine.hasAction(k)) || cs.loop[0];
+  }
+  if (engine.loopOrder && engine.loopOrder.length) {
+    return engine.loopOrder.find(k => engine.hasAction(k)) || engine.loopOrder[0];
+  }
+  return engine.resolveBinding('default') || 'glance';
+}
+function loopRestoreAction(candidate) {
+  return (candidate && isLoopAction(candidate) && engine.hasAction(candidate))
+    ? candidate : loopFallbackAction();
 }
 
 function isInUserLoop(key) {
@@ -584,11 +609,25 @@ function isInUserLoop(key) {
   return isLoopAction(key);
 }
 
+// 状态清除/恢复后统一纠正：当前动作不在自选内且不在合法触发状态时切回自选。
+// recall/relayout 只清状态不恢复动作，dwell=1e9 的非自选动作会长期卡住（第二轮根因）
+function ensureLoopAction() {
+  if (!S.ready || !S.cfg) return;
+  if (S.dragging || S.phys || S.remind || S.show || S.hoverPreview) { S.pendingLoopRestore = true; return; }
+  if (S.previewUntil && now() < S.previewUntil) { S.pendingLoopRestore = true; return; }
+  if (isInUserLoop(engine.act)) { S.pendingLoopRestore = false; return; }
+  const target = pickUserLoopAction();
+  if (target && engine.hasAction(target)) {
+    engine.setAction(target, now(), { dwell: 2.5 });
+    S.pendingLoopRestore = false;
+  }
+}
+
 function pickUserLoopAction(preferred) {
   if (preferred && isInUserLoop(preferred)) return preferred;
   const next = engine.pickNext();
-  if (next && engine.hasAction(next)) return next;
-  return engine.resolveBinding('default') || 'glance';
+  if (next && engine.hasAction(next) && isInUserLoop(next)) return next;
+  return loopFallbackAction();
 }
 
 async function applyConfig(cfg, initial) {
@@ -627,7 +666,7 @@ async function applyConfig(cfg, initial) {
       const applied = await engine.reloadCharacter(charSpec, cs.variant);
       if (applied !== false) {
         clearFatal();
-        if (engine.hasAction(prev) && (isInUserLoop(prev) || S.dragging || S.phys || S.remind || S.hoverPreview)) {
+        if (engine.hasAction(prev) && (isInUserLoop(prev) || S.remind || S.hoverPreview)) {
           engine.act = prev;
           engine.prevAct = prev;
         } else {
@@ -741,11 +780,11 @@ function bindEvents() {
   // 注意不能用时间戳去重 —— 实测会收到 button=-1 的 pointerdown，
   // 它在 onPointerDown 里被判成非左键直接返回，却把时间戳刷新了，兜底也被跳过。
   const ptrDown = e => { onPointerDown(e); };
-  const mouseDown = e => { if (!S.dragging) onPointerDown(e); };
+  const mouseDown = e => { if (bridge.isDesktop() && !S.dragging) onPointerDown(e); };
   const ptrMove = e => { onPointerMove(e); };
-  const mouseMove = e => { if (S.dragging) onPointerMove(e); };
+  const mouseMove = e => { if (bridge.isDesktop() && S.dragging) onPointerMove(e); };
   const ptrUp = e => { onPointerUp(e); };
-  const mouseUp = e => { if (S.dragging) onPointerUp(e); };
+  const mouseUp = e => { if (bridge.isDesktop() && S.dragging) onPointerUp(e); };
   canvas.addEventListener('pointerdown', ptrDown);
   // Mouse 事件兜底绑在 document 捕获阶段：实测 WebView2 只把 mousedown 送到文档，
   // 绑在 canvas 上收不到；捕获阶段先拿到，直接当 pointerdown 用
@@ -795,6 +834,9 @@ function bindEvents() {
       }).catch(() => {});
       return;
     }
+    // 安卓扩窗可能触发 lostpointercapture/blur，手指仍按下时不要中止拖拽
+    const rt = bridge.getRawTouch ? bridge.getRawTouch() : null;
+    if (rt && rt.down) return;
     abortDrag();
   };
   canvas.addEventListener('lostpointercapture', onDragInterrupt);
@@ -905,7 +947,9 @@ function bindEvents() {
       S.hoverPreview = null;
       engine.forceLoop = false;
       if (!S.dragging && !S.phys && !S.remind && engine.hasAction(hp.restore)) {
-        engine.setAction(hp.restore, now(), { dwell: hp.remain });
+        engine.setAction(loopRestoreAction(hp.restore), now(), { dwell: hp.remain });
+      } else {
+        S.pendingLoopRestore = true;
       }
     }
     // 面板打开期间若前台变成了面板自身或任务栏（is_taskbar=true），关闭面板时丢弃该过期 seat；
@@ -1050,6 +1094,37 @@ function moveWindow(x, y) {
   S.x = x;
   S.y = y;
   pushWindowRect(x, y, lay.W, lay.H);
+}
+
+// 移动端拖拽位移合并：pointermove 在高刷屏可达 120+/秒，逐事件调
+// 原生 updateViewLayout 会塞满主线程（拖拽卡动画）。只保留最新目标点，
+// 每帧最多下发一次；松手/中止时同步 flush，保证落点准确。
+let dragMovePending = null;
+let dragMoveRaf = 0;
+let dragMoveLastAt = 0;
+function queueDragMove(x, y) {
+  // 距上次下发 >=8ms 立即直发，避免固定多等一帧的跟随延迟；更密时合并到 rAF
+  const t = performance.now();
+  if (t - dragMoveLastAt >= 8 && !dragMoveRaf) {
+    dragMoveLastAt = t;
+    dragMovePending = null;
+    moveWindow(x, y);
+    return;
+  }
+  dragMovePending = { x, y };
+  if (dragMoveRaf) return;
+  dragMoveRaf = requestAnimationFrame(() => {
+    dragMoveRaf = 0;
+    dragMoveLastAt = performance.now();
+    flushDragMove();
+  });
+}
+function flushDragMove() {
+  if (dragMoveRaf) { cancelAnimationFrame(dragMoveRaf); dragMoveRaf = 0; }
+  if (!dragMovePending) return;
+  const { x, y } = dragMovePending;
+  dragMovePending = null;
+  moveWindow(x, y);
 }
 
 function glideTo(tx, ty) {
@@ -1690,8 +1765,9 @@ function onPointerDown(e) {
   S.dragFromPeek = fromPeek;
   S.lastTouchX = e.clientX; // 安卓无光标：以最后触摸点判左右
   const rt0 = !bridge.isDesktop() ? bridge.getRawTouch() : null;
-  const ptX0 = (rt0 && Number.isFinite(rt0.x)) ? rt0.x : e.screenX;
-  const ptY0 = (rt0 && Number.isFinite(rt0.y)) ? rt0.y : e.screenY;
+  const rtFresh = rt0 && rt0.down && Number.isFinite(rt0.x) && (Date.now() - (rt0.ts || 0) < 500);
+  const ptX0 = rtFresh ? rt0.x : e.screenX;
+  const ptY0 = rtFresh ? rt0.y : e.screenY;
   startHold(e.clientX, e.clientY, ptX0, ptY0);
   S.cfg.stat.touch = (S.cfg.stat.touch || 0) + 1;
   S.dirty = true;
@@ -1755,7 +1831,7 @@ function onPointerDown(e) {
     S.dragGrab = {
       startX: S.x, startY: S.y,
       screenX: ptX0, screenY: ptY0,
-      useRawTouch: !!(rt0 && Number.isFinite(rt0.x)),
+      useRawTouch: !!rtFresh,
       wasPhys,
       moved: false
     };
@@ -1784,6 +1860,11 @@ function onPointerMove(e) {
   }
   if (!S.dragging || !S.dragGrab) return;
   e.preventDefault();
+  // 取合并事件最后一个点：不丢最新位置，也不逐个处理高频采样
+  if (e.getCoalescedEvents) {
+    const coalesced = e.getCoalescedEvents();
+    if (coalesced && coalesced.length) e = coalesced[coalesced.length - 1];
+  }
   const t = now();
   S.lastPtrAt = t;
   if (Number.isFinite(e.clientX)) S.lastTouchX = e.clientX;
@@ -1802,7 +1883,11 @@ function onPointerMove(e) {
   const rawX = S.dragGrab.startX + (curX - S.dragGrab.screenX);
   const rawY = S.dragGrab.startY + (curY - S.dragGrab.screenY);
   const [nx, ny] = clampToVisibleMonitors(rawX, rawY, layoutNow());
-  moveWindow(nx, ny);
+  queueDragMove(nx, ny);
+  if ((S._dragLogN = (S._dragLogN || 0) + 1) % 20 === 0) {
+    log('drag cur=' + curX.toFixed(1) + ',' + curY.toFixed(1) + ' grab=' + S.dragGrab.screenX.toFixed(1)
+      + ',' + S.dragGrab.screenY.toFixed(1) + ' target=' + nx + ',' + ny + ' raw=' + !!S.dragGrab.useRawTouch);
+  }
   S.dragSamples.push({ t, x: curX, y: curY });
   S.dragSamples = S.dragSamples.filter(s => t - s.t < 0.25);
 }
@@ -1855,6 +1940,7 @@ function pollDragCursor() {
 function onPointerUp(e) {
   if (e && S.dragging && S.dragPointerId !== null && e.pointerId !== undefined
     && e.pointerId !== S.dragPointerId) return;
+  flushDragMove();
   if (S.ring) {
     // 圆环菜单打开时松手 = 先对齐最新物理光标坐标再触发扇区，窗口回到按下前的位置
     if (S.ringResolving) return;
@@ -1954,6 +2040,7 @@ function abortDrag() {
   const grab = S.dragGrab;
   const wasMoved = !!(grab && grab.moved);
   const abortedSnap = (S.snap && wasMoved) ? S.snap : null;
+  flushDragMove();
   S.dragging = false;
   S.dragPointerId = null;
   S.dragSeq++;
@@ -2017,6 +2104,9 @@ function cancelHold() {
 let viewW = 0, viewH = 0;
 async function relayoutViewport() {
   if (!bridge.isAndroid()) return;
+  // 拖拽激活时 spinPad 扩窗会触发 resize：此时杀拖拽状态就是「不跟手」主因。
+  // 拖拽/物理/滑行期间只记录待处理，松手后由 tick 补做
+  if (S.dragging || S.phys || S.slide) { S.pendingRelayout = true; return; }
   let lay = null;
   try { lay = await bridge.getLayout(); } catch (e) { lay = null; }
   updateLayoutMeta(lay);
@@ -2031,6 +2121,7 @@ async function relayoutViewport() {
   engine.resetDragPendulum();
   syncDragSpinPad(false);
   await bridge.setWindowRect(S.x, S.y, l.W, l.H);
+  ensureLoopAction();
   persist();
 }
 
@@ -2677,7 +2768,10 @@ async function onPanelCmd(p) {
         const hp = S.hoverPreview;
         S.hoverPreview = null;
         if (!S.dragging && !S.phys && !S.remind && engine.hasAction(hp.restore)) {
-          engine.setAction(hp.restore, now(), { dwell: hp.remain });
+          engine.setAction(loopRestoreAction(hp.restore), now(), { dwell: hp.remain });
+        } else {
+          // busy 时不丢弃恢复：等状态解除后 tick 消费 pendingLoopRestore
+          S.pendingLoopRestore = true;
         }
       }
       break;
@@ -3050,7 +3144,12 @@ function tickInner() {
 
   const highRate = !!(S.dragging || S.slide || S.phys || engine.blend);
   let rendered = false;
-  if (!S.hidden && (highRate || S.maskForce || (t - S.lastRenderAt >= 1 / 30 && engine.needsRender(t)))) {
+  // 拖拽/物理期间封顶 60fps：高刷屏逐 rAF 全画布合成会与窗口布局
+  // 更新抢主线程（拖拽卡动画）；60fps 对单摆动画足够顺滑
+  const renderDue = highRate
+    ? (t - S.lastRenderAt >= 1 / 60)
+    : (t - S.lastRenderAt >= 1 / 30 && engine.needsRender(t));
+  if (!S.hidden && ((S.maskForce && bridge.isDesktop()) || renderDue)) {
     S.lastRenderAt = t;
     engine.render(t);
     rendered = true;
@@ -3091,8 +3190,14 @@ function tickInner() {
     }
   }
 
-  // 配置落盘
-  if (S.dirty && t - S.saveAt > 1.2) {
+  if (S.pendingRelayout && !S.dragging && !S.phys && !S.slide) {
+    S.pendingRelayout = false;
+    relayoutViewport();
+  }
+  if (S.pendingLoopRestore) ensureLoopAction();
+
+  // 配置落盘（拖拽中不落盘，避免 commit fsync 周期顿挫）
+  if (S.dirty && !S.dragging && t - S.saveAt > 1.2) {
     S.saveAt = t;
     persist(); // 成功后才清 dirty，失败自动重试（见 persist））
   }

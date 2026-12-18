@@ -7,6 +7,9 @@ const TAURI = window.__TAURI__;
 const platformDetect = () => {
   if (TAURI && TAURI.core && TAURI.core.invoke) return 'desktop';
   if (window.PetBridge && window.PetBridge.getEnv) return 'android';
+  // appassets 域名只出现在安卓 WebViewAssetLoader 页面：桥注入异常时也按安卓走，
+  // 避免保存误入非安卓 apply 路径等回执超时弹「保存未确认」
+  if (/appassets\.androidplatform\.net$/.test(location.hostname || '')) return 'android';
   return 'browser';
 };
 
@@ -139,12 +142,15 @@ export const bridge = {
       dispatch(event, payload);
       // 安卓的设置页与桌宠是两个独立 WebView，本地广播到不了桌宠，
       // 这里走原生转发（否则改服装、改开关会出现“点完不换装/不生效”）
-      if (hasAndroid && window.PetBridge && window.PetBridge.notifyPet
-        && !/\/pet\.html$/.test(location.pathname)) {
-        try {
+      const isPetPage = /\/pet\.html$/.test(location.pathname);
+      try {
+        if (hasAndroid && window.PetBridge && isPetPage && window.PetBridge.notifyPanel) {
+          // 桌宠 -> 设置页（applied 回执等），此前单向通道导致回执永远回不来
+          window.PetBridge.notifyPanel(event, JSON.stringify(payload || {}));
+        } else if (hasAndroid && window.PetBridge && !isPetPage && window.PetBridge.notifyPet) {
           window.PetBridge.notifyPet(event, JSON.stringify(payload || {}));
-        } catch (e) { /* 原生异常忽略 */ }
-      }
+        }
+      } catch (e) { /* 原生异常忽略 */ }
     }
   },
 
@@ -156,7 +162,7 @@ export const bridge = {
 
   async saveConfig(text) {
     if (hasTauri) return await TAURI.core.invoke('save_config', { text });
-    if (hasAndroid) return window.PetBridge.saveConfig(text);
+    if (hasAndroid) return window.PetBridge.saveConfig(text) !== false;
     localStorage.setItem('pet.ini', text);
   },
 
@@ -165,7 +171,7 @@ export const bridge = {
       return await TAURI.core.invoke('set_window_rect', { x, y, w, h });
     }
     if (hasAndroid && window.PetBridge.setWindowRect) {
-      window.PetBridge.setWindowRect(x | 0, y | 0, w | 0, h | 0);
+      window.PetBridge.setWindowRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
     }
     return null;
   },

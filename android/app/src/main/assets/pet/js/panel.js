@@ -59,7 +59,8 @@ async function handleDownloadDone(path) {
 let remindPrefill = '';
 let saveTimer = 0;
 let savePending = false;
-let saveChain = Promise.resolve(); // 保存串行队列：防连续勾选的 apply 乱序落盘互相覆盖
+let saveChain = Promise.resolve();
+let latestSaveRun = 0; // 保存串行队列：防连续勾选的 apply 乱序落盘互相覆盖
 let toastTimer = 0;
 let captureHotkey = false;
 let hotkeyHandler = null;
@@ -330,6 +331,8 @@ function bindImgFallbacks(scope) {
     let urls = [];
     try { urls = JSON.parse(img.getAttribute('data-fallbacks') || '[]'); } catch (_) {}
     let idx = 0;
+    // 首图可能在绑定前已 error：complete 且 naturalWidth=0 时主动推进兜底
+    if (img.complete && img.naturalWidth === 0 && urls.length > 1) { idx = 1; img.src = urls[1]; }
     img.addEventListener('error', () => {
       idx += 1;
       if (idx < urls.length && urls[idx]) {
@@ -344,7 +347,21 @@ function bindImgFallbacks(scope) {
   });
 }
 
+let lastToastMsg = '', lastToastAt = 0;
+let previewHideTimer = 0;
+function showPetForPreview(ms = 4500) {
+  // 设置页打开时悬浮窗被隐藏，预览动作在不可见 WebView 播放；预览/换肤时临时显示
+  try { window.PetBridge && window.PetBridge.setPetPreviewVisible && window.PetBridge.setPetPreviewVisible(true); } catch (_) {}
+  clearTimeout(previewHideTimer);
+  if (ms > 0) previewHideTimer = setTimeout(() => {
+    try { window.PetBridge && window.PetBridge.setPetPreviewVisible && window.PetBridge.setPetPreviewVisible(false); } catch (_) {}
+  }, ms);
+}
 function toast(msg, ms = 1800) {
+  // 相同提醒 3 秒内去重，避免保存队列逐个失败时「一直弹」
+  const tNow = Date.now();
+  if (msg === lastToastMsg && tNow - lastToastAt < 3000) return;
+  lastToastMsg = msg; lastToastAt = tNow;
   let el = document.getElementById('toast');
   if (!el) {
     el = document.createElement('div');
@@ -448,7 +465,9 @@ function save(opts = {}) {
   const charSpecSnap = activeChar;
   savePending = true;
   const reqId = 'save' + (++saveReqSeq) + '-' + Date.now();
+  const myRun = ++latestSaveRun;
   const run = async () => {
+    if (myRun !== latestSaveRun) return; // 已被更新的保存取代，跳过防队列逐个弹
     try {
       if (bridge.isAndroid()) {
         // 安卓设置页与悬浮窗分属独立 WebView，直接读取并原子合并写入 pet.ini，
@@ -480,7 +499,8 @@ function save(opts = {}) {
         if (includeRing) {
           fresh.ring = patch.ring.map(it => ({ ...it }));
         }
-        await bridge.saveConfig(serializeConfig(fresh));
+        const savedOk = await bridge.saveConfig(serializeConfig(fresh));
+        if (savedOk === false) throw new Error('原生写入返回失败');
         cfg = fresh;
         syncActiveChar();
         await bridge.emit('panel-cmd', { cmd: 'reload', reqId }).catch(() => {});
@@ -1065,7 +1085,7 @@ function renderActions() {
           hoverTimer = null;
           if (dragEl) return;
           hoverKey = key;
-          bridge.emit('panel-cmd', { cmd: 'preview-hover', action: key });
+          showPetForPreview(0); bridge.emit('panel-cmd', { cmd: 'preview-hover', action: key });
         }, HOVER_PREVIEW_DELAY);
       };
       const endHover = () => {
@@ -1078,7 +1098,7 @@ function renderActions() {
         el.addEventListener('click', () => {
           cancelHoverWait();
           hoverKey = null;
-          bridge.emit('panel-cmd', { cmd: 'preview', action: el.dataset.preview });
+          showPetForPreview(4500); bridge.emit('panel-cmd', { cmd: 'preview', action: el.dataset.preview });
         });
       });
       // 停留预览：悬停动作项达到停留阈值后桌宠实时预览该动作，移开列表恢复；触屏长按等价
@@ -1380,6 +1400,7 @@ function renderLook() {
           if (charState.variant === v) return;
           charState = setActiveCharState(cfg, activeChar, { variant: v });
           cfg.pet.skin = v;
+          showPetForPreview(4500);
           saveNow();
           render();
         });

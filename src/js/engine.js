@@ -1184,8 +1184,8 @@ export class Engine {
   pickNext() {
     const avail = this.actionOrder.filter(k => this.hasAction(k));
     const enabled = this.loopOrder.filter(k => this.hasAction(k));
-    const poolAll = enabled.length ? enabled : avail;
-    if (!poolAll.length) return this.act;
+    const poolAll = enabled.length ? enabled : (this.loopOrder.length ? [] : avail);
+    if (!poolAll.length) return null;
     if (poolAll.length === 1) return poolAll[0];
     if (this.seqMode) {
       const i = poolAll.indexOf(this.act);
