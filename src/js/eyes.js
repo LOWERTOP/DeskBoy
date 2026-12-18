@@ -169,6 +169,7 @@ function synthClosedAligned(sourceCanvas, coarseList, fixed = false, refined = f
       let rcol = skinAt(a, W, H, y, x1, 1);
       if (!lcol && !rcol) {
         const c = prev || ref;
+        if (!c) continue;
         for (let x = x0; x <= x1; x++) {
           const i = (y * W + x) * 4;
           a[i] = c[0]; a[i + 1] = c[1]; a[i + 2] = c[2];
@@ -227,7 +228,8 @@ function synthClosedAligned(sourceCanvas, coarseList, fixed = false, refined = f
     ctx.beginPath();
     for (let k = 0; k <= 40; k++) {
       const t = k / 40;
-      const x = refined ? l.x0 + 2 + (l.w - 5) * t : l.x0 + (0.08 + 0.84 * t) * l.w;
+      const span = Math.max(1, l.w - 5);
+      const x = refined ? l.x0 + Math.min(2, l.w * 0.2) + span * t : l.x0 + (0.08 + 0.84 * t) * l.w;
       const y = l.y0 + l.h * (refined ? 0.50 : 0.52) + l.h * (refined ? 0.18 : 0.20) * Math.sin(Math.PI * t);
       if (k === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);

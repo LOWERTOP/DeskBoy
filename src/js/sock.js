@@ -76,7 +76,7 @@ async function getSpriteFrames(skin, spriteUrl) {
       ];
 
   const allBundledStatic = cand.length
-    ? cand.every(u => /(^|\/)assets\/.+\.webp(\?|$)/i.test(u))
+    ? cand.every(u => /(^|\/)assets\/[^/]+\/.+\.webp(\?|$)/i.test(u))
     : true;
   const media = await loadMediaFrames(urls, '', { staticOnly: allBundledStatic });
   if (!media || !media.frames.length) return null;
@@ -270,11 +270,10 @@ function frame() {
 
 async function onFly(p) {
   // 代次仲裁：比当前代次旧的 sock-fly（乱序到达）直接丢弃（M17）
-  if (typeof p.gen === 'number') {
-    if (curGen !== null && p.gen < curGen) return;
-    if (handledGen === p.gen) return;
-    handledGen = p.gen;
-    curGen = p.gen;
+  const nextGen = typeof p.gen === 'number' ? p.gen : null;
+  if (nextGen !== null) {
+    if (curGen !== null && nextGen < curGen) return;
+    if (handledGen === nextGen) return;
   }
   const seq = ++flySeq;
   if (Math.abs((window.devicePixelRatio || 1) - dpr) > 0.01) setupCanvas();
@@ -283,6 +282,11 @@ async function onFly(p) {
     sp = await getSpriteFrames(p.skin || DEFAULT_SKIN, p.spriteUrls || p.spriteUrl || '');
   } catch (_) { sp = null; }
   if (seq !== flySeq) return; // 已被更新的 onFly 取代，过期结果丢弃
+  if (nextGen !== null) {
+    if (curGen !== null && nextGen < curGen) return;
+    handledGen = nextGen;
+    curGen = nextGen;
+  }
   if (!sp) {
     // sprite 加载失败必须 hide，否则空白窗常驻起点（M12）
     fly = null; fx = null;

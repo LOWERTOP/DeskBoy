@@ -109,9 +109,14 @@ class MainActivity : Activity() {
         }
         root.addView(tabBar)
 
-        // 手势条/导航栏安全区
-        root.setOnApplyWindowInsetsListener { _, insets ->
-            tabBar.setPadding(0, 0, 0, insets.systemWindowInsetBottom)
+        // 手势条/导航栏安全区（仅取导航栏高度，排除软键盘 IME，防输入法弹出时撑高底部 tabBar）
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val navBottom = androidx.core.view.WindowInsetsCompat.toWindowInsetsCompat(insets, v)
+                .getInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars()).bottom
+            tabBar.layoutParams = (tabBar.layoutParams as LinearLayout.LayoutParams).apply {
+                height = dp(58) + navBottom
+            }
+            tabBar.setPadding(0, 0, 0, navBottom)
             insets
         }
 
@@ -219,8 +224,13 @@ class MainActivity : Activity() {
         val usingSettings = index == 1
         homeScroll.visibility = if (usingSettings) View.GONE else View.VISIBLE
         if (usingSettings) {
+            val existed = web != null
             ensureWeb()
             web?.visibility = View.VISIBLE
+            if (existed) {
+                // 切回设置页时刷新 panel.js 配置，与首页滑杆/提醒保持一致
+                web?.let { PetBridge.emit(it, "panel-open", "{\"page\":\"home\"}") }
+            }
             // 打开设置页时暂时收起悬浮桌宠，避免挡住表单
             PetOverlayService.onPanelOpen(true)
         } else {
@@ -469,7 +479,7 @@ class MainActivity : Activity() {
 
     // ---------- 配置读写（与桌宠共用 SharedPreferences 里的 pet.ini 文本） ----------
     private class PetValues {
-        var scalePct = 40
+        var scalePct = 30
         var seq = false
         var rightClick = true
         var clip = true

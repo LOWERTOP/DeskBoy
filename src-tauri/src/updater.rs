@@ -80,20 +80,25 @@ pub fn platform_key() -> &'static str {
     "unknown"
 }
 
-/// 版本拆分：第一个 '-' 前为核心段，其后为预发布段（再按 '.'/'-' 切分）。
-/// 如 2.3.0-5-Dev.01 -> core=[2,3,0], pre=[5,"Dev",1]；
-/// 2.3.0-5 -> core=[2,3,0], pre=[5]；2.2.6.22-Dev -> core=[2,2,6,22], pre=["Dev"]。
-fn split_ver(v: &str) -> (Vec<u64>, Vec<String>) {
-    let v = v.trim().trim_start_matches('v').split('+').next().unwrap_or("");
-    let (core, pre) = match v.split_once('-') {
+/// 版本拆分：首个 '-' 之前为核心数值段，之后依次解析可选纯数值修订段 `rev`（如 `-5`）
+/// 及后续测试/预发布标签（如 `-Dev.21` / `-Dev`）。
+fn split_ver(v: &str) -> (Vec<u64>, u64, Vec<String>) {
+    let v = v
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split('+')
+        .next()
+        .unwrap_or("");
+    let (core_str, rest_opt) = match v.split_once('-') {
         Some((c, p)) => (c, Some(p)),
         None => (v, None),
     };
-    let core = core
+    let core: Vec<u64> = core_str
         .split('.')
+        .filter(|x| !x.is_empty())
         .map(|p| p.parse::<u64>().unwrap_or(0))
         .collect();
-    let pre = pre
+    let mut parts: Vec<String> = rest_opt
         .map(|p| {
             p.split(['.', '-'])
                 .filter(|x| !x.is_empty())
@@ -101,12 +106,17 @@ fn split_ver(v: &str) -> (Vec<u64>, Vec<String>) {
                 .collect()
         })
         .unwrap_or_default();
-    (core, pre)
+    let rev = if parts.first().and_then(|s| s.parse::<u64>().ok()).is_some() {
+        parts.remove(0).parse::<u64>().unwrap_or(0)
+    } else {
+        0
+    };
+    (core, rev, parts)
 }
 
 pub fn newer(remote: &str, local: &str) -> bool {
-    let (ac, ap) = split_ver(remote);
-    let (bc, bp) = split_ver(local);
+    let (ac, arev, ap) = split_ver(remote);
+    let (bc, brev, bp) = split_ver(local);
     for i in 0..ac.len().max(bc.len()) {
         let x = *ac.get(i).unwrap_or(&0);
         let y = *bc.get(i).unwrap_or(&0);
@@ -114,25 +124,30 @@ pub fn newer(remote: &str, local: &str) -> bool {
             return x > y;
         }
     }
-    // 核心段相同：无预发布段（正式版）> 有预发布段，如 2.2.6.21 > 2.2.6.21-Dev。
-    if ap.is_empty() || bp.is_empty() {
-        return ap.is_empty() && !bp.is_empty();
+    if arev != brev {
+        return arev > brev;
     }
-    // 预发布段逐段比较：数字段按数值、数字段 < 字母段、字母段按字典序；
-    // 前缀全等时段数少者更大（2.3.0-5 的 [5] > 2.3.0-5-Dev.01 的 [5,Dev,1]，
-    // 正式通道可从 Dev.01 回到同号正式版；Dev.02 > Dev.01 亦成立）。
+    // 同 core + rev 下：DeskBoy 的 -Dev / -Dev.XX 是在同基线之上的累加开发版，
+    // 因此有 Dev 标签 > 无 Dev 标签（2.3.0-5-Dev.21 > 2.3.0-5），且 Dev.22 > Dev.21 > Dev。
+    if ap.is_empty() != bp.is_empty() {
+        return !ap.is_empty() && bp.is_empty();
+    }
     for i in 0..ap.len().max(bp.len()) {
-        let (Some(x), Some(y)) = (ap.get(i), bp.get(i)) else {
-            return ap.len() < bp.len();
-        };
-        let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
-            (Ok(a), Ok(b)) => a.cmp(&b),
-            (Ok(_), Err(_)) => std::cmp::Ordering::Less,
-            (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
-            (Err(_), Err(_)) => x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase()),
-        };
-        if ord != std::cmp::Ordering::Equal {
-            return ord == std::cmp::Ordering::Greater;
+        match (ap.get(i), bp.get(i)) {
+            (None, None) => return false,
+            (Some(_), None) => return true,
+            (None, Some(_)) => return false,
+            (Some(x), Some(y)) => {
+                let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
+                    (Ok(a), Ok(b)) => a.cmp(&b),
+                    (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                    (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                    (Err(_), Err(_)) => x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase()),
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord == std::cmp::Ordering::Greater;
+                }
+            }
         }
     }
     false
@@ -149,6 +164,7 @@ fn strict_https_client(timeout: Duration) -> Result<reqwest::blocking::Client, S
         attempt.follow()
     });
     let mut builder = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
         .timeout(timeout)
         .user_agent("DeskBoy")
         .redirect(policy);
@@ -167,13 +183,16 @@ fn strict_https_client(timeout: Duration) -> Result<reqwest::blocking::Client, S
                 format!("http://{url}")
             };
             let lower = normalized.to_ascii_lowercase();
-            if !(lower.starts_with("http://")
+            let normalized = if lower.starts_with("socks5://") {
+                format!("socks5h://{}", &normalized[9..])
+            } else if lower.starts_with("http://")
                 || lower.starts_with("https://")
-                || lower.starts_with("socks5://")
-                || lower.starts_with("socks5h://"))
+                || lower.starts_with("socks5h://")
             {
+                normalized
+            } else {
                 return Err("代理地址仅支持 http://、https://、socks5:// 或 socks5h://".into());
-            }
+            };
             let proxy = reqwest::Proxy::all(&normalized)
                 .map_err(|e| format!("代理地址无效: {e}"))?;
             builder = builder.no_proxy().proxy(proxy);
@@ -256,8 +275,8 @@ pub fn download(app: &AppHandle, info: &UpdateInfo) -> Result<PathBuf, String> {
     // 测试版资产在 GitHub 上：直连失败（网络问题/非 2xx）自动切中国内地
     // CDN 加速地址重试；正式通道地址不在 github.com 下，只尝试直连一次。
     let mut last_err = String::new();
-    for url in beta_url_candidates(&info.url) {
-        match download_from(app, info, &url) {
+    for cand_url in download_url_candidates(&info.url) {
+        match download_from(app, info, &cand_url) {
             Ok(p) => return Ok(p),
             Err(e) => last_err = e,
         }
@@ -273,6 +292,23 @@ pub fn download(app: &AppHandle, info: &UpdateInfo) -> Result<PathBuf, String> {
     Err(last_err)
 }
 
+fn asset_ext_from_url(url: &str) -> &'static str {
+    let base = url.split('?').next().unwrap_or(url).to_ascii_lowercase();
+    if base.ends_with(".app.zip") || base.ends_with(".zip") {
+        "zip"
+    } else if base.ends_with(".dmg") {
+        "dmg"
+    } else if base.ends_with(".msi") {
+        "msi"
+    } else if cfg!(windows) {
+        "exe"
+    } else if cfg!(target_os = "macos") {
+        "dmg"
+    } else {
+        "bin"
+    }
+}
+
 fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBuf, String> {
     let client = strict_https_client(Duration::from_secs(600))?;
     let mut resp = client.get(url).send().map_err(|e| e.to_string())?;
@@ -280,13 +316,7 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
         return Err(format!("下载失败：{}", resp.status()));
     }
     let total = resp.content_length().unwrap_or(info.size);
-    let ext = if cfg!(windows) {
-        "exe"
-    } else if cfg!(target_os = "macos") {
-        "dmg"
-    } else {
-        "bin"
-    };
+    let ext = asset_ext_from_url(&info.url);
     let dir = std::env::temp_dir().join("dazhuang-update");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // version 来自远程清单，拼进文件名时只保留安全字符，防 ../ 穿越临时目录
@@ -333,6 +363,10 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
     }
     drop(file);
     let _ = app.emit_to("panel", "update-progress", Progress { received, total });
+    if received == 0 {
+        let _ = std::fs::remove_file(&path);
+        return Err("下载文件为空，请重试".into());
+    }
     // 连接中途断开时 read 返回 0 也会走到这里：已知总长却没收满即截断，
     // 无 SHA256 的清单靠这条兜底，避免拿残缺安装包去安装。
     if total > 0 && received < total {
@@ -344,16 +378,18 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
         let _ = std::fs::remove_file(&path);
         return Err("安装包校验失败（SHA256 不匹配）".into());
     }
-    // 与 Android 协程版对齐：下载完成后发 download-done，前端统一走事件驱动
-    let clean_path = strip_verbatim(&path);
-    let _ = app.emit_to("panel", "download-done", serde_json::json!({ "path": clean_path }));
-    Ok(PathBuf::from(clean_path))
+    // 由 lib.rs:download_update 在记录 verified_installer_path 后用规范化长路径统一发 download-done
+    Ok(path)
 }
 
 #[cfg(target_os = "windows")]
 pub fn strip_verbatim(p: &std::path::Path) -> String {
     let s = p.to_string_lossy();
-    s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{}", unc)
+    } else {
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -386,9 +422,8 @@ pub fn cleanup_stale_temp() {
 
 #[cfg(target_os = "windows")]
 fn clean_nsis_dir(dir: &std::path::Path) -> String {
-    let s = dir.to_string_lossy();
-    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
-    s.trim_end_matches(['\\', '/'])
+    let raw = strip_verbatim(dir);
+    raw.trim_end_matches(['\\', '/'])
         .replace('"', "")
 }
 
@@ -520,21 +555,8 @@ fn spawn_update_helper(installer: &str) -> Result<(), String> {
         .parent()
         .map(clean_nsis_dir)
         .unwrap_or_default();
-    // 原位覆盖更新：同目录有 uninstall.exe 或当前本身就是 DaZhuang.exe 时，装完重拉原路径新版。
-    let is_dazhuang_exe = exe
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|n| n.eq_ignore_ascii_case("DaZhuang.exe"))
-        .unwrap_or(false);
-    let has_uninstaller = exe
-        .parent()
-        .map(|d| d.join("uninstall.exe").is_file())
-        .unwrap_or(false);
-    let relaunch = if has_uninstaller || is_dazhuang_exe {
-        exe.to_string_lossy().to_string()
-    } else {
-        String::new()
-    };
+    // 便携版/安装版统一带上原路径，取消或失败后都能回到原版本
+    let relaunch = exe.to_string_lossy().to_string();
     std::process::Command::new(&helper)
         .arg("--dazhuang-update-helper")
         .arg(installer)
@@ -609,6 +631,7 @@ pub fn install(app: &AppHandle, path: &str) -> Result<(), String> {
     let handle = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(600));
+        crate::platform::shutdown_hooks();
         handle.exit(0);
     });
     Ok(())
@@ -627,6 +650,7 @@ const BETA_REPO_API: &str =
     "https://api.github.com/repos/LOWERTOP/DeskBoy/releases?per_page=10";
 // 中国内地 GitHub 加速 CDN 前缀（直连失败时自动切换，顺序即优先级）
 const BETA_CDN_PREFIXES: [&str; 2] = ["https://gh-proxy.com/", "https://ghfast.top/"];
+static LAST_GOOD_CDN: OnceLock<Mutex<Option<&'static str>>> = OnceLock::new();
 
 #[derive(Debug, Deserialize)]
 struct GhAsset {
@@ -664,6 +688,44 @@ fn beta_url_candidates(url: &str) -> Vec<String> {
     v
 }
 
+fn download_url_candidates(url: &str) -> Vec<String> {
+    let base = beta_url_candidates(url);
+    let preferred = LAST_GOOD_CDN
+        .get()
+        .and_then(|m| m.lock().ok())
+        .and_then(|g| *g);
+    let Some(pref) = preferred else {
+        return base;
+    };
+    if !(url.starts_with("https://github.com/") || url.starts_with("https://api.github.com/")) {
+        return base;
+    }
+    let pref_url = format!("{}{}", pref, url);
+    let mut out = vec![pref_url.clone()];
+    for u in base {
+        if u != pref_url {
+            out.push(u);
+        }
+    }
+    out
+}
+
+fn beta_asset_arch_ok(name_low: &str) -> bool {
+    let has_arm64 = name_low.contains("aarch64") || name_low.contains("arm64");
+    let has_x64 = name_low.contains("x86_64") || name_low.contains("x64") || name_low.contains("amd64");
+    let has_universal = name_low.contains("universal");
+    if has_universal {
+        return true;
+    }
+    if cfg!(target_arch = "aarch64") {
+        has_arm64 || !has_x64
+    } else if cfg!(target_arch = "x86_64") {
+        has_x64 || !has_arm64
+    } else {
+        true
+    }
+}
+
 fn beta_pick_asset<'a>(assets: &'a [GhAsset]) -> Option<&'a GhAsset> {
     // Windows 只认 Setup 安装包：便携 DaZhuang.exe 被 /P /UPDATE 拉起
     // 只会再启动一只桌宠而非安装，宁可回退上一版/报资产未就绪。
@@ -675,14 +737,30 @@ fn beta_pick_asset<'a>(assets: &'a [GhAsset]) -> Option<&'a GhAsset> {
         &[]
     };
     for suf in prefs {
-        if let Some(a) = assets
-            .iter()
-            .find(|a| a.name.to_lowercase().ends_with(suf))
-        {
+        if let Some(a) = assets.iter().find(|a| {
+            let low = a.name.to_ascii_lowercase();
+            low.ends_with(suf) && beta_asset_arch_ok(&low)
+        }) {
             return Some(a);
         }
     }
     None
+}
+
+fn valid_beta_asset(asset: &GhAsset) -> Option<String> {
+    if !asset
+        .browser_download_url
+        .starts_with("https://github.com/LOWERTOP/DeskBoy/releases/download/")
+        || asset.browser_download_url.contains("..")
+    {
+        return None;
+    }
+    asset
+        .digest
+        .as_deref()
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .filter(|d| d.len() == 64 && d.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(String::from)
 }
 
 /// 检查测试版更新：取 LOWERTOP/DeskBoy Releases 列表最新一条
@@ -695,6 +773,13 @@ pub fn check_beta(current: &str) -> Result<Option<UpdateInfo>, String> {
         match client.get(&url).send() {
             Ok(resp) if resp.status().is_success() => match resp.json::<Vec<GhRelease>>() {
                 Ok(r) => {
+                    let matched_cdn = BETA_CDN_PREFIXES
+                        .iter()
+                        .copied()
+                        .find(|p| url.starts_with(p));
+                    if let Ok(mut slot) = LAST_GOOD_CDN.get_or_init(|| Mutex::new(None)).lock() {
+                        *slot = matched_cdn;
+                    }
                     releases = Some(r);
                     break;
                 }
@@ -708,20 +793,23 @@ pub fn check_beta(current: &str) -> Result<Option<UpdateInfo>, String> {
     if releases.iter().all(|r| r.draft) {
         return Err("仓库暂无发行版本".to_string());
     }
-    // 列表按发布时间倒序：取第一个「版本比当前新且目标资产已上传」的
-    // 发行版/预发行版。最新一条还在 CI 上传资产时回退上一条可用版本，
-    // 不因资产未就绪直接报错或错过更新。
+    // 列表按发布时间倒序：取第一个「版本比当前新、资产已上传且校验信息有效」的发行版；
+    // 最新一条还在 CI 上传资产或未带 SHA256 时回退上一条可用版本。
     let mut newer_without_asset: Option<String> = None;
-    let mut picked: Option<(&GhRelease, &GhAsset, String)> = None;
+    let mut picked: Option<(&GhRelease, &GhAsset, String, String)> = None;
     for rel in releases.iter().filter(|r| !r.draft) {
-        let version = rel.tag_name.trim_start_matches('v').to_string();
+        let version = rel.tag_name.trim_start_matches(['v', 'V']).to_string();
         if !newer(&version, current) {
             continue;
         }
         match beta_pick_asset(&rel.assets) {
             Some(asset) => {
-                picked = Some((rel, asset, version));
-                break;
+                if let Some(sha256) = valid_beta_asset(asset) {
+                    picked = Some((rel, asset, version, sha256));
+                    break;
+                } else if newer_without_asset.is_none() {
+                    newer_without_asset = Some(version);
+                }
             }
             None => {
                 if newer_without_asset.is_none() {
@@ -730,12 +818,12 @@ pub fn check_beta(current: &str) -> Result<Option<UpdateInfo>, String> {
             }
         }
     }
-    let (rel, asset, version) = match picked {
+    let (rel, asset, version, sha256) = match picked {
         Some(p) => p,
         None => {
             return match newer_without_asset {
                 Some(v) => Err(format!(
-                    "新版本 v{} 的 {} 安装包尚未上传完成，请稍后再试",
+                    "新版本 v{} 的 {} 安装包尚未就绪，请稍后再试",
                     v,
                     platform_key()
                 )),
@@ -743,22 +831,6 @@ pub fn check_beta(current: &str) -> Result<Option<UpdateInfo>, String> {
             }
         }
     };
-    // 元数据可能经 CDN 加速获取，不可全信：资产地址必须指向本仓库
-    // Releases 下载路径且带 SHA256，伪造响应无法导向任意安装包
-    if !asset
-        .browser_download_url
-        .starts_with("https://github.com/LOWERTOP/DeskBoy/releases/download/")
-        || asset.browser_download_url.contains("..")
-    {
-        return Err("测试版资产地址不在本仓库 Releases 内，已拒绝".into());
-    }
-    let sha256 = asset
-        .digest
-        .as_deref()
-        .and_then(|d| d.strip_prefix("sha256:"))
-        .filter(|d| d.len() == 64 && d.chars().all(|c| c.is_ascii_hexdigit()))
-        .ok_or_else(|| "测试版资产缺少有效 SHA256，已拒绝".to_string())?
-        .to_string();
     let notes = if rel.body.trim().is_empty() {
         rel.name.clone()
     } else {

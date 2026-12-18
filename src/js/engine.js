@@ -230,6 +230,8 @@ export class Engine {
     this.sweatDrops = [];
     this.lastSweatSpawn = 0;
     this._lastFrameNow = 0;
+    this._stageRendered = false;
+    this._lastBoardIdx = -1;
     this.act = 'glance';
     this.prevAct = 'glance';
     this.actT0 = 0;
@@ -303,7 +305,11 @@ export class Engine {
             dur: mf.dur ?? f.dur ?? act.frameDur ?? 0.24,
             ax,
             ay,
-            s: f.s
+            s: f.s,
+            rot: Number(f.rot) || 0,
+            flipX: !!f.flipX,
+            flipY: !!f.flipY,
+            sourceFrameIdx: fi
           });
         }
       }
@@ -467,10 +473,12 @@ export class Engine {
       const resolvedFrames = frameEntries.map((fe, idx) => {
         const iw = sourceWidth(fe.source);
         const ih = sourceHeight(fe.source);
-        const frameOv = idx === 0 ? ovPose
-          : (ovPose && Array.isArray(ovPose.frames) ? ovPose.frames[idx] : null);
+        const sfi = Number.isInteger(fe.sourceFrameIdx) ? fe.sourceFrameIdx : idx;
+        const frameOv = sfi === 0 ? ovPose
+          : (ovPose && Array.isArray(ovPose.frames) ? ovPose.frames[sfi] : null);
         const skinPose = (frameOv && (Number.isFinite(frameOv.ax) || Number.isFinite(frameOv.ay)
-          || Number.isFinite(frameOv.s))) ? frameOv : (idx === 0 ? tablePose : null);
+          || Number.isFinite(frameOv.s) || Number.isFinite(Number(frameOv.rot))
+          || frameOv.flipX || frameOv.flipY)) ? frameOv : (sfi === 0 ? tablePose : null);
         let s = (skinPose && Number.isFinite(skinPose.s)) ? skinPose.s : fe.s;
         let ax = (skinPose && Number.isFinite(skinPose.ax)) ? skinPose.ax : fe.ax;
         let ay = (skinPose && Number.isFinite(skinPose.ay)) ? skinPose.ay : fe.ay;
@@ -484,6 +492,9 @@ export class Engine {
           if (!Number.isFinite(ax)) ax = fit.ax;
           if (!Number.isFinite(ay)) ay = fit.ay;
         }
+        const rot = (skinPose && Number.isFinite(Number(skinPose.rot))) ? Number(skinPose.rot) : (fe.rot || 0);
+        const flipX = skinPose && 'flipX' in skinPose ? !!skinPose.flipX : !!fe.flipX;
+        const flipY = skinPose && 'flipY' in skinPose ? !!skinPose.flipY : !!fe.flipY;
         const dw = iw * s;
         const dh = ih * s;
         const dx = Math.round(anchorX - ax * s);
@@ -494,52 +505,62 @@ export class Engine {
         const effS = isHiRes ? 1.0 : s;
         rawCW = Math.max(rawCW, Math.min(effW, CW * 1.15));
         rawCH = Math.max(rawCH, Math.min(effH, CH * 1.15));
-        return { idx, fe, iw, ih, s, effS, effW, effH, dw, dh, dx, dy };
+        return { idx, fe, iw, ih, s, effS, effW, effH, dw, dh, dx, dy, ax, ay, rot, flipX, flipY };
       });
       return { act, resolvedFrames, closedImg };
     });
     if (charSpec.id === 'dazhuang') {
-      // 原生角色效应归一化坐标统一对齐到 POSE_REF 基准画布（640×525），
-      // 防止任意动作替换为 2K/4K 高清图后拉大全局基准、把听歌音符/打字气泡推离角色
-      rawCW = 640;
+      // 原生角色效应归一化坐标统一对齐到标准竖姿基准画布（472×525），
+      // 防止任意动作替换为 2K/4K 高清图或被侧卧宽图（640）拉大全局基准、把听歌音符/打字气泡推离角色
+      rawCW = 472;
       rawCH = 525;
     }
 
+    const drawTransformed = (ctx2, src, sw, sh, rf) => {
+      const { iw, ih, s, ax, ay, rot, flipX, flipY } = rf;
+      ctx2.save();
+      ctx2.translate(anchorX, anchorY);
+      if (rot) ctx2.rotate(rot * Math.PI / 180);
+      ctx2.scale((flipX ? -1 : 1) * s, (flipY ? -1 : 1) * s);
+      ctx2.drawImage(src, 0, 0, sw, sh, -ax, -ay, iw, ih);
+      ctx2.restore();
+    };
     for (const item of resolvedItems) {
       const { act, resolvedFrames, closedImg } = item;
       const compiledFrames = [];
 
       for (const rf of resolvedFrames) {
-        const { idx, fe, iw, ih, s, effS, effW, effH, dw, dh, dx, dy } = rf;
+        const { idx, fe, iw, ih, s, effS, effW, effH, dw, dh, dx, dy, ax, ay, rot, flipX, flipY } = rf;
         const rawOffX = Math.floor((rawCW - effW) / 2);
         const rawOffY = rawCH - effH;
 
         const c = makeCanvas(CW, CH);
-        const cx = c.getContext('2d', { willReadFrequently: true });
+        const cx = c.getContext('2d');
         cx.imageSmoothingEnabled = true;
         cx.imageSmoothingQuality = 'high';
-        cx.drawImage(fe.source, 0, 0, iw, ih, dx, dy, dw, dh);
+        drawTransformed(cx, fe.source, iw, ih, rf);
 
         let closedCanvas = null;
         if (idx === 0 && closedImg) {
           const cw = sourceWidth(closedImg), ch = sourceHeight(closedImg);
           closedCanvas = makeCanvas(CW, CH);
-          const ccx = closedCanvas.getContext('2d', { willReadFrequently: true });
+          const ccx = closedCanvas.getContext('2d');
           ccx.imageSmoothingEnabled = true;
           ccx.imageSmoothingQuality = 'high';
-          ccx.drawImage(closedImg, 0, 0, cw, ch, dx, dy, dw, dh);
+          drawTransformed(ccx, closedImg, cw, ch, rf);
         } else if (autoClosedRaw.has(`${act.id}#${idx}`) || (idx === 0 && autoClosedRaw.has(act.id))) {
           const rc = autoClosedRaw.get(`${act.id}#${idx}`) || autoClosedRaw.get(act.id);
           closedCanvas = makeCanvas(CW, CH);
-          const ccx = closedCanvas.getContext('2d', { willReadFrequently: true });
+          const ccx = closedCanvas.getContext('2d');
           ccx.imageSmoothingEnabled = true;
           ccx.imageSmoothingQuality = 'high';
-          ccx.drawImage(rc, 0, 0, iw, ih, dx, dy, dw, dh);
+          drawTransformed(ccx, rc, iw, ih, rf);
         }
 
-        const tr = { dx, dy, s, effS, rawOffX, rawOffY, rawCW, rawCH, iw, ih };
+        const tr = { dx, dy, s, effS, rawOffX, rawOffY, rawCW, rawCH, iw, ih, ax, ay, rot, flipX, flipY };
         compiledFrames.push({
           idx,
+          sourceFrameIdx: Number.isInteger(fe.sourceFrameIdx) ? fe.sourceFrameIdx : idx,
           canvas: c,
           closedCanvas,
           dur: fe.dur || act.frameDur || 0.24,
@@ -665,11 +686,18 @@ export class Engine {
     const frames = this.actionFrames.get(key);
     const tr = (frames && frames[frameIdx] && frames[frameIdx].transform) || this.poseTransform.get(key);
     if (!tr || !tr.iw || !tr.ih) return [x0, y0, x1, y1];
-    const mx0 = (tr.dx + clamp(x0, 0, 1) * tr.iw * tr.s) / this.CW;
-    const my0 = (tr.dy + clamp(y0, 0, 1) * tr.ih * tr.s) / this.CH;
-    const mx1 = (tr.dx + clamp(x1, 0, 1) * tr.iw * tr.s) / this.CW;
-    const my1 = (tr.dy + clamp(y1, 0, 1) * tr.ih * tr.s) / this.CH;
-    return [Math.min(mx0, mx1), Math.min(my0, my1), Math.max(mx0, mx1), Math.max(my0, my1)];
+    const ax = Number.isFinite(tr.ax) ? tr.ax : tr.iw * 0.5;
+    const ay = Number.isFinite(tr.ay) ? tr.ay : tr.ih * 0.85;
+    const rad = (Number(tr.rot) || 0) * Math.PI / 180;
+    const cosA = Math.cos(rad), sinA = Math.sin(rad);
+    const pts = [[x0,y0],[x1,y0],[x0,y1],[x1,y1]].map(([nx,ny]) => {
+      let px = (clamp(nx,0,1) * tr.iw - ax) * (tr.flipX ? -1 : 1);
+      let py = (clamp(ny,0,1) * tr.ih - ay) * (tr.flipY ? -1 : 1);
+      const rx = px * cosA - py * sinA, ry = px * sinA + py * cosA;
+      return [(this.anchorX + rx * tr.s) / this.CW, (this.anchorY + ry * tr.s) / this.CH];
+    });
+    const xs = pts.map(p=>p[0]), ys = pts.map(p=>p[1]);
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
   }
 
   resetDragPendulum() {
@@ -793,6 +821,7 @@ export class Engine {
     this._lastMaskObj = null;
     this.blend = null;
     this._lastMicroKey = '';
+    this._stageRendered = false;
     this._dirty = true;
     if (preserveFx && oldDpr > 0) {
       const ratio = dpr / oldDpr;
@@ -953,6 +982,7 @@ export class Engine {
     const changed = padLc !== this.spinPadLc || padRc !== this.spinPadRc
       || padTc !== this.spinPadTc || padBc !== this.spinPadBc;
     if (!changed) return { padLc, padRc, padTc, padBc, changed: false };
+    const prevSnap = this._stageRendered ? this._snapshotPet() : null;
     this.hitMaskCache.clear();
     this._stageMaskKey = '';
     const dpr = this.dpr || 1;
@@ -975,6 +1005,12 @@ export class Engine {
     this.canvas.style.width = (totalWc * cssK).toFixed(2) + 'px';
     this.canvas.style.height = (totalHc * cssK).toFixed(2) + 'px';
     this.ctx.imageSmoothingQuality = 'high';
+    if (prevSnap) {
+      this.ctx.drawImage(prevSnap, this.spinPadL, this.spinPadT + this.headroom);
+      this._stageRendered = true;
+    } else {
+      this._stageRendered = false;
+    }
     this._dirty = true;
     return { padLc, padRc, padTc, padBc, changed: true };
   }
@@ -1102,9 +1138,21 @@ export class Engine {
     const meta = this.getActionMeta(key);
     const dwellRange = (meta && meta.dwell) || DWELL;
     const isOne = meta && meta.category === 'oneshot';
+    const dflt = Math.max(3.5, rand(dwellRange[0], dwellRange[1]) * (isOne ? 0.4 : 1));
+    let dwell = opts.dwell !== undefined ? opts.dwell : dflt;
+    // 投掷动作停留保底：至少播完一整轮并留出飞袜过场，否则短 dwell
+    // （如切回时给的 2.5s）会在抛掷帧/飞行途中被自动切换打断，表现为扔不出袜子。
+    // 1e9 量级的事件锁定 dwell 不受影响。
+    if (meta && meta.projectile && dwell < 3600) {
+      const fr = this.actionFrames.get(key) || [];
+      const cycle = fr.reduce((a, f) => a + Math.max(0.05, f.dur || meta.frameDur || 0.45), 0);
+      // 对齐到整轮边界+飞行余量：末轮不播半截就被切走
+      dwell = Math.max(cycle, Math.ceil(Math.max(0.1, dwell - 0.7) / cycle) * cycle) + 0.7;
+    }
     if (key === this.act) {
       this.actT0 = now;
-      this.dwellUntil = now + (opts.dwell !== undefined ? opts.dwell : rand(dwellRange[0], dwellRange[1]));
+      this.dwellUntil = now + dwell;
+      this._dirty = true;
       return false;
     }
     this.prevAct = this.act;
@@ -1118,17 +1166,6 @@ export class Engine {
     if (dur > 0) {
       const snapshot = prevSnap || this._snapshotPet();
       if (snapshot) this.blend = { snap: snapshot, t0: now, dur };
-    }
-    const dflt = Math.max(3.5, rand(dwellRange[0], dwellRange[1]) * (isOne ? 0.4 : 1));
-    let dwell = opts.dwell !== undefined ? opts.dwell : dflt;
-    // 投掷动作停留保底：至少播完一整轮并留出飞袜过场，否则短 dwell
-    // （如切回时给的 2.5s）会在抛掷帧/飞行途中被自动切换打断，表现为扔不出袜子。
-    // 1e9 量级的事件锁定 dwell 不受影响。
-    if (meta && meta.projectile && dwell < 3600) {
-      const fr = this.actionFrames.get(key) || [];
-      const cycle = fr.reduce((a, f) => a + Math.max(0.05, f.dur || meta.frameDur || 0.45), 0);
-      // 对齐到整轮边界+飞行余量：末轮不播半截就被切走
-      dwell = Math.max(cycle, Math.ceil(Math.max(0.1, dwell - 0.7) / cycle) * cycle) + 0.7;
     }
     this.dwellUntil = now + dwell;
     this.handT0 = -10;
@@ -1187,9 +1224,9 @@ export class Engine {
     this.shuffleBag = this.shuffleBag.filter(k => this.loopOrder.includes(k));
     const fresh = this.loopOrder.filter(k => !prev.has(k) && k !== this.act && !this.shuffleBag.includes(k));
     this.shuffleBag = fresh.concat(this.shuffleBag);
-    // 顺序播放时取消勾选当前动作：立即结束停留，下一帧切到列表中的下一个
+    // 取消勾选当前正在播放的动作时：立即结束停留，下一帧切到已启用动作中的下一个
     // （dwellUntil=1e9 量级为拖拽/打字等事件锁定，不打断）
-    if (this.seqMode && this.loopOrder.length && !this.loopOrder.includes(this.act)
+    if (this.loopOrder.length && !this.loopOrder.includes(this.act)
         && this.dwellUntil < nowSec() + 60) {
       this.dwellUntil = 0;
     }
@@ -1589,7 +1626,19 @@ export class Engine {
   _microMotion(now, cfg, frame) {
     const frameIdx = frame ? frame.idx : 0;
     const meta = this.getActionMeta(this.act);
-    const effCfg = this._effMicroCfg(meta, cfg, frameIdx);
+    const eff = this._effMicroCfg(meta, cfg, frameIdx);
+    const regions = eff && Array.isArray(eff.regions) && eff.regions.length ? eff.regions.slice(0, 8) : null;
+    if (!regions) { this._microMotionOne(now, cfg, frame); return; }
+    for (const r of regions) {
+      if (r && r.enabled !== false && Array.isArray(r.box)) this._microMotionOne(now, cfg, frame, r);
+    }
+  }
+
+  _microMotionOne(now, cfg, frame, region = null) {
+    const frameIdx = frame ? frame.idx : 0;
+    const meta = this.getActionMeta(this.act);
+    const baseCfg = this._effMicroCfg(meta, cfg, frameIdx);
+    const effCfg = region ? { ...(baseCfg || {}), ...region } : baseCfg;
     if (!effCfg || effCfg.enabled === false) return;
     const rawBox = Array.isArray(effCfg.box) && effCfg.box.length >= 4
       ? effCfg.box : [0.30, 0.52, 0.70, 0.98];
@@ -1603,8 +1652,10 @@ export class Engine {
     const angleDeg = Number.isFinite(Number(effCfg.angle))
       ? Number(effCfg.angle)
       : (rawBox.length >= 5 && Number.isFinite(Number(rawBox[4])) ? Number(rawBox[4]) : 0);
-    const rad = angleDeg * Math.PI / 180;
-    const hasRot = Math.abs(angleDeg) >= 0.25;
+    const trM = (() => { const fr = this.actionFrames.get(this.act); return (fr && fr[frameIdx] && fr[frameIdx].transform) || this.poseTransform.get(this.act) || {}; })();
+    const adjAngle = (trM.flipX ? -angleDeg : angleDeg) + (Number(trM.rot) || 0) * (trM.flipX ? -1 : 1);
+    const rad = adjAngle * Math.PI / 180;
+    const hasRot = Math.abs(adjAngle) >= 0.25;
     const cx = x0 + w * 0.5, cy = y0 + h * 0.5;
     const mode = ['sway', 'nod', 'rotate', 'breath'].includes(effCfg.mode) ? effCfg.mode : 'sway';
     const rawAmp = Number(effCfg.amp) > 0 ? Number(effCfg.amp) : 6;
@@ -1710,7 +1761,7 @@ export class Engine {
     const ay1 = clamp(Math.ceil(cy + extY), ay0 + 2, this.petH);
     const aw = ax1 - ax0, ah = ay1 - ay0;
     if (aw < 4 || ah < 4) return;
-    const cacheKey = `mmr|${this.act}|${frameIdx}|${mode}|${dx}|${dy}|${Math.round(angleDeg * 2)}|${ax0}|${ay0}|${aw}|${ah}|${nodTopHinge ? 1 : 0}`;
+    const cacheKey = `mmr|${this.act}|${frameIdx}|${mode}|${dx}|${dy}|${Math.round(adjAngle * 2)}|${ax0}|${ay0}|${aw}|${ah}|${nodTopHinge ? 1 : 0}`;
     if (useCache) {
       const hit = this._lruGet(this.microCache, cacheKey);
       if (hit && hit.tile) {
@@ -1860,7 +1911,11 @@ export class Engine {
     if (this.sweat > 0.02 || this.sweatDrops.length || this.keyTimes.length) return true;
     if (this.bubbles.length || this.notes.length || this.fx.length || this.board || this.osd) return true;
     const boardAct = this.resolveBinding ? this.resolveBinding('remindBoard') : null;
-    if (!this.remind && (this.act === 'sign' || this.act === boardAct)) return true;
+    if (!this.remind && (this.act === 'sign' || this.act === boardAct)
+      && (this.charId === 'dazhuang' || this.act === 'sign')) {
+      const idx = Math.floor(Math.max(0, now - (this.actT0 || now)) / SIGN_PHRASE_DUR) % SIGN_PHRASES.length;
+      if (idx !== (this._lastBoardIdx ?? -1)) return true;
+    }
     if (Math.abs((this.peekTilt || 0) - (this._lastPeekTilt || 0)) > 0.0005) return true;
     if (!!this.throwMirror !== !!this._lastThrowMirror) return true;
     return false;
@@ -1991,14 +2046,6 @@ export class Engine {
       st.scale(1, this.squashK);
       st.drawImage(img, 0, -ay);
       st.restore();
-    } else if (this.isThrowMirrorFrame(meta0, frame.idx)) {
-      // 后两帧（准备投掷与出手帧）镜像：绕锚点竖轴翻转，手的方向与鼠标侧一致，锚点不移位
-      const axStage = W * (this.anchorX / this.CW);
-      st.save();
-      st.translate(axStage * 2, 0);
-      st.scale(-1, 1);
-      st.drawImage(img, 0, 0);
-      st.restore();
     } else {
       st.drawImage(img, 0, 0);
     }
@@ -2033,6 +2080,20 @@ export class Engine {
     } else {
       this._lastMicroKey = '';
     }
+    // 后两帧（准备投掷与出手帧）在微动等特效完成后绕锚点竖轴翻转，使局部特效与手势方向同步镜像
+    const mirror = this.isThrowMirrorFrame(meta, frame.idx) ? 1 : 0;
+    if (mirror && !directDragDrawn) {
+      const axStage = W * (this.anchorX / this.CW);
+      const sx = this.scratchCtx;
+      sx.clearRect(0, 0, W, petH);
+      sx.drawImage(this.stage, 0, 0);
+      st.clearRect(0, 0, W, petH);
+      st.save();
+      st.translate(axStage * 2, 0);
+      st.scale(-1, 1);
+      st.drawImage(this.scratch, 0, 0);
+      st.restore();
+    }
     // 鼠标摇晃不再驱动身体抖动；只保留「委屈抱腿」自身的轻晃
     let sway = 0;
     if (eff.hugSway && eff.hugSway.enabled && !this.dragging && !this.phys) {
@@ -2041,7 +2102,6 @@ export class Engine {
     const tilt = this.peekTilt || 0;
     this._lastRenderSway = sway;
     this._lastRenderTilt = tilt;
-    const mirror = this.isThrowMirrorFrame(meta, frame.idx) ? 1 : 0;
     this._stageMaskKey = (!directDragDrawn && !this.dragging && !this.phys && !this.blend
       && Math.abs(sway) <= 0.2 && Math.abs(tilt) <= 0.002
       && this.squashK >= 0.995 && !this.portal && !padL && !padT && !this.spinPadR && !this.spinPadB)
@@ -2108,6 +2168,7 @@ export class Engine {
     this._drawBoard(ctx, now);
     this._drawOSD(ctx, now);
     ctx.restore();
+    this._stageRendered = true;
   }
 
   _keyRate(now) {
@@ -2310,13 +2371,15 @@ export class Engine {
       // 举牌设为日常动作显示时：双手之间（头顶牌面区，与提醒触发同一渲染）
       // 轮换显示一句温馨话；提醒触发时 board 已有提醒文字，不走这里
       const boardAct = this.resolveBinding ? this.resolveBinding('remindBoard') : null;
-      if (this.remind || (this.act !== 'sign' && this.act !== boardAct)) return;
+      if (this.remind || (this.act !== 'sign' && this.act !== boardAct)
+        || (this.charId !== 'dazhuang' && this.act === 'sign')) return;
       const idx = Math.floor(Math.max(0, now - (this.actT0 || now)) / SIGN_PHRASE_DUR)
         % SIGN_PHRASES.length;
+      this._lastBoardIdx = idx;
       b = { text: SIGN_PHRASES[idx], t0: now, dur: SIGN_PHRASE_DUR };
     }
-    let px = Math.round(clamp(34 * this.ps, 12, 26));
-    const minPx = Math.max(10, Math.round(px * 0.78));
+    let px = Math.round(clamp(34 * this.ps, 12, Math.max(26, 26 * (this.dpr || 1))));
+    const minPx = Math.max(10, Math.round(px * 0.72));
     ctx.save();
     const headTop = this.headroom + Math.round(this.headTopY * (this.petH / this.CH));
     // 举牌帧双手高举过头：牌面下沿锚定大拇指上边缘、左右边对齐双手，
@@ -2334,8 +2397,9 @@ export class Engine {
       grip = { lx: toX(65), rx: toX(322), bottom: toY(33) };
     }
     const maxBoardW = Math.max(48, this.W - 8);
-    const boardH = grip ? Math.max(px * 1.55 + 16, grip.bottom - 4)
-      : Math.max(headTop, Math.round(this.petH * 0.42));
+    const maxBoardH = Math.max(36, this.H - 8);
+    const boardH = Math.min(maxBoardH, grip ? Math.max(px * 1.55 + 16, grip.bottom - 4)
+      : Math.max(headTop, Math.round(this.petH * 0.42)));
     let pad = 8, lh = 20, maxLines = 1, lines = [''], innerMaxW = 28;
     for (;;) {
       ctx.font = `600 ${px}px ${FONT_STACK}`;
@@ -2362,12 +2426,12 @@ export class Engine {
     const tw = Math.max(...lines.map(l => ctx.measureText(l).width), 0);
     const baseW = grip
       ? Math.min(maxBoardW, (grip.rx - grip.lx) * 1.25)
-      : Math.min(maxBoardW, 120 * (this.dpr || 1));
+      : Math.min(maxBoardW, 120 * Math.max(this.dpr || 1, this.ps));
     const bw = Math.min(maxBoardW, Math.max(baseW, tw + pad * 2));
-    const bh = Math.round(lines.length * lh + pad * 1.6);
+    const bh = Math.min(maxBoardH, Math.round(lines.length * lh + pad * 1.6));
     const cx = grip ? (grip.lx + grip.rx) / 2 : this.W / 2;
     const x = clamp(cx - bw / 2, 4, Math.max(4, this.W - bw - 4));
-    const y = grip ? Math.max(4, grip.bottom - bh) : Math.max(4, headTop - 8 - bh);
+    const y = clamp(grip ? (grip.bottom - bh) : (headTop - 8 - bh), 4, Math.max(4, this.H - bh - 4));
     ctx.fillStyle = 'rgba(253,254,255,0.98)';
     ctx.strokeStyle = 'rgba(70,84,110,1)';
     ctx.lineWidth = Math.max(1, px * 0.14);
@@ -2537,6 +2601,7 @@ export class Engine {
   }
 
   isOpaqueAtClient(clientX, clientY) {
+    if (!this._stageRendered) return true;
     const rect = this.canvas && this.canvas.getBoundingClientRect
       ? this.canvas.getBoundingClientRect() : null;
     if (!rect || rect.width <= 0 || rect.height <= 0) return true;

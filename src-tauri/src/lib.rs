@@ -32,6 +32,8 @@ mod platform {
     pub fn cursor_monitor_rect() -> Option<(i32, i32, i32, i32)> { None }
     pub fn set_fx_hwnd(_hwnd: isize) {}
     pub fn set_shot_hwnd(_hwnd: isize) {}
+    pub fn set_sock_hwnd(_hwnd: isize) {}
+    pub fn set_pet_visible(_visible: bool) {}
     pub fn bring_topmost_no_activate(_hwnd: isize) {}
     pub fn set_pin_topmost(_on: bool) {}
     pub fn force_pin_topmost(_hwnd: isize) {}
@@ -46,8 +48,8 @@ mod platform {
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 #[cfg(not(windows))]
 use tauri::LogicalPosition;
@@ -66,10 +68,6 @@ static EXITING: AtomicBool = AtomicBool::new(false);
 pub struct AppState {
     pub config_path: OnceLock<PathBuf>,
     pub characters_dir: OnceLock<PathBuf>,
-    pub dialog_open: AtomicUsize,
-    /// 文件对话框关闭后的失焦宽限截止（epoch 毫秒）：焦点回 panel 前的
-    /// Focused(false) 不得隐藏 panel，否则 modal 被关、已选图片丢失
-    pub dialog_grace_until_ms: AtomicU64,
     pub pin_topmost: AtomicBool,
     /// 采集开关下沉 Rust：关掉时后台线程不采集/不上报（见 S5/M4）
     pub key_log: AtomicBool,
@@ -85,7 +83,6 @@ pub struct AppState {
     pub sock_hide_gen: AtomicU64,
     pub shot_hide_gen: AtomicU64,
     pub panel_hide_gen: AtomicU64,
-    pub panel_open_grace_until_ms: AtomicU64,
     pub shot_seq: AtomicU64,
     pub config_gen: AtomicU64,
     pub hit_dirty: AtomicBool,
@@ -116,8 +113,6 @@ impl AppState {
         Self {
             config_path: OnceLock::new(),
             characters_dir: OnceLock::new(),
-            dialog_open: AtomicUsize::new(0),
-            dialog_grace_until_ms: AtomicU64::new(0),
             pin_topmost: AtomicBool::new(false),
             key_log: AtomicBool::new(true),
             clip_on: AtomicBool::new(true),
@@ -132,7 +127,6 @@ impl AppState {
             sock_hide_gen: AtomicU64::new(0),
             shot_hide_gen: AtomicU64::new(0),
             panel_hide_gen: AtomicU64::new(0),
-            panel_open_grace_until_ms: AtomicU64::new(0),
             shot_seq: AtomicU64::new(0),
             config_gen: AtomicU64::new(0),
             hit_dirty: AtomicBool::new(true),
@@ -193,7 +187,7 @@ fn decode_percent(s: &str) -> String {
 
 pub struct ShotData {
     pub seq: u64,
-    pub bmp: Vec<u8>,
+    pub bmp: Arc<Vec<u8>>,
     pub w: i32,
     pub h: i32,
     pub x: i32,
@@ -220,28 +214,6 @@ fn epoch_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-struct DialogGuard<'a> {
-    count: &'a AtomicUsize,
-    grace_until_ms: &'a AtomicU64,
-}
-impl<'a> DialogGuard<'a> {
-    fn new(state: &'a AppState) -> Self {
-        state.dialog_open.fetch_add(1, Ordering::Relaxed);
-        Self {
-            count: &state.dialog_open,
-            grace_until_ms: &state.dialog_grace_until_ms,
-        }
-    }
-}
-impl Drop for DialogGuard<'_> {
-    fn drop(&mut self) {
-        // 先开宽限再清标志，避免两者之间失焦事件把 panel 隐藏
-        self.grace_until_ms
-            .store(epoch_ms() + 1200, Ordering::Relaxed);
-        self.count.fetch_sub(1, Ordering::Relaxed);
-    }
 }
 
 #[derive(Default, Clone)]
@@ -551,11 +523,17 @@ fn hide_panel_restore(app: &AppHandle) {
                 }
                 std::thread::sleep(Duration::from_secs(5));
             }
-            if let Some(p) = h.get_webview_window("panel") {
-                if !p.is_visible().unwrap_or(false) {
-                    let _ = p.destroy();
+            tauri::async_runtime::block_on(async move {
+                let _g = async_lock(&PANEL_BUILD_LOCK).lock().await;
+                if h.state::<AppState>().panel_hide_gen.load(Ordering::SeqCst) != gen {
+                    return;
                 }
-            }
+                if let Some(p) = h.get_webview_window("panel") {
+                    if !p.is_visible().unwrap_or(false) {
+                        let _ = p.destroy();
+                    }
+                }
+            });
         });
     }
     let _ = app.emit_to("panel", "panel-close", serde_json::json!({}));
@@ -664,13 +642,18 @@ fn save_config(app: AppHandle, state: State<AppState>, text: String) -> Result<(
     }
     #[cfg(not(windows))]
     let _ = &app;
+    // 保存失败回传前端，不再静默吞掉（只读/杀软拦截时用户能看到提示）；
+    // 先写盘完成再递增 config_gen，避免 quit 线程抢在写盘完成前 exit(0)。
+    let res = config::write(state.cfg_path(), &text);
     state.config_gen.fetch_add(1, Ordering::SeqCst);
-    // 保存失败回传前端，不再静默吞掉（只读/杀软拦截时用户能看到提示）
-    config::write(state.cfg_path(), &text)
+    res
 }
 
 #[tauri::command]
 fn request_seat(app: AppHandle, window: WebviewWindow) -> Option<serde_json::Value> {
+    if window.label() != "pet" {
+        return None;
+    }
     let primary = window.primary_monitor().ok().flatten();
     let pet_mon = window
         .current_monitor()
@@ -951,19 +934,31 @@ fn encode_query_val(s: &str) -> String {
 
 fn build_hidden_sock_window(app: &AppHandle, state: &AppState) -> Result<WebviewWindow, String> {
     state.sock_ready.store(false, Ordering::SeqCst);
-    let built = WebviewWindowBuilder::new(app, "sock", WebviewUrl::App("sock.html".into()))
-        .title("sock")
-        .transparent(true)
-        .decorations(false)
-        .shadow(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .focusable(false)
-        .visible(false)
-        .inner_size(SOCK_BOX, SOCK_BOX)
-        .build()
-        .map_err(|e| e.to_string())?;
+    let build_once = || {
+        WebviewWindowBuilder::new(app, "sock", WebviewUrl::App("sock.html".into()))
+            .title("sock")
+            .transparent(true)
+            .decorations(false)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .focusable(false)
+            .visible(false)
+            .inner_size(SOCK_BOX, SOCK_BOX)
+            .build()
+    };
+    let built = match build_once() {
+        Ok(w) => w,
+        Err(first_err) => {
+            std::thread::sleep(Duration::from_millis(80));
+            if let Some(existing) = app.get_webview_window("sock") {
+                existing
+            } else {
+                build_once().map_err(|e| format!("{first_err}; {e}"))?
+            }
+        }
+    };
     let _ = built.set_ignore_cursor_events(true);
     Ok(built)
 }
@@ -1052,11 +1047,16 @@ async fn sock_start(
     #[cfg(windows)]
     {
         if let Ok(hwnd) = sock.hwnd() {
-            platform::show_window_no_activate(hwnd.0 as isize, true, true);
+            let h = hwnd.0 as isize;
+            platform::set_sock_hwnd(h);
+            let sock_c = sock.clone();
+            let _ = sock.run_on_main_thread(move || {
+                platform::show_window_no_activate(h, true, true);
+                let _ = sock_c.set_ignore_cursor_events(true);
+            });
         } else {
             let _ = sock.show();
         }
-        let _ = sock.set_ignore_cursor_events(true);
     }
     #[cfg(not(windows))]
     {
@@ -1142,21 +1142,26 @@ fn sock_hide(
     }
     if let Some(sock) = app.get_webview_window("sock") {
         let _ = sock.hide();
+        platform::set_sock_hwnd(0);
         let hide_gen = state.sock_hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let h = app.clone();
         std::thread::spawn(move || {
             // 热缓存 90 秒：4 秒销毁会让每次自动轮播首发都冷建 WebView，
             // 飞行被页面加载延迟推入第二循环（观感为第一轮没扔）
             std::thread::sleep(Duration::from_secs(90));
-            let st = h.state::<AppState>();
-            if st.sock_hide_gen.load(Ordering::SeqCst) == hide_gen {
-                if let Some(w) = h.get_webview_window("sock") {
-                    if !w.is_visible().unwrap_or(false) {
-                        st.sock_ready.store(false, Ordering::SeqCst);
-                        let _ = w.destroy();
+            tauri::async_runtime::block_on(async move {
+                let _g = async_lock(&SOCK_BUILD_LOCK).lock().await;
+                let st = h.state::<AppState>();
+                if st.sock_hide_gen.load(Ordering::SeqCst) == hide_gen {
+                    if let Some(w) = h.get_webview_window("sock") {
+                        if !w.is_visible().unwrap_or(false) {
+                            st.sock_ready.store(false, Ordering::SeqCst);
+                            platform::set_sock_hwnd(0);
+                            let _ = w.destroy();
+                        }
                     }
                 }
-            }
+            });
         });
     }
 }
@@ -1230,14 +1235,9 @@ async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) ->
     py = py.clamp(min_y, max_y);
 
     state.panel_hide_gen.fetch_add(1, Ordering::SeqCst);
-    state
-        .panel_open_grace_until_ms
-        .store(epoch_ms() + 700, Ordering::Relaxed);
-    let mut created = false;
     let panel = if let Some(p) = app.get_webview_window("panel") {
         p
     } else {
-        created = true;
         let url = format!("panel.html?page={}", encode_query_val(&page));
         let build_once = || {
             WebviewWindowBuilder::new(&app, "panel", WebviewUrl::App(url.clone().into()))
@@ -1246,7 +1246,7 @@ async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) ->
                 .decorations(false)
                 .shadow(false)
                 .resizable(false)
-                .skip_taskbar(true)
+                .skip_taskbar(false)
                 .always_on_top(false)
                 .focused(true)
                 .visible(false)
@@ -1277,7 +1277,8 @@ async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) ->
     apply_rect_on_window(&panel, Some(&state), px, py, pw_log, ph_log);
     #[cfg(windows)]
     if let Ok(hwnd) = panel.hwnd() {
-        platform::bring_window_to_front(hwnd.0 as isize);
+        let h = hwnd.0 as isize;
+        let _ = panel.run_on_main_thread(move || platform::bring_window_to_front(h));
     }
     let _ = panel.set_focus();
     let open_payload = serde_json::json!({ "page": page });
@@ -1287,7 +1288,6 @@ async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) ->
             let _ = w.emit("panel-open", open_payload.clone());
         }
     }
-    let _ = created;
     Ok(())
 }
 
@@ -1445,7 +1445,9 @@ async fn download_update(app: AppHandle, state: State<'_, AppState>) -> Result<S
     if let Ok(mut vp) = state.verified_installer_path.lock() {
         *vp = Some(canon.clone());
     }
-    Ok(updater::strip_verbatim(&canon))
+    let clean = updater::strip_verbatim(&canon);
+    let _ = app.emit_to("panel", "download-done", serde_json::json!({ "path": clean }));
+    Ok(clean)
 }
 
 #[tauri::command]
@@ -1479,7 +1481,6 @@ async fn import_character_folder(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Option<characters::CharacterEntry>, String> {
-    let _guard = DialogGuard::new(&state);
     let app_c = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
         let mut builder = app_c
@@ -1515,7 +1516,6 @@ async fn import_character_zip(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Option<characters::CharacterEntry>, String> {
-    let _guard = DialogGuard::new(&state);
     let app_c = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
         let mut builder = app_c
@@ -1553,7 +1553,6 @@ async fn create_character(
     state: State<'_, AppState>,
     name: String,
 ) -> Result<Option<characters::CharacterEntry>, String> {
-    let _guard = DialogGuard::new(&state);
     let app_c = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
         let mut builder = app_c
@@ -1591,10 +1590,8 @@ async fn create_character(
 #[tauri::command]
 async fn pick_action_files(
     app: AppHandle,
-    state: State<'_, AppState>,
     multiple: bool,
 ) -> Result<Vec<String>, String> {
-    let _guard = DialogGuard::new(&state);
     let app_c = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<String>, String> {
         let mut builder = app_c
@@ -1861,7 +1858,6 @@ fn set_export_dir(state: State<AppState>, dir: String) -> Result<String, String>
 
 #[tauri::command]
 async fn pick_export_dir(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
-    let _guard = DialogGuard::new(&state);
     let cur = read_export_dir(state.cfg_path());
     let app_c = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
@@ -1957,7 +1953,6 @@ async fn save_export_file(
             (dname, fname, exts, b)
         }
     };
-    let _guard = DialogGuard::new(&state);
     let cur_dir = read_export_dir(state.cfg_path());
     let app_c = app.clone();
     let dname_c = default_name.trim().to_string();
@@ -2070,7 +2065,13 @@ async fn open_calibrator(app: AppHandle, state: State<'_, AppState>, char_id: Op
 }
 
 #[tauri::command]
-fn destroy_calibrator(app: AppHandle, state: State<AppState>) {
+fn destroy_calibrator(app: AppHandle, state: State<AppState>, gen: Option<u64>) {
+    let cur = state.calibrator_close_gen.load(Ordering::SeqCst);
+    if let Some(g) = gen {
+        if g != cur {
+            return;
+        }
+    }
     state.calibrator_close_gen.fetch_add(1, Ordering::SeqCst);
     state.calibrator_closing.store(false, Ordering::SeqCst);
     if let Some(win) = app.get_webview_window("calibrator") {
@@ -2086,19 +2087,31 @@ async fn fx_show(app: AppHandle, state: State<'_, AppState>) -> Result<serde_jso
     let win = if let Some(w) = app.get_webview_window("fx") {
         w
     } else {
-        let built = WebviewWindowBuilder::new(&app, "fx", WebviewUrl::App("fx.html".into()))
-            .title("大壮 · 特效")
-            .transparent(true)
-            .decorations(false)
-            .shadow(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .resizable(false)
-            .focusable(false)
-            .visible(false)
-            .inner_size(200.0, 200.0)
-            .build()
-            .map_err(|e| e.to_string())?;
+        let build_once = || {
+            WebviewWindowBuilder::new(&app, "fx", WebviewUrl::App("fx.html".into()))
+                .title("大壮 · 特效")
+                .transparent(true)
+                .decorations(false)
+                .shadow(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .resizable(false)
+                .focusable(false)
+                .visible(false)
+                .inner_size(200.0, 200.0)
+                .build()
+        };
+        let built = match build_once() {
+            Ok(w) => w,
+            Err(first_err) => {
+                std::thread::sleep(Duration::from_millis(80));
+                if let Some(existing) = app.get_webview_window("fx") {
+                    existing
+                } else {
+                    build_once().map_err(|e| format!("{first_err}; {e}"))?
+                }
+            }
+        };
         let _ = built.set_ignore_cursor_events(true);
         built
     };
@@ -2112,8 +2125,8 @@ async fn fx_show(app: AppHandle, state: State<'_, AppState>) -> Result<serde_jso
     }
     #[cfg(not(windows))]
     {
-        let _ = win.set_position(PhysicalPosition::new(x, y));
-        let _ = win.set_size(tauri::PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
+        let _ = win.set_position(LogicalPosition::new(x as f64, y as f64));
+        let _ = win.set_size(LogicalSize::new(w.max(1) as f64, h.max(1) as f64));
     }
     let _ = win.set_always_on_top(true);
     let _ = win.set_focusable(false);
@@ -2141,14 +2154,18 @@ fn fx_hide(app: AppHandle, state: State<AppState>) {
         let h = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(4));
-            let st = h.state::<AppState>();
-            if st.fx_hide_gen.load(Ordering::SeqCst) == hide_gen {
-                if let Some(w) = h.get_webview_window("fx") {
-                    if !w.is_visible().unwrap_or(false) {
-                        let _ = w.destroy();
+            tauri::async_runtime::block_on(async move {
+                let _g = async_lock(&FX_BUILD_LOCK).lock().await;
+                let st = h.state::<AppState>();
+                if st.fx_hide_gen.load(Ordering::SeqCst) == hide_gen {
+                    if let Some(w) = h.get_webview_window("fx") {
+                        if !w.is_visible().unwrap_or(false) {
+                            platform::set_fx_hwnd(0);
+                            let _ = w.destroy();
+                        }
                     }
                 }
-            }
+            });
         });
     }
 }
@@ -2198,6 +2215,7 @@ async fn start_shot(app: AppHandle, state: State<'_, AppState>) -> Result<bool, 
     }
     #[cfg(windows)]
     {
+        let _g = async_lock(&SHOT_BUILD_LOCK).lock().await;
         state.shot_hide_gen.fetch_add(1, Ordering::SeqCst);
         if let Some(old) = app.get_webview_window("shot") {
             let was_vis = old.is_visible().unwrap_or(false);
@@ -2220,7 +2238,7 @@ async fn start_shot(app: AppHandle, state: State<'_, AppState>) -> Result<bool, 
         if let Ok(mut s) = state.shot.lock() {
             *s = Some(ShotData {
                 seq,
-                bmp: shot.bmp,
+                bmp: Arc::new(shot.bmp),
                 w: shot.w,
                 h: shot.h,
                 x: shot.x,
@@ -2231,29 +2249,41 @@ async fn start_shot(app: AppHandle, state: State<'_, AppState>) -> Result<bool, 
                 mon_h,
             });
         }
-        let _g = async_lock(&SHOT_BUILD_LOCK).lock().await;
         let win = if let Some(w) = app.get_webview_window("shot") {
             w
         } else {
-            let Ok(built) = WebviewWindowBuilder::new(&app, "shot", WebviewUrl::App("shot.html".into()))
-                .title("大壮 · 截图")
-                .transparent(false)
-                .decorations(false)
-                .shadow(false)
-                .always_on_top(true)
-                .skip_taskbar(true)
-                .resizable(false)
-                .focused(true)
-                .visible(false)
-                .inner_size(800.0, 600.0)
-                .build()
-            else {
+            let build_once = || {
+                WebviewWindowBuilder::new(&app, "shot", WebviewUrl::App("shot.html".into()))
+                    .title("大壮 · 截图")
+                    .transparent(false)
+                    .decorations(false)
+                    .shadow(false)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .resizable(false)
+                    .focused(true)
+                    .visible(false)
+                    .inner_size(800.0, 600.0)
+                    .build()
+            };
+            let built = match build_once() {
+                Ok(w) => Ok(w),
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(80));
+                    if let Some(existing) = app.get_webview_window("shot") {
+                        Ok(existing)
+                    } else {
+                        build_once()
+                    }
+                }
+            };
+            let Ok(w) = built else {
                 if let Ok(mut s) = state.shot.lock() {
                     *s = None;
                 }
                 return Ok(false);
             };
-            built
+            w
         };
         let (x, y, w, h) = platform::virtual_screen().unwrap_or((shot.x, shot.y, shot.w, shot.h));
         if let Ok(hwnd) = win.hwnd() {
@@ -2296,8 +2326,7 @@ fn take_shot_data(state: State<AppState>) -> Option<serde_json::Value> {
 fn release_shot_raw(state: State<AppState>) {
     if let Ok(mut s) = state.shot.lock() {
         if let Some(ref mut d) = *s {
-            d.bmp.clear();
-            d.bmp.shrink_to_fit();
+            d.bmp = Arc::new(Vec::new());
         }
     }
 }
@@ -2314,14 +2343,18 @@ fn close_shot(app: AppHandle, state: State<AppState>) {
         let h = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(50));
-            if h.state::<AppState>().shot_hide_gen.load(Ordering::SeqCst) != gen {
-                return;
-            }
-            if let Some(w) = h.get_webview_window("shot") {
-                if !w.is_visible().unwrap_or(false) {
-                    let _ = w.destroy();
+            tauri::async_runtime::block_on(async move {
+                let _g = async_lock(&SHOT_BUILD_LOCK).lock().await;
+                if h.state::<AppState>().shot_hide_gen.load(Ordering::SeqCst) != gen {
+                    return;
                 }
-            }
+                if let Some(w) = h.get_webview_window("shot") {
+                    if !w.is_visible().unwrap_or(false) {
+                        platform::set_shot_hwnd(0);
+                        let _ = w.destroy();
+                    }
+                }
+            });
         });
     }
 }
@@ -2339,19 +2372,19 @@ fn serve_shot_protocol(
             .body(Vec::new())
             .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()));
     }
-    let bytes = state
+    let bmp_arc = state
         .shot
         .lock()
         .ok()
-        .and_then(|g| g.as_ref().map(|s| s.bmp.clone()))
+        .and_then(|g| g.as_ref().map(|s| Arc::clone(&s.bmp)))
         .filter(|b| !b.is_empty());
-    match bytes {
-        Some(b) => tauri::http::Response::builder()
+    match bmp_arc {
+        Some(arc) => tauri::http::Response::builder()
             .status(200)
             .header("Content-Type", "image/bmp")
             .header("Access-Control-Allow-Origin", "*")
             .header("Cache-Control", "no-store")
-            .body(b)
+            .body((*arc).clone())
             .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
         None => tauri::http::Response::builder()
             .status(404)
@@ -2393,8 +2426,7 @@ fn open_path(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn pick_path(app: AppHandle, state: State<'_, AppState>, kind: String) -> Result<Option<String>, String> {
-    let _guard = DialogGuard::new(&state);
+async fn pick_path(app: AppHandle, kind: String) -> Result<Option<String>, String> {
     let app_c = app.clone();
     let kind_c = kind.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
@@ -2430,6 +2462,7 @@ async fn save_shot_file(
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Option<String>, String> {
+    let _ = &state;
     let tauri::ipc::InvokeBody::Raw(bytes_ref) = request.body() else {
         return Err("截图数据格式错误".to_string());
     };
@@ -2437,7 +2470,6 @@ async fn save_shot_file(
         return Err("截图数据为空".to_string());
     }
     let bytes = bytes_ref.clone();
-    let _guard = DialogGuard::new(&state);
     // 图片目录：优先系统 Shell Known Folder，其次 OneDrive 重定向与用户 Pictures
     let pictures = platform::known_folder_path("pictures").or_else(|| {
         for var in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
@@ -2495,15 +2527,17 @@ async fn save_shot_file(
     })
     .await
     .map_err(|e| e.to_string())?;
-    if let Some(ref w) = shot_win {
-        let _ = w.set_always_on_top(true);
-        #[cfg(windows)]
-        if let Ok(hwnd) = w.hwnd() {
-            let h = hwnd.0 as isize;
-            platform::set_shot_hwnd(h);
-            platform::bring_topmost_no_activate(h);
+    if let Some(ref w) = app.get_webview_window("shot") {
+        if w.is_visible().unwrap_or(false) {
+            let _ = w.set_always_on_top(true);
+            #[cfg(windows)]
+            if let Ok(hwnd) = w.hwnd() {
+                let h = hwnd.0 as isize;
+                platform::set_shot_hwnd(h);
+                platform::bring_topmost_no_activate(h);
+            }
+            let _ = w.set_focus();
         }
-        let _ = w.set_focus();
     }
     let Some(fp) = picked else {
         return Ok(None);
@@ -2649,18 +2683,31 @@ async fn set_instances(app: AppHandle, n: u32) -> Result<u32, String> {
             continue;
         }
         let url = format!("pet.html?inst={}", k);
-        let built = WebviewWindowBuilder::new(&app, label.clone(), WebviewUrl::App(url.into()))
-            .title("大壮")
-            .transparent(true)
-            .decorations(false)
-            .shadow(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .resizable(false)
-            .focusable(false)
-            .visible(false)
-            .inner_size(220.0, 460.0)
-            .build();
+        let build_once = || {
+            WebviewWindowBuilder::new(&app, label.clone(), WebviewUrl::App(url.clone().into()))
+                .title("大壮")
+                .transparent(true)
+                .decorations(false)
+                .shadow(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .resizable(false)
+                .focusable(false)
+                .visible(false)
+                .inner_size(220.0, 460.0)
+                .build()
+        };
+        let built = match build_once() {
+            Ok(w) => Ok(w),
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(80));
+                if let Some(existing) = app.get_webview_window(&label) {
+                    Ok(existing)
+                } else {
+                    build_once()
+                }
+            }
+        };
         let win = match built {
             Ok(w) => w,
             Err(e) => {
@@ -2836,7 +2883,7 @@ fn spawn_poller(app: AppHandle) {
             #[cfg(windows)]
             let btn_now = platform::lbutton_down() || platform::rbutton_down();
             #[cfg(not(windows))]
-            let btn_now = false;
+            let btn_now = platform::lbutton_down();
 
             let mut cur_rects: HashMap<String, (i32, i32, u32, u32)> =
                 HashMap::with_capacity(visible_wins.len());
@@ -2853,7 +2900,6 @@ fn spawn_poller(app: AppHandle) {
                 .unwrap_or(false);
             if !hit_dirty
                 && cursor_unchanged
-                && !lbtn_prev
                 && dragging_map == prev_dragging
                 && cur_rects == prev_rects
             {
@@ -2865,17 +2911,22 @@ fn spawn_poller(app: AppHandle) {
             prev_rects = cur_rects.clone();
 
             let pressed_now = btn_now && !lbtn_prev;
+            let mut claimed = false;
             let mut any_cursor_inside = false;
             for (label, win) in visible_wins.iter() {
                 if dragging_map.get(label).copied().unwrap_or(false) {
                     any_cursor_inside = true;
                     if last_ignore.get(label) != Some(&false) {
-                        let _ = win.set_ignore_cursor_events(false);
-                        #[cfg(windows)]
-                        if let Ok(hwnd) = win.hwnd() {
-                            platform::refresh_window_frame(hwnd.0 as isize);
+                        if win.set_ignore_cursor_events(false).is_ok() {
+                            #[cfg(windows)]
+                            if let Ok(hwnd) = win.hwnd() {
+                                let h = hwnd.0 as isize;
+                                let _ = win.run_on_main_thread(move || {
+                                    platform::refresh_window_frame(h);
+                                });
+                            }
+                            last_ignore.insert(label.clone(), false);
                         }
-                        last_ignore.insert(label.clone(), false);
                     }
                     continue;
                 }
@@ -2920,12 +2971,13 @@ fn spawn_poller(app: AppHandle) {
                         }
                     }
                 }
-                #[cfg(windows)]
                 let lbtn = btn_now;
-                #[cfg(not(windows))]
-                let lbtn = false;
                 if pressed_now {
-                    press_inside.insert(label.clone(), opaque);
+                    let take = opaque && !claimed;
+                    if take {
+                        claimed = true;
+                    }
+                    press_inside.insert(label.clone(), take);
                 }
                 let held_inside = press_inside.get(label).copied().unwrap_or(false);
                 // 按住期间只认「按下那一刻是否压在人物上」：拖拽时窗口跟着光标跑，
@@ -2933,17 +2985,21 @@ fn spawn_poller(app: AppHandle) {
                 // 窗口立刻变成点击穿透，前端收不到 pointermove/pointerup，人就彻底拖不动了
                 let ignore = if lbtn { !held_inside } else { !opaque };
                 if last_ignore.get(label) != Some(&ignore) {
-                    let _ = win.set_ignore_cursor_events(ignore);
-                    #[cfg(windows)]
-                    if let Ok(hwnd) = win.hwnd() {
-                        platform::refresh_window_frame(hwnd.0 as isize);
+                    if win.set_ignore_cursor_events(ignore).is_ok() {
+                        #[cfg(windows)]
+                        if let Ok(hwnd) = win.hwnd() {
+                            let h = hwnd.0 as isize;
+                            let _ = win.run_on_main_thread(move || {
+                                platform::refresh_window_frame(h);
+                            });
+                        }
+                        let _ = app.emit_to(
+                            label,
+                            "hover",
+                            serde_json::json!({ "inside": !ignore, "label": label }),
+                        );
+                        last_ignore.insert(label.clone(), ignore);
                     }
-                    let _ = app.emit_to(
-                        label,
-                        "hover",
-                        serde_json::json!({ "inside": !ignore, "label": label }),
-                    );
-                    last_ignore.insert(label.clone(), ignore);
                 }
             }
             prev_any_inside = any_cursor_inside;
@@ -3032,10 +3088,22 @@ fn spawn_follow(app: AppHandle) {
         }
         let mut last: Option<SeatKey> = None;
         let mut fullscreen = false;
+        // 全屏判定去抖：TG 全屏看图等窗口在焦点/覆盖层切换时前台窗口会短暂
+        // 变为无效/非全屏，单采样跳变会让桌宠反复自动隐藏/显示而规律闪烁。
+        // 进入需连续 2 次为真，退出需连续 3 次为假；前台无效时保持原状态。
+        let mut fs_true_streak = 0u32;
+        let mut fs_false_streak = 0u32;
         let mut prev_fg_id: i64 = 0;
         loop {
             let follow = app.state::<AppState>().follow_on.load(Ordering::Relaxed);
-            std::thread::sleep(Duration::from_millis(if follow { 150 } else { 400 }));
+            let sleep_ms = if cfg!(windows) {
+                if follow { 150 } else { 400 }
+            } else if follow {
+                500
+            } else {
+                1500
+            };
+            std::thread::sleep(Duration::from_millis(sleep_ms));
             let Some(win) = app.get_webview_window("pet") else {
                 continue;
             };
@@ -3055,8 +3123,27 @@ fn spawn_follow(app: AppHandle) {
                 _ => true,
             };
 
-            let is_fs = match (&fg, &pet_mr) {
-                (Some(info), Some(pm)) if same_mon => {
+            // 全屏判定必须包含已自动隐藏的桌宠窗口：若只看可见窗口，
+            // pin off 时隐藏后 pet_wins 为空 -> 误判退出全屏 -> 显示 ->
+            // 再次判定全屏 -> 隐藏，形成规律闪烁（TG 全屏看图复现）。
+            let pet_wins: Vec<WebviewWindow> = app
+                .webview_windows()
+                .into_iter()
+                .filter(|(lbl, _)| lbl.starts_with("pet"))
+                .map(|(_, w)| w)
+                .collect();
+            let is_fs = match &fg {
+                Some(info) => pet_wins.iter().any(|pw| {
+                    let pm_opt = pw
+                        .current_monitor()
+                        .ok()
+                        .flatten()
+                        .or_else(|| primary.clone())
+                        .map(|m| monitor_to_rect(&m, primary.as_ref()));
+                    let Some(pm) = pm_opt else { return false };
+                    if !fg_same_monitor(pw, info, &pm) {
+                        return false;
+                    }
                     if cfg!(windows) {
                         info.is_fullscreen
                     } else {
@@ -3066,10 +3153,23 @@ fn spawn_follow(app: AppHandle) {
                             && (r.0 - pm.x).abs() <= 2.0
                             && (r.1 - pm.y).abs() <= 2.0
                     }
-                }
-                _ => false,
+                }),
+                None => false,
             };
 
+            let is_fs = if fg.is_none() && fullscreen {
+                // 前台短暂无效（覆盖层/焦点切换）不退出全屏，避免闪烁
+                fs_false_streak = 0;
+                true
+            } else if is_fs {
+                fs_true_streak += 1;
+                fs_false_streak = 0;
+                fullscreen || fs_true_streak >= 2
+            } else {
+                fs_false_streak += 1;
+                fs_true_streak = 0;
+                fullscreen && fs_false_streak < 3
+            };
             if is_fs != fullscreen {
                 fullscreen = is_fs;
                 let fs_payload = serde_json::json!({ "on": fullscreen });
@@ -3108,6 +3208,11 @@ fn spawn_follow(app: AppHandle) {
             }
             if is_fs {
                 last = None;
+                prev_fg_id = 0;
+                continue;
+            }
+            if !follow && last.is_some() {
+                prev_fg_id = 0;
                 continue;
             }
             if fg.is_some() && !same_mon && fg.as_ref().map(|i| i.is_fullscreen).unwrap_or(false) {
@@ -3627,6 +3732,7 @@ pub fn run() {
                         pending.clear();
                     }
                 } else if window.label() == "sock" {
+                    platform::set_sock_hwnd(0);
                     let st = window.app_handle().state::<AppState>();
                     st.sock_ready.store(false, Ordering::SeqCst);
                     if let Ok(mut pending) = st.pending_sock.lock() {
@@ -3641,32 +3747,35 @@ pub fn run() {
                         *s = None;
                     }
                 } else if window.label() == "calibrator" {
+                    api.prevent_close();
                     let st = window.app_handle().state::<AppState>();
                     if st
                         .calibrator_closing
                         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                         .is_ok()
                     {
-                        api.prevent_close();
                         let cgen = st.calibrator_close_gen.fetch_add(1, Ordering::SeqCst) + 1;
                         let _ = window.app_handle().emit_to(
                             "calibrator",
                             "calibrator-close-req",
-                            serde_json::json!({}),
+                            serde_json::json!({ "gen": cgen }),
                         );
                         let h = window.app_handle().clone();
                         std::thread::spawn(move || {
                             // 前端保存完成后主动 destroy；这里只是长超时兜底，
                             // 1.5 秒会中断大素材保存形成不一致角色包
                             std::thread::sleep(Duration::from_secs(20));
-                            let st = h.state::<AppState>();
-                            if st.calibrator_close_gen.load(Ordering::SeqCst) == cgen
-                                && st.calibrator_closing.swap(false, Ordering::SeqCst)
-                            {
-                                if let Some(w) = h.get_webview_window("calibrator") {
-                                    let _ = w.destroy();
+                            tauri::async_runtime::block_on(async move {
+                                let _g = async_lock(&CALIBRATOR_BUILD_LOCK).lock().await;
+                                let st = h.state::<AppState>();
+                                if st.calibrator_close_gen.load(Ordering::SeqCst) == cgen
+                                    && st.calibrator_closing.swap(false, Ordering::SeqCst)
+                                {
+                                    if let Some(w) = h.get_webview_window("calibrator") {
+                                        let _ = w.destroy();
+                                    }
                                 }
-                            }
+                            });
                         });
                     }
                 } else if window.label().starts_with("pet") && !EXITING.load(Ordering::SeqCst) {
@@ -3678,6 +3787,20 @@ pub fn run() {
                     let _ = window
                         .app_handle()
                         .emit("pet-hidden", serde_json::json!({ "label": window.label() }));
+                }
+            }
+            if let tauri::WindowEvent::Destroyed = event {
+                if window.label() == "calibrator" {
+                    let st = window.app_handle().state::<AppState>();
+                    st.calibrator_closing.store(false, Ordering::SeqCst);
+                } else if window.label() == "sock" {
+                    platform::set_sock_hwnd(0);
+                    let st = window.app_handle().state::<AppState>();
+                    st.sock_ready.store(false, Ordering::SeqCst);
+                } else if window.label() == "fx" {
+                    platform::set_fx_hwnd(0);
+                } else if window.label() == "shot" {
+                    platform::set_shot_hwnd(0);
                 }
             }
             if let tauri::WindowEvent::Moved(pos) = event {
@@ -3703,8 +3826,14 @@ pub fn run() {
                     let app = w_clone.app_handle();
                     if label == "fx" || label == "shot" {
                         if let Some((vx, vy, vw, vh)) = platform::virtual_screen() {
+                            #[cfg(windows)]
                             if let Ok(hwnd) = w_clone.hwnd() {
                                 platform::set_hwnd_rect(hwnd.0 as isize, vx, vy, vw, vh, true);
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                let _ = w_clone.set_position(LogicalPosition::new(vx as f64, vy as f64));
+                                let _ = w_clone.set_size(LogicalSize::new(vw.max(1) as f64, vh.max(1) as f64));
                             }
                             let _ = w_clone.emit(
                                 "window-sync",
@@ -3734,10 +3863,18 @@ pub fn run() {
                     } else {
                         match desired {
                             Some((dx, dy, lw, lh)) => {
-                                let pw = (lw * sf).round().max(1.0) as i32;
-                                let ph = (lh * sf).round().max(1.0) as i32;
-                                if let Ok(hwnd) = w_clone.hwnd() {
-                                    platform::set_hwnd_rect(hwnd.0 as isize, dx, dy, pw, ph, true);
+                                #[cfg(windows)]
+                                {
+                                    let pw = (lw * sf).round().max(1.0) as i32;
+                                    let ph = (lh * sf).round().max(1.0) as i32;
+                                    if let Ok(hwnd) = w_clone.hwnd() {
+                                        platform::set_hwnd_rect(hwnd.0 as isize, dx, dy, pw, ph, true);
+                                    }
+                                }
+                                #[cfg(not(windows))]
+                                {
+                                    let _ = w_clone.set_size(LogicalSize::new(lw, lh));
+                                    let _ = w_clone.set_position(PhysicalPosition::new(dx, dy));
                                 }
                                 (dx, dy)
                             }

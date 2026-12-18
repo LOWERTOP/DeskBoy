@@ -496,12 +496,34 @@ export function removeBackgroundData(imgData, opts = {}) {
       } else continue;
       floodRemove([sy * w + sx], sc);
     }
-  } else if (includeEdges) {
-    for (let i = 0; i < n; i++) {
-      const p = i * 4;
-      const d = colorDist(src[p], src[p + 1], src[p + 2], tr, tg, tb);
-      const k = softBand <= 0 ? (d <= 0.5 ? 0 : 1) : clamp((d - tolerance) / softBand, 0, 1);
-      alpha[i] = Math.round(origAlpha[i] * k);
+  } else {
+    const applyGlobalColor = (cr, cg, cb) => {
+      for (let i = 0; i < n; i++) {
+        const p = i * 4;
+        const d = colorDist(src[p], src[p + 1], src[p + 2], cr, cg, cb);
+        const k = softBand <= 0 ? (d <= 0.5 ? 0 : 1) : clamp((d - tolerance) / softBand, 0, 1);
+        alpha[i] = Math.min(alpha[i], Math.round(origAlpha[i] * k));
+      }
+    };
+    if (includeEdges || !seeds.length) {
+      applyGlobalColor(tr, tg, tb);
+    }
+    for (const s of seeds) {
+      let sc = [tr, tg, tb];
+      if (s && Array.isArray(s.color) && s.color.length >= 3) {
+        sc = s.color;
+      } else if (Array.isArray(s) && s.length >= 2) {
+        const sx = clamp(Math.round(s[0]), 0, w - 1);
+        const sy = clamp(Math.round(s[1]), 0, h - 1);
+        const idx = (sy * w + sx) * 4;
+        sc = [src[idx], src[idx + 1], src[idx + 2]];
+      } else if (s && Number.isFinite(s.x) && Number.isFinite(s.y)) {
+        const sx = clamp(Math.round(s.x), 0, w - 1);
+        const sy = clamp(Math.round(s.y), 0, h - 1);
+        const idx = (sy * w + sx) * 4;
+        sc = [src[idx], src[idx + 1], src[idx + 2]];
+      } else continue;
+      applyGlobalColor(sc[0], sc[1], sc[2]);
     }
   }
 
@@ -528,12 +550,13 @@ export function removeBackgroundData(imgData, opts = {}) {
 
   if (feather > 0.05 && distSq) {
     const denom = feather + 0.5;
+    const minDist = erode > 0 ? 0.0 : 0.5;
     for (let i = 0; i < n; i++) {
       const a = alpha[i];
       if (a === 0) continue;
       const d = Math.sqrt(distSq[i]);
       if (d < feather + 1.0) {
-        const t = clamp((d - 0.5) / denom, 0, 1);
+        const t = clamp((d - minDist) / denom, 0, 1);
         const wgt = t * t * (3 - 2 * t);
         alpha[i] = Math.round(a * wgt);
       }
@@ -656,7 +679,8 @@ export function buildZipBlob(entries) {
   let offset = 0;
 
   for (const item of entries) {
-    const nameBytes = enc.encode(String(item.path).replace(/^\/+/, ''));
+    const normPath = String(item.path).replace(/\\/g, '/').replace(/^\/+/, '');
+    const nameBytes = enc.encode(normPath);
     const data = item.data instanceof Uint8Array
       ? item.data
       : enc.encode(typeof item.data === 'string' ? item.data : JSON.stringify(item.data, null, 2));
