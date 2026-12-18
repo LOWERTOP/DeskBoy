@@ -1652,9 +1652,10 @@ function renderActionList() {
     });
     const binds = actionBindingBadges(act.id);
     const hasEdited = act.frames.some(fr => editedAssets.has(assetKey(curVariant, fr.file)));
-    const axStr = Number.isFinite(f0.ax) ? f0.ax : 'auto';
-    const ayStr = Number.isFinite(f0.ay) ? f0.ay : 'auto';
-    const sStr = Number.isFinite(f0.s) ? f0.s.toFixed(2) : 'auto';
+    const ef0 = effectiveFrameParams(act, 0);
+    const axStr = Number.isFinite(ef0.ax) ? ef0.ax : 'auto';
+    const ayStr = Number.isFinite(ef0.ay) ? ef0.ay : 'auto';
+    const sStr = Number.isFinite(ef0.s) ? ef0.s.toFixed(2) : 'auto';
     item.innerHTML = `
       <img alt="">
       <div class="pose-meta">
@@ -5173,6 +5174,7 @@ $('btnResetOne').onclick = async () => {
   curAct.skinOverrides = normalizedOrig.skinOverrides;
   curAct.effects = normalizedOrig.effects;
   curAct.blink = normalizedOrig.blink;
+  curAct.label = normalizedOrig.label;
   selectedBox = null;
   previewBlinkCache = { key: '', canvas: null };
   curFrameIdx = 0;
