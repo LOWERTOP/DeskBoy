@@ -1,5 +1,21 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+static CONFIG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn lock_config() -> std::sync::MutexGuard<'static, ()> {
+    CONFIG_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn strip_bom(s: &str) -> &str {
+    s.strip_prefix('\u{FEFF}').unwrap_or(s)
+}
 
 fn fallback_path() -> PathBuf {
     #[cfg(target_os = "windows")]
@@ -42,7 +58,9 @@ pub fn resolve() -> PathBuf {
                     if let Some(parent) = fb.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }
-                    let _ = std::fs::copy(&candidate, &fb);
+                    if let Ok(bytes) = std::fs::read(&candidate) {
+                        let _ = std::fs::write(&fb, bytes);
+                    }
                 }
                 return fb;
             }
@@ -57,7 +75,10 @@ pub fn resolve() -> PathBuf {
 }
 
 pub fn read(path: &Path) -> String {
-    std::fs::read_to_string(path).unwrap_or_default()
+    let _guard = lock_config();
+    std::fs::read_to_string(path)
+        .map(|s| strip_bom(&s).to_string())
+        .unwrap_or_default()
 }
 
 /// 把旧 ini 里新文本没有的 section/key 原样保留下来（update_url 等隐藏键、
@@ -67,7 +88,7 @@ fn merge_unknown(old: &str, new: &str) -> String {
         // (section, key, 原始行)；key 为 None 表示 section 头/注释/空行
         let mut cur = String::new();
         let mut out = Vec::new();
-        for raw in text.lines() {
+        for raw in strip_bom(text).lines() {
             let line = raw.trim();
             if line.starts_with('[') && line.ends_with(']') && line.len() >= 2 {
                 cur = line[1..line.len() - 1].trim().to_string();
@@ -173,10 +194,13 @@ fn merge_unknown(old: &str, new: &str) -> String {
 }
 
 pub fn write(path: &Path, text: &str) -> Result<(), String> {
+    let _guard = lock_config();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("创建配置目录失败: {}", e))?;
     }
-    let old = std::fs::read_to_string(path).unwrap_or_default();
+    let old = std::fs::read_to_string(path)
+        .map(|s| strip_bom(&s).to_string())
+        .unwrap_or_default();
     // 保险：旧文件明明有内容却丢了 [pet] 段（被别的程序截断 / 写坏），
     // 先留一份备份再覆盖，避免用户设置被默认值无声抹掉
     if !old.is_empty() {
@@ -185,11 +209,22 @@ pub fn write(path: &Path, text: &str) -> Result<(), String> {
             let _ = std::fs::write(path.with_extension("ini.bak"), &old);
         }
     }
-    let merged = merge_unknown(&old, text);
-    let tmp = path.with_extension("ini.tmp");
+    let merged = merge_unknown(&old, strip_bom(text));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("ini.tmp.{}.{}", std::process::id(), seq));
     std::fs::write(&tmp, merged.as_bytes()).map_err(|e| format!("写入配置失败: {}", e))?;
-    if std::fs::rename(&tmp, path).is_err() {
-        // Windows 上目标被占用时 rename 会失败，退回直接覆盖
+    let mut renamed = false;
+    for attempt in 0..3 {
+        if std::fs::rename(&tmp, path).is_ok() {
+            renamed = true;
+            break;
+        }
+        if attempt < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+    if !renamed {
+        // Windows 上目标被杀软/索引临时占用时退回直接覆盖
         let res = std::fs::write(path, merged.as_bytes());
         let _ = std::fs::remove_file(&tmp);
         res.map_err(|e| format!("写入配置失败: {}", e))?;
@@ -200,7 +235,7 @@ pub fn write(path: &Path, text: &str) -> Result<(), String> {
 /// 从 ini 文本里取某个小节的键值
 pub fn ini_get(text: &str, section: &str, key: &str) -> Option<String> {
     let mut cur = String::new();
-    for raw in text.lines() {
+    for raw in strip_bom(text).lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
             continue;

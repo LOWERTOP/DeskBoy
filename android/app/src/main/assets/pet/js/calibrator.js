@@ -897,14 +897,19 @@ function setZoom(nextZoom, anchor = null) {
   }
   zoom = next;
   applyZoomUI();
-  if (keepAnchor && wrap && c) {
+  if (wrap && c && lastEditorFrameSize.w > 0 && lastEditorFrameSize.h > 0) {
     c.width = Math.max(1, Math.min(4096, Math.round(lastEditorFrameSize.w * zoom)));
     c.height = Math.max(1, Math.min(4096, Math.round(lastEditorFrameSize.h * zoom)));
-    const newCr = c.getBoundingClientRect();
     const maxL = Math.max(0, wrap.scrollWidth - wrap.clientWidth);
     const maxT = Math.max(0, wrap.scrollHeight - wrap.clientHeight);
-    wrap.scrollLeft = clamp(wrap.scrollLeft + (newCr.left + imgX * zoom) - ax, 0, maxL);
-    wrap.scrollTop = clamp(wrap.scrollTop + (newCr.top + imgY * zoom) - ay, 0, maxT);
+    if (keepAnchor) {
+      const newCr = c.getBoundingClientRect();
+      wrap.scrollLeft = clamp(wrap.scrollLeft + (newCr.left + imgX * zoom) - ax, 0, maxL);
+      wrap.scrollTop = clamp(wrap.scrollTop + (newCr.top + imgY * zoom) - ay, 0, maxT);
+    } else {
+      wrap.scrollLeft = clamp(wrap.scrollLeft, 0, maxL);
+      wrap.scrollTop = clamp(wrap.scrollTop, 0, maxT);
+    }
   }
   drawEditor();
 }
@@ -1127,16 +1132,26 @@ async function saveAllChanges({ manual = false, silent = false } = {}) {
             const uploadedRels = new Set();
             const failedRels = [];
             // 先从原始虚拟文件映射中无损上传全部素材（涵盖所有变体目录）
+            const findAnyEditedForRel = relPath => {
+              const direct = editedAssets.get(assetKey(curVariant, relPath));
+              if (direct) return direct;
+              for (const item of editedAssets.values()) {
+                if (item && (item.diskRelPath === relPath || item.relFile === relPath)) return item;
+              }
+              return null;
+            };
             if (curSpec.rawFileMap instanceof Map) {
               for (const [relPath, rawItem] of curSpec.rawFileMap.entries()) {
                 const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
                 if (!cleanRel || uploadedRels.has(cleanRel)) continue;
-                const ed = editedAssets.get(assetKey(curVariant, cleanRel));
+                const ed = findAnyEditedForRel(cleanRel);
+                const diskRel = ed ? (ed.diskRelPath || cleanRel) : cleanRel;
+                if (uploadedRels.has(diskRel)) continue;
                 const edBytes = ed ? (ed.pngBytes || await canvasToPngBytes(ed.canvas)) : null;
                 const bytes = edBytes || await readRawBytes(rawItem);
                 if (bytes && bytes.length) {
-                  await bridge.saveCharacterAsset(curSpec.id, cleanRel, bytes, false);
-                  uploadedRels.add(cleanRel);
+                  await bridge.saveCharacterAsset(curSpec.id, diskRel, bytes, false);
+                  uploadedRels.add(diskRel);
                   if (ed) ed.savedToDisk = true;
                 }
               }
@@ -1341,7 +1356,8 @@ function captureHistorySnapshot() {
     pendingRawBlobs: rawMap,
     rawSourceBackup: rawBkMap,
     frameMatteMap: fmMap,
-    matteState: mCopy
+    matteState: mCopy,
+    blobMapEntries: curSpec.blobMap instanceof Map ? Array.from(curSpec.blobMap.entries()) : null
   };
 }
 
@@ -1393,6 +1409,9 @@ async function restoreHistorySnapshot(snap) {
   if (!snap || !curSpec) return;
   restoringHistory = true;
   try {
+    if (Array.isArray(snap.blobMapEntries)) {
+      curSpec.blobMap = new Map(snap.blobMapEntries);
+    }
     const parsed = JSON.parse(snap.manifestJson);
     const preserved = normalizeManifest(parsed, {
       id: curSpec.id,
@@ -1401,7 +1420,7 @@ async function restoreHistorySnapshot(snap) {
       isBuiltin: curSpec.builtin,
       hasOverride: curSpec.hasOverride,
       baseUrl: curSpec.baseUrl,
-      blobMap: curSpec.blobMap,
+      blobMap: curSpec.blobMap instanceof Map ? new Map(curSpec.blobMap) : curSpec.blobMap,
       rawFileMap: curSpec.rawFileMap
     });
     curSpec.name = preserved.name;
@@ -1416,7 +1435,7 @@ async function restoreHistorySnapshot(snap) {
 
     editedAssets.clear();
     for (const [k, v] of snap.editedAssets.entries()) {
-      const item = { ...v };
+      const item = { ...v, savedToDisk: false, savedDraft: false };
       if (item.pngBytes) item.thumbUrl = blobUrlFromBytes(item.pngBytes);
       editedAssets.set(k, item);
     }
@@ -1707,7 +1726,7 @@ async function selectAction(actId, fitView = false) {
   drawPreviews();
 }
 
-function setEditMode(m) {
+async function setEditMode(m) {
   editMode = m;
   $('modeAnchor').classList.toggle('active', m === 'anchor');
   $('modeGrab').classList.toggle('active', m === 'grab');
@@ -1725,7 +1744,7 @@ function setEditMode(m) {
   c.classList.toggle('hole', m === 'hole');
   const act = curSpec && curSpec.actionMap.get(curActId);
   $('btnClearGrab').style.display = (act && effectiveGrabPoint(act)) ? 'inline-block' : 'none';
-  if (!['eyedropper', 'hole', 'erase', 'restore'].includes(m)) syncInputs();
+  if (!['eyedropper', 'hole', 'erase', 'restore'].includes(m)) await syncInputs();
   drawEditor();
 }
 
@@ -2019,12 +2038,13 @@ function getSelectedBoxOBB(act, mf, target = selectedBox) {
 function writeBoxOBB(act, mf, target, obb) {
   if (!act || !mf || !target || !obb) return;
   act.userEdited = true;
-  const w = clamp(obb.w, 4, mf.w * 2);
-  const h = clamp(obb.h, 4, mf.h * 2);
-  const cx = clamp(obb.cx, 0, mf.w);
-  const cy = clamp(obb.cy, 0, mf.h);
+  const w = clamp(obb.w, 4, mf.w);
+  const h = clamp(obb.h, 4, mf.h);
+  const hw = w * 0.5, hh = h * 0.5;
+  const cx = clamp(obb.cx, hw, Math.max(hw, mf.w - hw));
+  const cy = clamp(obb.cy, hh, Math.max(hh, mf.h - hh));
   const deg = normDeg(obb.deg);
-  const x0 = cx - w * 0.5, y0 = cy - h * 0.5, x1 = cx + w * 0.5, y1 = cy + h * 0.5;
+  const x0 = cx - hw, y0 = cy - hh, x1 = cx + hw, y1 = cy + hh;
   if (target.kind === 'micro') {
     const slot = ensureEditableMicroCfg(act, curFrameIdx);
     slot.angle = deg;
@@ -2077,6 +2097,12 @@ const BOX_HANDLES = [
   ['sw', -1, 1, 'nesw-resize'], ['w', -1, 0, 'ew-resize']
 ];
 
+function rotatedResizeCursor(hx, hy, deg) {
+  const ang = ((Math.atan2(hy, hx) * 180 / Math.PI) + (deg || 0) + 360) % 180;
+  const sector = Math.round(ang / 45) % 4;
+  return ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'][sector];
+}
+
 function toBoxLocal(obb, px, py) {
   const rad = (obb.deg || 0) * Math.PI / 180;
   const c = Math.cos(rad), s = Math.sin(rad);
@@ -2098,9 +2124,9 @@ function hitTestBoxes(px, py, act, mf) {
       if (Math.hypot(lx, ly - (-hh - rotDist)) <= hr * 1.45) {
         return { target, obb, op: 'rotate', cursor: 'grab' };
       }
-      for (const [name, hx, hy, cur] of BOX_HANDLES) {
+      for (const [name, hx, hy] of BOX_HANDLES) {
         if (Math.abs(lx - hx * hw) <= hr && Math.abs(ly - hy * hh) <= hr) {
-          return { target, obb, op: 'resize', handle: name, hx, hy, cursor: cur };
+          return { target, obb, op: 'resize', handle: name, hx, hy, cursor: rotatedResizeCursor(hx, hy, obb.deg) };
         }
       }
     }
@@ -3668,10 +3694,15 @@ async function replaceCurrentImageFile(file) {
     savedDraft: false
   });
 
-  f.file = newRel;
-  f.noLegacyRef = true;
-  delete f.refSize;
-  if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
+  if (oldRel !== newRel) {
+    f.file = newRel;
+    if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
+  }
+  const hasMultiVar = !!(curSpec && Array.isArray(curSpec.variants) && curSpec.variants.length > 1);
+  if (!hasMultiVar) {
+    f.noLegacyRef = true;
+    delete f.refSize;
+  }
   if (curSpec.blobMap instanceof Map) {
     curSpec.blobMap.set(newRel, url);
     curSpec.blobMap.set(newRel.toLowerCase(), url);
@@ -3687,6 +3718,7 @@ async function replaceCurrentImageFile(file) {
   act.userEdited = true;
   const slot = ensureWritableFrameParams(act, safeIdx);
   slot.noLegacyRef = true;
+  delete slot.refSize;
   if (prevW > 0 && prevH > 0 && (prevW !== canvas.width || prevH !== canvas.height)) {
     const prevS = Number.isFinite(prevParams.s) && prevParams.s > 0 ? prevParams.s : 1.0;
     const prevAx = Number.isFinite(prevParams.ax) ? prevParams.ax : prevW * 0.5;
@@ -3873,8 +3905,21 @@ async function deleteCurrentFrame() {
   const removed = act.frames.splice(delIdx, 1)[0];
   if (act.skinOverrides && typeof act.skinOverrides === 'object') {
     for (const ov of Object.values(act.skinOverrides)) {
-      if (ov && Array.isArray(ov.frames) && ov.frames.length > delIdx) {
+      if (!ov || typeof ov !== 'object') continue;
+      if (Array.isArray(ov.frames) && ov.frames.length > delIdx) {
+        if (delIdx === 0 && ov.frames[1] && typeof ov.frames[1] === 'object') {
+          if (Number.isFinite(ov.frames[1].ax)) ov.ax = ov.frames[1].ax;
+          if (Number.isFinite(ov.frames[1].ay)) ov.ay = ov.frames[1].ay;
+          if (Number.isFinite(ov.frames[1].s)) ov.s = ov.frames[1].s;
+        }
         ov.frames.splice(delIdx, 1);
+        if (delIdx === 0 && ov.frames.length) ov.frames[0] = null;
+      }
+      if (ov.blink && Array.isArray(ov.blink.eyeFixedList) && ov.blink.eyeFixedList.length > delIdx) {
+        ov.blink.eyeFixedList.splice(delIdx, 1);
+      }
+      if (ov.microMotion && Array.isArray(ov.microMotion.list) && ov.microMotion.list.length > delIdx) {
+        ov.microMotion.list.splice(delIdx, 1);
       }
     }
   }
@@ -3911,9 +3956,15 @@ async function exportCurrentImage() {
   const mf = media[Math.min(curFrameIdx, media.length - 1)];
   if (!mf) return setToast('当前帧没有可导出的图片', true);
   try {
-    const canvas = (matteOpen && matteState.previewActive && mattePreviewCache.canvas)
-      ? mattePreviewCache.canvas
-      : sourceToCanvas(mf.source);
+    const rawList = (matteOpen && matteState.previewActive)
+      ? await getRawActionMedia(curSpec, curVariant, act).catch(() => [])
+      : [];
+    const rawItem = rawList.length ? rawList[Math.min(curFrameIdx, rawList.length - 1)] : null;
+    const canvas = (matteOpen && matteState.previewActive && rawItem && rawItem.source)
+      ? removeBackground(rawItem.source, getMatteConfigForFrame(curVariant, act.id, curFrameIdx, rawItem.source))
+      : ((matteOpen && matteState.previewActive && mattePreviewCache.canvas)
+        ? mattePreviewCache.canvas
+        : sourceToCanvas(mf.source));
     const pngBytes = await canvasToPngBytes(canvas);
     const defName = `${sanitizeId(curSpec.id, 'char')}_${sanitizeId(act.id, 'act')}_f${curFrameIdx + 1}.png`;
     const res = await saveFileWithDialog({
@@ -4758,8 +4809,8 @@ $('btnExportZip').onclick = async () => {
         if (edited) {
           entries.push({ path: zipPath, data: edited.pngBytes || await canvasToPngBytes(edited.canvas) });
         } else {
-          const bytes = rawItem instanceof Uint8Array ? rawItem : new Uint8Array(await rawItem.arrayBuffer());
-          entries.push({ path: zipPath, data: bytes });
+          const bytes = await readRawBytes(rawItem);
+          if (bytes && bytes.length) entries.push({ path: zipPath, data: bytes });
         }
       }
     }
@@ -4804,19 +4855,22 @@ $('btnExportZip').onclick = async () => {
       missingAssets.push(zipPath);
     };
 
-    if (curSpec.avatar) await pushAsset(variantIds[0], curSpec.avatar, null, curSpec.avatar);
+    let firstMediaCanvas = null;
     for (const variantId of variantIds) {
       for (const act of curSpec.actions) {
         const media = await getActionMedia(curSpec, variantId, act, false);
         for (let i = 0; i < act.frames.length; i++) {
           const rel = act.frames[i].file;
           const mf = media[Math.min(i, media.length - 1)];
-          await pushAsset(variantId, rel, mf ? sourceToCanvas(mf.source) : null);
+          const c = mf ? sourceToCanvas(mf.source) : null;
+          if (!firstMediaCanvas && c) firstMediaCanvas = c;
+          await pushAsset(variantId, rel, c);
         }
         if (act.blink && act.blink.closedFile) await pushAsset(variantId, act.blink.closedFile);
         if (act.projectile && act.projectile.file) await pushAsset(variantId, act.projectile.file);
       }
     }
+    if (curSpec.avatar) await pushAsset(variantIds[0], curSpec.avatar, firstMediaCanvas, curSpec.avatar);
 
     const blob = buildZipBlob(entries);
     const defaultName = exportAllVariants
@@ -5022,7 +5076,7 @@ async function boot() {
       saveAllChanges({ manual: false, silent: true });
     }
   });
-  bridge.on('calibrator-close-req', async () => {
+  bridge.on('calibrator-close-req', async p => {
     flushPendingDirtyWork();
     if (saveInFlight && savePromise) {
       try { await savePromise; } catch (_) {}
@@ -5030,7 +5084,8 @@ async function boot() {
     if (isDirty() && canAutoSaveNow()) {
       try { await saveAllChanges({ manual: false, silent: true }); } catch (_) {}
     }
-    await bridge.destroyCalibrator().catch(() => {});
+    const gen = (p && Number.isFinite(p.gen)) ? p.gen : null;
+    await bridge.destroyCalibrator(gen).catch(() => {});
   });
   bridge.on('characters-changed', async () => {
     await registry.refresh();

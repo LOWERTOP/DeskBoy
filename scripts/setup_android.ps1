@@ -37,13 +37,15 @@ Write-Host "Gradle: $gradleDir"
 
 # 3) Android 命令行工具 + SDK 组件
 $sdkDir = Join-Path $tools 'android-sdk'
-$sdkLatest = Join-Path $sdkDir 'cmdline-tools\latest\bin\sdkmanager.bat'
+$sdkToolsLatest = Join-Path $sdkDir 'cmdline-tools\latest'
+$sdkLatest = Join-Path $sdkToolsLatest 'bin\sdkmanager.bat'
 if (-not (Test-Path $sdkLatest)) {
   Get-Zip $cmdlineUrl (Join-Path $tools 'cmdline-tools.zip')
-  New-Item -ItemType Directory -Force -Path (Split-Path $sdkLatest -Parent) | Out-Null
+  New-Item -ItemType Directory -Force -Path $sdkToolsLatest | Out-Null
   $tmp = Join-Path $tools 'cmdtmp'
+  if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
   Expand-Archive -Path (Join-Path $tools 'cmdline-tools.zip') -DestinationPath $tmp -Force
-  Copy-Item (Join-Path $tmp 'cmdline-tools\*') (Split-Path $sdkLatest -Parent) -Recurse -Force
+  Copy-Item (Join-Path $tmp 'cmdline-tools\*') $sdkToolsLatest -Recurse -Force
 }
 $env:JAVA_HOME = $jdkDir
 $env:ANDROID_HOME = $sdkDir
@@ -54,12 +56,17 @@ $yes | & $sdkLatest --licenses 2>&1 | Select-Object -Last 3
 & $sdkLatest 'platform-tools' 'platforms;android-34' 'build-tools;34.0.0'
 if ($LASTEXITCODE -ne 0) { throw 'SDK 组件安装失败' }
 
-# 4) 指向本机 SDK
+# 4) 指向本机 SDK（Java Properties 不识别 UTF-8 BOM，必须无 BOM 写入）
 $sdkEscaped = $sdkDir -replace '\\', '\\\\'
-@(
+$props = @(
   '## 本机 Android SDK 路径（由 scripts/setup_android.ps1 自动生成，请勿提交到版本库）'
   "sdk.dir=$sdkEscaped"
-) | Set-Content (Join-Path $root 'android\local.properties') -Encoding utf8
+) -join "`n"
+[System.IO.File]::WriteAllText(
+  (Join-Path $root 'android\local.properties'),
+  $props + "`n",
+  (New-Object System.Text.UTF8Encoding $false)
+)
 
 Write-Host ''
 Write-Host 'Android 环境就绪。打包命令：'

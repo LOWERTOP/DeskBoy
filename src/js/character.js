@@ -233,7 +233,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '2.3.0-5-Dev.21',
+    version: '2.3.0-5-Dev.22',
     builtin: true,
     avatar: 'avatar_shy.png',
     defaultScale: DEFAULT_SCALE,
@@ -647,8 +647,8 @@ export class CharacterRegistry {
   }
 
   async refresh() {
-    this.map = new Map([[BUILTIN_DAZHUANG.id, BUILTIN_DAZHUANG]]);
-    this.errors = [];
+    const nextMap = new Map([[BUILTIN_DAZHUANG.id, BUILTIN_DAZHUANG]]);
+    const nextErrors = [];
     try {
       const entries = await bridge.listCharacters();
       if (Array.isArray(entries)) {
@@ -665,13 +665,13 @@ export class CharacterRegistry {
                 overrideFiles: Array.isArray(item.override_files) ? item.override_files : []
               });
               if (spec.actions.length) {
-                this.map.set('dazhuang', spec);
+                nextMap.set('dazhuang', spec);
               }
             }
             continue;
           }
           if (item.error || !item.manifest) {
-            this.errors.push({ id: item.id, error: item.error || '清单无效' });
+            nextErrors.push({ id: item.id, error: item.error || '清单无效' });
             continue;
           }
           const spec = normalizeManifest(item.manifest, {
@@ -681,12 +681,14 @@ export class CharacterRegistry {
             overrideFiles: Array.isArray(item.override_files) ? item.override_files : []
           });
           if (spec.actions.length) {
-            this.map.set(spec.id, spec);
+            nextMap.set(spec.id, spec);
           } else {
-            this.errors.push({ id: item.id, error: '没有有效动作素材' });
+            nextErrors.push({ id: item.id, error: '没有有效动作素材' });
           }
         }
       }
+      this.map = nextMap;
+      this.errors = nextErrors;
     } catch (e) {
       console.error('listCharacters failed', e);
     }

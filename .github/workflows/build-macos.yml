@@ -21,39 +21,10 @@ jobs:
         with:
           fetch-depth: 0  # 版本校验需上一个 tag 的 versionCode
 
-      # 版本一致性校验（与 Windows/Android 同口径）：内部版查
-      # Cargo/tauri.conf/package.json，显示版查 character.js/PetBridge.kt/
-      # Android versionName，versionCode 须比上一个 tag 递增
       - name: Verify version consistency
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
-        run: |
-          tag="${GITHUB_REF_NAME#v}"
-          core="${tag%-dev}"; core="${core%-Dev}"
-          display="$core"; case "$tag" in *-dev|*-Dev) display="$core-Dev";; *-Dev.*) display="$tag";; esac
-          case "$tag" in
-            *-Dev.*) hyphen="$(echo "$tag" | sed 's/Dev\.0*/Dev./')" ;;
-            *) hyphen="$(echo "$core" | sed 's/\.\([0-9]*\)$/-\1/')" ;;
-          esac
-          fail=0
-          grep -q "^version = \"$hyphen\"" src-tauri/Cargo.toml || { echo "Cargo.toml != $hyphen"; fail=1; }
-          grep -q "\"version\": \"$hyphen\"" src-tauri/tauri.conf.json || { echo "tauri.conf.json != $hyphen"; fail=1; }
-          grep -q "version: '$display'" src/js/character.js || { echo "character.js != $display"; fail=1; }
-          grep -q "VERSION = \"$display\"" android/app/src/main/java/com/dazhuang/pet/PetBridge.kt || { echo "PetBridge.kt != $display"; fail=1; }
-          grep -q "\"version\": \"$hyphen\"" package.json || { echo "package.json != $hyphen"; fail=1; }
-          grep -q "versionName = \"$display\"" android/app/build.gradle.kts || { echo "Android versionName != $display"; fail=1; }
-          # versionCode 是递增计数（无版本公式）：必须比上一个 tag 大，
-          # 漏改会让系统拒绝覆盖安装/误判同版
-          code="$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' android/app/build.gradle.kts | head -1)"
-          if [ -z "$code" ]; then echo "Android versionCode missing"; fail=1; fi
-          prev="$(git tag --sort=-creatordate | grep -vx "$GITHUB_REF_NAME" | head -1 || true)"
-          if [ -n "$prev" ] && [ -n "$code" ]; then
-            prev_code="$(git show "$prev:android/app/build.gradle.kts" 2>/dev/null | sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' | head -1 || true)"
-            if [ -n "$prev_code" ] && [ "$code" -le "$prev_code" ]; then
-              echo "Android versionCode $code <= $prev 的 $prev_code（漏改？）"; fail=1
-            fi
-          fi
-          exit $fail
+        run: bash scripts/verify_version.sh
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -99,6 +70,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 || \
-            gh release create "${GITHUB_REF_NAME}" --title "大壮桌宠 ${GITHUB_REF_NAME}" --notes "macOS 免安装包（未签名）"
+          if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release create "${GITHUB_REF_NAME}" --title "DaZhuang ${GITHUB_REF_NAME}" --notes "DaZhuang ${GITHUB_REF_NAME} release" || true
+          fi
           gh release upload "${GITHUB_REF_NAME}" out/*.dmg out/DaZhuang.app.zip --clobber

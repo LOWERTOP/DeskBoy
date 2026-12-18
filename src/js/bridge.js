@@ -170,6 +170,16 @@ export const bridge = {
     return null;
   },
 
+  getRawTouch() {
+    if (hasAndroid && window.PetBridge && window.PetBridge.getRawTouch) {
+      try {
+        const s = window.PetBridge.getRawTouch();
+        return s ? JSON.parse(s) : null;
+      } catch (_) { return null; }
+    }
+    return null;
+  },
+
   // ---------- 圆环快捷菜单 / 特效覆盖层 ----------
   async fxShow() {
     if (!hasTauri) return null;
@@ -585,8 +595,11 @@ export const bridge = {
     if (hasTauri) return await TAURI.core.invoke('open_calibrator', { charId });
   },
 
-  async destroyCalibrator() {
-    if (hasTauri) return await TAURI.core.invoke('destroy_calibrator');
+  async destroyCalibrator(gen = null) {
+    if (hasTauri) {
+      const args = Number.isFinite(gen) ? { gen } : {};
+      return await TAURI.core.invoke('destroy_calibrator', args);
+    }
   },
 
   async quit() {

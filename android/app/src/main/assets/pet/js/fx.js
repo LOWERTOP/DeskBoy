@@ -230,19 +230,28 @@ function frame() {
     else if (fxScene.type === 'ball') done = drawBall(fxScene, t);
     else if (fxScene.type === 'ball-fly') done = drawBallFly(fxScene, t);
     else if (fxScene.type === 'plane-ball') {
-      const planeDone = drawPlane(fxScene, t);
-      if (planeDone) {
+      if (!fxScene.planeDone) {
+        fxScene.planeDone = drawPlane(fxScene, t);
+      }
+      if (fxScene.planeDone) {
         // ball 阶段从纸飞机结束时单独计时，进度不跳变（M11）
         if (!fxScene.ballT0) fxScene.ballT0 = t;
         done = drawBall({ ...fxScene, x: fxScene.x1, y: fxScene.y1, dur: 420 }, t);
       }
     }
-    if (done && !fxScene.keep) scenes.fx = null;
+    if (done) {
+      if (fxScene.keep) {
+        fxScene.ballDone = true;
+      } else {
+        scenes.fx = null;
+      }
+    }
   }
   if (scenes.ring) drawRing(scenes.ring, t);
   // 圆环入场展开后处于静止态时不空转 rAF；有鼠标/指令变化时再由 apply() 触发单帧重绘
   const ringAnimating = !!(scenes.ring && (t - scenes.ring.t0 < 160));
-  if (ringAnimating || scenes.fx) scheduleFrame();
+  const fxAnimating = !!(scenes.fx && !(scenes.fx.keep && scenes.fx.ballDone));
+  if (ringAnimating || fxAnimating) scheduleFrame();
 }
 
 function scheduleFrame() {

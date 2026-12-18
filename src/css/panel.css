@@ -272,6 +272,8 @@ body.panel-page {
 }
 
 .input.left { text-align: left; text-align-last: left; }
+.proxy-select { width: 170px; max-width: 100%; }
+.proxy-input { width: 230px; max-width: 100%; text-align: left; text-align-last: left; }
 textarea.input {
   text-align: left;
   resize: vertical;
@@ -723,6 +725,8 @@ body.panel-page .toast { bottom: 54px; }
   .row .desc { font-size: 11.5px; }
 
   .input, .select, textarea.input { font-size: 14px; padding: 8px 10px; }
+  .proxy-select, .proxy-input { width: 100%; }
+  .row { flex-wrap: wrap; }
 
   .seg { flex: 1 1 auto; justify-content: space-between; }
   .seg button { padding: 5px 8px; flex: 1; }

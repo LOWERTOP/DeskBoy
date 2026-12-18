@@ -3,7 +3,7 @@
   <h1>DeskBoy · 大壮桌宠开发测试分支</h1>
   <p><strong>基于 <code>dazhuang-pet/dazhuang</code> 的协作开发与前沿测试版仓库</strong></p>
   <p>
-    <a href="https://github.com/LOWERTOP/DeskBoy/releases/latest"><img src="https://img.shields.io/badge/Dev%20Release-v2.3.0--5--Dev.21-7c3aed?style=flat-square" alt="Dev Release v2.3.0-5-Dev.21" /></a>
+    <a href="https://github.com/LOWERTOP/DeskBoy/releases/latest"><img src="https://img.shields.io/badge/Dev%20Release-v2.3.0--5--Dev.22-7c3aed?style=flat-square" alt="Dev Release v2.3.0-5-Dev.22" /></a>
     <a href="https://github.com/dazhuang-pet/dazhuang"><img src="https://img.shields.io/badge/Upstream-dazhuang--pet%2Fdazhuang-2563eb?style=flat-square" alt="Upstream dazhuang-pet/dazhuang" /></a>
     <img src="https://img.shields.io/badge/Framework-Tauri%202%20%2B%20Rust-f59e0b?style=flat-square" alt="Tauri 2 + Rust" />
     <img src="https://img.shields.io/badge/CI-Windows%20%7C%20Android%20(macOS%20%E8%A7%81%E6%AD%A3%E5%BC%8F%E7%89%88)-10b981?style=flat-square" alt="CI Platforms" />
