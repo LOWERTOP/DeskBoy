@@ -388,6 +388,17 @@ textarea.input {
 .list-item .grip:active { cursor: grabbing; background: rgba(58, 132, 255, 0.12); }
 
 .list-item .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 帮助页正文完整换行显示，不截断不省略 */
+.help-list .list-item { align-items: flex-start; }
+.help-list .list-item .grow,
+.help-page .list-item .grow {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  word-break: break-word;
+  line-height: 1.65;
+}
+.help-page .list-item { align-items: flex-start; }
 
 .skin-cards {
   display: grid;

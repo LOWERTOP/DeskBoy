@@ -45,6 +45,9 @@ class MainActivity : Activity() {
     private lateinit var configHost: LinearLayout
     private lateinit var tabBar: LinearLayout
     private var scaleLabel: TextView? = null
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var lastScaleWriteAt = 0L
+    private var hidePreviewTask: Runnable? = null
 
     private var web: WebView? = null
     private var bridgeRef: PetBridge? = null
@@ -307,6 +310,8 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        hidePreviewTask?.let { mainHandler.removeCallbacks(it) }
+        hidePreviewTask = null
         PetOverlayService.onPanelOpen(false)
         bridgeRef = null
         try { web?.destroy() } catch (e: Exception) { /* 忽略 */ }
@@ -344,11 +349,25 @@ class MainActivity : Activity() {
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
                     scaleLabel?.text = (value + 15).toString() + "%"
+                    // 拖动时实时预览：限流写入配置并通知桌宠按新尺寸重排，边拖边看到大壮变化
+                    if (fromUser) {
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (now - lastScaleWriteAt >= 180) {
+                            lastScaleWriteAt = now
+                            writePet("scale", String.format(java.util.Locale.US, "%.3f", (value + 15) / 100.0))
+                        }
+                    }
                 }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    hidePreviewTask?.let { mainHandler.removeCallbacks(it) }
+                    PetOverlayService.setPreviewVisible(applicationContext, true)
+                }
                 override fun onStopTrackingTouch(sb: SeekBar?) {
                     val pct = (sb?.progress ?: 0) + 15
                     writePet("scale", String.format(java.util.Locale.US, "%.3f", pct / 100.0))
+                    val task = Runnable { PetOverlayService.setPreviewVisible(applicationContext, false) }
+                    hidePreviewTask = task
+                    mainHandler.postDelayed(task, 2500)
                 }
             })
         }

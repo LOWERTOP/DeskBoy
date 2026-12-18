@@ -140,21 +140,45 @@ class PetBridge(
     fun getRawTouch(): String = PetOverlayService.getRawTouchJson()
 
     @JavascriptInterface
+    fun getTouchHistory(): String = PetOverlayService.getTouchHistoryJson()
+
+    @JavascriptInterface
     fun getScreen(): String {
-        val dm = ctx.resources.displayMetrics
-        val d = if (dm.density > 0f) dm.density else 1f
+        val (w, h) = PetOverlayService.screenSizeDp(ctx)
         return JSONObject()
-            .put("w", (dm.widthPixels / d).toInt())
-            .put("h", (dm.heightPixels / d).toInt())
+            .put("w", w.toInt())
+            .put("h", h.toInt())
             .toString()
     }
 
     @JavascriptInterface
-    fun setHitMask(w: Int, h: Int, cells: String) { /* 安卓悬浮窗无需透明穿透 */ }
+    fun setHitMask(w: Int, h: Int, cells: String) {
+        if (ctx is PetOverlayService) ctx.setHitMask(w, h, cells)
+    }
+
+    @JavascriptInterface
+    fun setCropRect(x: Int, y: Int, w: Int, h: Int) {
+        if (ctx is PetOverlayService) ctx.setCropRect(x, y, w, h)
+    }
 
     @JavascriptInterface
     fun showPet(show: Boolean) {
         if (ctx is PetOverlayService) ctx.showPet(show)
+    }
+
+    @JavascriptInterface
+    fun openPath(path: String): Boolean {
+        val p = path.trim()
+        if (p.isEmpty()) return false
+        return try {
+            val raw = if (Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(p)) p else "https://$p"
+            val uri = android.net.Uri.parse(raw)
+            val scheme = (uri.scheme ?: "").lowercase()
+            if (scheme != "http" && scheme != "https") return false
+            val it = Intent(Intent.ACTION_VIEW, uri).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            ctx.startActivity(it)
+            true
+        } catch (_: Exception) { false }
     }
 
     @JavascriptInterface

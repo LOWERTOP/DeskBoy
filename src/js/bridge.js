@@ -186,6 +186,16 @@ export const bridge = {
     return null;
   },
 
+  getTouchHistory() {
+    if (hasAndroid && window.PetBridge && window.PetBridge.getTouchHistory) {
+      try {
+        const s = window.PetBridge.getTouchHistory();
+        return s ? JSON.parse(s) : null;
+      } catch (_) { return null; }
+    }
+    return null;
+  },
+
   // ---------- 圆环快捷菜单 / 特效覆盖层 ----------
   async fxShow() {
     if (!hasTauri) return null;
@@ -213,6 +223,9 @@ export const bridge = {
   },
 
   async openPath(path) {
+    if (hasAndroid && window.PetBridge && window.PetBridge.openPath) {
+      try { return !!window.PetBridge.openPath(String(path || '')); } catch (_) { return false; }
+    }
     if (!hasTauri) return false;
     try { await TAURI.core.invoke('open_path', { path }); return true; } catch (e) {
       try { console.warn('open_path failed', path, e); } catch (_) { /* 忽略 */ }
@@ -221,6 +234,7 @@ export const bridge = {
   },
 
   async pickPath(kind = 'file') {
+    if (hasAndroid) return null;
     if (!hasTauri) return null;
     try { return await TAURI.core.invoke('pick_path', { kind }); } catch (e) { return null; }
   },
@@ -352,6 +366,13 @@ export const bridge = {
 
   async setDragging(on) {
     if (hasTauri) return await TAURI.core.invoke('set_dragging', { on });
+  },
+
+  // 安卓：静态裁切矩形（相对画布左上角，逻辑 dp），窗口收缩到人物并集范围，透明留白不挡点击
+  setCropRect(x, y, w, h) {
+    if (hasAndroid && window.PetBridge && window.PetBridge.setCropRect) {
+      try { window.PetBridge.setCropRect(x | 0, y | 0, w | 0, h | 0); } catch (_) {}
+    }
   },
 
   // 拖拽结束后主动向原生要一次“可吸附位置”。

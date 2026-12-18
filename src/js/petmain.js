@@ -19,8 +19,8 @@ const INST = (() => {
 const LABEL = INST ? `pet${INST}` : 'pet';
 const IS_MAIN = !INST;
 
-const THROW_MIN = 620, THROW_MAX = 3200, GRAVITY = 2600;
-const BOUNCE_K = 0.42, THROW_FRICTION = 0.72, TUMBLE_HOLD = 0.75;
+const THROW_MIN = 500, THROW_MAX = 3400, THROW_BOOST = 1000, GRAVITY = 3400;
+const BOUNCE_K = 0.30, THROW_FRICTION = 0.72, TUMBLE_HOLD = 0.55;
 const KEY_COOLDOWN = 0.035, TYPING_HOLD = 1.2;
 const HOVER_DELAY = 2.0, HOVER_KEEP = 2.6, SHY_HOLD = 3.0;
 const REMIND_SHOW = 6.0;
@@ -62,7 +62,9 @@ const S = {
   // 传送演出（新建文件夹围观 / 右键召唤删除）
   show: null,
   // 多只大壮碰撞
-  collide: { vx: 0, vy: 0 }, instAt: 0, instBusy: false
+  collide: { vx: 0, vy: 0 }, instAt: 0, instBusy: false,
+  ignoreResizeUntil: 0, crop: null, cropAt: 0,
+  lastTouchScreenX: NaN, lastTouchScreenY: NaN
 };
 
 const wall = () => Date.now() / 1000;
@@ -102,6 +104,49 @@ function pushWindowRect(x, y, w, h) {
     }
   })();
   return rectPromise;
+}
+
+// ---------- 安卓透明区域穿透：静态裁切窗口到人物并集包围盒 ----------
+// 安卓悬浮窗只能按矩形拦截触摸。裁切范围取「所有动作帧的并集」并只在换缩放/换皮肤时变化，
+// 换动作/换帧窗口大小不变；原生用根容器 + WebView 平移，同一帧应用窗口矩形与平移，
+// 不再出现改窗口尺寸导致的画面弹跳。顶部保留画布上沿以容纳气泡/音符/举牌等特效。
+const CROP_MARGIN = 4;
+function computeAndroidCrop() {
+  if (!bridge.isAndroid() || !S.ready || S.hidden || S.ring || S.ringOpening) return null;
+  const lay = layoutNow();
+  if (lay.padL || lay.padR || lay.padT || lay.padB) return null;
+  // 固定并集裁切：只在换缩放/换皮肤时变化，换动作/换帧窗口尺寸完全不变（不会弹跳）；
+  // 窗口内部透明区域由原生 TouchableRegion 按人物像素穿透，不挡下层应用图标
+  const box = engine.unionContentBox ? engine.unionContentBox() : null;
+  if (!box) return null;
+  const x = Math.max(0, Math.floor(box.x * lay.W) - CROP_MARGIN);
+  const x2 = Math.min(lay.W, Math.ceil((box.x + box.w) * lay.W) + CROP_MARGIN);
+  const y = 0;
+  const y2 = Math.min(lay.H, Math.ceil((box.y + box.h) * lay.H) + CROP_MARGIN);
+  return { x, y, w: Math.max(1, x2 - x), h: Math.max(1, y2 - y) };
+}
+
+function applyCrop(next) {
+  const prev = S.crop;
+  if (prev === next) return false;
+  if (prev && next && prev.x === next.x && prev.y === next.y && prev.w === next.w && prev.h === next.h) return false;
+  S.crop = next;
+  const lay = layoutNow();
+  if (next) bridge.setCropRect(next.x, next.y, next.w, next.h);
+  else bridge.setCropRect(0, 0, lay.W, lay.H);
+  pushWindowRect(S.x, S.y, lay.W, lay.H);
+  return true;
+}
+
+// 安卓触摸换算：WebView clientX/Y（CSS 像素）→ 屏幕逻辑像素（与 S.x/S.y 同一坐标系）
+// WebView 被平移后其左上角始终对齐画布左上角（S.x/S.y），clientX 即画布内逻辑坐标
+function clientToScreenPt(clientX, clientY) {
+  const lay = layoutNow();
+  const vw = window.innerWidth || lay.W;
+  const vh = window.innerHeight || lay.H;
+  const kx = lay.W / Math.max(1, vw);
+  const ky = lay.H / Math.max(1, vh);
+  return [S.x + Number(clientX) * kx, S.y + Number(clientY) * ky];
 }
 
 function log(msg) {
@@ -268,7 +313,7 @@ function clampToVisibleMonitors(x, y, logLay) {
   const m = monitorAt(x + (padL + baseW * 0.5) * s0, y + seatAnchorY(lay, s0));
   const s = m.scale || s0;
   const a = bodyRect(x, y, lay, s);
-  const anchor = y + seatAnchorY(lay, s);
+  const anchor = y + groundLineY(lay, s);
   const workBottom = m.work_y + m.work_h;
   let dy = 0;
   if (anchor > workBottom) dy = workBottom - anchor;
@@ -351,9 +396,16 @@ function seatAnchorY(lay, s) {
   return (Number.isFinite(L.anchorY) ? L.anchorY : footLine(L, 1)) * sc;
 }
 
-// 任务栏/屏幕底部落坐 Y：让用户设定的锚点贴在工作区底边（任务栏上沿）
+// 着地线：桌面端用锚点贴工作区底边（腿可垂到任务栏上）；
+// 安卓没有任务栏，必须用脚底线贴屏幕底边，否则双腿垂到屏幕外只剩上半身
+function groundLineY(lay, s) {
+  if (bridge.isAndroid()) return footLine(lay, s);
+  return seatAnchorY(lay, s);
+}
+
+// 任务栏/屏幕底部落坐 Y：让着地线贴在工作区底边（任务栏上沿）
 function seatBottomY(work, lay, s) {
-  return Math.round(work.y + work.h - seatAnchorY(lay, s));
+  return Math.round(work.y + work.h - groundLineY(lay, s));
 }
 
 function applyResizeKeepAnchor(oldLay, oldScale) {
@@ -362,9 +414,9 @@ function applyResizeKeepAnchor(oldLay, oldScale) {
   const newScale = mon.scale || oldScale || 1;
   S.coordScale = newScale;
   const oldW = oldLay.W * oldScale;
-  const oldAnchorY = seatAnchorY(oldLay, oldScale);
+  const oldAnchorY = groundLineY(oldLay, oldScale);
   const newW = newLay.W * newScale;
-  const newAnchorY = seatAnchorY(newLay, newScale);
+  const newAnchorY = groundLineY(newLay, newScale);
   const cx = S.x + oldW * 0.5;
   const anchorY = S.y + oldAnchorY;
   const [nx, ny] = clampToVisibleMonitors(cx - newW * 0.5, anchorY - newAnchorY, newLay);
@@ -412,6 +464,9 @@ async function boot() {
   rollDailyStatsIfNeeded();
   if (bridge.isAndroid()) {
     engine.headroomFlat = true;
+    // 安卓悬浮窗是真实窗口：拖拽旋转外扩会把窗口放大到 3 倍并触发整窗重排，
+    // 拖拽起手/松手都会顿挫。移动端关闭旋转外扩，拖拽只移动窗口位置，保持顺滑。
+    engine.dragSpinDisabled = true;
     const sw = (window.screen && window.screen.width) || 360;
     const sh = (window.screen && window.screen.height) || 640;
     const cw = S.charSpec.canvas.width || engine.CW;
@@ -454,10 +509,14 @@ async function boot() {
   updateLayoutMeta(lay);
 
   const layout = engine.layout();
+  // 安卓旧版 3 秒轮询会把位置覆盖成 0,0 并落盘，读到 (0,0) 视为无效位置重新落座
+  const androidZeroPos = bridge.isAndroid()
+    && Math.abs(Number(S.cfg.pet.x) || 0) < 2 && Math.abs(Number(S.cfg.pet.y) || 0) < 2;
   const hasSavedPos = S.cfg.pet.remember
     && Number.isFinite(S.cfg.pet.x)
     && Number.isFinite(S.cfg.pet.y)
-    && !(S.cfg.pet.x === -1 && S.cfg.pet.y === -1);
+    && !(S.cfg.pet.x === -1 && S.cfg.pet.y === -1)
+    && !androidZeroPos;
 
   if (!IS_MAIN) {
     const saved = (S.cfg.inst || {})[INST] || {};
@@ -497,6 +556,12 @@ async function boot() {
     S.x = seat.x;
     S.y = seat.y;
     log('boot: reseat off-screen');
+  }
+  // 安卓旧版本按锚点落座会把腿放到屏幕外：启动时统一按脚底贴底边重新夹取
+  if (bridge.isAndroid()) {
+    const [cx, cy] = clampToVisibleMonitors(S.x, S.y, layout);
+    S.x = cx;
+    S.y = cy;
   }
 
   await pushWindowRect(S.x, S.y, layout.W, layout.H);
@@ -549,8 +614,10 @@ async function boot() {
     try {
       const l = await bridge.getLayout();
       updateLayoutMeta(l);
+      // 安卓 getLayout 返回的是屏幕尺寸（x/y=0），不是悬浮窗位置：
+      // 轮询若覆盖 S.x/S.y 会把桌宠坐标清零，拖拽时按错误原点算位置到处飘飞
       // peek/show/ring/hidden 期间不采纳轮询位置，防演出位置被改写（M9）
-      if (l && !S.dragging && !S.slide && !S.phys && !S.peek && !S.show
+      if (l && !bridge.isAndroid() && !S.dragging && !S.slide && !S.phys && !S.peek && !S.show
         && !S.ring && !S.hidden && !rectInFlight && !rectPending) {
         const lx = Math.round(l.x), ly = Math.round(l.y);
         if (Math.abs(lx - S.x) > 1 || Math.abs(ly - S.y) > 1) {
@@ -751,7 +818,6 @@ async function applyConfig(cfg, initial) {
     else if (snapEdgeChanged && snapEdgeOn && !S.peek && !S.dragging && !S.phys && !firstLoad) maybeSnapEdge(true);
   }
 
-  if (bridge.isAndroid() && S.panelOpen) dockPetForPanel(true);
   if (S.fullscreen && pet.pin_topmost && S.autoHidden) {
     S.autoHidden = false;
     setHidden(false);
@@ -909,7 +975,7 @@ function bindEvents() {
       engine.setWinScale(p.scale);
       S.maskForce = true;
     }
-    if (!S.dragging && !S.slide && !S.phys && !S.peek && !S.show && !S.ring
+    if (!bridge.isAndroid() && !S.dragging && !S.slide && !S.phys && !S.peek && !S.show && !S.ring
       && !rectInFlight && !rectPending
       && Number.isFinite(p.x) && Number.isFinite(p.y)) {
       S.x = Math.round(p.x);
@@ -936,7 +1002,6 @@ function bindEvents() {
     if (!IS_MAIN) return;
     S.panelOpen = bridge.isAndroid();
     S.followPausedUntil = now() + (bridge.isAndroid() ? 600 : 0.6); // 桌面不永久冻结窗口跟随；安卓停靠期间暂停
-    if (bridge.isAndroid()) dockPetForPanel(true);
   });
   bridge.on('panel-close', () => {
     if (!IS_MAIN) return;
@@ -958,7 +1023,6 @@ function bindEvents() {
       S.seatDirty = false;
     }
     if (bridge.isAndroid()) {
-      dockPetForPanel(false);
       const lay = layoutNow();
       pushWindowRect(S.x, S.y, lay.W, lay.H);
     }
@@ -1286,12 +1350,132 @@ function ringItems() {
   return list;
 }
 
+// ---------- 安卓圆环菜单：直接画在桌宠页面内的全屏透明画布上 ----------
+const RING_FONT = '"Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif';
+const RING_ICON = { dir: '📁', file: '📄', url: '🌐', add: '＋' };
+let androidRingCanvas = null;
+function ensureAndroidRingCanvas() {
+  if (androidRingCanvas) return androidRingCanvas;
+  const c = document.createElement('canvas');
+  c.id = 'ring-layer';
+  c.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:800';
+  document.body.appendChild(c);
+  androidRingCanvas = c;
+  return c;
+}
+function fitRingLabel(ctx, text, maxW, maxFont, minFont) {
+  let font = maxFont;
+  const setFont = f => { ctx.font = `500 ${f}px ${RING_FONT}`; };
+  setFont(font);
+  let str = String(text == null ? '' : text);
+  while (font > minFont && ctx.measureText(str).width > maxW) {
+    font = Math.max(minFont, Math.round((font - 0.5) * 10) / 10);
+    setFont(font);
+  }
+  if (ctx.measureText(str).width > maxW) {
+    let cut = str;
+    while (cut.length > 1 && ctx.measureText(cut + '…').width > maxW) cut = cut.slice(0, -1);
+    if (cut.length < str.length) str = cut.replace(/\s+$/, '') + '…';
+  }
+  return str;
+}
+function drawAndroidRing() {
+  if (!S.ring || bridge.isDesktop()) return;
+  const c = ensureAndroidRingCanvas();
+  const vw = window.innerWidth || 1, vh = window.innerHeight || 1;
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+  const pw = Math.round(vw * dpr), ph = Math.round(vh * dpr);
+  if (c.width !== pw) c.width = pw;
+  if (c.height !== ph) c.height = ph;
+  c.style.display = 'block';
+  const ctx = c.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, vw, vh);
+  const s = S.ring;
+  const cx = s.cx - S.x;
+  const cy = s.cy - S.y;
+  const R = s.r || RING_R;
+  const u = R / 112;
+  const r0 = R * 0.44;
+  const items = s.items || [];
+  const n = items.length;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.beginPath();
+  ctx.arc(0, 0, R, 0, Math.PI * 2);
+  ctx.arc(0, 0, r0, 0, Math.PI * 2, true);
+  ctx.fillStyle = 'rgba(28,36,54,0.84)';
+  ctx.fill('evenodd');
+  ctx.lineWidth = 1.5 * u;
+  ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+  ctx.stroke();
+  if (n > 0) {
+    const step = (Math.PI * 2) / n;
+    for (let i = 0; i < n; i++) {
+      const a0 = -Math.PI / 2 + i * step;
+      const a1 = a0 + step;
+      if (s.active === i) {
+        ctx.beginPath();
+        ctx.arc(0, 0, R, a0 + 0.02, a1 - 0.02);
+        ctx.arc(0, 0, r0, a1 - 0.02, a0 + 0.02, true);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(86,160,255,0.9)';
+        ctx.fill();
+      }
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a0) * r0, Math.sin(a0) * r0);
+      ctx.lineTo(Math.cos(a0) * R, Math.sin(a0) * R);
+      ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+      ctx.stroke();
+      const am = a0 + step / 2;
+      const rm = (R + r0) / 2;
+      const it = items[i];
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a0) * r0, Math.sin(a0) * r0);
+      ctx.arc(0, 0, R, a0, a1);
+      ctx.lineTo(Math.cos(a1) * r0, Math.sin(a1) * r0);
+      ctx.arc(0, 0, r0, a1, a0, true);
+      ctx.closePath();
+      ctx.clip();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#fff';
+      ctx.font = `600 ${20 * u}px ${RING_FONT}`;
+      ctx.fillText(RING_ICON[it.kind] || '📄', Math.cos(am) * rm, Math.sin(am) * rm - 9 * u);
+      const chord = Math.max(26 * u, 2 * rm * Math.sin(Math.min(step, Math.PI) / 2) - 10 * u);
+      const fitted = fitRingLabel(ctx, it.label, Math.min(chord, 84 * u), 12 * u, 9 * u);
+      ctx.fillStyle = it.kind === 'add' ? 'rgba(206,228,255,0.96)' : '#fff';
+      ctx.fillText(fitted, Math.cos(am) * rm, Math.sin(am) * rm + 13 * u);
+      ctx.restore();
+    }
+  }
+  ctx.beginPath();
+  ctx.arc(0, 0, r0 - 2, 0, Math.PI * 2);
+  ctx.fillStyle = s.active === -2 ? 'rgba(86,160,255,0.9)' : 'rgba(255,255,255,0.14)';
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `600 ${14 * u}px ${RING_FONT}`;
+  ctx.fillText('设置', 0, 0);
+  ctx.restore();
+}
+function hideAndroidRing() {
+  if (!androidRingCanvas) return;
+  androidRingCanvas.style.display = 'none';
+  const ctx = androidRingCanvas.getContext('2d');
+  if (ctx) ctx.clearRect(0, 0, androidRingCanvas.width, androidRingCanvas.height);
+}
+
 async function openRing(cx, cy) {
   if (S.ring || S.ringOpening) return true;
   // 展开是异步的：全屏特效层一出现，桌宠窗口就会收到 blur / lostpointercapture。
   // 这期间不能把拖拽状态清掉，否则圆环打开后没人负责收尾。
   S.ringOpening = true;
   try {
+    // 圆环菜单仅桌面端提供；安卓端不启用（避免与长按打开设置面板冲突）
+    if (!bridge.isDesktop()) return false;
     const info = await bridge.fxShow();
     if (!info || info.error || info.w === undefined) {
       log('openRing: fx_show failed ' + JSON.stringify(info));
@@ -1381,6 +1565,8 @@ function resolveRing() {
 
 // 同步拖拽旋转外扩画布并保持抓取点/锚点在桌面上绝对位置不动
 function syncDragSpinPad(on) {
+  // 安卓：不扩画布（见 boot 里 engine.dragSpinDisabled 说明），窗口尺寸全程不变
+  if (bridge.isAndroid()) return false;
   const prevLay = layoutNow();
   const prevL = engine.spinPadLc || 0;
   const prevT = engine.spinPadTc || 0;
@@ -1763,11 +1949,27 @@ function onPointerDown(e) {
   const fromPeek = !!S.peek;
   if (fromPeek) exitPeek(true);
   S.dragFromPeek = fromPeek;
-  S.lastTouchX = e.clientX; // 安卓无光标：以最后触摸点判左右
+  // 安卓无光标：以最后触摸点（画布逻辑坐标）判左右
+  if (Number.isFinite(e.clientX)) S.lastTouchX = e.clientX;
+  // 安卓按下点坐标：优先用「当前窗口原点 + clientX」同步换算，
+  // 不再读异步更新的 rawTouch（原生可能已推进到后续移动事件，起手抓点错位会导致拖拽瞬移）
   const rt0 = !bridge.isDesktop() ? bridge.getRawTouch() : null;
-  const rtFresh = rt0 && rt0.down && Number.isFinite(rt0.x) && (Date.now() - (rt0.ts || 0) < 500);
-  const ptX0 = rtFresh ? rt0.x : e.screenX;
-  const ptY0 = rtFresh ? rt0.y : e.screenY;
+  // 桌面端直接用屏幕坐标；安卓再按画布换算覆盖
+  let ptX0 = e.screenX, ptY0 = e.screenY;
+  if (!bridge.isDesktop()) {
+    if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
+      [ptX0, ptY0] = clientToScreenPt(e.clientX, e.clientY);
+    } else if (rt0 && rt0.down && Number.isFinite(rt0.x) && Number.isFinite(rt0.y)
+      && (Date.now() - (rt0.ts || 0) < 500)) {
+      ptX0 = rt0.x;
+      ptY0 = rt0.y;
+    } else {
+      ptX0 = e.screenX;
+      ptY0 = e.screenY;
+    }
+  }
+  S.lastTouchScreenX = ptX0;
+  S.lastTouchScreenY = ptY0;
   startHold(e.clientX, e.clientY, ptX0, ptY0);
   S.cfg.stat.touch = (S.cfg.stat.touch || 0) + 1;
   S.dirty = true;
@@ -1831,7 +2033,6 @@ function onPointerDown(e) {
     S.dragGrab = {
       startX: S.x, startY: S.y,
       screenX: ptX0, screenY: ptY0,
-      useRawTouch: !!rtFresh,
       wasPhys,
       moved: false
     };
@@ -1842,9 +2043,23 @@ function onPointerDown(e) {
 function onPointerMove(e) {
   if (S.dragging && S.dragPointerId !== null && e.pointerId !== undefined
     && e.pointerId !== S.dragPointerId) return;
-  const rt = (!bridge.isDesktop() && S.dragGrab && S.dragGrab.useRawTouch) ? bridge.getRawTouch() : null;
-  const curX = (rt && Number.isFinite(rt.x)) ? rt.x : e.screenX;
-  const curY = (rt && Number.isFinite(rt.y)) ? rt.y : e.screenY;
+  let curX, curY;
+  if (!bridge.isDesktop()) {
+    const rt = bridge.getRawTouch();
+    if (rt && rt.down !== false && Number.isFinite(rt.x) && Number.isFinite(rt.y)) {
+      curX = rt.x; curY = rt.y;
+    } else if (Number.isFinite(e.clientX) && Number.isFinite(e.clientY)) {
+      [curX, curY] = clientToScreenPt(e.clientX, e.clientY);
+    } else return;
+  } else {
+    curX = e.screenX;
+    curY = e.screenY;
+  }
+  if (!Number.isFinite(curX) || !Number.isFinite(curY)) return;
+  if (!bridge.isDesktop()) {
+    S.lastTouchScreenX = curX;
+    S.lastTouchScreenY = curY;
+  }
   // 按住判定用屏幕坐标：桌面端真正拖动后才会移动窗口，避免 clientX/Y 相对变化误取消按住
   if (S.holdStartAt && Number.isFinite(S.holdScreenX)) {
     if (Math.hypot(curX - S.holdScreenX, curY - S.holdScreenY) > 10) cancelHold();
@@ -1886,7 +2101,7 @@ function onPointerMove(e) {
   queueDragMove(nx, ny);
   if ((S._dragLogN = (S._dragLogN || 0) + 1) % 20 === 0) {
     log('drag cur=' + curX.toFixed(1) + ',' + curY.toFixed(1) + ' grab=' + S.dragGrab.screenX.toFixed(1)
-      + ',' + S.dragGrab.screenY.toFixed(1) + ' target=' + nx + ',' + ny + ' raw=' + !!S.dragGrab.useRawTouch);
+      + ',' + S.dragGrab.screenY.toFixed(1) + ' target=' + nx + ',' + ny);
   }
   S.dragSamples.push({ t, x: curX, y: curY });
   S.dragSamples = S.dragSamples.filter(s => t - s.t < 0.25);
@@ -1990,7 +2205,17 @@ function onPointerUp(e) {
   }
   else if (wasMoved) S.attached = null;
   S.snap = null; S.snapRect = null;
-  const [vx, vy] = (snapped || !wasMoved) ? [0, 0] : dragVelocity(now());
+  let vx = 0, vy = 0;
+  if (!snapped && wasMoved) {
+    // 安卓：JS pointermove 读取的是原生最新触摸坐标，事件滞后时多个样本会读到同一终点，
+    // 速度被算成 0 → 松手只原地弹跳、扔不出去。优先用原生逐帧触摸历史算真实甩出速度。
+    const nv = !bridge.isDesktop() ? androidTouchVelocity() : null;
+    if (nv) {
+      vx = nv[0]; vy = nv[1];
+    } else {
+      [vx, vy] = dragVelocity(now());
+    }
+  }
   S.dragSamples = []; // 松手后清理样本，不留到下一次拖拽（M15）
   const speed = Math.hypot(vx, vy);
   const s = currentScale();
@@ -2089,8 +2314,15 @@ function startHold(x, y, sx, sy) {
   S.holdScreenY = Number.isFinite(sy) ? sy : NaN;
   if (S.holdRing) {
     S.holdRing.hidden = false;
-    S.holdRing.style.left = (x - 28) + 'px';
-    S.holdRing.style.top = (y - 28) + 'px';
+    // 安卓裁切模式下窗口比画布小，圆环夹在可视窗口内避免被裁掉一半；桌面保持原样
+    const vw = window.innerWidth || 0, vh = window.innerHeight || 0;
+    let rx = x - 28, ry = y - 28;
+    if (!bridge.isDesktop()) {
+      if (vw > 0) rx = clamp(rx, 0, Math.max(0, vw - 56));
+      if (vh > 0) ry = clamp(ry, 0, Math.max(0, vh - 56));
+    }
+    S.holdRing.style.left = rx + 'px';
+    S.holdRing.style.top = ry + 'px';
     const fg = S.holdRing.querySelector('.fg');
     if (fg) fg.style.strokeDashoffset = String(HOLD_RING_LEN);
   }
@@ -2110,6 +2342,7 @@ async function relayoutViewport() {
   let lay = null;
   try { lay = await bridge.getLayout(); } catch (e) { lay = null; }
   updateLayoutMeta(lay);
+  // 屏幕旋转/尺寸变化：按新布局重新夹取并下发窗口矩形
   const l = layoutNow();
   const [nx, ny] = clampToVisibleMonitors(S.x, S.y, l);
   S.x = nx; S.y = ny;
@@ -2120,6 +2353,7 @@ async function relayoutViewport() {
   engine.dragging = false;
   engine.resetDragPendulum();
   syncDragSpinPad(false);
+  S.ignoreResizeUntil = performance.now() + 300;
   await bridge.setWindowRect(S.x, S.y, l.W, l.H);
   ensureLoopAction();
   persist();
@@ -2133,6 +2367,8 @@ function watchViewport() {
     if (window.innerWidth === viewW && window.innerHeight === viewH) return;
     viewW = window.innerWidth;
     viewH = window.innerHeight;
+    // 裁切/缩放自己改窗口尺寸引发的 resize：只更新视口记录，不重排（否则会清拖拽/回弹位置）
+    if (S.ignoreResizeUntil && performance.now() < S.ignoreResizeUntil) return;
     relayoutViewport();
   };
   window.addEventListener('resize', onChange);
@@ -2160,16 +2396,48 @@ function dragVelocity(releaseT) {
     dt = b.t - a.t;
   }
   if (dt < 0.016) return [0, 0];
-  return [(b.x - a.x) / dt, (b.y - a.y) / dt];
+  const vx = (b.x - a.x) / dt, vy = (b.y - a.y) / dt;
+  if (!Number.isFinite(vx) || !Number.isFinite(vy)) return [0, 0];
+  return [vx, vy];
+}
+
+// 安卓原生逐帧触摸历史（含 ACTION_UP 点）计算甩出速度，不受 JS 事件滞后影响
+function androidTouchVelocity() {
+  const hist = bridge.getTouchHistory ? bridge.getTouchHistory() : null;
+  if (!hist || hist.length < 2) return null;
+  const end = hist[hist.length - 1];
+  const endT = Number(end[0]);
+  if (!Number.isFinite(endT)) return null;
+  // 松手前 40ms 内几乎没位移 → 视为停顿，不触发抛飞
+  let recent = hist[0];
+  for (const h of hist) {
+    if (endT - Number(h[0]) <= 40) { recent = h; break; }
+  }
+  // 松手前 40ms 内几乎没位移 → 视为停顿，明确返回 0 速度（不能回退旧样本速度，否则慢放也会被甩出去）
+  if (Math.hypot(Number(end[1]) - Number(recent[1]), Number(end[2]) - Number(recent[2])) < 6) return [0, 0];
+  // 取松手前 100ms 窗口首点到松手点的平均速度
+  let first = hist[0];
+  for (const h of hist) {
+    if (endT - Number(h[0]) <= 100) { first = h; break; }
+  }
+  const dt = (endT - Number(first[0])) / 1000;
+  if (!(dt >= 0.016)) return null;
+  const vx = (Number(end[1]) - Number(first[1])) / dt;
+  const vy = (Number(end[2]) - Number(first[2])) / dt;
+  if (!Number.isFinite(vx) || !Number.isFinite(vy)) return null;
+  return [vx, vy];
 }
 
 function startThrow(vx, vy) {
   S.snapHold = null;
   const t = now();
+  if (!Number.isFinite(vx)) vx = 0;
+  if (!Number.isFinite(vy)) vy = 0;
   const s = currentScale();
-  const maxV = THROW_MAX * s;
   const lay = layoutNow();
   const mon = monitorAt(S.x + lay.W * s * 0.5, S.y + seatAnchorY(lay, s) - 1);
+  // 手机屏幕窄：按屏宽限制甩出速度上限，避免一闪而过看不见飞行弧线
+  const maxV = Math.min(THROW_MAX, Math.max(mon.work_w * 2.4, 1400)) * s;
   const floor = seatBottomY(
     { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h }, lay, s
   );
@@ -2180,7 +2448,7 @@ function startThrow(vx, vy) {
   // 这里把起点对齐到着地线并补一个上抛初速，保证先有完整的抛飞弧线再落地翻滚。
   if (y >= floor - 1 && vyy > -THROW_MIN * 0.5 * s) {
     y = floor;
-    vyy = -Math.max(THROW_MIN * s, Math.abs(vy) * 0.55);
+    vyy = -Math.max(THROW_BOOST * s, Math.abs(vy) * 0.55);
   }
   S.phys = {
     phase: 'fly', x: S.x, y,
@@ -2193,15 +2461,8 @@ function startThrow(vx, vy) {
   if (flyAct) engine.setAction(flyAct, t, { dwell: 1e9 });
 }
 
-function updatePhysics(t) {
-  const p = S.phys;
-  if (!p) return;
-  let dt = t - p.last;
-  p.last = t;
-  dt = Math.min(Math.max(dt, 0), 0.05);
-  if (dt <= 0) return;
-
-  const lay = layoutNow();
+function physicsStep(p, dt, simT, lay) {
+  lay = lay || layoutNow();
   const estS = S.coordScale || 1;
   const mon = monitorAt(p.x + lay.W * estS * 0.5, p.y + seatAnchorY(lay, estS) - 1);
   const s = mon.scale || 1;
@@ -2262,40 +2523,76 @@ function updatePhysics(t) {
       if (p.phase === 'fly') {
         const imp = p.vy;
         p.phase = 'land';
-        p.t0 = t;
-        p.vy = -Math.min(imp, 700 * s) * 0.55;
+        p.t0 = simT;
+        // 落地只保留一次很轻的回弹（约 10dp），避免连续弹跳显得抖动廉价
+        p.vy = -Math.min(imp, 900 * s) * BOUNCE_K;
         p.vx *= 0.62;
-        p.touch = t;
+        p.touch = simT;
         const [fx, fy] = engine.feetPoint();
         engine.addFx('dust', fx, fy);
         const landAct = engine.resolveBinding('throwLand');
         if (landAct) {
-          engine.setAction(landAct, t, { dwell: 1e9 });
+          engine.setAction(landAct, simT, { dwell: 1e9 });
         }
       } else {
-        p.vy = -p.vy * BOUNCE_K;
+        // 回弹落地即停稳，不再二次弹跳
+        p.vy = 0;
         p.vx *= THROW_FRICTION;
-        if (p.vy > -170 * s) p.vy = 0;
-        else p.touch = t;
+        p.touch = simT;
       }
     }
   }
 
-  S.x = Math.round(p.x);
-  S.y = Math.round(p.y);
-  pushWindowRect(S.x, S.y, lay.W, lay.H);
-  engine.squashK = p.phase === 'land'
-    ? 1 - 0.10 * Math.exp(-(t - p.touch) * 9) : 1;
   if (p.phase === 'land') {
     if (p.vy === 0) {
       p.vx *= Math.exp(-dt * 6);
       if (Math.abs(p.vx) < 25 * s) p.vx = 0;
     }
     // 只在真正落地静止后收尾，超时不在半空瞬移到 floor（M15）
-    if (t - p.t0 > TUMBLE_HOLD && p.y >= floor - 1 && p.vy === 0 && !canFallThrough) {
+    if (simT - p.t0 > TUMBLE_HOLD && p.y >= floor - 1 && p.vy === 0 && !canFallThrough) {
+      S.x = Math.round(p.x);
+      S.y = Math.round(p.y);
       finishThrow();
     }
   }
+}
+
+function updatePhysics(t) {
+  const p = S.phys;
+  if (!p) return;
+  // 坐标异常兜底（NaN 会让窗口矩形变 0、动画永远卡在抛飞帧）
+  if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.vx) || !Number.isFinite(p.vy)) {
+    p.x = Number.isFinite(S.x) ? S.x : 0;
+    p.y = Number.isFinite(S.y) ? S.y : 0;
+    p.vx = 0;
+    p.vy = 0;
+  }
+  // 兜底：状态机异常/系统中断超过 8 秒强制收尾，避免永远停在抛飞姿态
+  if (t - p.t0 > 8) {
+    S.x = Math.round(p.x);
+    S.y = Math.round(p.y);
+    finishThrow();
+    return;
+  }
+  let dt = t - p.last;
+  p.last = t;
+  dt = Math.min(Math.max(dt, 0), 0.25);
+  if (dt <= 0) return;
+  // 固定小步长积分：安卓 updateViewLayout 占主线程导致帧间隔抖动时，
+  // 物理轨迹仍按真实时间推进，不会慢动作/半空卡住
+  const lay = layoutNow();
+  let remain = dt;
+  while (remain > 1e-5 && S.phys === p) {
+    const step = Math.min(remain, 1 / 120);
+    remain -= step;
+    physicsStep(p, step, t - remain, lay);
+  }
+  if (S.phys !== p) return;
+  S.x = Math.round(p.x);
+  S.y = Math.round(p.y);
+  pushWindowRect(S.x, S.y, lay.W, lay.H);
+  engine.squashK = p.phase === 'land'
+    ? 1 - 0.10 * Math.exp(-(t - p.touch) * 9) : 1;
 }
 
 function finishThrow() {
@@ -3093,8 +3390,8 @@ function tickInner() {
     }
   }
 
-  // 圆环菜单打开期间独立轮询光标与左键状态（拖拽轮询可能因指针捕获丢失而停摆）
-  if (S.ring && !S.ringResolving && t - (S.ringPollAt || 0) > 0.05) {
+  // 圆环菜单打开期间独立轮询光标与左键状态（桌面；安卓由触摸事件驱动）
+  if (S.ring && !S.ringResolving && bridge.isDesktop() && t - (S.ringPollAt || 0) > 0.05) {
     S.ringPollAt = t;
     bridge.cursorPos().then(cur => {
       if (!S.ring || S.ringResolving) return null;
@@ -3177,7 +3474,10 @@ function tickInner() {
     || engine.act !== S.lastMaskAct
     || engine.scale !== S.lastMaskScale
     || (frameMaskChanged && (!curMaskKey ? (dynamicMask && t - S.maskAt > 0.2) : true));
-  if (bridge.isDesktop() && !S.hidden && !S.dragging && maskDue && rendered) {
+  // 命中掩膜：桌面用于原生逐像素点击穿透；安卓用于原生 TouchableRegion（窗口尺寸不变）
+  const maskPlatform = bridge.isDesktop() || bridge.isAndroid();
+  const maskSkipAndroid = bridge.isAndroid() && (S.dragging || S.phys || engine.blend || t - (S.maskAt || 0) < 0.12);
+  if (maskPlatform && !S.hidden && maskDue && rendered && !maskSkipAndroid) {
     S.maskForce = false;
     S.maskAt = t;
     S.lastMaskAct = engine.act;
@@ -3188,6 +3488,12 @@ function tickInner() {
       S.lastMask = new Uint8Array(m.data);
       bridge.setHitMask(m.w, m.h, m.data);
     }
+  }
+
+  // 安卓：静态裁切窗口到人物并集范围（只在换缩放/换皮肤时变化，换动作不再弹跳）
+  if (bridge.isAndroid() && S.ready && !S.ring && !S.ringOpening && t - (S.cropAt || 0) > 0.15) {
+    S.cropAt = t;
+    applyCrop(computeAndroidCrop());
   }
 
   if (S.pendingRelayout && !S.dragging && !S.phys && !S.slide) {
