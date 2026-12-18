@@ -37,7 +37,10 @@ let curFrameIdx = 0;
 let zoom = 1.5;
 let lastEditorFrameSize = { w: 0, h: 0 };
 let editMode = 'anchor'; // 'anchor' | 'grab' | 'eyedropper' | 'hole' | 'erase' | 'restore' | 'micro' | 'eyes'
-let selectedBox = null; // { kind: 'micro' } | { kind: 'eye', index: number }
+let selectedBox = null; // { kind: 'micro', index } | { kind: 'eye', index: number }
+let previewZoom = 1;
+let previewFit = true;
+let blinkPreviewOn = true; // 预览眨眼默认开启（先生 2026-12-18 定）
 let boxInteract = null; // { op: 'create' | 'move' | 'resize' | 'rotate', ... }
 let previewBlinkCache = { key: '', canvas: null };
 const MAX_HISTORY = 60;
@@ -53,6 +56,9 @@ let cycleTimer = null;
 let draggingPt = false;
 let animTimer = 0;
 let editorRenderSeq = 0;
+let editorView = null; // {k,ax,ay,minX,minY,rot,flipX,flipY,bw,bh,fs} 图像坐标->编辑器画布映射
+let lastEditorParams = null;
+let lastPreviewScale = 0;
 let lastSavedManifestJson = '';
 let saveInFlight = false;
 let savePromise = null;
@@ -809,12 +815,16 @@ function effectiveFrameParams(act, frameIdx) {
   const frameOv = frameIdx === 0 ? ov
     : (ov && Array.isArray(ov.frames) ? ov.frames[frameIdx] : null);
   if (frameOv && (Number.isFinite(frameOv.ax) || Number.isFinite(frameOv.ay)
-    || Number.isFinite(frameOv.s))) {
+    || Number.isFinite(frameOv.s) || Number.isFinite(Number(frameOv.rot))
+    || 'flipX' in frameOv || 'flipY' in frameOv)) {
     return {
       ...f,
       ...(Number.isFinite(frameOv.ax) ? { ax: frameOv.ax } : {}),
       ...(Number.isFinite(frameOv.ay) ? { ay: frameOv.ay } : {}),
-      ...(Number.isFinite(frameOv.s) ? { s: frameOv.s } : {})
+      ...(Number.isFinite(frameOv.s) ? { s: frameOv.s } : {}),
+      ...(Number.isFinite(Number(frameOv.rot)) ? { rot: Number(frameOv.rot) } : {}),
+      ...('flipX' in frameOv ? { flipX: !!frameOv.flipX } : {}),
+      ...('flipY' in frameOv ? { flipY: !!frameOv.flipY } : {})
     };
   }
   if (frameIdx === 0 && isBuiltinDazhuang() && legacySharedApplies(act) === false) {
@@ -854,9 +864,9 @@ function ensureWritableFrameParams(act, frameIdx) {
     return ov;
   }
   if (!Array.isArray(ov.frames)) ov.frames = [];
-  if (!ov.frames[frameIdx] || typeof ov.frames[frameIdx] !== 'object') {
+    if (!ov.frames[frameIdx] || typeof ov.frames[frameIdx] !== 'object') {
     const eff = effectiveFrameParams(act, frameIdx);
-    ov.frames[frameIdx] = { ax: eff.ax, ay: eff.ay, s: eff.s };
+    ov.frames[frameIdx] = { ax: eff.ax, ay: eff.ay, s: eff.s, rot: eff.rot || 0, flipX: !!eff.flipX, flipY: !!eff.flipY };
   }
   return ov.frames[frameIdx];
 }
@@ -895,18 +905,31 @@ function setZoom(nextZoom, anchor = null) {
       keepAnchor = true;
     }
   }
+  // 锚点图像坐标（逆变换），缩放后该点仍在鼠标下
+  let anchorImg = null;
+  if (keepAnchor && editorView) {
+    const cr0 = c.getBoundingClientRect();
+    anchorImg = canvasToImgPt((ax - cr0.left) * (c.width / Math.max(1, cr0.width)),
+      (ay - cr0.top) * (c.height / Math.max(1, cr0.height)));
+  }
   zoom = next;
   applyZoomUI();
-  if (keepAnchor && wrap && c) {
-    c.width = Math.max(1, Math.min(4096, Math.round(lastEditorFrameSize.w * zoom)));
-    c.height = Math.max(1, Math.min(4096, Math.round(lastEditorFrameSize.h * zoom)));
-    const newCr = c.getBoundingClientRect();
+  // 不预先改画布尺寸清屏（闪空白根源），drawEditor 离屏绘制后一次性贴回
+  drawEditor().then(() => {
+    if (!wrap || !c) return;
     const maxL = Math.max(0, wrap.scrollWidth - wrap.clientWidth);
     const maxT = Math.max(0, wrap.scrollHeight - wrap.clientHeight);
-    wrap.scrollLeft = clamp(wrap.scrollLeft + (newCr.left + imgX * zoom) - ax, 0, maxL);
-    wrap.scrollTop = clamp(wrap.scrollTop + (newCr.top + imgY * zoom) - ay, 0, maxT);
-  }
-  drawEditor();
+    if (keepAnchor && anchorImg && editorView) {
+      const [npx, npy] = imgToCanvasPt(anchorImg[0], anchorImg[1]);
+      const newCr = c.getBoundingClientRect();
+      const dispK = newCr.width / Math.max(1, c.width);
+      wrap.scrollLeft = clamp(wrap.scrollLeft + (newCr.left + npx * dispK) - ax, 0, maxL);
+      wrap.scrollTop = clamp(wrap.scrollTop + (newCr.top + npy * dispK) - ay, 0, maxT);
+    } else {
+      wrap.scrollLeft = clamp(wrap.scrollLeft, 0, maxL);
+      wrap.scrollTop = clamp(wrap.scrollTop, 0, maxT);
+    }
+  });
 }
 
 async function fitZoomToView() {
@@ -918,7 +941,8 @@ async function fitZoomToView() {
   const wrap = $('canvasWrap');
   const availW = Math.max(120, wrap.clientWidth - 48);
   const availH = Math.max(120, wrap.clientHeight - 48);
-  const fit = Math.min(availW / mf.w, availH / mf.h);
+  const fv = computeEditorView(mf, effectiveFrameParams(act, curFrameIdx), 1);
+  const fit = Math.min(availW / (fv.bw * fv.fs), availH / (fv.bh * fv.fs));
   setZoom(clamp(Math.round(fit * 100) / 100, 0.05, 8));
 }
 
@@ -967,6 +991,9 @@ function buildExportManifest(variantIds = null) {
         if (Number.isFinite(f.ay)) fo.ay = Math.round(f.ay);
         if (Number.isFinite(f.s)) fo.s = Math.round(f.s * 10000) / 10000;
         if (Number.isFinite(f.dur)) fo.dur = f.dur;
+        if (Number(f.rot)) fo.rot = Math.round(Number(f.rot) * 10) / 10;
+        if (f.flipX) fo.flipX = true;
+        if (f.flipY) fo.flipY = true;
         if (f.noLegacyRef) fo.noLegacyRef = true;
         if (Array.isArray(f.refSize) && f.refSize.length >= 2) {
           fo.refSize = [Math.round(f.refSize[0]), Math.round(f.refSize[1])];
@@ -1127,16 +1154,26 @@ async function saveAllChanges({ manual = false, silent = false } = {}) {
             const uploadedRels = new Set();
             const failedRels = [];
             // 先从原始虚拟文件映射中无损上传全部素材（涵盖所有变体目录）
+            const findAnyEditedForRel = relPath => {
+              const direct = editedAssets.get(assetKey(curVariant, relPath));
+              if (direct) return direct;
+              for (const item of editedAssets.values()) {
+                if (item && (item.diskRelPath === relPath || item.relFile === relPath)) return item;
+              }
+              return null;
+            };
             if (curSpec.rawFileMap instanceof Map) {
               for (const [relPath, rawItem] of curSpec.rawFileMap.entries()) {
                 const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
                 if (!cleanRel || uploadedRels.has(cleanRel)) continue;
-                const ed = editedAssets.get(assetKey(curVariant, cleanRel));
+                const ed = findAnyEditedForRel(cleanRel);
+                const diskRel = ed ? (ed.diskRelPath || cleanRel) : cleanRel;
+                if (uploadedRels.has(diskRel)) continue;
                 const edBytes = ed ? (ed.pngBytes || await canvasToPngBytes(ed.canvas)) : null;
                 const bytes = edBytes || await readRawBytes(rawItem);
                 if (bytes && bytes.length) {
-                  await bridge.saveCharacterAsset(curSpec.id, cleanRel, bytes, false);
-                  uploadedRels.add(cleanRel);
+                  await bridge.saveCharacterAsset(curSpec.id, diskRel, bytes, false);
+                  uploadedRels.add(diskRel);
                   if (ed) ed.savedToDisk = true;
                 }
               }
@@ -1341,7 +1378,8 @@ function captureHistorySnapshot() {
     pendingRawBlobs: rawMap,
     rawSourceBackup: rawBkMap,
     frameMatteMap: fmMap,
-    matteState: mCopy
+    matteState: mCopy,
+    blobMapEntries: curSpec.blobMap instanceof Map ? Array.from(curSpec.blobMap.entries()) : null
   };
 }
 
@@ -1393,6 +1431,9 @@ async function restoreHistorySnapshot(snap) {
   if (!snap || !curSpec) return;
   restoringHistory = true;
   try {
+    if (Array.isArray(snap.blobMapEntries)) {
+      curSpec.blobMap = new Map(snap.blobMapEntries);
+    }
     const parsed = JSON.parse(snap.manifestJson);
     const preserved = normalizeManifest(parsed, {
       id: curSpec.id,
@@ -1401,7 +1442,7 @@ async function restoreHistorySnapshot(snap) {
       isBuiltin: curSpec.builtin,
       hasOverride: curSpec.hasOverride,
       baseUrl: curSpec.baseUrl,
-      blobMap: curSpec.blobMap,
+      blobMap: curSpec.blobMap instanceof Map ? new Map(curSpec.blobMap) : curSpec.blobMap,
       rawFileMap: curSpec.rawFileMap
     });
     curSpec.name = preserved.name;
@@ -1416,7 +1457,7 @@ async function restoreHistorySnapshot(snap) {
 
     editedAssets.clear();
     for (const [k, v] of snap.editedAssets.entries()) {
-      const item = { ...v };
+      const item = { ...v, savedToDisk: false, savedDraft: false };
       if (item.pngBytes) item.thumbUrl = blobUrlFromBytes(item.pngBytes);
       editedAssets.set(k, item);
     }
@@ -1623,9 +1664,10 @@ function renderActionList() {
     });
     const binds = actionBindingBadges(act.id);
     const hasEdited = act.frames.some(fr => editedAssets.has(assetKey(curVariant, fr.file)));
-    const axStr = Number.isFinite(f0.ax) ? f0.ax : 'auto';
-    const ayStr = Number.isFinite(f0.ay) ? f0.ay : 'auto';
-    const sStr = Number.isFinite(f0.s) ? f0.s.toFixed(2) : 'auto';
+    const ef0 = effectiveFrameParams(act, 0);
+    const axStr = Number.isFinite(ef0.ax) ? ef0.ax : 'auto';
+    const ayStr = Number.isFinite(ef0.ay) ? ef0.ay : 'auto';
+    const sStr = Number.isFinite(ef0.s) ? ef0.s.toFixed(2) : 'auto';
     item.innerHTML = `
       <img alt="">
       <div class="pose-meta">
@@ -1707,7 +1749,7 @@ async function selectAction(actId, fitView = false) {
   drawPreviews();
 }
 
-function setEditMode(m) {
+async function setEditMode(m) {
   editMode = m;
   $('modeAnchor').classList.toggle('active', m === 'anchor');
   $('modeGrab').classList.toggle('active', m === 'grab');
@@ -1725,7 +1767,7 @@ function setEditMode(m) {
   c.classList.toggle('hole', m === 'hole');
   const act = curSpec && curSpec.actionMap.get(curActId);
   $('btnClearGrab').style.display = (act && effectiveGrabPoint(act)) ? 'inline-block' : 'none';
-  if (!['eyedropper', 'hole', 'erase', 'restore'].includes(m)) syncInputs();
+  if (!['eyedropper', 'hole', 'erase', 'restore'].includes(m)) await syncInputs();
   drawEditor();
 }
 
@@ -1761,6 +1803,14 @@ async function syncInputs() {
   }
   $('inS').value = String(Number(f.s.toFixed(4)));
   $('inSRange').value = clamp(f.s, 0.02, 8);
+  if ($('inImgRot')) $('inImgRot').value = String(Math.round(Number(f.rot) || 0));
+  if ($('chkFlipX')) $('chkFlipX').checked = !!f.flipX;
+  if ($('chkFlipY')) $('chkFlipY').checked = !!f.flipY;
+  if ($('inActLabel') && document.activeElement !== $('inActLabel')) $('inActLabel').value = act.label || '';
+  if ($('inFrameFile') && document.activeElement !== $('inFrameFile')) {
+    const fr = act.frames[Math.min(curFrameIdx, act.frames.length - 1)];
+    $('inFrameFile').value = fr ? String(fr.file).split('/').pop() : '';
+  }
   $('btnClearGrab').style.display = effectiveGrabPoint(act) ? 'inline-block' : 'none';
   syncMicroInputs();
   updateExportBox();
@@ -1797,6 +1847,47 @@ function drawCrosshair(ctx, x, y, color, label) {
   ctx.restore();
 }
 
+
+// 编辑器变换映射：图像坐标经镜像/绕锚点旋转/体型缩放 s 后落到画布，
+// 画布尺寸取变换后包围盒不裁切；编辑逻辑仍用图像坐标，指针逆变换回图像坐标。
+function computeEditorView(mf, f, zoomVal) {
+  const ax = Number.isFinite(f.ax) ? f.ax : mf.w * 0.5;
+  const ay = Number.isFinite(f.ay) ? f.ay : mf.h * 0.85;
+  const fs = Number.isFinite(f.s) && f.s > 0 ? f.s : 1;
+  const rot = Number(f.rot) || 0;
+  const rad = rot * Math.PI / 180;
+  const cosA = Math.cos(rad), sinA = Math.sin(rad);
+  const fx = f.flipX ? -1 : 1, fy = f.flipY ? -1 : 1;
+  const pts = [[0,0],[mf.w,0],[0,mf.h],[mf.w,mf.h]].map(([x,y]) => {
+    const px = (x - ax) * fx, py = (y - ay) * fy;
+    return [px * cosA - py * sinA, px * sinA + py * cosA];
+  });
+  const minX = Math.min(...pts.map(q=>q[0])), minY = Math.min(...pts.map(q=>q[1]));
+  const bw = Math.max(1, Math.max(...pts.map(q=>q[0])) - minX);
+  const bh = Math.max(1, Math.max(...pts.map(q=>q[1])) - minY);
+  let k = zoomVal * fs;
+  k = Math.min(k, 4096 / bw, 4096 / bh);
+  return { k, ax, ay, minX, minY, rot, flipX: !!f.flipX, flipY: !!f.flipY, bw, bh, fs };
+}
+function imgToCanvasPt(x, y) {
+  const v = editorView;
+  if (!v) return [x * zoom, y * zoom];
+  const rad = v.rot * Math.PI / 180;
+  const cosA = Math.cos(rad), sinA = Math.sin(rad);
+  const px = (x - v.ax) * (v.flipX ? -1 : 1), py = (y - v.ay) * (v.flipY ? -1 : 1);
+  return [(px * cosA - py * sinA - v.minX) * v.k, (px * sinA + py * cosA - v.minY) * v.k];
+}
+function canvasToImgPt(cx, cy) {
+  const v = editorView;
+  if (!v) return [cx / zoom, cy / zoom];
+  const rad = v.rot * Math.PI / 180;
+  const cosA = Math.cos(rad), sinA = Math.sin(rad);
+  const qx = cx / v.k + v.minX, qy = cy / v.k + v.minY;
+  const px = qx * cosA + qy * sinA, py = -qx * sinA + qy * cosA;
+  return [v.ax + px * (v.flipX ? -1 : 1), v.ay + py * (v.flipY ? -1 : 1)];
+}
+function editorK() { return editorView ? editorView.k : zoom; }
+
 function applyCanvasBgClass() {
   const c = $('editCanvas');
   c.classList.remove('checker', 'bg-dark', 'bg-white', 'bg-black', 'bg-magenta');
@@ -1807,32 +1898,49 @@ async function drawEditor() {
   const seq = ++editorRenderSeq;
   const act = curSpec && curSpec.actionMap.get(curActId);
   if (!act) return;
-  const media = await getActionMedia(curSpec, curVariant, act);
+  let media = await getActionMedia(curSpec, curVariant, act);
   if (seq !== editorRenderSeq) return;
-  const mf = media[Math.min(curFrameIdx, media.length - 1)];
-  if (!mf) return;
+  let mf = media[Math.min(curFrameIdx, media.length - 1)];
+  if (!mf) {
+    // 加载瞬时失败（保存后 rev 变更/缓存清理竞态）：清缓存重试一次，
+    // 仍失败保留上一帧不空白
+    mediaCache.clear();
+    media = await getActionMedia(curSpec, curVariant, act);
+    if (seq !== editorRenderSeq) return;
+    mf = media[Math.min(curFrameIdx, media.length - 1)];
+    if (!mf) return;
+  }
 
   lastEditorFrameSize = { w: mf.w, h: mf.h };
   $('imgSizeBadge').textContent = `原图 ${mf.w}×${mf.h}`;
   applyCanvasBgClass();
-  const c = $('editCanvas');
-  const tw = Math.max(1, Math.min(4096, Math.round(mf.w * zoom)));
-  const th = Math.max(1, Math.min(4096, Math.round(mf.h * zoom)));
-  if (c.width !== tw) c.width = tw;
-  if (c.height !== th) c.height = th;
-  const ctx = c.getContext('2d');
-  ctx.clearRect(0, 0, c.width, c.height);
-  ctx.imageSmoothingEnabled = zoom < 1;
-  ctx.drawImage(mf.source, 0, 0, c.width, c.height);
-
   const f = effectiveFrameParams(act, curFrameIdx);
+  lastEditorParams = { ...f };
+  editorView = computeEditorView(mf, f, zoom);
+  const v = editorView;
+  const tw = Math.max(1, Math.round(v.bw * v.k));
+  const th = Math.max(1, Math.round(v.bh * v.k));
+  // 离屏整帧绘制后一次性贴回：改尺寸/清屏不闪空白，加载失败保留上一帧
+  const off = document.createElement('canvas');
+  off.width = tw; off.height = th;
+  const ctx = off.getContext('2d');
+  ctx.imageSmoothingEnabled = v.k < 1;
+  ctx.save();
+  ctx.translate(-v.minX * v.k, -v.minY * v.k);
+  if (v.rot) ctx.rotate(v.rot * Math.PI / 180);
+  ctx.scale((v.flipX ? -1 : 1) * v.k, (v.flipY ? -1 : 1) * v.k);
+  ctx.translate(-v.ax, -v.ay);
+  ctx.drawImage(mf.source, 0, 0, mf.w, mf.h);
+  ctx.restore();
+
   const ax = Number.isFinite(f.ax) ? f.ax : Math.round(mf.w * 0.5);
   const ay = Number.isFinite(f.ay) ? f.ay : Math.round(mf.h * 0.85);
-  drawCrosshair(ctx, ax * zoom, ay * zoom, '#00f0ff', `锚点 (${ax}, ${ay})`);
+  const [cax, cay] = imgToCanvasPt(ax, ay);
+  drawCrosshair(ctx, cax, cay, '#00f0ff', `锚点 (${ax}, ${ay})`);
   const gp = effectiveGrabPoint(act);
   if (gp) {
-    drawCrosshair(ctx, gp.x * zoom, gp.y * zoom, '#39ff14',
-      `抓点 (${gp.x}, ${gp.y})`);
+    const [cgx, cgy] = imgToCanvasPt(gp.x, gp.y);
+    drawCrosshair(ctx, cgx, cgy, '#39ff14', `抓点 (${gp.x}, ${gp.y})`);
   }
   if (matteOpen && matteState.seeds.length) {
     ctx.save();
@@ -1843,7 +1951,8 @@ async function drawEditor() {
       ctx.strokeStyle = '#111827';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(sx * zoom, sy * zoom, 5, 0, Math.PI * 2);
+      const [csx, csy] = imgToCanvasPt(sx, sy);
+      ctx.arc(csx, csy, 5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }
@@ -1855,11 +1964,19 @@ async function drawEditor() {
     ctx.lineWidth = 1.6;
     ctx.setLineDash([4, 3]);
     ctx.beginPath();
-    ctx.arc(lastHoverPt[0] * zoom, lastHoverPt[1] * zoom, Math.max(2, brushSize * zoom), 0, Math.PI * 2);
+    const [chx, chy] = imgToCanvasPt(lastHoverPt[0], lastHoverPt[1]);
+    ctx.arc(chx, chy, Math.max(2, brushSize * editorK()), 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }
   drawMicroOverlays(ctx, mf);
+  if (seq !== editorRenderSeq) return;
+  const c = $('editCanvas');
+  if (c.width !== tw) c.width = tw;
+  if (c.height !== th) c.height = th;
+  const mainCtx = c.getContext('2d');
+  mainCtx.clearRect(0, 0, tw, th);
+  mainCtx.drawImage(off, 0, 0);
 }
 
 // 选区 OBB 工具：统一将微动归一化框 / 眼睛像素框转为画布像素中心矩形 { cx, cy, w, h, deg }
@@ -1934,6 +2051,31 @@ function effectiveMicroMotionCfg(act, frameIdx = curFrameIdx) {
   return mm;
 }
 
+function microRegionsOf(cfg) {
+  if (!cfg || typeof cfg !== 'object') return [];
+  if (Array.isArray(cfg.regions) && cfg.regions.length) {
+    return cfg.regions.filter(r => r && Array.isArray(r.box) && r.box.length >= 4).slice(0, 8)
+      .map(r => ({ enabled: r.enabled !== false, mode: r.mode || cfg.mode || 'sway',
+        amp: Number.isFinite(r.amp) ? r.amp : (Number.isFinite(cfg.amp) ? cfg.amp : 6),
+        period: Number.isFinite(r.period) ? r.period : (Number.isFinite(cfg.period) ? cfg.period : 3),
+        angle: Number.isFinite(Number(r.angle)) ? Number(r.angle) : 0, box: r.box.slice() }));
+  }
+  if (Array.isArray(cfg.box) && cfg.box.length >= 4) {
+    return [{ enabled: cfg.enabled !== false, mode: cfg.mode || 'sway',
+      amp: Number.isFinite(cfg.amp) ? cfg.amp : 6, period: Number.isFinite(cfg.period) ? cfg.period : 3,
+      angle: Number.isFinite(Number(cfg.angle)) ? Number(cfg.angle) : 0, box: cfg.box.slice() }];
+  }
+  return [];
+}
+function syncMicroCompat(slot) {
+  const regs = microRegionsOf(slot);
+  if (regs.length) {
+    slot.regions = regs;
+    slot.box = regs[0].box.slice(); slot.angle = regs[0].angle;
+    slot.mode = regs[0].mode; slot.amp = regs[0].amp; slot.period = regs[0].period;
+  }
+  return slot;
+}
 function ensureEditableMicroCfg(act, frameIdx = curFrameIdx) {
   const eff = effectiveMicroMotionCfg(act, frameIdx) || {};
   const ov = variantOverride(act, true);
@@ -1943,7 +2085,8 @@ function ensureEditableMicroCfg(act, frameIdx = curFrameIdx) {
     amp: Number.isFinite(eff.amp) ? eff.amp : 6,
     period: Number.isFinite(eff.period) ? eff.period : 3,
     angle: Number.isFinite(Number(eff.angle)) ? Number(eff.angle) : 0,
-    box: Array.isArray(eff.box) ? eff.box.slice() : [0.30, 0.55, 0.70, 0.98]
+    box: Array.isArray(eff.box) ? eff.box.slice() : [0.30, 0.55, 0.70, 0.98],
+    regions: microRegionsOf(eff)
   };
   const shared = act.effects && act.effects.microMotion;
   const perFrame = (ov.microMotion && Array.isArray(ov.microMotion.list))
@@ -1998,12 +2141,12 @@ function getSelectedBoxOBB(act, mf, target = selectedBox) {
   if (!act || !mf || !target) return null;
   if (target.kind === 'micro') {
     const mm = effectiveMicroMotionCfg(act, curFrameIdx);
-    if (!mm || !Array.isArray(mm.box) || mm.box.length < 4) return null;
-    const x0 = mm.box[0] * mf.w, y0 = mm.box[1] * mf.h;
-    const x1 = mm.box[2] * mf.w, y1 = mm.box[3] * mf.h;
-    const deg = Number.isFinite(Number(mm.angle))
-      ? Number(mm.angle)
-      : (mm.box.length >= 5 && Number.isFinite(Number(mm.box[4])) ? Number(mm.box[4]) : 0);
+    const regs = microRegionsOf(mm);
+    const reg = regs[target.index || 0];
+    if (!reg) return null;
+    const x0 = reg.box[0] * mf.w, y0 = reg.box[1] * mf.h;
+    const x1 = reg.box[2] * mf.w, y1 = reg.box[3] * mf.h;
+    const deg = Number(reg.angle) || 0;
     return { cx: (x0 + x1) * 0.5, cy: (y0 + y1) * 0.5, w: Math.max(4, x1 - x0), h: Math.max(4, y1 - y0), deg: normDeg(deg) };
   }
   if (target.kind === 'eye') {
@@ -2019,21 +2162,26 @@ function getSelectedBoxOBB(act, mf, target = selectedBox) {
 function writeBoxOBB(act, mf, target, obb) {
   if (!act || !mf || !target || !obb) return;
   act.userEdited = true;
-  const w = clamp(obb.w, 4, mf.w * 2);
-  const h = clamp(obb.h, 4, mf.h * 2);
-  const cx = clamp(obb.cx, 0, mf.w);
-  const cy = clamp(obb.cy, 0, mf.h);
+  const w = clamp(obb.w, 4, mf.w);
+  const h = clamp(obb.h, 4, mf.h);
+  const hw = w * 0.5, hh = h * 0.5;
+  const cx = clamp(obb.cx, hw, Math.max(hw, mf.w - hw));
+  const cy = clamp(obb.cy, hh, Math.max(hh, mf.h - hh));
   const deg = normDeg(obb.deg);
-  const x0 = cx - w * 0.5, y0 = cy - h * 0.5, x1 = cx + w * 0.5, y1 = cy + h * 0.5;
+  const x0 = cx - hw, y0 = cy - hh, x1 = cx + hw, y1 = cy + hh;
   if (target.kind === 'micro') {
     const slot = ensureEditableMicroCfg(act, curFrameIdx);
-    slot.angle = deg;
-    slot.box = [
+    if (!slot.regions.length) slot.regions = microRegionsOf(slot);
+    const idx = clamp(target.index || 0, 0, Math.max(0, slot.regions.length - 1));
+    if (!slot.regions[idx]) slot.regions[idx] = { enabled: true, mode: slot.mode || 'sway', amp: slot.amp || 6, period: slot.period || 3, angle: 0, box: [0.3,0.55,0.7,0.98] };
+    slot.regions[idx].angle = deg;
+    slot.regions[idx].box = [
       Math.round((clamp(x0, 0, mf.w) / mf.w) * 1000) / 1000,
       Math.round((clamp(y0, 0, mf.h) / mf.h) * 1000) / 1000,
       Math.round((clamp(x1, 0, mf.w) / mf.w) * 1000) / 1000,
       Math.round((clamp(y1, 0, mf.h) / mf.h) * 1000) / 1000
     ];
+    syncMicroCompat(slot);
   } else if (target.kind === 'eye') {
     const list = ensureEditableEyeList(act, curFrameIdx);
     if (target.index < 0 || target.index >= list.length) return;
@@ -2055,11 +2203,11 @@ function listVisibleBoxes(act, mf) {
     });
   }
   const mm = effectiveMicroMotionCfg(act, curFrameIdx);
-  if (mm && Array.isArray(mm.box)) {
-    const target = { kind: 'micro' };
+  microRegionsOf(mm).forEach((reg, idx) => {
+    const target = { kind: 'micro', index: idx };
     const obb = getSelectedBoxOBB(act, mf, target);
-    if (obb) out.push({ target, obb, color: '#fbbf24', label: `微动 ${mm.mode || 'sway'}` });
-  }
+    if (obb) out.push({ target, obb, color: '#fbbf24', label: `微动${idx + 1} ${reg.mode || 'sway'}` });
+  });
   // 把当前选中或当前模式的选区放后面优先绘制与命中
   out.sort((a, b) => {
     const sa = selectedBox && a.target.kind === selectedBox.kind && a.target.index === selectedBox.index ? 2
@@ -2077,6 +2225,12 @@ const BOX_HANDLES = [
   ['sw', -1, 1, 'nesw-resize'], ['w', -1, 0, 'ew-resize']
 ];
 
+function rotatedResizeCursor(hx, hy, deg) {
+  const ang = ((Math.atan2(hy, hx) * 180 / Math.PI) + (deg || 0) + 360) % 180;
+  const sector = Math.round(ang / 45) % 4;
+  return ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'][sector];
+}
+
 function toBoxLocal(obb, px, py) {
   const rad = (obb.deg || 0) * Math.PI / 180;
   const c = Math.cos(rad), s = Math.sin(rad);
@@ -2086,8 +2240,8 @@ function toBoxLocal(obb, px, py) {
 
 function hitTestBoxes(px, py, act, mf) {
   const items = listVisibleBoxes(act, mf);
-  const hr = 7 / zoom;
-  const rotDist = 22 / zoom;
+  const hr = 7 / editorK();
+  const rotDist = 22 / editorK();
   for (let i = items.length - 1; i >= 0; i--) {
     const { target, obb } = items[i];
     const [lx, ly] = toBoxLocal(obb, px, py);
@@ -2098,13 +2252,13 @@ function hitTestBoxes(px, py, act, mf) {
       if (Math.hypot(lx, ly - (-hh - rotDist)) <= hr * 1.45) {
         return { target, obb, op: 'rotate', cursor: 'grab' };
       }
-      for (const [name, hx, hy, cur] of BOX_HANDLES) {
+      for (const [name, hx, hy] of BOX_HANDLES) {
         if (Math.abs(lx - hx * hw) <= hr && Math.abs(ly - hy * hh) <= hr) {
-          return { target, obb, op: 'resize', handle: name, hx, hy, cursor: cur };
+          return { target, obb, op: 'resize', handle: name, hx, hy, cursor: rotatedResizeCursor(hx, hy, obb.deg) };
         }
       }
     }
-    if (Math.abs(lx) <= hw + 3 / zoom && Math.abs(ly) <= hh + 3 / zoom) {
+    if (Math.abs(lx) <= hw + 3 / editorK() && Math.abs(ly) <= hh + 3 / editorK()) {
       return { target, obb, op: 'move', cursor: 'move' };
     }
   }
@@ -2116,37 +2270,41 @@ function drawMicroOverlays(ctx, mf) {
   const act = curSpec && curSpec.actionMap.get(curActId);
   if (!act || !mf) return;
   const drawOBB = (obb, color, label, showHandles) => {
-    const cx = obb.cx * zoom, cy = obb.cy * zoom;
-    const w = obb.w * zoom, h = obb.h * zoom;
+    // 选区在图像坐标定义，逐点经编辑器变换映射，与变换后图像对齐
     const rad = (obb.deg || 0) * Math.PI / 180;
+    const cosA = Math.cos(rad), sinA = Math.sin(rad);
+    const localPt = (lx, ly) => imgToCanvasPt(
+      obb.cx + lx * cosA - ly * sinA, obb.cy + lx * sinA + ly * cosA);
+    const hw = obb.w * 0.5, hh = obb.h * 0.5;
+    const corners = [[-hw,-hh],[hw,-hh],[hw,hh],[-hw,hh]].map(([lx,ly]) => localPt(lx,ly));
     ctx.save();
-    ctx.translate(cx, cy);
-    if (Math.abs(rad) > 1e-4) ctx.rotate(rad);
     ctx.strokeStyle = color;
     ctx.lineWidth = showHandles ? 2.2 : 1.7;
     ctx.setLineDash([6, 4]);
-    ctx.strokeRect(-w * 0.5, -h * 0.5, w, h);
+    ctx.beginPath();
+    corners.forEach(([px,py], i) => i ? ctx.lineTo(px,py) : ctx.moveTo(px,py));
+    ctx.closePath();
+    ctx.stroke();
     ctx.setLineDash([]);
     const angText = Math.abs(obb.deg || 0) >= 0.5 ? ` ${Math.round(obb.deg)}°` : '';
     ctx.fillStyle = color;
     ctx.font = '600 12px "Microsoft YaHei UI", sans-serif';
-    ctx.fillText(label + angText, -w * 0.5 + 2, -h * 0.5 - 6);
+    ctx.fillText(label + angText, corners[0][0] + 2, corners[0][1] - 6);
     if (showHandles) {
-      // 顶部旋转杆与圆形旋转手柄
-      const rotY = -h * 0.5 - 22;
+      const topMid = localPt(0, -hh);
+      const rotPt = localPt(0, -hh - 22 / editorK());
       ctx.beginPath();
-      ctx.moveTo(0, -h * 0.5);
-      ctx.lineTo(0, rotY);
+      ctx.moveTo(topMid[0], topMid[1]);
+      ctx.lineTo(rotPt[0], rotPt[1]);
       ctx.stroke();
       ctx.beginPath();
-      ctx.arc(0, rotY, 5.5, 0, Math.PI * 2);
+      ctx.arc(rotPt[0], rotPt[1], 5.5, 0, Math.PI * 2);
       ctx.fillStyle = '#0f172a';
       ctx.fill();
       ctx.lineWidth = 2;
       ctx.stroke();
-      // 8 方向缩放控制点
       for (const [, hx, hy] of BOX_HANDLES) {
-        const px = hx * w * 0.5, py = hy * h * 0.5;
+        const [px, py] = localPt(hx * hw, hy * hh);
         ctx.fillStyle = '#ffffff';
         ctx.strokeStyle = color;
         ctx.lineWidth = 1.6;
@@ -2182,13 +2340,14 @@ function syncBoxAngleUI() {
       const b = Array.isArray(fixed) ? fixed[selectedBox.index] : null;
       if (b) { deg = b.length >= 5 ? (Number(b[4]) || 0) : 0; hasTarget = true; }
     } else if (selectedBox && selectedBox.kind === 'micro') {
-      if (mm && Array.isArray(mm.box)) { deg = Number(mm.angle) || 0; hasTarget = true; }
+      const reg = microRegionsOf(mm)[selectedBox.index || 0];
+      if (reg) { deg = Number(reg.angle) || 0; hasTarget = true; }
     } else if (editMode === 'eyes' && Array.isArray(fixed) && fixed.length) {
       const b = fixed[fixed.length - 1];
       deg = b.length >= 5 ? (Number(b[4]) || 0) : 0;
       hasTarget = true;
-    } else if (mm && Array.isArray(mm.box)) {
-      deg = Number(mm.angle) || 0;
+    } else if (microRegionsOf(mm).length) {
+      deg = Number(microRegionsOf(mm)[0].angle) || 0;
       hasTarget = true;
     }
   }
@@ -2205,13 +2364,18 @@ function syncMicroInputs() {
   const act = curSpec && curSpec.actionMap.get(curActId);
   if (!act) return;
   const mm = effectiveMicroMotionCfg(act, curFrameIdx) || {};
-  $('chkMicroOn').checked = !!mm.enabled;
-  $('microMode').value = mm.mode || 'sway';
-  $('microAmp').value = Number.isFinite(mm.amp) ? mm.amp : 6;
-  $('microPeriod').value = Number.isFinite(mm.period) ? mm.period : 3;
+  const regs = microRegionsOf(mm);
+  const selReg = (selectedBox && selectedBox.kind === 'micro' && regs[selectedBox.index || 0]) || regs[0] || mm;
+  $('chkMicroOn').checked = mm.enabled !== false && regs.length > 0 ? selReg.enabled !== false : !!mm.enabled;
+  $('microMode').value = selReg.mode || 'sway';
+  $('microAmp').value = Number.isFinite(selReg.amp) ? selReg.amp : 6;
+  $('microPeriod').value = Number.isFinite(selReg.period) ? selReg.period : 3;
   const b = effectiveBlinkCfg(act);
   const fixed = effectiveEyeFixedList(act, curFrameIdx);
-  $('chkBlinkOn').checked = b.mode === 'auto' && Array.isArray(fixed) && fixed.length >= 2;
+  $('chkBlinkOn').checked = (b.mode === 'auto' && Array.isArray(fixed) && fixed.length >= 2) || b.mode === 'frame';
+  if ($('chkBlinkPreview')) $('chkBlinkPreview').checked = blinkPreviewOn;
+  if ($('blinkSrcLabel')) $('blinkSrcLabel').textContent = b.mode === 'frame' && b.closedFile
+    ? `自定义：${String(b.closedFile).split('/').pop()}` : '默认眨眼素材';
   const gap = Array.isArray(b.gap) ? b.gap : [2, 6];
   const dur = Array.isArray(b.dur) ? b.dur : [0.12, 0.30];
   $('blinkGapMin').value = gap[0];
@@ -2226,18 +2390,29 @@ function applyMicroInputs() {
   if (!act) return;
   act.userEdited = true;
   const slot = ensureEditableMicroCfg(act, curFrameIdx);
-  slot.enabled = $('chkMicroOn').checked;
-  slot.mode = $('microMode').value;
-  slot.amp = Math.max(0.5, Number($('microAmp').value) || 6);
-  slot.period = Math.max(0.4, Number($('microPeriod').value) || 3);
+  if (!slot.regions.length) slot.regions = microRegionsOf(slot);
+  const rIdx = (selectedBox && selectedBox.kind === 'micro') ? clamp(selectedBox.index || 0, 0, Math.max(0, slot.regions.length - 1)) : 0;
+  const reg = slot.regions[rIdx] || (slot.regions[rIdx] = { box: slot.box || [0.3,0.55,0.7,0.98], angle: 0 });
+  reg.enabled = $('chkMicroOn').checked;
+  reg.mode = $('microMode').value;
+  reg.amp = Math.max(0.5, Number($('microAmp').value) || 6);
+  reg.period = Math.max(0.4, Number($('microPeriod').value) || 3);
+  slot.enabled = slot.regions.some(r => r.enabled !== false);
+  syncMicroCompat(slot);
   const fixed = effectiveEyeFixedList(act, curFrameIdx);
   const ov = variantOverride(act, true);
   const prevBlink = ov.blink && typeof ov.blink === 'object' ? ov.blink : {};
-  if ($('chkBlinkOn').checked && fixed && fixed.length >= 2) {
+  if ($('chkBlinkOn').checked && (prevBlink.mode === 'frame' || effectiveBlinkCfg(act).mode === 'frame')) {
+    const curB = effectiveBlinkCfg(act);
+    ov.blink = { ...prevBlink, mode: 'frame', closedFile: prevBlink.closedFile || curB.closedFile,
+      userEdited: true, preview: blinkPreviewOn,
+      gap: [Math.max(0.3, Number($('blinkGapMin').value) || 2), Math.max(0.4, Number($('blinkGapMax').value) || 6)],
+      dur: [Math.max(0.05, Number($('blinkDurMin').value) || 0.12), Math.max(0.06, Number($('blinkDurMax').value) || 0.30)] };
+  } else if ($('chkBlinkOn').checked && fixed && fixed.length >= 2) {
     ensureEditableEyeList(act, curFrameIdx);
     ov.blink = {
       ...ov.blink,
-      mode: 'auto',
+      mode: 'auto', source: prevBlink.source || 'default', preview: blinkPreviewOn,
       userEdited: true,
       gap: [Math.max(0.3, Number($('blinkGapMin').value) || 2),
         Math.max(0.4, Number($('blinkGapMax').value) || 6)],
@@ -2271,164 +2446,177 @@ function pickAnimFrame(media, act, tSec) {
   return { item: media[0], idx: 0 };
 }
 
+function frameBounds(cv, mf, f) {
+  const ax = Number.isFinite(f.ax) ? f.ax : mf.w * 0.5;
+  const ay = Number.isFinite(f.ay) ? f.ay : mf.h * 0.85;
+  const fs = Number.isFinite(f.s) ? f.s : 1;
+  const rad = (Number(f.rot) || 0) * Math.PI / 180;
+  const cosA = Math.cos(rad), sinA = Math.sin(rad);
+  const pts = [[0,0],[mf.w,0],[0,mf.h],[mf.w,mf.h]].map(([x,y]) => {
+    const px = (x - ax) * (f.flipX ? -1 : 1), py = (y - ay) * (f.flipY ? -1 : 1);
+    return [cv.anchorX + (px * cosA - py * sinA) * fs, cv.anchorY + (px * sinA + py * cosA) * fs];
+  });
+  return { x0: Math.min(...pts.map(p=>p[0])), y0: Math.min(...pts.map(p=>p[1])),
+           x1: Math.max(...pts.map(p=>p[0])), y1: Math.max(...pts.map(p=>p[1])), ax, ay, fs };
+}
+function drawFrameTransformed(ctx, src, mf, f, cv, scale, ox, oy) {
+  const ax = Number.isFinite(f.ax) ? f.ax : mf.w * 0.5;
+  const ay = Number.isFinite(f.ay) ? f.ay : mf.h * 0.85;
+  const fs = Number.isFinite(f.s) ? f.s : 1;
+  ctx.save();
+  ctx.translate(ox + cv.anchorX * scale, oy + cv.anchorY * scale);
+  if (Number(f.rot)) ctx.rotate(Number(f.rot) * Math.PI / 180);
+  ctx.scale((f.flipX ? -1 : 1) * fs * scale, (f.flipY ? -1 : 1) * fs * scale);
+  ctx.drawImage(src, -ax, -ay, mf.w, mf.h);
+  ctx.restore();
+}
+function applyMicroRegionPreview(tmp, reg, fs, scale, tSec) {
+  const tc = tmp.getContext('2d');
+  const bx0 = clamp(reg.box[0],0,1)*tmp.width, by0 = clamp(reg.box[1],0,1)*tmp.height;
+  const bx1 = clamp(reg.box[2],0,1)*tmp.width, by1 = clamp(reg.box[3],0,1)*tmp.height;
+  const bw = Math.max(2,Math.round(bx1-bx0)), bh = Math.max(2,Math.round(by1-by0));
+  const bcx=(bx0+bx1)/2, bcy=(by0+by1)/2;
+  const ang=(Number(reg.angle)||0)*Math.PI/180;
+  const amp=Math.max(0.5,(Number(reg.amp)>0?Number(reg.amp):6)*fs*scale);
+  const period=Math.max(0.4,Number(reg.period)>0?Number(reg.period):3);
+  const sVal=Math.sin((tSec/period)*Math.PI*2);
+  const mode=reg.mode||'sway';
+  const snap=sourceToCanvas(tmp);
+  // 选区局部层：只取 OBB 内内容（旋转裁切一次），变换后贴回同一 OBB，
+  // 避免旋转前轴对齐裁切残留与旋转后裁切叠加的双重裁切
+  const layer=document.createElement('canvas');
+  layer.width=bw; layer.height=bh;
+  const lc=layer.getContext('2d');
+  lc.translate(bw/2,bh/2); lc.rotate(-ang); lc.translate(-bcx,-bcy);
+  lc.drawImage(snap,0,0);
+  const out=document.createElement('canvas');
+  out.width=bw; out.height=bh;
+  const oc=out.getContext('2d');
+  if (mode==='rotate'||mode==='breath') {
+    oc.translate(bw/2,bh/2);
+    if (mode==='rotate') oc.rotate(amp*sVal*Math.PI/180);
+    else oc.scale(1+0.02*sVal*Math.min(4,amp/4),1);
+    oc.drawImage(layer,-bw/2,-bh/2);
+  } else {
+    const dxM=mode==='sway'?amp*sVal:0, dyM=mode==='nod'?amp*sVal:0;
+    if (!dxM && !dyM) return;
+    const steps=24;
+    for (let i=0;i<steps;i++) {
+      const v=(i+0.5)/steps;
+      const nodTop=(reg.box[1]+reg.box[3])>1.0;
+      const wgt=(mode==='sway'||nodTop)?v:(1-v);
+      const sy=bh*i/steps, sh=bh/steps+1;
+      oc.drawImage(layer, 0, sy, bw, sh, dxM*wgt, sy+dyM*wgt, bw, sh);
+    }
+  }
+  // 擦除 OBB 足迹后贴回变换层（同裁切），不残留旋转前内容
+  tc.save(); tc.translate(bcx,bcy); tc.rotate(ang);
+  tc.clearRect(-bw/2,-bh/2,bw,bh);
+  tc.beginPath(); tc.rect(-bw/2,-bh/2,bw,bh); tc.clip();
+  tc.drawImage(out,-bw/2,-bh/2);
+  tc.restore();
+}
+
 async function drawSeatPreview() {
   const seq = ++seatRenderSeq;
   const c = $('seatCanvas');
   const ctx = c.getContext('2d');
   const cv = curSpec.canvas;
-  const scale = c.width / cv.width;
-  c.height = Math.round(cv.height * scale);
-  ctx.clearRect(0, 0, c.width, c.height);
-
-  const ax = cv.anchorX * scale;
-  const ay = cv.anchorY * scale;
-
-  ctx.fillStyle = '#252932';
-  ctx.fillRect(0, ay, c.width, c.height - ay);
-  ctx.fillStyle = '#303643';
-  ctx.fillRect(14, ay, c.width - 28, 28);
-  ctx.fillStyle = '#64748b';
-  ctx.font = '11px sans-serif';
-  ctx.fillText('模拟窗口上边缘（落坐基准线）', 22, ay + 18);
-
+  const act = curSpec.actionMap.get(curActId);
   const defId = curSpec.bindings.default || curSpec.defaultAction;
+  let ghost = null;
   if (ghostOn && defId && curActId !== defId && curSpec.actionMap.has(defId)) {
     const gAct = curSpec.actionMap.get(defId);
     const gm = await getActionMedia(curSpec, curVariant, gAct);
     if (seq !== seatRenderSeq) return;
-    if (gm[0]) {
-      const gf = gAct.frames[0];
-      const gax = Number.isFinite(gf.ax) ? gf.ax : gm[0].w * 0.5;
-      const gay = Number.isFinite(gf.ay) ? gf.ay : gm[0].h * 0.85;
-      const gs = Number.isFinite(gf.s) ? gf.s : 1;
-      const dx = (cv.anchorX - gax * gs) * scale;
-      const dy = (cv.anchorY - gay * gs) * scale;
-      ctx.save();
-      ctx.globalAlpha = 0.26;
-      ctx.drawImage(gm[0].source, dx, dy, gm[0].w * gs * scale, gm[0].h * gs * scale);
-      ctx.restore();
-    }
+    if (gm[0]) ghost = { act: gAct, mf: gm[0], f: effectiveFrameParams(gAct, 0) };
   }
-
-  const act = curSpec.actionMap.get(curActId);
+  let cur = null;
   if (act) {
     const media = await getActionMedia(curSpec, curVariant, act);
     if (seq !== seatRenderSeq) return;
     const tSec = performance.now() / 1000;
     const picked = pickAnimFrame(media, act, tSec);
-    if (picked && picked.item) {
-      const mf = picked.item;
-      const f = effectiveFrameParams(act, picked.idx);
-      const fax = Number.isFinite(f.ax) ? f.ax : mf.w * 0.5;
-      const fay = Number.isFinite(f.ay) ? f.ay : mf.h * 0.85;
-      const fs = Number.isFinite(f.s) ? f.s : 1;
-      const dx = (cv.anchorX - fax * fs) * scale;
-      const dy = (cv.anchorY - fay * fs) * scale;
-      let drawSrc = mf.source;
-      const bl = act.blink;
-      const effEyes = effectiveEyeFixedList(act, picked.idx);
-      if (animOn && bl && bl.mode === 'auto' && Array.isArray(effEyes) && effEyes.length >= 1) {
-        const blinkPhase = tSec % 2.6;
-        if (blinkPhase >= 2.2) {
-          const bKey = `${curSpec.id}|${curVariant}|${curActId}|${picked.idx}|${JSON.stringify(effEyes)}`;
-          if (previewBlinkCache.key !== bKey) {
-            const copy = sourceToCanvas(mf.source);
-            const refinedBlink = ['glance','doze','phone','blank','surprise','huglegs','sniff','sitgrieve','scratch','footup','liechin','liehead','lieknee'].includes(curActId) && (!act.frames || act.frames.length <= 1);
-            const syn = synthClosed(copy, effEyes, true, refinedBlink);
-            previewBlinkCache = { key: bKey, canvas: syn || null };
-          }
-          if (previewBlinkCache.canvas) drawSrc = previewBlinkCache.canvas;
+    if (picked && picked.item) cur = { mf: picked.item, idx: picked.idx, f: effectiveFrameParams(act, picked.idx), tSec };
+  }
+  // 完整显示不裁切：视口包住画布与叠影/当前图变换后包围盒
+  let bx0=0, by0=0, bx1=cv.width, by1=cv.height;
+  for (const it of [ghost, cur]) {
+    if (!it) continue;
+    const b=frameBounds(cv,it.mf,it.f);
+    bx0=Math.min(bx0,b.x0); by0=Math.min(by0,b.y0); bx1=Math.max(bx1,b.x1); by1=Math.max(by1,b.y1);
+  }
+  const bw=Math.max(1,bx1-bx0), bh=Math.max(1,by1-by0);
+  const scale = previewFit
+    ? Math.min(380/bw, 540/bh)
+    : (380/cv.width)*previewZoom;
+  const pad=12;
+  c.width=Math.max(380, Math.ceil(bw*scale+pad*2));
+  c.height=Math.max(200, Math.ceil(bh*scale+pad*2));
+  lastPreviewScale = scale;
+  c.style.maxWidth = previewFit ? '100%' : 'none';
+  const ox=pad-bx0*scale, oy=pad-by0*scale;
+  const ax=ox+cv.anchorX*scale, ay=oy+cv.anchorY*scale;
+  ctx.clearRect(0,0,c.width,c.height);
+  ctx.fillStyle='#252932'; ctx.fillRect(0,ay,c.width,c.height-ay);
+  ctx.fillStyle='#303643'; ctx.fillRect(14,ay,c.width-28,28);
+  ctx.fillStyle='#64748b'; ctx.font='11px sans-serif';
+  ctx.fillText('模拟窗口上边缘（落坐基准线）',22,ay+18);
+  if (ghost) {
+    ctx.save(); ctx.globalAlpha=0.26;
+    drawFrameTransformed(ctx,ghost.mf.source,ghost.mf,ghost.f,cv,scale,ox,oy);
+    ctx.restore();
+  }
+  if (act && cur) {
+    const { mf, f, tSec } = cur;
+    let drawSrc=mf.source;
+    const bl=effectiveBlinkCfg(act);
+    const effEyes=effectiveEyeFixedList(act,cur.idx);
+    // 眨眼预览默认开启，用户可取消勾选「预览眨眼」关闭
+    if (blinkPreviewOn && animOn && (tSec % 2.6) >= 2.2) {
+      if (bl.mode==='frame' && bl.closedFile) {
+        const bKey=`closed|${curSpec.id}|${curVariant}|${bl.closedFile}`;
+        if (previewBlinkCache.key!==bKey) {
+          const urls=resolveAssetUrls(curSpec,curVariant,bl.closedFile,{assetRoot:assetRootFor(curSpec),baseUrl:curSpec.baseUrl});
+          const cm=await loadMediaFrames(urls,bl.closedFile,{staticOnly:true}).catch(()=>null);
+          if (seq!==seatRenderSeq) return;
+          previewBlinkCache={key:bKey,canvas:cm&&cm.frames&&cm.frames[0]?cm.frames[0].source:null};
         }
-      }
-      const dw = mf.w * fs * scale, dh = mf.h * fs * scale;
-      const mm = animOn && effectiveMicroMotionCfg(act, picked.idx);
-      if (mm && mm.enabled !== false && Array.isArray(mm.box) && mm.box.length >= 4) {
-        const tmp = document.createElement('canvas');
-        tmp.width = Math.max(1, Math.round(dw));
-        tmp.height = Math.max(1, Math.round(dh));
-        const tc = tmp.getContext('2d');
-        tc.drawImage(drawSrc, 0, 0, tmp.width, tmp.height);
-        const bx0 = clamp(mm.box[0], 0, 1) * tmp.width;
-        const by0 = clamp(mm.box[1], 0, 1) * tmp.height;
-        const bx1 = clamp(mm.box[2], 0, 1) * tmp.width;
-        const by1 = clamp(mm.box[3], 0, 1) * tmp.height;
-        const bw = Math.max(2, bx1 - bx0), bh = Math.max(2, by1 - by0);
-        const bcx = (bx0 + bx1) * 0.5, bcy = (by0 + by1) * 0.5;
-        const ang = (Number(mm.angle) || (mm.box.length >= 5 ? Number(mm.box[4]) : 0) || 0) * Math.PI / 180;
-        const amp = Math.max(0.5, (Number(mm.amp) > 0 ? Number(mm.amp) : 6) * fs * scale);
-        const period = Math.max(0.4, Number(mm.period) > 0 ? Number(mm.period) : 3);
-        const sVal = Math.sin((tSec / period) * Math.PI * 2);
-        const mode = mm.mode || 'sway';
-        if (mode === 'rotate' || mode === 'breath') {
-          const snap = sourceToCanvas(tmp);
-          tc.save();
-          tc.translate(bcx, bcy);
-          tc.rotate(ang);
-          tc.clearRect(-bw * 0.5, -bh * 0.5, bw, bh);
-          tc.beginPath();
-          tc.rect(-bw * 0.5, -bh * 0.5, bw, bh);
-          tc.clip();
-          if (mode === 'rotate') tc.rotate((amp * sVal) * Math.PI / 180);
-          else tc.scale(1 + 0.02 * sVal * Math.min(4, amp / 4), 1);
-          tc.rotate(-ang);
-          tc.translate(-bcx, -bcy);
-          tc.drawImage(snap, 0, 0);
-          tc.restore();
-        } else {
-          // 预览窗口同步展示带旋转角的微动形变效果
-          const snap = sourceToCanvas(tmp);
-          const sctx = snap.getContext('2d', { willReadFrequently: true });
-          const octx = tc;
-          const cosA = Math.cos(ang), sinA = Math.sin(ang);
-          const hw = bw * 0.5, hh = bh * 0.5;
-          const extX = Math.abs(hw * cosA) + Math.abs(hh * sinA);
-          const extY = Math.abs(hw * sinA) + Math.abs(hh * cosA);
-          const ax0 = clamp(Math.floor(bcx - extX), 0, tmp.width - 2);
-          const ay0 = clamp(Math.floor(bcy - extY), 0, tmp.height - 2);
-          const ax1 = clamp(Math.ceil(bcx + extX), ax0 + 2, tmp.width);
-          const ay1 = clamp(Math.ceil(bcy + extY), ay0 + 2, tmp.height);
-          const aw = ax1 - ax0, ah = ay1 - ay0;
-          if (aw >= 4 && ah >= 4) {
-            const srcD = sctx.getImageData(ax0, ay0, aw, ah).data;
-            const outD = new Uint8ClampedArray(srcD);
-            const dxM = mode === 'sway' ? amp * sVal : 0;
-            const dyM = mode === 'nod' ? amp * sVal : 0;
-            for (let y = 0; y < ah; y++) {
-              const py = ay0 + y + 0.5 - bcy;
-              for (let x = 0; x < aw; x++) {
-                const px = ax0 + x + 0.5 - bcx;
-                const lx = px * cosA + py * sinA, ly = -px * sinA + py * cosA;
-                const u = (lx + hw) / bw, v = (ly + hh) / bh;
-                if (u < 0 || u > 1 || v < 0 || v > 1) continue;
-                const nodTopHinge = (mm.box[1] + mm.box[3]) > 1.0;
-                const wgt = (mode === 'sway' || nodTopHinge) ? v : (1 - v);
-                const wx = u < 0.16
-                  ? (1 - Math.cos((u / 0.16) * Math.PI)) * 0.5
-                  : (u > 0.84 ? (1 - Math.cos(((1 - u) / 0.16) * Math.PI)) * 0.5 : 1);
-                const k = wgt * wx;
-                const sdx = (dxM * cosA - dyM * sinA) * k;
-                const sdy = (dxM * sinA + dyM * cosA) * k;
-                const sx = clamp(Math.round(x - sdx), 0, aw - 1);
-                const sy = clamp(Math.round(y - sdy), 0, ah - 1);
-                const si = (sy * aw + sx) * 4, di = (y * aw + x) * 4;
-                outD[di] = srcD[si]; outD[di + 1] = srcD[si + 1]; outD[di + 2] = srcD[si + 2]; outD[di + 3] = srcD[si + 3];
-              }
-            }
-            octx.putImageData(new ImageData(outD, aw, ah), ax0, ay0);
-          }
+        if (previewBlinkCache.canvas) drawSrc=previewBlinkCache.canvas;
+      } else if (bl.mode==='auto' && Array.isArray(effEyes) && effEyes.length>=1) {
+        const bKey=`${curSpec.id}|${curVariant}|${curActId}|${cur.idx}|${JSON.stringify(effEyes)}`;
+        if (previewBlinkCache.key!==bKey) {
+          const copy=sourceToCanvas(mf.source);
+          const refined=['glance','doze','phone','blank','surprise','huglegs','sniff','sitgrieve','scratch','footup','liechin','liehead','lieknee'].includes(curActId) && (!act.frames||act.frames.length<=1);
+          previewBlinkCache={key:bKey,canvas:synthClosed(copy,effEyes,true,refined)||null};
         }
-        ctx.drawImage(tmp, dx, dy);
-      } else {
-        ctx.drawImage(drawSrc, dx, dy, dw, dh);
+        if (previewBlinkCache.canvas) drawSrc=previewBlinkCache.canvas;
       }
     }
+    const fs=Number.isFinite(f.s)?f.s:1;
+    const regs=animOn?microRegionsOf(effectiveMicroMotionCfg(act,cur.idx)).filter(r=>r.enabled!==false):[];
+    if (regs.length) {
+      const tmp=document.createElement('canvas');
+      tmp.width=Math.max(1,Math.round(mf.w*fs*scale));
+      tmp.height=Math.max(1,Math.round(mf.h*fs*scale));
+      tmp.getContext('2d').drawImage(drawSrc,0,0,tmp.width,tmp.height);
+      for (const reg of regs) applyMicroRegionPreview(tmp,reg,fs,scale,tSec);
+      const fax=Number.isFinite(f.ax)?f.ax:mf.w*0.5;
+      const fay=Number.isFinite(f.ay)?f.ay:mf.h*0.85;
+      ctx.save();
+      ctx.translate(ax,ay);
+      if (Number(f.rot)) ctx.rotate(Number(f.rot)*Math.PI/180);
+      ctx.scale(f.flipX?-1:1,f.flipY?-1:1);
+      ctx.drawImage(tmp,-fax*fs*scale,-fay*fs*scale);
+      ctx.restore();
+    } else {
+      drawFrameTransformed(ctx,drawSrc,mf,f,cv,scale,ox,oy);
+    }
   }
-
-  ctx.strokeStyle = '#00f0ff';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle='#00f0ff'; ctx.lineWidth=1.5;
   ctx.beginPath();
-  ctx.moveTo(0, ay); ctx.lineTo(c.width, ay);
-  ctx.moveTo(ax, ay - 14); ctx.lineTo(ax, ay + 14);
+  ctx.moveTo(0,ay); ctx.lineTo(c.width,ay);
+  ctx.moveTo(ax,ay-14); ctx.lineTo(ax,ay+14);
   ctx.stroke();
 }
 
@@ -2465,13 +2653,14 @@ async function drawGridPreview() {
     const media = await getActionMedia(curSpec, curVariant, act);
     if (seq !== gridRenderSeq) return;
     if (media[0]) {
-      const f = act.frames[0];
-      const fax = Number.isFinite(f.ax) ? f.ax : media[0].w * 0.5;
-      const fay = Number.isFinite(f.ay) ? f.ay : media[0].h * 0.85;
-      const fs = Number.isFinite(f.s) ? f.s : 1;
-      const dx = ox + cellW / 2 - fax * fs * s;
-      const dy = baseY - fay * fs * s;
-      ctx.drawImage(media[0].source, dx, dy, media[0].w * fs * s, media[0].h * fs * s);
+      const f = effectiveFrameParams(act, 0);
+      const b = frameBounds(cv, media[0], f);
+      const fitS = Math.min(s, (cellW - 14) / Math.max(1, b.x1 - b.x0), (cellH - 30) / Math.max(1, b.y1 - b.y0));
+      ctx.save();
+      ctx.beginPath(); ctx.rect(ox + 3, oy + 3, cellW - 6, cellH - 6); ctx.clip();
+      drawFrameTransformed(ctx, media[0].source, media[0], f, cv, fitS,
+        ox + cellW / 2 - cv.anchorX * fitS, baseY - cv.anchorY * fitS);
+      ctx.restore();
     }
     ctx.fillStyle = '#cbd5e1';
     ctx.font = '11px sans-serif';
@@ -2571,6 +2760,7 @@ function loadCharacterSpec(spec, labelInSession = null, sessionKey = null, prese
 }
 
 async function appendPickedImageFiles(fileList) {
+  blinkPreviewOn = true; // 新图/换图预览眨眼默认开启
   const files = Array.from(fileList || []).filter(f => IMAGE_EXT_RE.test(f.name));
   if (!files.length) return setToast('未识别到 PNG / GIF / WebP / JPG 图片', true);
   if (curSpec.builtin && !bridge.isDesktop()) {
@@ -2617,7 +2807,7 @@ async function appendPickedImageFiles(fileList) {
   const act = {
     id: aid, label: baseRaw, category: 'idle', playback: 'loop',
     frameDur: 0.24, dwell: [8, 18], frames, grabPoint: null,
-    blink: { mode: 'none' }, projectile: null, effects: {}, userEdited: true
+    blink: { mode: 'auto', source: 'default', preview: false }, projectile: null, effects: {}, userEdited: true
   };
   curSpec.actions.push(act);
   curSpec.actionMap.set(aid, act);
@@ -3000,7 +3190,7 @@ async function applyPointClick(px, py, isDown, ev = null) {
       const hit = hitTestBoxes(px, py, act, mf);
       const f0 = effectiveFrameParams(act, curFrameIdx);
       const grab = effectiveGrabPoint(act);
-      const near = (pt) => pt && Math.hypot(px - pt.x, py - pt.y) <= 12 / zoom;
+      const near = (pt) => pt && Math.hypot(px - pt.x, py - pt.y) <= 12 / editorK();
       const anchorPt = (Number.isFinite(f0.ax) && Number.isFinite(f0.ay)) ? { x: f0.ax, y: f0.ay } : null;
       // 锚点/抓点十字优先于选框内部（手柄命中仍归选框）
       if (hit && hit.op !== 'move') {
@@ -3046,7 +3236,7 @@ function eventToImgPt(ev) {
   const r = c.getBoundingClientRect();
   const sx = (c.width || 1) / Math.max(1, r.width);
   const sy = (c.height || 1) / Math.max(1, r.height);
-  return [((ev.clientX - r.left) * sx) / zoom, ((ev.clientY - r.top) * sy) / zoom];
+  return canvasToImgPt((ev.clientX - r.left) * sx, (ev.clientY - r.top) * sy);
 }
 
 $('editCanvas').addEventListener('pointerdown', ev => {
@@ -3100,7 +3290,7 @@ $('editCanvas').addEventListener('contextmenu', ev => {
   if (!matteOpen || !matteState.seeds.length) return;
   ev.preventDefault();
   const [x, y] = eventToImgPt(ev);
-  const thresh = 14 / zoom;
+  const thresh = 14 / editorK();
   let bestIdx = -1, bestDist = thresh * thresh;
   matteState.seeds.forEach((s, i) => {
     const sx = Array.isArray(s) ? s[0] : s.x;
@@ -3162,13 +3352,17 @@ async function finishBoxCreate(drag) {
   act.userEdited = true;
   if (drag.mode === 'micro') {
     const slot = ensureEditableMicroCfg(act, curFrameIdx);
-    slot.angle = 0;
-    slot.box = [
-      Math.round((x0 / mf.w) * 1000) / 1000, Math.round((y0 / mf.h) * 1000) / 1000,
-      Math.round((x1 / mf.w) * 1000) / 1000, Math.round((y1 / mf.h) * 1000) / 1000
-    ];
-    selectedBox = { kind: 'micro' };
-    setToast('已设置微动区域，可拖动角点缩放或顶部手柄旋转');
+    if (!slot.regions.length) slot.regions = [];
+    if (slot.regions.length >= 8) { setToast('微动选区最多 8 个', true); drawEditor(); return; }
+    const prevReg = slot.regions[slot.regions.length - 1] || {};
+    slot.regions.push({ enabled: true, mode: prevReg.mode || slot.mode || 'sway',
+      amp: prevReg.amp || slot.amp || 6, period: prevReg.period || slot.period || 3, angle: 0,
+      box: [Math.round((x0 / mf.w) * 1000) / 1000, Math.round((y0 / mf.h) * 1000) / 1000,
+        Math.round((x1 / mf.w) * 1000) / 1000, Math.round((y1 / mf.h) * 1000) / 1000] });
+    slot.enabled = true;
+    syncMicroCompat(slot);
+    selectedBox = { kind: 'micro', index: slot.regions.length - 1 };
+    setToast(`已添加微动选区 ${slot.regions.length}，可继续拖框添加或拖动角点缩放/旋转`);
   } else {
     const list = ensureEditableEyeList(act, curFrameIdx);
     const rect = [Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1)];
@@ -3283,6 +3477,168 @@ $('inSRange').addEventListener('input', () => {
 $('inSRange').addEventListener('change', () => {
   if (autoSaveEnabled && canAutoSaveNow() && isDirty()) saveAllChanges({ manual: false, silent: true });
 });
+
+function applyImgTransform(patch) {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act) return;
+  const slot = ensureWritableFrameParams(act, curFrameIdx);
+  if ('rot' in patch) slot.rot = normDeg(patch.rot);
+  if ('flipX' in patch) slot.flipX = !!patch.flipX;
+  if ('flipY' in patch) slot.flipY = !!patch.flipY;
+  if ($('inImgRot')) $('inImgRot').value = String(Math.round(Number(slot.rot) || 0));
+  if ($('chkFlipX')) $('chkFlipX').checked = !!slot.flipX;
+  if ($('chkFlipY')) $('chkFlipY').checked = !!slot.flipY;
+  updateExportBox(); scheduleDraw();
+  markDirtyAndScheduleAutoSave({ historyKey: 'img_transform' });
+}
+if ($('inImgRot')) $('inImgRot').addEventListener('change', () => applyImgTransform({ rot: parseFloat($('inImgRot').value) || 0 }));
+if ($('btnRotL')) $('btnRotL').onclick = () => { const f = effectiveFrameParams(curSpec.actionMap.get(curActId), curFrameIdx); applyImgTransform({ rot: (Number(f.rot) || 0) - 90 }); };
+if ($('btnRotR')) $('btnRotR').onclick = () => { const f = effectiveFrameParams(curSpec.actionMap.get(curActId), curFrameIdx); applyImgTransform({ rot: (Number(f.rot) || 0) + 90 }); };
+if ($('chkFlipX')) $('chkFlipX').addEventListener('change', () => applyImgTransform({ flipX: $('chkFlipX').checked }));
+if ($('chkFlipY')) $('chkFlipY').addEventListener('change', () => applyImgTransform({ flipY: $('chkFlipY').checked }));
+if ($('inActLabel')) $('inActLabel').addEventListener('change', () => {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  const v = $('inActLabel').value.trim();
+  if (!act || !v) { if (act) $('inActLabel').value = act.label; return; }
+  act.label = v; act.userEdited = true;
+  renderActionList(); updateExportBox(); drawPreviews();
+  markDirtyAndScheduleAutoSave();
+  setToast(`动作名称已改为「${v}」`);
+});
+async function renameCurrentFrameFile() {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act) return;
+  const fr = act.frames[Math.min(curFrameIdx, act.frames.length - 1)];
+  if (!fr) return;
+  const oldRel = fr.file;
+  const oldName = String(oldRel).split('/').pop();
+  const ext = (oldName.match(/\.[^.]+$/) || ['.png'])[0].toLowerCase();
+  let newName = $('inFrameFile').value.trim().replace(/[\\/:*?"<>|]/g, '_');
+  if (!newName) return setToast('文件名不能为空', true);
+  if (!/\.[^.]+$/.test(newName)) newName += ext;
+  if (!newName.toLowerCase().endsWith(ext)) return setToast(`请保持扩展名 ${ext}（改格式请用替换图片）`, true);
+  if (newName === oldName) return;
+  const dir = String(oldRel).includes('/') ? String(oldRel).slice(0, String(oldRel).lastIndexOf('/') + 1) : '';
+  let newRel = dir + newName;
+  const clash = curSpec.actions.some(a => a.frames.some(x => x.file.toLowerCase() === newRel.toLowerCase() && x.file !== oldRel));
+  if (clash) return setToast('已有同名图片文件，请换一个名字', true);
+  // 取得图片字节写入新路径，避免只改引用导致文件丢失（原装素材不删原文件）
+  let bytes = null;
+  let generatedPng = false;
+  if (curSpec.rawFileMap instanceof Map && curSpec.rawFileMap.get(oldRel)) bytes = curSpec.rawFileMap.get(oldRel);
+  if (!bytes && pendingRawBlobs.has(oldRel)) bytes = pendingRawBlobs.get(oldRel);
+  if (!bytes) {
+    const media = await getActionMedia(curSpec, curVariant, act);
+    const mf = media[Math.min(curFrameIdx, media.length - 1)];
+    if (mf) { bytes = await canvasToPngBytes(sourceToCanvas(mf.source)); generatedPng = true; }
+  }
+  if (!bytes) return setToast('无法读取当前图片，未改名', true);
+  if (generatedPng && ext !== '.png') {
+    // 只能取得解码后像素时写 PNG 并同步改扩展名，避免 PNG 内容冒充 webp/jpg
+    newName = newName.slice(0, newName.length - ext.length) + '.png';
+    newRel = dir + newName;
+  }
+  const diskNew = resolveDiskRelPath(curSpec, curVariant, newRel);
+  if (!(curSpec.blobMap instanceof Map)) curSpec.blobMap = new Map();
+  const url = URL.createObjectURL(new Blob([bytes]));
+  curSpec.blobMap.set(newRel, url); curSpec.blobMap.set(newRel.toLowerCase(), url);
+  if (diskNew !== newRel) { curSpec.blobMap.set(diskNew, url); curSpec.blobMap.set(diskNew.toLowerCase(), url); }
+  if (curSpec.rawFileMap instanceof Map) curSpec.rawFileMap.set(newRel, bytes);
+  if (curSpec.installed || curSpec.builtin) pendingRawBlobs.set(curSpec.builtin ? newRel : diskNew, bytes);
+  const edited = editedAssets.get(assetKey(curVariant, oldRel));
+  if (edited) { editedAssets.delete(assetKey(curVariant, oldRel)); editedAssets.set(assetKey(curVariant, newRel), edited); }
+  for (const a of curSpec.actions) {
+    for (const x of a.frames) if (x.file === oldRel) x.file = newRel;
+    if (a.blink && a.blink.closedFile === oldRel) a.blink.closedFile = newRel;
+    if (a.projectile && a.projectile.file === oldRel) a.projectile.file = newRel;
+  }
+  if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
+  act.userEdited = true;
+  mediaCache.clear();
+  renderActionList(); updateExportBox(); await drawEditor(); drawPreviews();
+  markDirtyAndScheduleAutoSave();
+  setToast(`图片文件名已改为 ${newName}`);
+}
+if ($('btnRenameFrameFile')) $('btnRenameFrameFile').onclick = () => renameCurrentFrameFile();
+if ($('inFrameFile')) $('inFrameFile').addEventListener('keydown', e => { if (e.key === 'Enter') renameCurrentFrameFile(); });
+// 眨眼素材：默认素材 / 自定义闭眼图；预览默认开
+if ($('chkBlinkPreview')) $('chkBlinkPreview').addEventListener('change', () => {
+  blinkPreviewOn = $('chkBlinkPreview').checked;
+  previewBlinkCache = { key: '', canvas: null };
+  drawPreviews();
+});
+if ($('btnPickClosed')) $('btnPickClosed').onclick = () => $('inClosedImg').click();
+if ($('inClosedImg')) $('inClosedImg').onchange = async e => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!file || !act) return;
+  const ext = (file.name.match(/\.[^.]+$/) || ['.png'])[0].toLowerCase();
+  const rel = `actions/${act.id}_closed${ext}`;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (!(curSpec.blobMap instanceof Map)) curSpec.blobMap = new Map();
+  const url = URL.createObjectURL(file);
+  curSpec.blobMap.set(rel, url); curSpec.blobMap.set(rel.toLowerCase(), url);
+  if (curSpec.rawFileMap instanceof Map) curSpec.rawFileMap.set(rel, bytes);
+  if (curSpec.installed || curSpec.builtin) pendingRawBlobs.set(rel, bytes);
+  const ov = variantOverride(act, true);
+  const prev = ov.blink && typeof ov.blink === 'object' ? ov.blink : {};
+  ov.blink = { ...prev, mode: 'frame', closedFile: rel, source: 'custom', preview: blinkPreviewOn, userEdited: true };
+  previewBlinkCache = { key: '', canvas: null };
+  syncMicroInputs(); updateExportBox(); drawPreviews();
+  markDirtyAndScheduleAutoSave();
+  setToast('已设置自定义眨眼素材');
+};
+if ($('btnDefaultClosed')) $('btnDefaultClosed').onclick = () => {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act) return;
+  const ov = variantOverride(act, true);
+  const prev = ov.blink && typeof ov.blink === 'object' ? ov.blink : {};
+  ov.blink = { ...prev, mode: 'auto', source: 'default', preview: blinkPreviewOn, userEdited: true };
+  delete ov.blink.closedFile;
+  previewBlinkCache = { key: '', canvas: null };
+  syncMicroInputs(); updateExportBox(); drawPreviews();
+  markDirtyAndScheduleAutoSave();
+  setToast('已恢复默认眨眼素材');
+};
+// 预览视图缩放
+function syncPreviewZoomUI() {
+  if ($('prevZoomLabel')) $('prevZoomLabel').textContent = previewFit ? '适应' : `${Math.round(previewZoom * 100)}%`;
+  if ($('btnPrevFit')) $('btnPrevFit').classList.toggle('active', previewFit);
+}
+if ($('btnPrevFit')) $('btnPrevFit').onclick = () => { previewFit = true; previewZoom = 1; syncPreviewZoomUI(); drawPreviews(); };
+if ($('btnPrevIn')) $('btnPrevIn').onclick = () => { previewFit = false; previewZoom = clamp(previewZoom * 1.25, 0.2, 6); syncPreviewZoomUI(); drawPreviews(); };
+if ($('btnPrevOut')) $('btnPrevOut').onclick = () => { previewFit = false; previewZoom = clamp(previewZoom / 1.25, 0.2, 6); syncPreviewZoomUI(); drawPreviews(); };
+// 预览滚轮缩放：以鼠标位置为中心（适应模式先换算当前等效缩放）
+{
+  const seatC = $('seatCanvas');
+  const body = seatC && seatC.parentElement;
+  if (seatC && body) {
+    body.addEventListener('wheel', ev => {
+      if (!curSpec || previewTab !== 'seat') return;
+      ev.preventDefault();
+      const cv = curSpec.canvas;
+      const effZoom = previewFit && lastPreviewScale > 0
+        ? lastPreviewScale * cv.width / 380 : previewZoom;
+      const factor = ev.deltaY < 0 ? 1.12 : 1 / 1.12;
+      const next = clamp(effZoom * factor, 0.2, 6);
+      if (Math.abs(next - effZoom) < 1e-6 && !previewFit) return;
+      const r0 = seatC.getBoundingClientRect();
+      const mx = r0.width > 0 ? (ev.clientX - r0.left) / r0.width : 0.5;
+      const my = r0.height > 0 ? (ev.clientY - r0.top) / r0.height : 0.5;
+      previewFit = false;
+      previewZoom = next;
+      syncPreviewZoomUI();
+      drawSeatPreview().then(() => {
+        const r1 = seatC.getBoundingClientRect();
+        body.scrollLeft = clamp(body.scrollLeft + (r1.left + mx * r1.width) - ev.clientX,
+          0, Math.max(0, body.scrollWidth - body.clientWidth));
+        body.scrollTop = clamp(body.scrollTop + (r1.top + my * r1.height) - ev.clientY,
+          0, Math.max(0, body.scrollHeight - body.clientHeight));
+      });
+    }, { passive: false });
+  }
+}
 
 $('btnAutoFitOne').onclick = async () => {
   const act = curSpec.actionMap.get(curActId);
@@ -3603,6 +3959,7 @@ function allocUniqueActionFrameRel(actId, suffix = 'frame') {
 }
 
 async function replaceCurrentImageFile(file) {
+  blinkPreviewOn = true; // 新图/换图预览眨眼默认开启
   const act = curSpec && curSpec.actionMap.get(curActId);
   if (!act || !file) return;
   let decoded;
@@ -3668,10 +4025,15 @@ async function replaceCurrentImageFile(file) {
     savedDraft: false
   });
 
-  f.file = newRel;
-  f.noLegacyRef = true;
-  delete f.refSize;
-  if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
+  if (oldRel !== newRel) {
+    f.file = newRel;
+    if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
+  }
+  const hasMultiVar = !!(curSpec && Array.isArray(curSpec.variants) && curSpec.variants.length > 1);
+  if (!hasMultiVar) {
+    f.noLegacyRef = true;
+    delete f.refSize;
+  }
   if (curSpec.blobMap instanceof Map) {
     curSpec.blobMap.set(newRel, url);
     curSpec.blobMap.set(newRel.toLowerCase(), url);
@@ -3687,6 +4049,7 @@ async function replaceCurrentImageFile(file) {
   act.userEdited = true;
   const slot = ensureWritableFrameParams(act, safeIdx);
   slot.noLegacyRef = true;
+  delete slot.refSize;
   if (prevW > 0 && prevH > 0 && (prevW !== canvas.width || prevH !== canvas.height)) {
     const prevS = Number.isFinite(prevParams.s) && prevParams.s > 0 ? prevParams.s : 1.0;
     const prevAx = Number.isFinite(prevParams.ax) ? prevParams.ax : prevW * 0.5;
@@ -3748,11 +4111,15 @@ async function replaceCurrentImageFile(file) {
   await drawEditor();
   drawPreviews();
   markDirtyAndScheduleAutoSave({ historyKey: 'replace_img' });
+  // 自动保存会清媒体缓存并 bump rev：保存落定后再重绘一次，
+  // 避免闪屏后停留在空白/旧帧（drawEditor 本身离屏原子贴回、失败保留上一帧）
+  setTimeout(() => { drawEditor(); drawPreviews(); }, 900);
   const multiTip = decoded.frames.length > 1 ? '（动图取首帧；如需追加全部帧请点「导入帧」）' : '';
   setToast(`已替换当前帧图片（${canvas.width}×${canvas.height}）${multiTip}`);
 }
 
 async function importFramesToCurrentAction(fileList) {
+  blinkPreviewOn = true; // 新图/换图预览眨眼默认开启
   const act = curSpec && curSpec.actionMap.get(curActId);
   if (!act) return;
   const files = Array.from(fileList || []).filter(f => IMAGE_EXT_RE.test(f.name));
@@ -3873,8 +4240,21 @@ async function deleteCurrentFrame() {
   const removed = act.frames.splice(delIdx, 1)[0];
   if (act.skinOverrides && typeof act.skinOverrides === 'object') {
     for (const ov of Object.values(act.skinOverrides)) {
-      if (ov && Array.isArray(ov.frames) && ov.frames.length > delIdx) {
+      if (!ov || typeof ov !== 'object') continue;
+      if (Array.isArray(ov.frames) && ov.frames.length > delIdx) {
+        if (delIdx === 0 && ov.frames[1] && typeof ov.frames[1] === 'object') {
+          if (Number.isFinite(ov.frames[1].ax)) ov.ax = ov.frames[1].ax;
+          if (Number.isFinite(ov.frames[1].ay)) ov.ay = ov.frames[1].ay;
+          if (Number.isFinite(ov.frames[1].s)) ov.s = ov.frames[1].s;
+        }
         ov.frames.splice(delIdx, 1);
+        if (delIdx === 0 && ov.frames.length) ov.frames[0] = null;
+      }
+      if (ov.blink && Array.isArray(ov.blink.eyeFixedList) && ov.blink.eyeFixedList.length > delIdx) {
+        ov.blink.eyeFixedList.splice(delIdx, 1);
+      }
+      if (ov.microMotion && Array.isArray(ov.microMotion.list) && ov.microMotion.list.length > delIdx) {
+        ov.microMotion.list.splice(delIdx, 1);
       }
     }
   }
@@ -3911,9 +4291,15 @@ async function exportCurrentImage() {
   const mf = media[Math.min(curFrameIdx, media.length - 1)];
   if (!mf) return setToast('当前帧没有可导出的图片', true);
   try {
-    const canvas = (matteOpen && matteState.previewActive && mattePreviewCache.canvas)
-      ? mattePreviewCache.canvas
-      : sourceToCanvas(mf.source);
+    const rawList = (matteOpen && matteState.previewActive)
+      ? await getRawActionMedia(curSpec, curVariant, act).catch(() => [])
+      : [];
+    const rawItem = rawList.length ? rawList[Math.min(curFrameIdx, rawList.length - 1)] : null;
+    const canvas = (matteOpen && matteState.previewActive && rawItem && rawItem.source)
+      ? removeBackground(rawItem.source, getMatteConfigForFrame(curVariant, act.id, curFrameIdx, rawItem.source))
+      : ((matteOpen && matteState.previewActive && mattePreviewCache.canvas)
+        ? mattePreviewCache.canvas
+        : sourceToCanvas(mf.source));
     const pngBytes = await canvasToPngBytes(canvas);
     const defName = `${sanitizeId(curSpec.id, 'char')}_${sanitizeId(act.id, 'act')}_f${curFrameIdx + 1}.png`;
     const res = await saveFileWithDialog({
@@ -3960,15 +4346,17 @@ function setActiveBoxAngle(degVal) {
   if (!target) {
     if (editMode === 'eyes' && Array.isArray(fixed) && fixed.length) {
       target = { kind: 'eye', index: fixed.length - 1 };
-    } else if (mmEff && Array.isArray(mmEff.box)) {
-      target = { kind: 'micro' };
+    } else if (microRegionsOf(mmEff).length) {
+      target = { kind: 'micro', index: 0 };
     }
   }
   if (!target) return;
   act.userEdited = true;
   if (target.kind === 'micro') {
     const slot = ensureEditableMicroCfg(act, curFrameIdx);
-    slot.angle = deg;
+    const reg = slot.regions[target.index || 0];
+    if (reg) reg.angle = deg;
+    syncMicroCompat(slot);
   } else if (target.kind === 'eye') {
     const list = ensureEditableEyeList(act, curFrameIdx);
     if (!list || !list[target.index]) return;
@@ -3989,8 +4377,11 @@ function deleteSelectedBox() {
   if (!act || !selectedBox) return false;
   act.userEdited = true;
   if (selectedBox.kind === 'micro') {
-    variantOverride(act, true).microMotion = { enabled: false };
-    setToast('已删除微动选区');
+    const slot = ensureEditableMicroCfg(act, curFrameIdx);
+    slot.regions.splice(selectedBox.index || 0, 1);
+    if (!slot.regions.length) variantOverride(act, true).microMotion = { enabled: false };
+    else { slot.enabled = slot.regions.some(r => r.enabled !== false); syncMicroCompat(slot); }
+    setToast('已删除该微动选区');
   } else if (selectedBox.kind === 'eye') {
     const list = ensureEditableEyeList(act, curFrameIdx);
     if (!Array.isArray(list)) return false;
@@ -4758,8 +5149,8 @@ $('btnExportZip').onclick = async () => {
         if (edited) {
           entries.push({ path: zipPath, data: edited.pngBytes || await canvasToPngBytes(edited.canvas) });
         } else {
-          const bytes = rawItem instanceof Uint8Array ? rawItem : new Uint8Array(await rawItem.arrayBuffer());
-          entries.push({ path: zipPath, data: bytes });
+          const bytes = await readRawBytes(rawItem);
+          if (bytes && bytes.length) entries.push({ path: zipPath, data: bytes });
         }
       }
     }
@@ -4804,19 +5195,25 @@ $('btnExportZip').onclick = async () => {
       missingAssets.push(zipPath);
     };
 
-    if (curSpec.avatar) await pushAsset(variantIds[0], curSpec.avatar, null, curSpec.avatar);
+    let firstMediaCanvas = null;
     for (const variantId of variantIds) {
       for (const act of curSpec.actions) {
         const media = await getActionMedia(curSpec, variantId, act, false);
         for (let i = 0; i < act.frames.length; i++) {
           const rel = act.frames[i].file;
           const mf = media[Math.min(i, media.length - 1)];
-          await pushAsset(variantId, rel, mf ? sourceToCanvas(mf.source) : null);
+          const c = mf ? sourceToCanvas(mf.source) : null;
+          if (!firstMediaCanvas && c) firstMediaCanvas = c;
+          await pushAsset(variantId, rel, c);
         }
         if (act.blink && act.blink.closedFile) await pushAsset(variantId, act.blink.closedFile);
+        const ovClosed = act.skinOverrides && act.skinOverrides[variantId] && act.skinOverrides[variantId].blink
+          && act.skinOverrides[variantId].blink.closedFile;
+        if (ovClosed) await pushAsset(variantId, ovClosed);
         if (act.projectile && act.projectile.file) await pushAsset(variantId, act.projectile.file);
       }
     }
+    if (curSpec.avatar) await pushAsset(variantIds[0], curSpec.avatar, firstMediaCanvas, curSpec.avatar);
 
     const blob = buildZipBlob(entries);
     const defaultName = exportAllVariants
@@ -4903,6 +5300,7 @@ $('btnResetOne').onclick = async () => {
   curAct.skinOverrides = normalizedOrig.skinOverrides;
   curAct.effects = normalizedOrig.effects;
   curAct.blink = normalizedOrig.blink;
+  curAct.label = normalizedOrig.label;
   selectedBox = null;
   previewBlinkCache = { key: '', canvas: null };
   curFrameIdx = 0;
@@ -5022,7 +5420,7 @@ async function boot() {
       saveAllChanges({ manual: false, silent: true });
     }
   });
-  bridge.on('calibrator-close-req', async () => {
+  bridge.on('calibrator-close-req', async p => {
     flushPendingDirtyWork();
     if (saveInFlight && savePromise) {
       try { await savePromise; } catch (_) {}
@@ -5030,7 +5428,8 @@ async function boot() {
     if (isDirty() && canAutoSaveNow()) {
       try { await saveAllChanges({ manual: false, silent: true }); } catch (_) {}
     }
-    await bridge.destroyCalibrator().catch(() => {});
+    const gen = (p && Number.isFinite(p.gen)) ? p.gen : null;
+    await bridge.destroyCalibrator(gen).catch(() => {});
   });
   bridge.on('characters-changed', async () => {
     await registry.refresh();

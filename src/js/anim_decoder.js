@@ -68,6 +68,11 @@ export async function decodeBlobMedia(blob, fileName = '') {
       if (supported) {
         const buf = await blob.arrayBuffer();
         const decoder = new ImageDecoder({ data: buf, type: mime });
+        let timedOut = false;
+        const decodeTimer = setTimeout(() => {
+          timedOut = true;
+          try { decoder.close(); } catch (_) {}
+        }, LOAD_TIMEOUT_MS);
         try {
           await decoder.tracks.ready;
           const track = decoder.tracks.selectedTrack;
@@ -76,6 +81,7 @@ export async function decodeBlobMedia(blob, fileName = '') {
             const frames = [];
             let w = 0, h = 0, totalPixels = 0, overLimit = false;
             for (let i = 0; i < count; i++) {
+              if (timedOut) { overLimit = true; break; }
               const res = await decoder.decode({ frameIndex: i });
               const vf = res.image;
               try {
@@ -100,13 +106,14 @@ export async function decodeBlobMedia(blob, fileName = '') {
                 vf.close(); // 异常路径也释放帧（M19）
               }
             }
-            if (!overLimit && frames.length) {
+            if (!overLimit && !timedOut && frames.length) {
               return { animated: count > 1, mime, width: w, height: h, frames };
             }
-            // 超限/无帧：落到下方静图路径，至少显示首帧
+            // 超限/超时/无帧：落到下方静图路径，至少显示首帧
           }
         } finally {
-          decoder.close(); // 所有路径关闭解码器（M19）
+          clearTimeout(decodeTimer);
+          try { decoder.close(); } catch (_) {} // 所有路径关闭解码器（M19）
         }
       }
     } catch (_) {
@@ -159,6 +166,8 @@ export async function loadMediaFrames(urls, hintName = '', opts = {}) {
           continue;
         }
         if (resp.ok) {
+          const cl = Number(resp.headers.get('content-length') || 0);
+          if (cl > MAX_BLOB_BYTES) continue;
           const blob = await resp.blob();
           const decoded = await decodeBlobMedia(blob, hintName || url);
           if (decoded) {

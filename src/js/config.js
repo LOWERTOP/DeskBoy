@@ -347,11 +347,6 @@ export const MICRO_MOTION = {
   music: { enabled: true, box: [0.14, 0.8, 0.86, 0.99], angle: 0, mode: 'sway', amp: 5, period: 2.4 },
   music2: { enabled: true, box: [0.14, 0.8, 0.86, 0.99], angle: 0, mode: 'sway', amp: 5, period: 2.4 },
   music3: { enabled: true, box: [0.14, 0.8, 0.86, 0.99], angle: 0, mode: 'sway', amp: 5, period: 2.4 },
-  sock1: { enabled: true, box: [0.26, 0.78, 0.88, 0.99], angle: 0, mode: 'sway', amp: 4, period: 2.8 },
-  sock2: { enabled: true, box: [0.33, 0.78, 0.66, 0.99], angle: 0, mode: 'sway', amp: 4.5, period: 2.8 },
-  sock3: { enabled: true, box: [0.34, 0.75, 0.86, 0.99], angle: 5, mode: 'sway', amp: 4.5, period: 2.8 },
-  sock4: { enabled: true, box: [0.12, 0.77, 0.68, 0.99], angle: 5, mode: 'sway', amp: 4.5, period: 2.8 },
-  sock5: { enabled: true, box: [0.2, 0.77, 0.72, 0.99], angle: 4, mode: 'sway', amp: 4.5, period: 2.8 },
   sitgrieve: { enabled: true, box: [0.12, 0.808, 0.88, 0.99], angle: 0, mode: 'nod', amp: 3.5, period: 3.6 },
   scratch: { enabled: true, box: [0.12, 0.797, 0.88, 0.99], angle: -0.8, mode: 'nod', amp: 3.5, period: 3.6 },
   sniff: { enabled: true, box: [0.543, 0.825, 0.737, 0.991], angle: -63.1, mode: 'nod', amp: 3.5, period: 3.4 },
@@ -365,8 +360,7 @@ export const MICRO_MOTION = {
 };
 
 export const MICRO_MOTION_BY_SKIN = {
-  huglegs: _mapSkins(_VEST_AND_SUMMER, { enabled: true, box: [0.109, 0.856, 0.469, 0.996], angle: 12.1, mode: 'nod', amp: 3, period: 3.6 }),
-  sock5:   _mapSkins(_VEST_AND_SUMMER, { enabled: true, box: [0.23, 0.77, 0.76, 0.99], angle: 4, mode: 'sway', amp: 4.5, period: 2.8 })
+  huglegs: _mapSkins(_VEST_AND_SUMMER, { enabled: true, box: [0.109, 0.856, 0.469, 0.996], angle: 12.1, mode: 'nod', amp: 3, period: 3.6 })
 };
 
 // 默认激活全部非触发动作（idle+oneshot，含新增委屈四动作）；触发动作（NO_LOOP）默认不进循环
@@ -603,8 +597,8 @@ export function loadConfig(text, availableKeys) {
     }
     if (migrateLoopV5) {
       if (Array.isArray(dz.loop)) {
-        for (const k of cfg.pet.loop) if (!dz.loop.includes(k)) dz.loop.push(k);
-      } else dz.loop = cfg.pet.loop.slice();
+        for (const k of DEFAULT_LOOP) if (!dz.loop.includes(k)) dz.loop.push(k);
+      } else dz.loop = DEFAULT_LOOP.slice();
     }
   } else {
     cfg.chars.dazhuang = {
@@ -719,7 +713,7 @@ export function serializeConfig(cfg) {
     '[pet]'
   ];
   const push = (k, v) => lines.push(`${k} = ${String(v == null ? '' : v).replace(/[\r\n]+/g, ' ')}`);
-  push('ver', Math.max(7, p.ver || 7));
+  push('ver', Math.max(8, p.ver || 8));
   push('character', p.character || 'dazhuang');
   push('x', p.x);
   push('y', p.y);

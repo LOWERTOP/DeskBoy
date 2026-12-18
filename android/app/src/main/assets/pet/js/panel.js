@@ -1,7 +1,7 @@
 // 设置面板：首页 / 外观 / 动作 / 提醒 / 设置 / 帮助
 import { bridge } from './bridge.js';
 import {
-  loadConfig, getActiveCharState, setActiveCharState,
+  loadConfig, serializeConfig, getActiveCharState, setActiveCharState,
   actionLabelFor, fmtDuration, SKINS, SKIN_DIRS, DEFAULT_SKIN, todayStr
 } from './config.js';
 import {
@@ -24,6 +24,7 @@ let embedded = false;
 let updateInfo = null;
 let updateState = '';
 let updateProgressPct = 0;
+let updateProgressVisible = false;
 let updateBusy = false; // 检查/下载单飞锁：忙时禁用按钮，防并发下载截断同一临时文件（S8）
 let installStartedFor = ''; // 已启动安装的包路径，防 download-done 事件与 await 返回双装
 function setUpdateStatus(text) {
@@ -74,6 +75,9 @@ function cancelHotkeyCapture() {
     hotkeyHandler = null;
   }
   captureHotkey = false;
+  document.querySelectorAll('#hotkey-cap, #shotkey-cap').forEach(btn => {
+    btn.textContent = '修改';
+  });
 }
 
 const availKeys = () => activeChar.actions.map(a => a.id);
@@ -107,7 +111,7 @@ function actionBindingsMap(spec) {
   return map;
 }
 
-function openModalDialog({ title, bodyHtml, footHtml, onMount }) {
+function openModalDialog({ title, bodyHtml, footHtml, onMount, className = '' }) {
   if (endHoverPreview) endHoverPreview();
   const existing = document.getElementById('panel-modal');
   if (existing) {
@@ -116,7 +120,7 @@ function openModalDialog({ title, bodyHtml, footHtml, onMount }) {
   }
   const dlg = document.createElement('dialog');
   dlg.id = 'panel-modal';
-  dlg.className = 'modal-dialog';
+  dlg.className = 'modal-dialog' + (className ? ' ' + className : '');
   dlg.setAttribute('closedby', 'any');
   dlg.setAttribute('aria-labelledby', 'panel-modal-title');
   dlg.innerHTML = `
@@ -283,9 +287,19 @@ export async function initPanel(container, opts = {}) {
   bridge.on('download-failed', p => {
     setUpdateBusy(false);
     updateProgressPct = 0;
+    updateProgressVisible = false;
     const b = document.getElementById('up-progress');
     if (b) b.style.display = 'none';
     setUpdateStatus('下载失败：' + ((p && p.msg) || '下载失败'));
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || captureHotkey) return;
+    const dlg = document.getElementById('panel-modal');
+    if (dlg && dlg.open) {
+      dlg.close('cancel');
+      return;
+    }
+    if (!embedded && bridge.isDesktop()) bridge.closePanel();
   });
   window.addEventListener('blur', () => { if (endHoverPreview) endHoverPreview(); });
   document.addEventListener('visibilitychange', () => {
@@ -344,17 +358,26 @@ function toast(msg, ms = 1800) {
   toastTimer = setTimeout(() => el.classList.remove('show'), ms);
 }
 
-function scheduleSave() {
+let pendingSaveOpts = { reminders: false, ring: false, deleteCharId: '' };
+function mergeSaveOpts(opts = {}) {
+  if (opts && opts.reminders) pendingSaveOpts.reminders = true;
+  if (opts && opts.ring) pendingSaveOpts.ring = true;
+  if (opts && opts.deleteCharId) pendingSaveOpts.deleteCharId = opts.deleteCharId;
+}
+
+function scheduleSave(opts = {}) {
+  mergeSaveOpts(opts);
   savePending = true;
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(save, 350);
+  saveTimer = setTimeout(() => save(), 350);
 }
 
 // 换肤/换袜子这类“原版点了就立刻变”的操作跳过防抖，立即下发
-function saveNow() {
+function saveNow(opts = {}) {
+  mergeSaveOpts(opts);
   savePending = true;
   clearTimeout(saveTimer);
-  save();
+  return save();
 }
 
 function waitApplied(reqId, timeout = 2500) {
@@ -396,8 +419,14 @@ function normalizeHotkey(e) {
   return { mods, name };
 }
 
-function save() {
+function save(opts = {}) {
   clearTimeout(saveTimer);
+  mergeSaveOpts(opts);
+  const includeReminders = pendingSaveOpts.reminders;
+  const includeRing = pendingSaveOpts.ring;
+  const deleteCharId = pendingSaveOpts.deleteCharId;
+  pendingSaveOpts = { reminders: false, ring: false, deleteCharId: '' };
+
   // 调用瞬间快照（数组深拷贝），排队期间后续勾选不污染本次 patch
   const keep = ['character', 'scale', 'loop', 'action_order', 'seq', 'follow', 'pin', 'clip',
     'music', 'remember', 'skin', 'hide_key',
@@ -407,16 +436,56 @@ function save() {
     'summon_menu', 'instances', 'proxy_mode', 'proxy_url'];
   const pet = {};
   for (const k of keep) pet[k] = Array.isArray(cfg.pet[k]) ? cfg.pet[k].slice() : cfg.pet[k];
-  const patch = {
-    pet,
-    reminders: (cfg.reminders || []).map(r => ({ ...r })),
-    nextRemindId: cfg.nextRemindId,
-    ring: (cfg.ring || []).map(it => ({ kind: it.kind, path: it.path, name: it.name || '' }))
-  };
+  const patch = { pet };
+  if (includeReminders) {
+    patch.reminders = (cfg.reminders || []).map(r => ({ ...r }));
+    patch.nextRemindId = cfg.nextRemindId;
+  }
+  if (includeRing) {
+    patch.ring = (cfg.ring || []).map(it => ({ kind: it.kind, path: it.path, name: it.name || '' }));
+  }
+  const charSnap = charState ? { ...charState, loop: charState.loop.slice(), action_order: charState.action_order.slice() } : null;
+  const charSpecSnap = activeChar;
   savePending = true;
   const reqId = 'save' + (++saveReqSeq) + '-' + Date.now();
   const run = async () => {
     try {
+      if (bridge.isAndroid()) {
+        // 安卓设置页与悬浮窗分属独立 WebView，直接读取并原子合并写入 pet.ini，
+        // 避免单向通道导致 2.5s 等待超时误报“保存失败”，也防止服务未运行时丢配置或旧 reminders 覆盖
+        const freshText = await bridge.loadConfig();
+        const fresh = loadConfig(freshText, []);
+        const charChanged = (patch.pet.character || 'dazhuang') !== (fresh.pet.character || 'dazhuang');
+        for (const k of Object.keys(patch.pet)) {
+          if (charChanged && ['scale', 'hip', 'loop', 'action_order', 'skin', 'sock_black', 'action'].includes(k)) {
+            continue;
+          }
+          if (k in fresh.pet) fresh.pet[k] = Array.isArray(patch.pet[k]) ? patch.pet[k].slice() : patch.pet[k];
+        }
+        if (deleteCharId && fresh.chars) delete fresh.chars[deleteCharId];
+        if (!charChanged && charSpecSnap && charSnap) {
+          setActiveCharState(fresh, charSpecSnap, {
+            scale: charSnap.scale,
+            hip: charSnap.hip,
+            loop: charSnap.loop,
+            action_order: charSnap.action_order,
+            variant: charSnap.variant,
+            sock_black: charSnap.sock_black
+          });
+        }
+        if (includeReminders) {
+          fresh.reminders = patch.reminders.map(r => ({ ...r }));
+          fresh.nextRemindId = patch.nextRemindId;
+        }
+        if (includeRing) {
+          fresh.ring = patch.ring.map(it => ({ ...it }));
+        }
+        await bridge.saveConfig(serializeConfig(fresh));
+        cfg = fresh;
+        syncActiveChar();
+        await bridge.emit('panel-cmd', { cmd: 'reload', reqId }).catch(() => {});
+        return;
+      }
       const wait = waitApplied(reqId);
       await bridge.emit('panel-cmd', { cmd: 'apply', patch, reqId });
       const ok = await wait;
@@ -631,6 +700,7 @@ function openActionEditorModal(existingAct) {
   const currentBound = new Set(existingAct ? (bMap.get(existingAct.id) || []).map(s => s.key) : []);
   let frameSources = existingAct ? existingAct.frames.map(f => f.file) : [];
   let closedSource = (existingAct && existingAct.blink && existingAct.blink.closedFile) || '';
+  let closedCleared = false;
   let projectileSource = (existingAct && existingAct.projectile && existingAct.projectile.file) || '';
 
   const f0 = existingAct && existingAct.frames && existingAct.frames[0] ? existingAct.frames[0] : {};
@@ -728,6 +798,7 @@ function openActionEditorModal(existingAct) {
     <button type="button" class="btn primary" id="act-save" autofocus>${isNew ? '添加动作' : '保存修改'}</button>`;
 
   openModalDialog({
+    className: 'no-frost',
     title: isNew ? `为「${activeChar.name}」添加动作` : `编辑动作 · ${existingAct.label}`,
     bodyHtml,
     footHtml,
@@ -760,9 +831,9 @@ function openActionEditorModal(existingAct) {
         let picked;
         try { picked = await bridge.pickActionFiles(false); }
         catch (e) { return toast('选择图片失败：' + e); }
-        if (picked && picked[0]) { closedSource = picked[0]; renderFiles(); }
+        if (picked && picked[0]) { closedSource = picked[0]; closedCleared = false; renderFiles(); }
       });
-      dlg.querySelector('#clear-closed').addEventListener('click', () => { closedSource = ''; renderFiles(); });
+      dlg.querySelector('#clear-closed').addEventListener('click', () => { closedSource = ''; closedCleared = true; renderFiles(); });
       dlg.querySelector('#pick-proj').addEventListener('click', async () => {
         let picked;
         try { picked = await bridge.pickActionFiles(false); }
@@ -798,6 +869,9 @@ function openActionEditorModal(existingAct) {
             if (Number.isFinite(prev.s)) entry.s = prev.s;
           }
           if (Number.isFinite(prev.dur)) entry.dur = prev.dur;
+          if (Number(prev.rot)) entry.rot = Number(prev.rot);
+          if (prev.flipX) entry.flipX = true;
+          if (prev.flipY) entry.flipY = true;
           return entry;
         });
 
@@ -805,6 +879,15 @@ function openActionEditorModal(existingAct) {
         dlg.querySelectorAll('input[data-bind]').forEach(cb => {
           bindingsPatch[cb.dataset.bind] = cb.checked;
         });
+
+        let nextBlink;
+        if (closedSource) {
+          nextBlink = { mode: 'frame', closedFile: closedSource };
+        } else if (!closedCleared && !isNew && existingAct && existingAct.blink && existingAct.blink.mode !== 'frame') {
+          nextBlink = { ...existingAct.blink };
+        } else {
+          nextBlink = { mode: 'none' };
+        }
 
         const actionObj = {
           ...(existingAct || {}),
@@ -815,10 +898,16 @@ function openActionEditorModal(existingAct) {
           frameDur,
           dwell: (existingAct && existingAct.dwell) || [8, 18],
           frames,
-          blink: closedSource
-            ? { mode: 'frame', closedFile: closedSource }
-            : { mode: 'none' }
+          blink: nextBlink
         };
+        if (projectileSource) {
+          actionObj.projectile = {
+            ...((existingAct && existingAct.projectile) || {}),
+            file: projectileSource
+          };
+        } else {
+          delete actionObj.projectile;
+        }
         if (!isNew && actionObj.skinOverrides && typeof actionObj.skinOverrides === 'object') {
           const curOv = actionObj.skinOverrides[charState.variant];
           if (curOv && typeof curOv === 'object') {
@@ -827,9 +916,11 @@ function openActionEditorModal(existingAct) {
             if (Number.isFinite(sVal) && sVal > 0) curOv.s = sVal;
           }
         }
-        if (!projectileSource) delete actionObj.projectile;
 
         try {
+          if (activeChar.builtin && !activeChar.hasOverride && activeChar.raw) {
+            await bridge.saveCharacterManifest(activeChar.id, JSON.parse(JSON.stringify(activeChar.raw)));
+          }
           await bridge.upsertCharacterAction({
             charId: activeChar.id,
             action: actionObj,
@@ -852,7 +943,7 @@ function openActionEditorModal(existingAct) {
 
 function renderActions() {
   const bMap = actionBindingsMap(activeChar);
-  const canEdit = bridge.isDesktop() && !activeChar.builtin;
+  const canEdit = bridge.isDesktop(); // 原装角色也可增删改动作（写入覆盖清单，可恢复默认）
   return {
     html() {
       const order = charState.action_order.length ? charState.action_order : availKeys();
@@ -867,7 +958,7 @@ function renderActions() {
           ${canEdit ? '<button class="btn primary" id="btn-add-action">+ 添加动作</button>' : ''}
           <button class="btn" id="btn-open-cal">打开角色助手</button>
         </div>` : ''}
-        ${!canEdit && bridge.isDesktop() ? '<div class="hint">内置「大壮」动作集不可直接修改；在「外观」导入或新建自定义角色即可自由增删动作与绑定事件。</div>' : ''}
+        ${activeChar.builtin && bridge.isDesktop() ? '<div class="hint">原装角色动作修改写入本地覆盖清单，在角色助手可恢复原装默认。</div>' : ''}
       </div>
       <div class="section list" id="act-list">
         ${order.map(k => {
@@ -921,6 +1012,9 @@ function renderActions() {
               dlg.querySelector('#del-cancel').addEventListener('click', () => dlg.close('cancel'));
               dlg.querySelector('#del-ok').addEventListener('click', async () => {
                 try {
+                  if (activeChar.builtin && !activeChar.hasOverride && activeChar.raw) {
+                    await bridge.saveCharacterManifest(activeChar.id, JSON.parse(JSON.stringify(activeChar.raw)));
+                  }
                   await bridge.deleteCharacterAction(activeChar.id, actId);
                   dlg.close('ok');
                   await reload();
@@ -1010,6 +1104,7 @@ function renderActions() {
           item.addEventListener('pointercancel', endHover);
         });
         actList.addEventListener('mouseleave', endHover);
+        actList.addEventListener('scroll', endHover, { passive: true });
       }
       const list = actList;
       if (!list) return;
@@ -1270,7 +1365,7 @@ function renderLook() {
                 dlg.close('ok');
                 await registry.refresh();
                 syncActiveChar();
-                saveNow();
+                saveNow({ deleteCharId: delId });
                 await render();
                 toast('已删除角色');
               } catch (err) { toast('删除失败：' + err); }
@@ -1373,12 +1468,12 @@ function renderRemind() {
         }
         addReminder(text, due, daily);
         remindPrefill = '';
-        save().then(render);
+        saveNow({ reminders: true }).then(render);
       });
       scope.querySelectorAll('[data-del]').forEach(el => {
         el.addEventListener('click', () => {
           cfg.reminders = cfg.reminders.filter(r => r.id !== el.dataset.del);
-          save().then(render);
+          saveNow({ reminders: true }).then(render);
         });
       });
     }
@@ -1454,6 +1549,10 @@ function renderRing() {
         scheduleSave();
       });
       const add = async (kind) => {
+        if ((cfg.ring || []).length >= 7) {
+          toast('最多 7 个快捷方式');
+          return;
+        }
         let path = '';
         let name = '';
         if (kind === 'url') {
@@ -1467,12 +1566,13 @@ function renderRing() {
           path = v.trim();
           if (!/^[a-z][a-z0-9+.-]*:/i.test(path)) path = 'https://' + path;
           // 只填了 "https://" 这种空壳地址时不要造出一条没有名字的空快捷方式
-          if (!/^https?:\/\/[^\s/]+/i.test(path)) {
-            toast('网址不完整，需要填上域名');
+          let parsedUrl = null;
+          try { parsedUrl = new URL(path); } catch (_) { parsedUrl = null; }
+          if (!parsedUrl || !['http:', 'https:'].includes(parsedUrl.protocol) || !parsedUrl.hostname) {
+            toast('网址不完整，需要填上有效域名');
             return;
           }
-          name = path.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
-          if (!name) name = '网址';
+          name = parsedUrl.hostname || '网址';
         } else {
           const picked = await bridge.pickPath(kind);
           if (!picked) return;
@@ -1498,7 +1598,7 @@ function renderRing() {
           path: path.replace(/[\u0000-\u001f\u007f]/g, ''),
           name: finalName.replace(/[\u0000-\u001f\u007f]/g, '')
         });
-        await save();
+        await saveNow({ ring: true });
         render();
       };
       scope.querySelector('#ring-add-file').addEventListener('click', () => add('file'));
@@ -1520,7 +1620,7 @@ function renderRing() {
           item.name = clean || (item.kind === 'url'
             ? item.path.replace(/^https?:\/\//i, '').replace(/\/.*$/, '')
             : item.path.replace(/^.*[\\/]/, '')) || item.path;
-          await save();
+          await saveNow({ ring: true });
           render();
         });
       });
@@ -1528,7 +1628,7 @@ function renderRing() {
         btn.addEventListener('click', async () => {
           const i = Number(btn.dataset.del);
           cfg.ring.splice(i, 1);
-          await save();
+          await saveNow({ ring: true });
           render();
         });
       });
@@ -1551,7 +1651,7 @@ function renderSetup() {
         </div>
           <button class="btn primary" id="up-check" ${updateBusy ? 'disabled' : ''}>检查更新</button>
         </div>
-        <div class="progress" id="up-progress" style="display:${updateState ? 'block' : 'none'}">
+        <div class="progress" id="up-progress" style="display:${updateProgressVisible ? 'block' : 'none'}">
           <i id="up-bar" style="width:${updateProgressPct}%"></i>
         </div>
         <div id="up-actions" style="display:flex;gap:8px;margin-top:8px">${updateInfo ? `<button class="btn primary" id="up-dl" ${updateBusy ? 'disabled' : ''}>下载并安装</button><button class="btn ghost" id="up-note">更新说明</button>` : ''}</div>
@@ -1559,7 +1659,7 @@ function renderSetup() {
           <div class="desc">打开后检查辅助开发仓库最新测试版；关闭则仅更新正式版本</div></div>${switchHtml(!!p.beta_update, 'beta_update')}</div>
         <div class="row"><div class="grow"><div class="label">网络代理</div>
           <div class="desc">控制检查更新与下载安装包时是否跟随系统代理或指定代理服务器</div></div>
-          <select class="input" id="proxy-mode" style="width:170px">
+          <select class="select proxy-select" id="proxy-mode">
             <option value="system" ${(p.proxy_mode || 'system') === 'system' ? 'selected' : ''}>跟随系统代理</option>
             <option value="direct" ${p.proxy_mode === 'direct' ? 'selected' : ''}>直连（不用代理）</option>
             <option value="custom" ${p.proxy_mode === 'custom' ? 'selected' : ''}>自定义代理</option>
@@ -1567,8 +1667,8 @@ function renderSetup() {
         </div>
         <div class="row" id="proxy-url-row" style="display:${p.proxy_mode === 'custom' ? 'flex' : 'none'}"><div class="grow">
           <div class="label">代理地址</div>
-          <div class="desc">支持 http://、https://、socks5://、socks5h://</div></div>
-          <input class="input" id="proxy-url" placeholder="http://127.0.0.1:7890" value="${esc(p.proxy_url || '')}" style="width:230px">
+          <div class="desc">支持 http://、socks5://、socks5h://（含 host:port）</div></div>
+          <input class="input proxy-input" id="proxy-url" placeholder="http://127.0.0.1:7890" value="${esc(p.proxy_url || '')}">
         </div>
       </div>
       ${bridge.isAndroid() ? '' : `
@@ -1623,7 +1723,14 @@ function renderSetup() {
         const dlBtn = act.querySelector('#up-dl');
         if (noteBtn) {
           noteBtn.addEventListener('click', () => {
-            toast(note || '该版本没有更新说明');
+            openModalDialog({
+              title: `v${esc(updateInfo.version || '')} 更新说明`,
+              bodyHtml: `<pre style="margin:0;white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:12.5px;line-height:1.6">${esc(note || '该版本没有更新说明')}</pre>`,
+              footHtml: '<button type="button" class="btn primary" id="note-ok" autofocus>知道了</button>',
+              onMount(dlg) {
+                dlg.querySelector('#note-ok').addEventListener('click', () => dlg.close('ok'));
+              }
+            });
           });
         }
         if (dlBtn) {
@@ -1631,10 +1738,12 @@ function renderSetup() {
             if (updateBusy) return;
             setUpdateBusy(true);
             installStartedFor = '';
+            updateProgressVisible = true;
             const bEl = document.getElementById('up-progress');
             if (bEl) bEl.style.display = 'block';
             setUpdateStatus('正在下载…');
             try {
+              if (savePending) await save(); else await saveChain;
               const res = await bridge.downloadUpdate();
               if (typeof res === 'string' && /[\\/]/.test(res)) {
                 await handleDownloadDone(res);
@@ -1643,6 +1752,9 @@ function renderSetup() {
               }
             } catch (e) {
               setUpdateBusy(false);
+              updateProgressVisible = false;
+              const bEl2 = document.getElementById('up-progress');
+              if (bEl2) bEl2.style.display = 'none';
               setUpdateStatus('下载失败：' + (e && e.message ? e.message : e));
             }
           });
@@ -1651,6 +1763,16 @@ function renderSetup() {
       const proxyModeEl = scope.querySelector('#proxy-mode');
       const proxyUrlRow = scope.querySelector('#proxy-url-row');
       const proxyUrlEl = scope.querySelector('#proxy-url');
+      const validProxyUrl = raw => {
+        const v = String(raw || '').trim();
+        if (!v) return false;
+        try {
+          const u = new URL(v);
+          return ['http:', 'socks5:', 'socks5h:'].includes(u.protocol) && !!u.hostname;
+        } catch (_) {
+          return false;
+        }
+      };
       if (proxyModeEl) {
         proxyModeEl.addEventListener('change', () => {
           cfg.pet.proxy_mode = proxyModeEl.value;
@@ -1659,21 +1781,30 @@ function renderSetup() {
         });
       }
       if (proxyUrlEl) {
-        const onProxyUrl = () => {
-          cfg.pet.proxy_url = proxyUrlEl.value.trim();
+        const onProxyUrl = isChange => {
+          const val = proxyUrlEl.value.trim();
+          cfg.pet.proxy_url = val;
+          if (isChange && cfg.pet.proxy_mode === 'custom' && val && !validProxyUrl(val)) {
+            toast('代理地址格式无效，请使用 http://host:port 或 socks5h://host:port', 2600);
+          }
           scheduleSave();
         };
-        proxyUrlEl.addEventListener('input', onProxyUrl);
-        proxyUrlEl.addEventListener('change', onProxyUrl);
+        proxyUrlEl.addEventListener('input', () => onProxyUrl(false));
+        proxyUrlEl.addEventListener('change', () => onProxyUrl(true));
       }
       wireUpdateActions(scope.querySelector('#up-actions'));
       scope.querySelector('#up-check').addEventListener('click', async () => {
         if (updateBusy) return; // 单飞：检查/下载中重复点击直接忽略（S8）
+        if (cfg.pet.proxy_mode === 'custom' && !validProxyUrl(cfg.pet.proxy_url)) {
+          toast('请先填写有效的代理地址（http:// 或 socks5://）', 2400);
+          return;
+        }
         setUpdateBusy(true);
         try {
           // 先落盘再检查：beta_update 等开关还在 350ms 防抖里时不能走旧通道（M21）
           if (savePending) await save(); else await saveChain;
           updateProgressPct = 0;
+          updateProgressVisible = true;
           setUpdateStatus('正在检查更新…');
           const barEl = document.getElementById('up-progress');
           if (barEl) barEl.style.display = 'block';
@@ -1684,11 +1815,15 @@ function renderSetup() {
           if (info && info.error) throw new Error(info.error);
           updateInfo = info;
           if (!info) {
+            updateProgressVisible = false;
             setUpdateStatus('已是最新版本');
             const b = document.getElementById('up-progress');
             if (b) b.style.display = 'none';
             return;
           }
+          updateProgressVisible = false;
+          const b0 = document.getElementById('up-progress');
+          if (b0) b0.style.display = 'none';
           setUpdateStatus(`发现新版本 v${info.version}`);
           const act = document.getElementById('up-actions');
           if (!act) return; // 已切页：状态已记 updateState，回设置页可见
@@ -1697,6 +1832,7 @@ function renderSetup() {
             <button class="btn ghost" id="up-note">更新说明</button>`;
           wireUpdateActions(act);
         } catch (e) {
+          updateProgressVisible = false;
           setUpdateStatus('检查失败：' + (e && e.message ? e.message : e));
           const b = document.getElementById('up-progress');
           if (b) b.style.display = 'none';
@@ -1874,6 +2010,13 @@ if (document.body.classList.contains('panel-page')) {
 function applyDprZoom() {
   if (!rootEl) return;
   const dpr = window.devicePixelRatio || 1;
+  if (!applyDprZoom._onResize) {
+    applyDprZoom._onResize = () => applyDprZoom();
+    window.addEventListener('resize', applyDprZoom._onResize);
+    // 也监听 DPR 变化（显示器拖放、系统缩放改了）
+    const mql = window.matchMedia(`(resolution: ${dpr}dppx)`);
+    if (mql.addEventListener) mql.addEventListener('change', applyDprZoom._onResize);
+  }
   const mobileLayout = bridge.isAndroid() || window.innerWidth < 720;
   if (mobileLayout || dpr < 1.2) {
     rootEl.style.zoom = '';
@@ -1886,12 +2029,4 @@ function applyDprZoom() {
   rootEl.style.zoom = String(scale);
   rootEl.style.width = `calc(100vw / ${scale})`;
   rootEl.style.height = `calc(100vh / ${scale})`;
-  // 窗口 resize 时重算（拖到不同 DPI 显示器会触发）
-  if (!applyDprZoom._onResize) {
-    applyDprZoom._onResize = () => applyDprZoom();
-    window.addEventListener('resize', applyDprZoom._onResize);
-    // 也监听 DPR 变化（显示器拖放、系统缩放改了）
-    const mql = window.matchMedia(`(resolution: ${dpr}dppx)`);
-    if (mql.addEventListener) mql.addEventListener('change', applyDprZoom._onResize);
-  }
 }

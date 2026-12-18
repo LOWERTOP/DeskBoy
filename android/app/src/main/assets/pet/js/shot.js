@@ -110,6 +110,11 @@ async function loadShot() {
         continue;
       }
       if (data.seq) lastShotSeq = data.seq;
+      if (activeTextCancel) activeTextCancel();
+      shapes = [];
+      sel = null;
+      selDrag = null;
+      shape = null;
       shot = {
         w: data.w, h: data.h, x: data.x || 0, y: data.y || 0,
         monX: Number.isFinite(data.monX) ? data.monX : (data.x || 0),
@@ -121,7 +126,11 @@ async function loadShot() {
       const url = `${protoBase}/current.bmp?t=${Date.now()}`;
       const img = new Image();
       img.crossOrigin = 'anonymous';
-      await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = url; });
+      await new Promise((res, rej) => {
+        img.onload = res;
+        img.onerror = () => rej(new Error('load current.bmp failed'));
+        img.src = url;
+      });
       base = document.createElement('canvas');
       base.width = shot.w;
       base.height = shot.h;
@@ -230,9 +239,16 @@ function drawShape(c, s, ox = 0, oy = 0, isPreview = false) {
     c.closePath();
     c.fill();
   } else if (s.type === 'pen') {
-    c.beginPath();
-    s.points.forEach((p, i) => (i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1])));
-    c.stroke();
+    if (s.points.length === 1) {
+      c.fillStyle = s.color;
+      c.beginPath();
+      c.arc(s.points[0][0], s.points[0][1], Math.max(1, s.size * 0.5), 0, Math.PI * 2);
+      c.fill();
+    } else if (s.points.length > 1) {
+      c.beginPath();
+      s.points.forEach((p, i) => (i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1])));
+      c.stroke();
+    }
   } else if (s.type === 'text') {
     c.font = `600 ${Math.round(Math.max(14, s.size * 5) * k)}px ${FONT}`;
     c.textBaseline = 'top';
@@ -483,11 +499,6 @@ async function boot() {
   const openLoad = () => {
     clearTimeout(closeTimer);
     closeTimer = 0;
-    if (activeTextCancel) activeTextCancel();
-    shapes = [];
-    sel = null;
-    selDrag = null;
-    shape = null;
     loadShot().catch(e => {
       logShot('init error ' + (e && (e.stack || e.message || e)));
       toast('截图初始化失败：' + e, true);

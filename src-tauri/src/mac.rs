@@ -52,9 +52,14 @@ fn osascript(script: &str) -> Option<String> {
 pub fn foreground_info() -> Option<ForegroundInfo> {
     let text = osascript(
         "tell application \"System Events\" to tell (first application process \
-         whose frontmost is true) to get {position, size} of window 1",
+         whose frontmost is true) to get {name, position of window 1, size of window 1}",
     )?;
-    let nums: Vec<f64> = text
+    let (proc_name, rest) = text.split_once(',')?;
+    let p_low = proc_name.trim().to_ascii_lowercase();
+    if p_low == "dazhuang" || p_low == "deskboy" {
+        return None;
+    }
+    let nums: Vec<f64> = rest
         .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
         .filter(|s| !s.is_empty())
         .filter_map(|s| s.parse::<f64>().ok())
@@ -171,6 +176,7 @@ pub fn lbutton_down() -> bool {
 }
 
 pub fn set_fx_hwnd(_hwnd: isize) {}
+pub fn set_sock_hwnd(_hwnd: isize) {}
 pub fn set_shot_hwnd(_hwnd: isize) {}
 pub fn bring_topmost_no_activate(_hwnd: isize) {}
 pub fn show_window_no_activate(_hwnd: isize, _topmost: bool, _click_through: bool) {}

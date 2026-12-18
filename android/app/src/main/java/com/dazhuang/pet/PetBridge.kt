@@ -30,7 +30,7 @@ class PetBridge(
 ) {
 
     companion object {
-        const val VERSION = "2.3.0-5-Dev.21"
+        const val VERSION = "2.3.0-5-Dev.25"
         // 在线更新地址固定内置，不再暴露给用户配置
         const val UPDATE_URL = "https://kejiruanku.cc.cd/dazhuang/latest.json"
 
@@ -71,7 +71,16 @@ class PetBridge(
         }
     }
 
-    private val prefs = ctx.getSharedPreferences("pet", Context.MODE_PRIVATE)
+    private class ProxyConfigException(msg: String) : Exception(msg)
+    private fun optCleanString(obj: JSONObject, key: String): String =
+        if (obj.isNull(key)) "" else obj.optString(key, "")
+
+    private val appCtx = ctx.applicationContext
+    private val webRef = java.lang.ref.WeakReference(web)
+    private val prefs = appCtx.getSharedPreferences("pet", Context.MODE_PRIVATE)
+    private fun emitSelf(event: String, payload: String) {
+        webRef.get()?.let { emit(it, event, payload) }
+    }
 
     @JavascriptInterface
     fun getEnv(): String = JSONObject()
@@ -102,6 +111,9 @@ class PetBridge(
     fun setWindowRect(x: Int, y: Int, w: Int, h: Int) {
         if (ctx is PetOverlayService) ctx.setWindowRect(x, y, w, h)
     }
+
+    @JavascriptInterface
+    fun getRawTouch(): String = PetOverlayService.getRawTouchJson()
 
     @JavascriptInterface
     fun getScreen(): String {
@@ -172,18 +184,41 @@ class PetBridge(
             "direct" -> URL(url).openConnection(Proxy.NO_PROXY) as HttpURLConnection
             "custom" -> {
                 val raw = (readPetIni("proxy_url") ?: "").trim()
-                if (raw.isEmpty()) throw Exception("已选择自定义代理，但未填写代理地址")
+                if (raw.isEmpty()) throw ProxyConfigException("已选择自定义代理，但未填写代理地址")
                 val norm = if (raw.contains("://")) raw else "http://$raw"
-                val uri = try { URI(norm) } catch (_: Exception) { throw Exception("代理地址无效") }
+                val uri = try { URI(norm) } catch (_: Exception) { throw ProxyConfigException("代理地址无效") }
                 val scheme = (uri.scheme ?: "http").lowercase()
-                val host = uri.host?.takeIf { it.isNotBlank() } ?: throw Exception("代理地址无效")
+                val host = uri.host?.takeIf { it.isNotBlank() } ?: throw ProxyConfigException("代理地址缺少主机名")
+                if (scheme == "https") {
+                    throw ProxyConfigException("Android 不支持 https:// 代理协议，请改用 http:// 或 socks5://")
+                }
                 val type = when (scheme) {
                     "socks", "socks5", "socks5h" -> Proxy.Type.SOCKS
-                    "http", "https" -> Proxy.Type.HTTP
-                    else -> throw Exception("代理地址仅支持 http://、https://、socks5://")
+                    "http" -> Proxy.Type.HTTP
+                    else -> throw ProxyConfigException("代理地址仅支持 http:// 或 socks5://")
                 }
-                val port = if (uri.port > 0) uri.port else if (type == Proxy.Type.SOCKS) 1080 else 8080
-                URL(url).openConnection(Proxy(type, InetSocketAddress(host, port))) as HttpURLConnection
+                val rawAuth = uri.rawAuthority ?: ""
+                val hostPortPart = rawAuth.substringAfterLast('@')
+                val colonIdx = hostPortPart.lastIndexOf(':')
+                val port = if (colonIdx > 0 && !hostPortPart.endsWith("]")) {
+                    val p = uri.port
+                    if (p !in 1..65535) throw ProxyConfigException("代理端口号无效（须在 1~65535 之间）")
+                    p
+                } else {
+                    if (type == Proxy.Type.SOCKS) 1080 else 8080
+                }
+                val userInfo = uri.userInfo
+                if (!userInfo.isNullOrBlank() && type == Proxy.Type.SOCKS) {
+                    throw ProxyConfigException("SOCKS 代理暂不支持内嵌账号密码")
+                }
+                val conn = URL(url).openConnection(Proxy(type, InetSocketAddress(host, port))) as HttpURLConnection
+                if (!userInfo.isNullOrBlank() && type == Proxy.Type.HTTP) {
+                    val token = android.util.Base64.encodeToString(
+                        userInfo.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP
+                    )
+                    conn.setRequestProperty("Proxy-Authorization", "Basic $token")
+                }
+                conn
             }
             else -> URL(url).openConnection() as HttpURLConnection
         }
@@ -201,7 +236,9 @@ class PetBridge(
     private fun httpGetFallback(url: String): String {
         var last: Exception? = null
         for (u in betaCandidates(url)) {
-            try { return httpGet(u) } catch (e: Exception) { last = e }
+            try { return httpGet(u) }
+            catch (e: ProxyConfigException) { throw e }
+            catch (e: Exception) { last = e }
         }
         throw last ?: Exception("网络请求失败")
     }
@@ -219,22 +256,22 @@ class PetBridge(
             val rel = arr.getJSONObject(i)
             if (rel.optBoolean("draft", false)) continue
             anyRelease = true
-            val remote = rel.optString("tag_name", "").trimStart('v')
+            val remote = optCleanString(rel, "tag_name").trimStart('v', 'V')
             if (!newer(remote, VERSION)) continue
             val asset = betaApk(rel)
             if (asset == null) {
                 if (newerWithoutApk == null) newerWithoutApk = remote
                 continue
             }
-            val url = asset.optString("browser_download_url", "")
-            val sha = asset.optString("digest", "").removePrefix("sha256:")
+            val url = optCleanString(asset, "browser_download_url")
+            val sha = optCleanString(asset, "digest").removePrefix("sha256:")
             // 元数据可能经 CDN 获取：资产必须在本仓库 Releases 内且带有效 SHA256
             if (!url.startsWith("https://github.com/LOWERTOP/DeskBoy/releases/download/") ||
                 sha.length != 64 || !sha.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
             ) throw Exception("测试版资产来源校验失败，已拒绝")
             return JSONObject()
                 .put("version", remote)
-                .put("notes", rel.optString("body", ""))
+                .put("notes", optCleanString(rel, "body"))
                 .put("url", url)
                 .put("sha256", sha)
                 .put("size", asset.optLong("size", 0))
@@ -249,19 +286,19 @@ class PetBridge(
     /** 正式通道：拉 latest.json 并校验版本/资产；无更新返回 null，异常抛错 */
     private fun resolveStableUpdate(): JSONObject? {
         val manifest = JSONObject(httpGet(UPDATE_URL))
-        val remote = manifest.optString("version", "")
+        val remote = optCleanString(manifest, "version").trimStart('v', 'V')
         if (remote.isBlank()) throw Exception("更新清单缺少 version 字段")
         if (!newer(remote, VERSION)) return null
         val asset = manifest.optJSONObject("platforms")?.optJSONObject("android")
             ?: throw Exception("新版本 v$remote 的更新清单缺少 android 安装包")
-        val url = asset.optString("url", "")
+        val url = optCleanString(asset, "url")
         if (url.isBlank()) throw Exception("更新清单缺少下载地址")
         if (!url.lowercase().startsWith("https://")) throw Exception("安装包地址必须为 HTTPS")
         return JSONObject()
             .put("version", remote)
-            .put("notes", manifest.optString("notes", ""))
+            .put("notes", optCleanString(manifest, "notes"))
             .put("url", url)
-            .put("sha256", asset.optString("sha256", ""))
+            .put("sha256", optCleanString(asset, "sha256"))
             .put("size", asset.optLong("size", 0))
     }
 
@@ -272,7 +309,7 @@ class PetBridge(
         val assets = rel.optJSONArray("assets") ?: return null
         for (i in 0 until assets.length()) {
             val a = assets.getJSONObject(i)
-            if (a.optString("name", "").lowercase().endsWith(".apk")) return a
+            if (optCleanString(a, "name").lowercase().endsWith(".apk")) return a
         }
         return null
     }
@@ -304,10 +341,11 @@ class PetBridge(
     @JavascriptInterface
     fun downloadUpdate(): String {
         if (!downloading.compareAndSet(false, true)) return "busy"
-        val context = ctx.applicationContext
+        val context = appCtx
         CoroutineScope(Dispatchers.IO).launch {
             val part = File(context.filesDir, "update.apk.part")
             val final = File(context.filesDir, "update.apk")
+            var conn: HttpURLConnection? = null
             try {
                 part.delete()
                 final.delete()
@@ -317,14 +355,14 @@ class PetBridge(
                 val cached = if (pendingBeta == betaEnabled()) pendingUpdate else null
                 val info = cached ?: resolveUpdate()
                     ?: throw Exception("已是最新版本，无需下载")
-                val version = info.optString("version", "")
+                val version = optCleanString(info, "version")
                 if (!newer(version, VERSION)) {
                     pendingUpdate = null
                     throw Exception("已是最新版本，无需下载")
                 }
-                val apkUrl = info.optString("url", "")
+                val apkUrl = optCleanString(info, "url")
                 val total = info.optLong("size", 0)
-                val sha = info.optString("sha256", "")
+                val sha = optCleanString(info, "sha256")
                 if (apkUrl.isBlank()) throw Exception("更新清单缺少下载地址")
 
                 // 直连失败自动切中国内地 CDN 加速地址重试
@@ -340,9 +378,11 @@ class PetBridge(
                         if (c.responseCode in 200..299) { picked = c; break }
                         lastErr = Exception("下载失败：HTTP " + c.responseCode)
                         c.disconnect()
-                    } catch (e: Exception) { lastErr = e }
+                    }
+                    catch (e: ProxyConfigException) { throw e }
+                    catch (e: Exception) { lastErr = e }
                 }
-                val conn = picked ?: throw (lastErr ?: Exception("下载失败"))
+                conn = picked ?: throw (lastErr ?: Exception("下载失败"))
                 conn.inputStream.use { input ->
                     part.outputStream().use { output ->
                         val buf = ByteArray(64 * 1024)
@@ -359,7 +399,7 @@ class PetBridge(
                             if (got - last > 128 * 1024) {
                                 last = got
                                 val pct = if (total > 0) got * 100 / total else 0
-                                emit(web, "update-progress",
+                                emitSelf("update-progress",
                                     "{\"received\":$got,\"total\":${if (total > 0) total else got},\"pct\":$pct}")
                             }
                         }
@@ -368,6 +408,9 @@ class PetBridge(
 
                 if (total > 0 && part.length() < total) {
                     throw Exception("下载不完整（${part.length()}/$total 字节），请重试")
+                }
+                if (part.length() <= 0L) {
+                    throw Exception("下载结果为空文件，请重试")
                 }
                 if (sha.isNotBlank()) {
                     val digest = MessageDigest.getInstance("SHA-256")
@@ -389,15 +432,16 @@ class PetBridge(
                     part.copyTo(final, overwrite = true)
                     part.delete()
                 }
-                emit(web, "update-progress",
+                emitSelf("update-progress",
                     "{\"received\":${final.length()},\"total\":${final.length()},\"pct\":100}")
-                emit(web, "download-done", "{\"path\":\"${final.absolutePath}\"}")
+                emitSelf("download-done", JSONObject().put("path", final.absolutePath).toString())
             } catch (e: Exception) {
                 part.delete()
                 final.delete()
-                emit(web, "download-failed",
+                emitSelf("download-failed",
                     "{\"msg\":${JSONObject.quote(e.message ?: "未知错误")}}")
             } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
                 downloading.set(false)
             }
         }
@@ -409,7 +453,7 @@ class PetBridge(
         try {
             // 只安装本应用 filesDir 下下载的 update.apk，任意路径不走 FileProvider
             val file = File(path).canonicalFile
-            val base = ctx.filesDir.canonicalFile
+            val base = appCtx.filesDir.canonicalFile
             if (!file.isFile || file.parentFile != base || file.name != "update.apk") {
                 throw Exception("安装包不存在，请重新下载")
             }
@@ -418,18 +462,18 @@ class PetBridge(
                     throw Exception("启动安装器失败")
                 }
             } else {
-                // Activity 场景：自己拿 FileProvider intent 启动安装器
+                val launchCtx = if (ctx is android.app.Activity && !ctx.isFinishing && !ctx.isDestroyed) ctx else appCtx
                 val uri = androidx.core.content.FileProvider.getUriForFile(
-                    ctx, "${ctx.packageName}.fileprovider", file)
+                    launchCtx, "${launchCtx.packageName}.fileprovider", file)
                 val intent = Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(uri, "application/vnd.android.package-archive")
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                ctx.startActivity(intent)
+                launchCtx.startActivity(intent)
             }
         } catch (e: Exception) {
             // 失败必须让前端看见（panel 的 download-failed 显示），不能吞错/崩溃
-            emit(web, "download-failed",
+            emitSelf("download-failed",
                 "{\"msg\":${JSONObject.quote("启动安装失败：" + (e.message ?: "未知错误"))}}")
         }
     }
@@ -452,34 +496,40 @@ class PetBridge(
         }
     }
 
-    /** 与桌面 updater.rs newer() 一致：核心段比较 + 预发布段语义，
-     *  使 2.3.0-5 > 2.3.0-5-Dev.02、Dev.02 > Dev.01 同时成立 */
+    /** 与桌面 updater.rs newer() 逐字一致：core + rev + pre 语义，
+     *  确保 2.3.0-6 > 2.3.0-5-Dev.21 > 2.3.0-5-Dev > 2.3.0-5 > 2.3.0 同时成立 */
     private fun newer(remote: String, local: String): Boolean {
-        fun split(v: String): Pair<List<Int>, List<String>> {
-            val clean = v.trim().trimStart('v').substringBefore('+')
-            val core = clean.substringBefore('-')
-                .split('.').map { it.toIntOrNull() ?: 0 }
-            val pre = if ('-' in clean) {
-                clean.substringAfter('-').split('.', '-').filter { it.isNotEmpty() }
-            } else emptyList()
-            return core to pre
+        fun split(v: String): Triple<List<Long>, Long, List<String>> {
+            val clean = v.trim().trimStart('v', 'V').substringBefore('+')
+            val idx = clean.indexOf('-')
+            val coreStr = if (idx >= 0) clean.substring(0, idx) else clean
+            val restStr = if (idx >= 0) clean.substring(idx + 1) else ""
+            val core = coreStr.split('.').filter { it.isNotEmpty() }.map { it.toLongOrNull() ?: 0L }
+            val parts = if (restStr.isNotEmpty()) {
+                restStr.split('.', '-').filter { it.isNotEmpty() }.toMutableList()
+            } else mutableListOf()
+            val rev = if (parts.isNotEmpty() && parts[0].toLongOrNull() != null) {
+                parts.removeAt(0).toLongOrNull() ?: 0L
+            } else 0L
+            return Triple(core, rev, parts)
         }
-        val (ac, ap) = split(remote)
-        val (bc, bp) = split(local)
+        val (ac, arev, ap) = split(remote)
+        val (bc, brev, bp) = split(local)
         for (i in 0 until maxOf(ac.size, bc.size)) {
-            val x = ac.getOrElse(i) { 0 }
-            val y = bc.getOrElse(i) { 0 }
+            val x = ac.getOrElse(i) { 0L }
+            val y = bc.getOrElse(i) { 0L }
             if (x != y) return x > y
         }
-        if (ap.isEmpty() || bp.isEmpty()) return ap.isEmpty() && bp.isNotEmpty()
+        if (arev != brev) return arev > brev
+        if (ap.isEmpty() != bp.isEmpty()) return ap.isNotEmpty() && bp.isEmpty()
         for (i in 0 until maxOf(ap.size, bp.size)) {
-            val x = ap.getOrNull(i) ?: return true   // 前缀全等，段少者更大
-            val y = bp.getOrNull(i) ?: return false
-            val xn = x.toIntOrNull()
-            val yn = y.toIntOrNull()
+            val x = ap.getOrNull(i) ?: return false
+            val y = bp.getOrNull(i) ?: return true
+            val xn = x.toLongOrNull()
+            val yn = y.toLongOrNull()
             val ord = when {
                 xn != null && yn != null -> xn.compareTo(yn)
-                xn != null -> -1                     // 数字段 < 字母段
+                xn != null -> -1
                 yn != null -> 1
                 else -> x.lowercase().compareTo(y.lowercase())
             }

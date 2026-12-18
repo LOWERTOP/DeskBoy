@@ -17,40 +17,10 @@ jobs:
         with:
           fetch-depth: 0  # 版本校验需上一个 tag 的 versionCode
 
-      # 版本一致性校验：tag 须与 Cargo/tauri.conf/package.json 的内部版、
-      # character.js/PetBridge.kt/Android versionName 的显示版一致，
-      # 且 Android versionCode 须比上一个 tag 递增，
-      # 防发版漏改某处导致更新后仍显示旧版本（2.2.6.10 曾因此显示 09）
       - name: Verify version consistency
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
-        run: |
-          tag="${GITHUB_REF_NAME#v}"
-          core="${tag%-dev}"; core="${core%-Dev}"
-          display="$core"; case "$tag" in *-dev|*-Dev) display="$core-Dev";; *-Dev.*) display="$tag";; esac
-          case "$tag" in
-            *-Dev.*) hyphen="$(echo "$tag" | sed 's/Dev\.0*/Dev./')" ;;
-            *) hyphen="$(echo "$core" | sed 's/\.\([0-9]*\)$/-\1/')" ;;
-          esac
-          fail=0
-          grep -q "^version = \"$hyphen\"" src-tauri/Cargo.toml || { echo "Cargo.toml != $hyphen"; fail=1; }
-          grep -q "\"version\": \"$hyphen\"" src-tauri/tauri.conf.json || { echo "tauri.conf.json != $hyphen"; fail=1; }
-          grep -q "version: '$display'" src/js/character.js || { echo "character.js != $display"; fail=1; }
-          grep -q "VERSION = \"$display\"" android/app/src/main/java/com/dazhuang/pet/PetBridge.kt || { echo "PetBridge.kt != $display"; fail=1; }
-          grep -q "\"version\": \"$hyphen\"" package.json || { echo "package.json != $hyphen"; fail=1; }
-          grep -q "versionName = \"$display\"" android/app/build.gradle.kts || { echo "Android versionName != $display"; fail=1; }
-          # versionCode 是递增计数（无版本公式）：必须比上一个 tag 大，
-          # 漏改会让系统拒绝覆盖安装/误判同版
-          code="$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' android/app/build.gradle.kts | head -1)"
-          if [ -z "$code" ]; then echo "Android versionCode missing"; fail=1; fi
-          prev="$(git tag --sort=-creatordate | grep -vx "$GITHUB_REF_NAME" | head -1 || true)"
-          if [ -n "$prev" ] && [ -n "$code" ]; then
-            prev_code="$(git show "$prev:android/app/build.gradle.kts" 2>/dev/null | sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' | head -1 || true)"
-            if [ -n "$prev_code" ] && [ "$code" -le "$prev_code" ]; then
-              echo "Android versionCode $code <= $prev 的 $prev_code（漏改？）"; fail=1
-            fi
-          fi
-          exit $fail
+        run: bash scripts/verify_version.sh
 
       - uses: actions/setup-node@v4
         with:
@@ -97,17 +67,13 @@ jobs:
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "${{ github.ref_name }}"
-          # 本仓库所有版本（含 -dev 后缀）一律发正式发行版，不标 Pre-release
-          $files = Get-ChildItem dist-assets/* | ForEach-Object { $_.FullName }
-          gh release view $tag 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag @files --clobber
-            gh release edit $tag --prerelease=false --draft=false --title "DaZhuang $tag"
-          } else {
-            gh release create $tag @files --title "DaZhuang $tag" --notes "DaZhuang $tag Windows MSVC release"
-          }
+          TAG="${GITHUB_REF_NAME}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "DaZhuang $TAG" --notes "DaZhuang $TAG release" || true
+          fi
+          gh release upload "$TAG" dist-assets/* --clobber
+          gh release edit "$TAG" --prerelease=false --draft=false --title "DaZhuang $TAG"

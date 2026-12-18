@@ -358,7 +358,12 @@ pub fn serve_protocol(
     }
 }
 
-fn collect_override_files_rec(base: &Path, cur: &Path, out: &mut Vec<String>) {
+fn collect_override_files_and_mtime_rec(
+    base: &Path,
+    cur: &Path,
+    out: &mut Vec<String>,
+    max_mtime: &mut u64,
+) {
     if out.len() >= MAX_ZIP_FILES {
         return;
     }
@@ -379,9 +384,18 @@ fn collect_override_files_rec(base: &Path, cur: &Path, out: &mut Vec<String>) {
         if meta.is_dir() {
             let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if !name.starts_with('.') {
-                collect_override_files_rec(base, &p, out);
+                collect_override_files_and_mtime_rec(base, &p, out, max_mtime);
             }
         } else if meta.is_file() && has_allowed_ext(&p, IMAGE_EXTS) {
+            let mt = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            if mt > *max_mtime {
+                *max_mtime = mt;
+            }
             if let Ok(rel) = p.strip_prefix(base) {
                 out.push(rel.to_string_lossy().replace('\\', "/"));
             }
@@ -396,10 +410,11 @@ fn read_entry_with_rev(
     notice: Option<String>,
 ) -> CharacterEntry {
     let manifest_path = dir.join("character.json");
-    let rev = rev_override.unwrap_or_else(|| monotonic_rev_for(id, file_rev(&manifest_path), false));
     let dir_str = dir.to_string_lossy().to_string();
     let mut override_files = Vec::new();
-    collect_override_files_rec(dir, dir, &mut override_files);
+    let mut max_mtime = file_rev(&manifest_path);
+    collect_override_files_and_mtime_rec(dir, dir, &mut override_files, &mut max_mtime);
+    let rev = rev_override.unwrap_or_else(|| monotonic_rev_for(id, max_mtime, false));
     match fs::read_to_string(&manifest_path) {
         Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
             Ok(mut val) => {
@@ -612,49 +627,83 @@ pub fn auto_generate_manifest(
     }
 
     // 分组识别序列帧（仅当同一前缀有 >= 2 帧时合并为多帧动作）
-    let mut seq_buckets: BTreeMap<String, Vec<(u32, String, String)>> = BTreeMap::new();
+    struct ActionGroup {
+        id: String,
+        label: String,
+        stem_low: String,
+        frames: Vec<(u32, String, String)>,
+    }
+    let mut seq_buckets: BTreeMap<String, Vec<(u32, String, String, String)>> = BTreeMap::new();
     for (stem, rel, ext) in &normal_imgs {
         if let Some((base, idx)) = split_frame_stem(stem) {
             seq_buckets
                 .entry(base.to_ascii_lowercase())
                 .or_default()
-                .push((idx, rel.clone(), ext.clone()));
+                .push((idx, rel.clone(), ext.clone(), base.to_string()));
         }
     }
 
-    let mut grouped: BTreeMap<String, Vec<(u32, String, String)>> = BTreeMap::new();
+    let mut used_ids: HashSet<String> = HashSet::new();
+    let mut alloc_unique_id = |desired: &str| -> String {
+        let base = sanitize_id(desired, "act");
+        if used_ids.insert(base.clone()) {
+            return base;
+        }
+        for n in 2..=9999 {
+            let cand = format!("{}_{}", base, n);
+            if used_ids.insert(cand.clone()) {
+                return cand;
+            }
+        }
+        format!("{}_{}", base, now_millis())
+    };
+
+    let mut seq_groups: BTreeMap<String, ActionGroup> = BTreeMap::new();
+    let mut singles: Vec<(String, String, String, String)> = Vec::new();
     for (stem, rel, ext) in &normal_imgs {
         if let Some((base, idx)) = split_frame_stem(stem) {
-            let key = base.to_ascii_lowercase();
-            if seq_buckets.get(&key).map(|v| v.len()).unwrap_or(0) >= 2 {
-                grouped
-                    .entry(key)
-                    .or_default()
-                    .push((idx, rel.clone(), ext.clone()));
+            let low = base.to_ascii_lowercase();
+            if seq_buckets.get(&low).map(|v| v.len()).unwrap_or(0) >= 2 {
+                let grp = seq_groups.entry(low.clone()).or_insert_with(|| ActionGroup {
+                    id: alloc_unique_id(&base),
+                    label: base.to_string(),
+                    stem_low: low.clone(),
+                    frames: Vec::new(),
+                });
+                grp.frames.push((idx, rel.clone(), ext.clone()));
                 continue;
             }
         }
-        let key = sanitize_id(stem, "act");
-        grouped
-            .entry(key)
-            .or_default()
-            .push((0, rel.clone(), ext.clone()));
+        singles.push((stem.clone(), rel.clone(), ext.clone(), stem.to_ascii_lowercase()));
     }
+
+    let mut grouped: Vec<ActionGroup> = seq_groups.into_values().collect();
+    for (stem, rel, ext, stem_low) in singles {
+        let id = alloc_unique_id(&stem);
+        grouped.push(ActionGroup {
+            id,
+            label: stem,
+            stem_low,
+            frames: vec![(0, rel, ext)],
+        });
+    }
+    grouped.sort_by(|a, b| a.id.cmp(&b.id));
 
     let mut actions = Vec::new();
     let mut bindings = serde_json::Map::new();
     let mut first_action_id: Option<String> = None;
 
-    for (act_id, mut frames) in grouped {
-        frames.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    for mut grp in grouped {
+        let act_id = grp.id;
+        grp.frames.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         if first_action_id.is_none() {
             first_action_id = Some(act_id.clone());
         }
         if avatar_rel.is_none() {
-            avatar_rel = Some(frames[0].1.clone());
+            avatar_rel = Some(grp.frames[0].1.clone());
         }
 
-        let slot = guess_binding_slot(&act_id);
+        let slot = guess_binding_slot(&grp.stem_low).or_else(|| guess_binding_slot(&act_id));
         if let Some(s) = slot {
             bindings
                 .entry(s.to_string())
@@ -664,14 +713,15 @@ pub fn auto_generate_manifest(
             Some("drag" | "throwFly" | "throwLand" | "typing" | "hover" | "music" | "remindBoard" | "remindThrow") => "trigger",
             _ => "idle",
         };
-        let frame_objs: Vec<serde_json::Value> = frames
+        let frame_objs: Vec<serde_json::Value> = grp
+            .frames
             .iter()
             .map(|(_, rel, _)| serde_json::json!({ "file": rel }))
             .collect();
 
         let mut act_obj = serde_json::json!({
             "id": act_id,
-            "label": act_id,
+            "label": grp.label,
             "category": category,
             "playback": "loop",
             "frameDur": 0.24,
@@ -680,7 +730,10 @@ pub fn auto_generate_manifest(
             "effects": {}
         });
 
-        if let Some(closed_rel) = closed_map.get(&act_id.to_ascii_lowercase()) {
+        if let Some(closed_rel) = closed_map
+            .get(&grp.stem_low)
+            .or_else(|| closed_map.get(&act_id.to_ascii_lowercase()))
+        {
             act_obj["blink"] = serde_json::json!({
                 "mode": "frame",
                 "closedFile": closed_rel
@@ -706,7 +759,7 @@ pub fn auto_generate_manifest(
             if let Some(pr) = &projectile_rel {
                 act_obj["projectile"] = serde_json::json!({
                     "file": pr,
-                    "launchFrame": frames.len().saturating_sub(1),
+                    "launchFrame": frame_objs.len().saturating_sub(1),
                     "origin": [0.28, 0.3]
                 });
             }
@@ -935,7 +988,11 @@ fn sanitize_manifest_assets(stage_dir: &Path, manifest: &mut serde_json::Value) 
             if exact_set.contains(&full) {
                 return Some(c);
             }
-            if lower_map.contains_key(&full.to_ascii_lowercase()) {
+            if let Some(actual_full) = lower_map.get(&full.to_ascii_lowercase()) {
+                let prefix = format!("{}/", vd);
+                if let Some(stripped) = actual_full.get(prefix.len()..) {
+                    return Some(stripped.to_string());
+                }
                 return Some(c);
             }
         }
@@ -1243,6 +1300,9 @@ pub fn import_from_zip(root: &Path, zip_path: &Path) -> Result<CharacterEntry, S
         let mut total_bytes: u64 = 0;
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+            if entry.is_symlink() {
+                continue;
+            }
             let Some(enclosed) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
                 continue;
             };
@@ -1250,11 +1310,19 @@ pub fn import_from_zip(root: &Path, zip_path: &Path) -> Result<CharacterEntry, S
             if matches!(first, Some(Component::Normal(os)) if os.to_str() == Some("__MACOSX")) {
                 continue;
             }
-            let out_path = staged.join(&enclosed);
-            if entry.is_dir() {
-                fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
+            if enclosed.components().any(|comp| match comp {
+                Component::Normal(os) => os
+                    .to_str()
+                    .map(|s| s.contains(':') || is_win_device_name(s))
+                    .unwrap_or(true),
+                _ => true,
+            }) {
                 continue;
             }
+            if entry.is_dir() {
+                continue;
+            }
+            let out_path = staged.join(&enclosed);
             if !has_allowed_ext(&out_path, ALLOWED_EXTS) {
                 continue;
             }

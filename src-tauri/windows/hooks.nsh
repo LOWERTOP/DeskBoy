@@ -8,26 +8,26 @@
 ; 先退出再启动安装器，正常更新路径不会走到这里。
 
 !macro NSIS_HOOK_PREINSTALL
-  nsExec::ExecToStack 'taskkill /F /T /IM DaZhuang.exe'
+  nsExec::ExecToStack 'taskkill /F /IM DaZhuang.exe'
   Pop $0
   Pop $1
-  nsExec::ExecToStack 'taskkill /F /T /IM DeskBoy.exe'
+  nsExec::ExecToStack 'taskkill /F /IM DeskBoy.exe'
   Pop $0
   Pop $1
-  nsExec::ExecToStack 'taskkill /F /T /IM dazhuang.exe'
+  nsExec::ExecToStack 'taskkill /F /IM dazhuang.exe'
   Pop $0
   Pop $1
   Sleep 800
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  nsExec::ExecToStack 'taskkill /F /T /IM DaZhuang.exe'
+  nsExec::ExecToStack 'taskkill /F /IM DaZhuang.exe'
   Pop $0
   Pop $1
-  nsExec::ExecToStack 'taskkill /F /T /IM DeskBoy.exe'
+  nsExec::ExecToStack 'taskkill /F /IM DeskBoy.exe'
   Pop $0
   Pop $1
-  nsExec::ExecToStack 'taskkill /F /T /IM dazhuang.exe'
+  nsExec::ExecToStack 'taskkill /F /IM dazhuang.exe'
   Pop $0
   Pop $1
   Sleep 800

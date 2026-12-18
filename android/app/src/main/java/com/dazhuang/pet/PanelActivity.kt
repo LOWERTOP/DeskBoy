@@ -64,18 +64,29 @@ class PanelActivity : Activity() {
         // 设为可接收键盘焦点，否则输入框打不开软键盘
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
 
-        // 打开通知：让 Service 暂时隐藏悬浮窗
-        PetOverlayService.onPanelOpen(true)
-
         val page = intent.getStringExtra("page") ?: "home"
         web.loadUrl("https://appassets.androidplatform.net/assets/pet/panel.html?page=$page")
     }
 
+    override fun onStart() {
+        super.onStart()
+        // 打开/返回前台通知：让 Service 暂时隐藏悬浮窗
+        PetOverlayService.onPanelOpen(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // 退到后台或关闭通知：让 Service 把悬浮窗还原出来
+        PetOverlayService.onPanelOpen(false)
+    }
+
     override fun onResume() {
         super.onResume()
-        // 如果 Service 还没启动（首次装完 APP 直接点"设置"），尝试拉起；
+        // 如果 Service 还没启动且用户未主动关闭悬浮窗，尝试拉起；
         // 无悬浮窗权限时不启动（service 里 addView 会抛错），设置页本身可独立用
-        if (!PetOverlayService.running && Settings.canDrawOverlays(this)) {
+        val userClosed = getSharedPreferences("pet", Context.MODE_PRIVATE)
+            .getBoolean("user_closed", false)
+        if (!userClosed && !PetOverlayService.running && Settings.canDrawOverlays(this)) {
             try {
                 startForegroundService(Intent(this, PetOverlayService::class.java))
             } catch (_: Exception) { /* Service 没声明 foregroundType 或已运行 */ }
@@ -93,8 +104,6 @@ class PanelActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        // 关闭通知：让 Service 把悬浮窗还原出来
-        PetOverlayService.onPanelOpen(false)
         bridgeRef = null
         try { web.destroy() } catch (_: Exception) {}
     }
