@@ -4,7 +4,6 @@ on:
   push:
     tags:
       - 'v*'
-      - '!v2.3.0-5-Dev.33'  # 先生要求本次不构建安卓
   workflow_dispatch:
 
 permissions:

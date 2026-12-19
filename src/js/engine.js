@@ -126,66 +126,6 @@ function normBoxes(src, boxes) {
   return Array.isArray(boxes) ? boxes.map(b => normBox(src, b)) : boxes;
 }
 
-// 眼位框与主帧同归一化路径：已 letterbox 的帧按 _norm 映射；绕过归一化的
-// 高清帧（源图远大于标定 ref 且眼框仍在 ref 范围内）按源图/ref 比例放大，
-// 避免眼框停留在 ref 像素坐标而与高清主帧错位。眼框已超出 ref 范围时
-// 视为已按源图坐标标定，原样保留。
-function normEyeBoxes(src, boxes, refSize) {
-  if (!Array.isArray(boxes)) return boxes;
-  if (src && src._norm) return normBoxes(src, boxes);
-  if (!Array.isArray(refSize) || refSize.length < 2) return boxes;
-  const rw = Number(refSize[0]) || 0, rh = Number(refSize[1]) || 0;
-  const iw = sourceWidth(src), ih = sourceHeight(src);
-  if (rw <= 0 || rh <= 0 || (iw === rw && ih === rh)) return boxes;
-  if (iw <= rw * 1.3 && ih <= rh * 1.3) return boxes;
-  const inRef = boxes.every(b => Array.isArray(b) && b.length >= 4
-    && b[0] >= -rw * 0.05 && b[1] >= -rh * 0.05
-    && b[2] <= rw * 1.05 && b[3] <= rh * 1.05);
-  if (!inRef) return boxes;
-  const kx = iw / rw, ky = ih / rh;
-  return boxes.map(b => (b.length >= 5 && Number.isFinite(Number(b[4])))
-    ? [b[0] * kx, b[1] * ky, b[2] * kx, b[3] * ky, Number(b[4])]
-    : [b[0] * kx, b[1] * ky, b[2] * kx, b[3] * ky]);
-}
-
-// 源帧像素点 -> 逻辑画布坐标：与 drawTransformed 同一变换
-// （绕锚点 flip -> rot -> 平移到画布锚点），抓点/眼位/特效/举牌统一走这里，
-// flipX/rot 不再在各调用点漏补偿。
-function mapFramePoint(tr, x, y, anchorX, anchorY) {
-  const ax = Number.isFinite(tr.ax) ? tr.ax : (tr.iw || 0) * 0.5;
-  const ay = Number.isFinite(tr.ay) ? tr.ay : (tr.ih || 0) * 0.85;
-  const sc = Number.isFinite(tr.s) && tr.s > 0 ? tr.s : 1;
-  let px = (x - ax) * (tr.flipX ? -1 : 1) * sc;
-  let py = (y - ay) * (tr.flipY ? -1 : 1) * sc;
-  const rot = Number(tr.rot) || 0;
-  if (rot) {
-    const rad = rot * Math.PI / 180;
-    const cosA = Math.cos(rad), sinA = Math.sin(rad);
-    const rx = px * cosA - py * sinA;
-    py = px * sinA + py * cosA;
-    px = rx;
-  }
-  const gx = Number.isFinite(tr.anchorX) ? tr.anchorX : anchorX;
-  const gy = Number.isFinite(tr.anchorY) ? tr.anchorY : anchorY;
-  return [gx + px, gy + py];
-}
-
-// ref 标定坐标（抓点/举牌握点）-> 当前帧源图坐标：letterbox 帧按 _norm 映射，
-// 绕过归一化的高清帧按源图/ref 放大（与 normEyeBoxes 同口径）。
-function refPtToFrame(tr, x, y, refSize) {
-  const n = tr && tr.norm;
-  if (n) return [n.dx + x * n.dw / n.rw, n.dy + y * n.dh / n.rh];
-  const ref = refSize || (tr && tr.refSize);
-  if (Array.isArray(ref) && ref.length >= 2 && tr && tr.iw && tr.ih) {
-    const rw = Number(ref[0]) || 0, rh = Number(ref[1]) || 0;
-    if (rw > 0 && rh > 0 && (tr.iw > rw * 1.3 || tr.ih > rh * 1.3)
-      && x >= -rw * 0.05 && x <= rw * 1.05 && y >= -rh * 0.05 && y <= rh * 1.05) {
-      return [x * tr.iw / rw, y * tr.ih / rh];
-    }
-  }
-  return [x, y];
-}
-
 export class Engine {
   constructor(canvas) {
     this.canvas = canvas;
@@ -224,8 +164,7 @@ export class Engine {
     this.sprites = new Map();
     this.closed = new Map();
     this.actionFrames = new Map();
-    this.poseTransform = new Map(); // act -> 逐帧 transform 数组
-    this.eyeCenterNorm = new Map(); // act -> 逐帧眼位中心数组
+    this.poseTransform = new Map();
     this.sig = new Map();
     this.legBoxCache = new Map();
     this.legSwingCache = new Map();
@@ -298,9 +237,6 @@ export class Engine {
     this.prevAct = 'glance';
     this.actT0 = 0;
     this.dwellUntil = 0;
-    this._frameFade = null; // 同动作帧间交叉淡化 { act, fromIdx, toIdx, t0, dur }
-    this._lastFrameAct = null;
-    this._lastFrameIdx = -1;
     this.blinkT0 = 0;
     this.blinkDur = 0.26;
     this.pendingBlink = false; // 淡化期内请求的眨眼顺延到淡化结束，不被吞
@@ -374,14 +310,6 @@ export class Engine {
             rot: Number(f.rot) || 0,
             flipX: !!f.flipX,
             flipY: !!f.flipY,
-            // 显式允许超出画布裁切（帧/皮肤覆盖任一声明即生效），否则编译期钳制
-            allowCrop: !!(f.allowCrop || (skinPose && skinPose.allowCrop)
-              || (ovAct && ovAct.allowCrop) || act.allowCrop),
-            grabPoint: (f.grabPoint && Number.isFinite(f.grabPoint.x)
-              && Number.isFinite(f.grabPoint.y)) ? f.grabPoint : null,
-            refSize: effRef,
-            declaredRef: (Array.isArray(f.refSize) && f.refSize.length >= 2)
-              ? f.refSize : effRef,
             sourceFrameIdx: fi
           });
         }
@@ -392,12 +320,7 @@ export class Engine {
       if (act.blink && act.blink.mode === 'frame' && act.blink.closedFile) {
         const cUrls = resolveAssetUrls(charSpec, variantId, act.blink.closedFile, urlOpts);
         const cMedia = await loadMediaFrames(cUrls, act.blink.closedFile, { staticOnly });
-        if (cMedia && cMedia.frames.length) {
-          // 闭眼图与主帧同归一化路径：主帧 letterbox 到 ref 时闭眼图同样处理，
-          // 否则高清/异宽高比闭眼图被拉伸到主帧框、眼位与主帧错位
-          const ref0 = frameEntries[0] ? frameEntries[0].refSize : null;
-          closedImg = normalizeRefCanvas(cMedia.frames[0].source, ref0);
-        }
+        if (cMedia && cMedia.frames.length) closedImg = cMedia.frames[0].source;
       }
       return { act, frameEntries, closedImg };
     }));
@@ -490,9 +413,8 @@ export class Engine {
           const rawCoarse = perFrame
             ? (Array.isArray(act.blink.eyeCoarseList) ? act.blink.eyeCoarseList[idx] : (idx === 0 ? act.blink.eyeCoarse : null))
             : act.blink.eyeCoarse;
-          const declaredRef = frameEntries[idx] ? frameEntries[idx].declaredRef : null;
-          const coarse = normEyeBoxes(src, rawCoarse, declaredRef);
-          const fixed = normEyeBoxes(src, effEyeBoxes(act, idx), declaredRef);
+          const coarse = normBoxes(src, rawCoarse);
+          const fixed = normBoxes(src, effEyeBoxes(act, idx));
           if (coarse) eyeCoarseMap[key] = coarse;
           if (fixed) eyeFixedMap[key] = fixed;
         }
@@ -502,25 +424,21 @@ export class Engine {
       ? buildClosedMap(autoBlinkSprites, eyeCoarseMap, eyeFixedMap)
       : new Map();
 
-    // 眼位中心逐帧保存（已做 letterbox/高清比例变换的源帧坐标）供 peekMetrics
-    // 按当前帧使用；无眼框的帧记 null，peek 时回落首帧
+    // 眼位中心（已做 letterbox 变换的原帧坐标）供 peekMetrics 使用
     this.eyeCenterNorm = new Map();
     for (const item of validActions) {
       const { act, frameEntries } = item;
-      const centers = frameEntries.map((fe, idx) => {
-        const boxes = normEyeBoxes(fe.source, effEyeBoxes(act, idx)
-          || (act.blink && (Array.isArray(act.blink.eyeCoarseList)
-            ? act.blink.eyeCoarseList[idx]
-            : (idx === 0 ? act.blink.eyeCoarse : null))), fe.declaredRef);
-        if (!Array.isArray(boxes) || !boxes.length) return null;
+      const src0 = frameEntries[0] && frameEntries[0].source;
+      const boxes = normBoxes(src0, effEyeBoxes(act, 0)
+        || (act.blink && (act.blink.eyeCoarse || (act.blink.eyeCoarseList || [])[0])));
+      if (Array.isArray(boxes) && boxes.length) {
         let sx = 0, sy = 0, n = 0;
         for (const e of boxes) {
           if (!Array.isArray(e) || e.length < 4) continue;
           sx += (e[0] + e[2]) / 2; sy += (e[1] + e[3]) / 2; n += 1;
         }
-        return n ? [sx / n, sy / n] : null;
-      });
-      if (centers.some(Boolean)) this.eyeCenterNorm.set(act.id, centers);
+        if (n) this.eyeCenterNorm.set(act.id, [sx / n, sy / n]);
+      }
     }
     this._frameSeqCache = new Map();
 
@@ -542,10 +460,8 @@ export class Engine {
     this.closed = new Map();
     this.actionFrames = new Map();
     this.poseTransform = new Map();
-    this._frameFade = null;
-    this._lastFrameAct = null;
-    this._lastFrameIdx = -1;
 
+    let rawCW = 1, rawCH = 1;
     const resolvedItems = validActions.map(item => {
       const { act, frameEntries, closedImg } = item;
       const ovPose = variantOv(act);
@@ -581,35 +497,26 @@ export class Engine {
         const rot = (skinPose && Number.isFinite(Number(skinPose.rot))) ? Number(skinPose.rot) : (fe.rot || 0);
         const flipX = skinPose && 'flipX' in skinPose ? !!skinPose.flipX : !!fe.flipX;
         const flipY = skinPose && 'flipY' in skinPose ? !!skinPose.flipY : !!fe.flipY;
-        const allowCrop = !!(fe.allowCrop || (skinPose && skinPose.allowCrop)
-          || (ovPose && ovPose.allowCrop));
-        // 编译期钳制：绕过 normalizeRefCanvas 的高清图 dw=iw*s 无上限会成巨大图像
-        // 只剩局部。显示包围盒（计 rot）超过逻辑画布 1.15 倍且非显式 allowCrop 时
-        // 等比 fit 到 1.15 倍内；ax/ay 不变，锚点仍对齐画布锚点。内置帧最大
-        // 包围盒（侧卧 640×0.99 / stretch 518×1.25）均在限内，行为不变。
-        let clamped = false;
-        if (!allowCrop) {
-          const rad0 = Math.abs(rot) * Math.PI / 180;
-          const cos0 = Math.abs(Math.cos(rad0)), sin0 = Math.abs(Math.sin(rad0));
-          const bboxW = (iw * cos0 + ih * sin0) * s;
-          const bboxH = (iw * sin0 + ih * cos0) * s;
-          const kFit = Math.min(1, (CW * 1.15) / Math.max(1, bboxW),
-            (CH * 1.15) / Math.max(1, bboxH));
-          if (kFit < 1) { s *= kFit; clamped = true; }
-        }
         const dw = iw * s;
         const dh = ih * s;
-        // dx/dy 为显示包围盒左上（计 flip/rot）；无 flip/rot 时即 anchor-ax*s
-        const probe = { iw, ih, s, ax, ay, rot, flipX, flipY, anchorX, anchorY };
-        const corners = [[0, 0], [iw, 0], [0, ih], [iw, ih]]
-          .map(([cx0, cy0]) => mapFramePoint(probe, cx0, cy0, anchorX, anchorY));
-        const dx = Math.round(Math.min(...corners.map(c => c[0])));
-        const dy = Math.round(Math.min(...corners.map(c => c[1])));
-        return { idx, fe, iw, ih, s, dw, dh, dx, dy, ax, ay, rot, flipX, flipY, allowCrop, clamped };
+        const dx = Math.round(anchorX - ax * s);
+        const dy = Math.round(anchorY - ay * s);
+        const isHiRes = s < 0.75;
+        const effW = isHiRes ? dw : iw;
+        const effH = isHiRes ? dh : ih;
+        const effS = isHiRes ? 1.0 : s;
+        rawCW = Math.max(rawCW, Math.min(effW, CW * 1.15));
+        rawCH = Math.max(rawCH, Math.min(effH, CH * 1.15));
+        return { idx, fe, iw, ih, s, effS, effW, effH, dw, dh, dx, dy, ax, ay, rot, flipX, flipY };
       });
       return { act, resolvedFrames, closedImg };
     });
-    if (charSpec.id !== 'dazhuang') {
+    if (charSpec.id === 'dazhuang') {
+      // 原生角色效应归一化坐标统一对齐到标准竖姿基准画布（472×525），
+      // 防止任意动作替换为 2K/4K 高清图或被侧卧宽图（640）拉大全局基准、把听歌音符/打字气泡推离角色
+      rawCW = 472;
+      rawCH = 525;
+    } else {
       // 自定义角色（含旧版 600×600 画布附带基础动作的角色）：若任意动作缩放/旋转后超出画布，自动安全补边防止裁切
       let minX = 0, minY = 0, maxX = CW, maxY = CH;
       for (const item of resolvedItems) {
@@ -676,7 +583,9 @@ export class Engine {
       const compiledFrames = [];
 
       for (const rf of resolvedFrames) {
-        const { idx, fe, iw, ih, dx, dy, ax, ay, rot, flipX, flipY } = rf;
+        const { idx, fe, iw, ih, s, effS, effW, effH, dw, dh, dx, dy, ax, ay, rot, flipX, flipY } = rf;
+        const rawOffX = Math.floor((rawCW - effW) / 2);
+        const rawOffY = rawCH - effH;
 
         const c = makeCanvas(CW, CH);
         const cx = c.getContext('2d');
@@ -701,31 +610,23 @@ export class Engine {
           drawTransformed(ccx, rc, iw, ih, rf);
         }
 
-        const tr = {
-          dx, dy, s: rf.s, iw, ih, ax, ay, rot, flipX, flipY,
-          anchorX, anchorY,
-          norm: (fe.source && fe.source._norm) || null,
-          refSize: fe.declaredRef || null,
-          allowCrop: !!rf.allowCrop, clamped: !!rf.clamped
-        };
+        const tr = { dx, dy, s, effS, rawOffX, rawOffY, rawCW, rawCH, iw, ih, ax, ay, rot, flipX, flipY };
         compiledFrames.push({
           idx,
           sourceFrameIdx: Number.isInteger(fe.sourceFrameIdx) ? fe.sourceFrameIdx : idx,
           canvas: c,
           closedCanvas,
           dur: fe.dur || act.frameDur || 0.24,
-          grabPoint: fe.grabPoint || null,
           transform: tr
         });
 
         if (idx === 0) {
           this.sprites.set(act.id, c);
           if (closedCanvas) this.closed.set(act.id, closedCanvas);
+          this.poseTransform.set(act.id, tr);
         }
       }
       this.actionFrames.set(act.id, compiledFrames);
-      // poseTransform 逐帧保存（数组下标 = 编译帧 idx），抓点/眼位/特效按当前帧取
-      this.poseTransform.set(act.id, compiledFrames.map(f => f.transform));
     }
 
     this._buildSig();
@@ -829,47 +730,38 @@ export class Engine {
     }
   }
 
-  // poseTransform 为逐帧数组；frameIdx 省略时当前动作取当前帧、其它动作取首帧
-  _trFor(key, frameIdx) {
-    const arr = this.poseTransform.get(key);
-    if (!arr) return null;
-    if (!Array.isArray(arr)) return arr;
-    if (!arr.length) return null;
-    let idx = frameIdx;
-    if (!Number.isInteger(idx)) {
-      if (key === this.act) {
-        const f = this.currentFrame(nowSec());
-        idx = f ? f.idx : 0;
-      } else idx = 0;
-    }
-    return arr[clamp(idx, 0, arr.length - 1)] || arr[0];
+  _mapNormPt(key, nx, ny) {
+    const tr = this.poseTransform.get(key);
+    if (!tr) return [nx, ny];
+    const es = tr.effS ?? tr.s;
+    const rx = nx * tr.rawCW - tr.rawOffX;
+    const ry = ny * tr.rawCH - tr.rawOffY;
+    return [(tr.dx + rx * es) / this.CW, (tr.dy + ry * es) / this.CH];
   }
 
-  _mapFramePoint(tr, x, y) {
-    return mapFramePoint(tr, x, y, this.anchorX, this.anchorY);
+  _mapNormBox(key, [x0, y0, x1, y1]) {
+    const [nx0, ny0] = this._mapNormPt(key, x0, y0);
+    const [nx1, ny1] = this._mapNormPt(key, x1, y1);
+    return [nx0, ny0, nx1, ny1];
   }
 
-  // 特效 origin/框：相对当前帧内容归一化（nx,ny 为帧宽高比例），经该帧
-  // flip/rot/锚点映射到逻辑画布再归一化。不再假定 472×525 虚拟框、也不再有
-  // effS 阈值分叉，高清帧与普通帧同口径；特效尺寸仍由各绘制处按 ps 缩放。
-  _mapNormPt(key, nx, ny, frameIdx) {
-    const tr = this._trFor(key, frameIdx);
-    if (!tr || !tr.iw || !tr.ih) return [nx, ny];
-    const [gx, gy] = this._mapFramePoint(tr, nx * tr.iw, ny * tr.ih);
-    return [gx / this.CW, gy / this.CH];
-  }
-
-  _mapNormBox(key, [x0, y0, x1, y1], frameIdx) {
-    const pts = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]]
-      .map(([nx, ny]) => this._mapNormPt(key, nx, ny, frameIdx));
-    const xs = pts.map(q => q[0]), ys = pts.map(q => q[1]);
-    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-  }
-
-  // 自定义微动框按当前帧原图 (iw x ih) 归一化保存，与特效框同一映射
+  // 自定义微动框按当前帧原图 (iw x ih) 归一化保存，直接用该帧 tr.iw / tr.ih 映射回主画布
   _mapImageNormBox(key, frameIdx, [x0, y0, x1, y1]) {
-    return this._mapNormBox(key,
-      [clamp(x0, 0, 1), clamp(y0, 0, 1), clamp(x1, 0, 1), clamp(y1, 0, 1)], frameIdx);
+    const frames = this.actionFrames.get(key);
+    const tr = (frames && frames[frameIdx] && frames[frameIdx].transform) || this.poseTransform.get(key);
+    if (!tr || !tr.iw || !tr.ih) return [x0, y0, x1, y1];
+    const ax = Number.isFinite(tr.ax) ? tr.ax : tr.iw * 0.5;
+    const ay = Number.isFinite(tr.ay) ? tr.ay : tr.ih * 0.85;
+    const rad = (Number(tr.rot) || 0) * Math.PI / 180;
+    const cosA = Math.cos(rad), sinA = Math.sin(rad);
+    const pts = [[x0,y0],[x1,y0],[x0,y1],[x1,y1]].map(([nx,ny]) => {
+      let px = (clamp(nx,0,1) * tr.iw - ax) * (tr.flipX ? -1 : 1);
+      let py = (clamp(ny,0,1) * tr.ih - ay) * (tr.flipY ? -1 : 1);
+      const rx = px * cosA - py * sinA, ry = px * sinA + py * cosA;
+      return [(this.anchorX + rx * tr.s) / this.CW, (this.anchorY + ry * tr.s) / this.CH];
+    });
+    const xs = pts.map(p=>p[0]), ys = pts.map(p=>p[1]);
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
   }
 
   resetDragPendulum() {
@@ -1094,22 +986,10 @@ export class Engine {
     return [this.W * (this.anchorX / this.CW), this.headroom + this.petH * this.hip];
   }
 
-  // 拖拽抓点：逐帧覆盖（皮肤 frames[sfi] / 帧自带）优先，其次皮肤抓点、
-  // 默认皮肤表，最后动作自带 grabPoint。坐标为 ref 标定坐标，映射时按帧换算。
-  dragGrabPoint(dragAct, sourceFrameIdx = 0, compiledFrame = null) {
+  // 拖拽抓点：优先使用用户覆盖的皮肤抓点，再按默认皮肤表，最后回退动作自带 grabPoint
+  dragGrabPoint(dragAct) {
     if (!dragAct) return null;
     const ov = dragAct.skinOverrides && dragAct.skinOverrides[this.variantId];
-    const ovFrame = (ov && Array.isArray(ov.frames)) ? ov.frames[sourceFrameIdx] : null;
-    if (ovFrame && ovFrame.grabPoint
-      && Number.isFinite(ovFrame.grabPoint.x) && Number.isFinite(ovFrame.grabPoint.y)) {
-      return ovFrame.grabPoint;
-    }
-    if (compiledFrame && compiledFrame.grabPoint) return compiledFrame.grabPoint;
-    const specFrame = Array.isArray(dragAct.frames) ? dragAct.frames[sourceFrameIdx] : null;
-    if (specFrame && specFrame.grabPoint
-      && Number.isFinite(specFrame.grabPoint.x) && Number.isFinite(specFrame.grabPoint.y)) {
-      return specFrame.grabPoint;
-    }
     if (ov && 'grabPoint' in ov) return ov.grabPoint || null;
     const firstId = this.charSpec && this.charSpec.variants && this.charSpec.variants[0]
       ? this.charSpec.variants[0].id : null;
@@ -1124,74 +1004,27 @@ export class Engine {
     return dragAct.grabPoint;
   }
 
-  // 当前拖拽帧（拖拽动作即当前动作时按播放进度，否则首帧）
-  _dragFrame() {
-    const dragId = this.resolveBinding('drag');
-    const frames = dragId ? this.actionFrames.get(dragId) : null;
-    if (!frames || !frames.length) return { dragId, frames: null, frame: null };
-    let frame = frames[0];
-    if (dragId === this.act) {
-      const cur = this.currentFrame(nowSec());
-      if (cur) frame = cur;
-    }
-    return { dragId, frames, frame };
-  }
-
-  // 指定帧抓点在逻辑画布坐标（未钳制）；无抓点时回落画布上方中点
-  _grabLogical(dragAct, frame) {
-    const tr = frame && frame.transform;
-    const grab = this.dragGrabPoint(dragAct,
-      frame ? frame.sourceFrameIdx : 0, frame);
-    if (!grab || !tr || !Number.isFinite(grab.x) || !Number.isFinite(grab.y)) {
-      return [this.CW * 0.5, this.CH * 0.25];
-    }
-    const [fx, fy] = refPtToFrame(tr, grab.x, grab.y);
-    return this._mapFramePoint(tr, fx, fy);
-  }
-
   _clampedDragMetrics() {
-    const { dragId, frames, frame } = this._dragFrame();
+    const dragId = this.resolveBinding('drag');
     const dragAct = dragId && this.charSpec && this.charSpec.actionMap.get(dragId);
+    const tr = dragId ? this.poseTransform.get(dragId) : null;
+    const grab = this.dragGrabPoint(dragAct);
     const Wc = Math.max(1, this.Wc || 1);
     const petHc = Math.max(1, this.petHc || 1);
-    const kx = Wc / Math.max(1, this.CW);
-    const ky = petHc / Math.max(1, this.CH);
-    const [glx, gly] = this._grabLogical(dragAct, frame);
-    const gxc = clamp(glx * kx, 0, Wc);
-    const gyc = clamp(gly * ky, 0, petHc);
-    // spinPad 包围盒取全部拖拽帧显示包围盒并集（逐帧 flip/rot 映射后钳到
-    // 主画布：帧已裁剪到 CW×CH，旋转半径不应按未裁剪外框无限膨胀），
-    // 帧间切换时留白不跳变；maxR 再对每帧抓点取最大半径，抓点逐帧移动也不裁切。
-    let sx0 = 0, sy0 = 0, sx1 = Wc, sy1 = petHc, maxR = 0;
-    if (frames && frames.length) {
-      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-      const grabs = [];
-      for (const f of frames) {
-        const tr = f.transform;
-        if (!tr) continue;
-        for (const [cx0, cy0] of [[0, 0], [tr.iw, 0], [0, tr.ih], [tr.iw, tr.ih]]) {
-          const [gx, gy] = this._mapFramePoint(tr, cx0, cy0);
-          const px = clamp(gx, 0, this.CW) * kx;
-          const py = clamp(gy, 0, this.CH) * ky;
-          if (px < minX) minX = px;
-          if (py < minY) minY = py;
-          if (px > maxX) maxX = px;
-          if (py > maxY) maxY = py;
-        }
-        const [fgx, fgy] = this._grabLogical(dragAct, f);
-        grabs.push([clamp(fgx * kx, 0, Wc), clamp(fgy * ky, 0, petHc)]);
-      }
-      if (Number.isFinite(minX)) {
-        sx0 = minX; sy0 = minY; sx1 = maxX; sy1 = maxY;
-        for (const [fgx, fgy] of grabs) {
-          const r = Math.hypot(
-            Math.max(Math.abs(fgx - sx0), Math.abs(sx1 - fgx)),
-            Math.max(Math.abs(fgy - sy0), Math.abs(sy1 - fgy)));
-          if (r > maxR) maxR = r;
-        }
-      }
-    }
-    return { gxc, gyc, sx0, sy0, sx1, sy1, maxR, Wc, petHc };
+    const rawGx = (grab && tr && Number.isFinite(grab.x) && Number.isFinite(tr.dx) && Number.isFinite(tr.s))
+      ? ((tr.dx + grab.x * tr.s) / Math.max(1, this.CW)) * Wc
+      : Wc * 0.5;
+    const rawGy = (grab && tr && Number.isFinite(grab.y) && Number.isFinite(tr.dy) && Number.isFinite(tr.s))
+      ? ((tr.dy + grab.y * tr.s) / Math.max(1, this.CH)) * petHc
+      : petHc * 0.25;
+    const gxc = clamp(Number.isFinite(rawGx) ? rawGx : Wc * 0.5, 0, Wc);
+    const gyc = clamp(Number.isFinite(rawGy) ? rawGy : petHc * 0.25, 0, petHc);
+    // 动作帧已裁剪到 CW×CH 主画布内，旋转包围盒不应按未裁剪的原图外框无限膨胀
+    const sx0 = tr ? clamp((tr.dx / Math.max(1, this.CW)) * Wc, 0, Wc) : 0;
+    const sy0 = tr ? clamp((tr.dy / Math.max(1, this.CH)) * petHc, 0, petHc) : 0;
+    const sx1 = tr ? clamp(((tr.dx + tr.iw * tr.s) / Math.max(1, this.CW)) * Wc, 0, Wc) : Wc;
+    const sy1 = tr ? clamp(((tr.dy + tr.ih * tr.s) / Math.max(1, this.CH)) * petHc, 0, petHc) : petHc;
+    return { gxc, gyc, sx0, sy0, sx1, sy1, Wc, petHc };
   }
 
   grabPointStage() {
@@ -1207,10 +1040,10 @@ export class Engine {
     let padLc = 0, padRc = 0, padTc = 0, padBc = 0;
     if (on && this.Wc > 0 && this.petHc > 0) {
       const m = this._clampedDragMetrics();
-      const rawR = Math.ceil((m.maxR > 0 ? m.maxR : Math.hypot(
+      const rawR = Math.ceil(Math.hypot(
         Math.max(Math.abs(m.gxc - m.sx0), Math.abs(m.sx1 - m.gxc)),
         Math.max(Math.abs(m.gyc - m.sy0), Math.abs(m.sy1 - m.gyc))
-      )) + 10);
+      ) + 10);
       const R = Math.min(rawR, Math.ceil(Math.hypot(m.Wc, m.petHc) + 12));
       padLc = Math.max(0, Math.ceil(R - m.gxc));
       padRc = Math.max(0, Math.ceil(R - (m.Wc - m.gxc)));
@@ -1279,20 +1112,16 @@ export class Engine {
 
   /** 吸附边缘偷看用：眼睛线中心与头部半宽（窗口逻辑像素坐标系，原点=窗口左上角） */
   peekMetrics() {
-    const frame = this.currentFrame(nowSec());
-    const frameIdx = frame ? frame.idx : 0;
-    const tr = this._trFor(this.act, frameIdx);
+    const tr = this.poseTransform.get(this.act);
     let hx = this.W * (this.anchorX / this.CW);
     let hy = this.petH * 0.30;
-    // 眼位中心逐帧保存且已含 letterbox/高清变换，经当前帧 flip/rot 映射，
-    // 镜像帧眼位不再左右反置。
-    const centers = this.eyeCenterNorm && this.eyeCenterNorm.get(this.act);
-    const ec = Array.isArray(centers)
-      ? (centers[frameIdx] || centers[0]) : centers;
+    // EYE 坐标已是原帧坐标（blink 合成同口径），不能再加全动作最大画布的
+    // rawOff 填充偏移，否则眼位右偏、左右贴边露出不对称（M10）。
+    // eyeCenterNorm 已含 letterbox 变换（M18），直接套 pose transform。
+    const ec = this.eyeCenterNorm && this.eyeCenterNorm.get(this.act);
     if (tr && ec) {
-      const [gx, gy] = this._mapFramePoint(tr, ec[0], ec[1]);
-      hx = (gx / this.CW) * this.W;
-      hy = (gy / this.CH) * this.petH;
+      hx = ((tr.dx + ec[0] * tr.s) / this.CW) * this.W;
+      hy = ((tr.dy + ec[1] * tr.s) / this.CH) * this.petH;
     }
     const dpr = this.dpr || 1;
     return {
@@ -1394,18 +1223,12 @@ export class Engine {
     if (key === this.act) {
       this.actT0 = now;
       this.dwellUntil = now + dwell;
-      this._frameFade = null;
-      this._lastFrameAct = null;
-      this._lastFrameIdx = -1;
       this._dirty = true;
       return false;
     }
     this.prevAct = this.act;
     this.act = key;
     this.actT0 = now;
-    this._frameFade = null;
-    this._lastFrameAct = null;
-    this._lastFrameIdx = -1;
     this.history.push(key);
     if (this.history.length > 8) this.history = this.history.slice(-8);
     const dur = opts.dur !== undefined ? opts.dur : SWITCH_FADE;
@@ -1728,9 +1551,8 @@ export class Engine {
   _blush(now, cfg) {
     const pulse = 0.55 + 0.45 * Math.sin(now * 1.9);
     const ctx = this.stageCtx;
-    const tr = this._trFor(this.act);
-    // 腮红半径相对当前帧显示宽度（iw*s），与 origin 同一帧内容口径
-    const rk = tr ? ((tr.iw * tr.s) / this.CW) : 1;
+    const tr = this.poseTransform.get(this.act);
+    const rk = tr ? (tr.rawCW * (tr.effS ?? tr.s) / this.CW) : 1;
     const cheeks = (cfg && cfg.cheeks) || DEFAULT_SHY_CHEEK;
     ctx.save();
     ctx.globalCompositeOperation = 'source-atop';
@@ -1761,11 +1583,8 @@ export class Engine {
     const bCfg = meta && meta.effects && meta.effects.typingBubbles;
     let mx, my;
     if (bCfg && Array.isArray(bCfg.origin)) {
-      // origin 与其它特效一致：相对帧内容归一化，再钳到舞台范围
-      [mx, my] = this._mapNormPt(typingId,
-        bCfg.origin[0] + (frac - 0.5) * 0.36, bCfg.origin[1] + 0.03 * row);
-      mx = clamp(mx, 0.05, 0.95);
-      my = clamp(my, 0.05, 0.9);
+      mx = clamp(bCfg.origin[0] + (frac - 0.5) * 0.36, 0.1, 0.9);
+      my = clamp(bCfg.origin[1] + 0.03 * row, 0.1, 0.85);
     } else {
       [mx, my] = this._mapNormPt(typingId, 0.10 + 0.80 * frac, 0.55 + 0.03 * row);
     }
@@ -1905,7 +1724,7 @@ export class Engine {
     const angleDeg = Number.isFinite(Number(effCfg.angle))
       ? Number(effCfg.angle)
       : (rawBox.length >= 5 && Number.isFinite(Number(rawBox[4])) ? Number(rawBox[4]) : 0);
-    const trM = this._trFor(this.act, frameIdx) || {};
+    const trM = (() => { const fr = this.actionFrames.get(this.act); return (fr && fr[frameIdx] && fr[frameIdx].transform) || this.poseTransform.get(this.act) || {}; })();
     const adjAngle = (trM.flipX ? -angleDeg : angleDeg) + (Number(trM.rot) || 0) * (trM.flipX ? -1 : 1);
     const rad = adjAngle * Math.PI / 180;
     const hasRot = Math.abs(adjAngle) >= 0.25;
@@ -2207,63 +2026,6 @@ export class Engine {
         bb.globalAlpha = 1;
         img = this.blinkBuf;
       }
-    }
-    // 同动作帧间交叉淡化 60~90ms（尤其被拎起多帧）：每帧独立编译、letterbox
-    // 居中位置不同，硬切会左右闪烁。淡化在未旋转的 stage 坐标合成，之后与
-    // 直绘走同一旋转路径，位置一致；拖拽时上一帧按两帧抓点差偏移，使其
-    // 抓点与当前帧抓点对齐（窗口按当前抓点定位），淡化期不跳位。
-    {
-      const frames = this.actionFrames.get(this.act) || [];
-      if (frames.length > 1 && !this.blend
-        && this._lastFrameAct === this.act
-        && this._lastFrameIdx >= 0 && this._lastFrameIdx !== frame.idx
-        && frames[this._lastFrameIdx]) {
-        const prevF = frames[this._lastFrameIdx];
-        const dur = clamp(Math.min(prevF.dur || 0.24, frame.dur || 0.24) * 0.5,
-          0.06, 0.09);
-        this._frameFade = {
-          act: this.act, fromIdx: prevF.idx, toIdx: frame.idx, t0: now, dur
-        };
-      }
-      const fade = this._frameFade;
-      if (fade && (fade.act !== this.act || fade.toIdx !== frame.idx)) {
-        this._frameFade = null;
-      } else if (fade && frames[fade.fromIdx] && this.scratch) {
-        const t = clamp((now - fade.t0) / fade.dur, 0, 1);
-        if (t >= 1) {
-          this._frameFade = null;
-        } else {
-          const prevImg = this._sc(`${this.act}#${fade.fromIdx}`,
-            frames[fade.fromIdx].canvas);
-          if (prevImg) {
-            let offX = 0, offY = 0;
-            if (this.dragging) {
-              const dragId = this.resolveBinding('drag');
-              const dragAct = dragId && this.charSpec
-                && this.charSpec.actionMap.get(dragId);
-              const grabStage = f => {
-                const [glx, gly] = this._grabLogical(dragAct, f);
-                return [clamp(glx, 0, this.CW) / this.CW * W,
-                  clamp(gly, 0, this.CH) / this.CH * petH];
-              };
-              const [cgx, cgy] = grabStage(frame);
-              const [pgx, pgy] = grabStage(frames[fade.fromIdx]);
-              offX = cgx - pgx;
-              offY = cgy - pgy;
-            }
-            const sx2 = this.scratchCtx;
-            sx2.clearRect(0, 0, W, petH);
-            sx2.globalAlpha = 1 - t;
-            sx2.drawImage(prevImg, offX, offY);
-            sx2.globalAlpha = t;
-            sx2.drawImage(img, 0, 0);
-            sx2.globalAlpha = 1;
-            img = this.scratch;
-          }
-        }
-      }
-      this._lastFrameAct = this.act;
-      this._lastFrameIdx = frame.idx;
     }
     const st = this.stageCtx;
     st.clearRect(0, 0, W, petH);
@@ -2661,21 +2423,11 @@ export class Engine {
     // 经 poseTransform 映射到
     // 当前画布，随缩放/皮肤自动对齐；不做独立摇摆、不做手指抠图重绘。
     let grip = null;
-    const tr = this.act === 'sign' ? this._trFor('sign') : null;
+    const tr = this.act === 'sign' ? this.poseTransform.get('sign') : null;
     if (tr) {
-      // 握点为 sign ref 坐标（394×525），先按当前帧 letterbox/高清换算到源图，
-      // 再经 flip/rot 映射；镜像时左右手互换，取 min/max 保持牌面不翻转。
-      const toStage = (gx, gy) => {
-        const [fx, fy] = refPtToFrame(tr, gx, gy, [394, 525]);
-        const [lx2, ly2] = this._mapFramePoint(tr, fx, fy);
-        return [lx2 / this.CW * this.W, this.headroom + ly2 / this.CH * this.petH];
-      };
-      const [ax2, ay2] = toStage(65, 33);
-      const [bx2, by2] = toStage(322, 33);
-      grip = {
-        lx: Math.min(ax2, bx2), rx: Math.max(ax2, bx2),
-        bottom: Math.max(ay2, by2)
-      };
+      const toX = gx => (tr.dx + gx * tr.s) / this.CW * this.W;
+      const toY = gy => this.headroom + (tr.dy + gy * tr.s) / this.CH * this.petH;
+      grip = { lx: toX(65), rx: toX(322), bottom: toY(33) };
     }
     const maxBoardW = Math.max(48, this.W - 8);
     const maxBoardH = Math.max(36, this.H - 8);
