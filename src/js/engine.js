@@ -585,8 +585,17 @@ export class Engine {
     this._lastMaskObj = null;
     this.resize();
     this._dirty = true;
+    const firstLoopAct = () => {
+      const enabled = (this.loopOrder || []).filter(k => this.hasAction(k));
+      return enabled.length ? enabled[0] : this.defaultActionId();
+    };
     if (kept) {
-      this.act = this.hasAction(kept.act) ? kept.act : this.defaultActionId();
+      const meta = this.getActionMeta(kept.act);
+      const isTrigger = meta && meta.category && meta.category !== 'idle';
+      const isLocked = kept.dwellUntil >= nowSec() + 60;
+      const inLoop = this.loopOrder && this.loopOrder.length
+        ? this.loopOrder.includes(kept.act) : true;
+      this.act = (this.hasAction(kept.act) && (inLoop || isTrigger || isLocked)) ? kept.act : firstLoopAct();
       this.prevAct = this.hasAction(kept.prevAct) ? kept.prevAct : this.act;
       this.history = kept.history.filter(k => this.hasAction(k));
       this.dwellUntil = kept.dwellUntil;
@@ -1667,101 +1676,37 @@ export class Engine {
     const ctx = this.stageCtx;
     // 上下点头自动判定固定端：选区在下半身（如坐姿小腿 y0+y1>1）固定膝盖上沿 (v=0) 防穿帮，上半身（如点头）固定颈部下沿 (1-v)
     const nodTopHinge = (rawBox[1] + rawBox[3]) > 1.0;
-    const tukeyX = u => (u < 0.16
-      ? (1 - Math.cos((u / 0.16) * Math.PI)) * 0.5
-      : (u > 0.84 ? (1 - Math.cos(((1 - u) / 0.16) * Math.PI)) * 0.5 : 1));
-
-    if (mode === 'rotate' || mode === 'breath') {
-      // 旋转 / 呼吸：支持带任意旋转角度的 OBB 裁剪区域，rotate/breath 使用原始角度与幅度，不乘 pixelScale
-      const sx = this.scratchCtx;
-      sx.clearRect(0, 0, this.W, this.petH);
-      sx.drawImage(this.stage, 0, 0);
-      ctx.save();
-      ctx.translate(cx, cy);
-      if (hasRot) ctx.rotate(rad);
-      ctx.clearRect(-w * 0.5, -h * 0.5, w, h);
-      ctx.beginPath();
-      ctx.rect(-w * 0.5, -h * 0.5, w, h);
-      ctx.clip();
-      if (mode === 'rotate') ctx.rotate((rawAmp * s) * Math.PI / 180);
-      else ctx.scale(1 + 0.02 * s * Math.min(4, rawAmp / 4), 1);
-      if (hasRot) ctx.rotate(-rad);
-      ctx.translate(-cx, -cy);
-      ctx.drawImage(this.scratch, 0, 0);
-      ctx.restore();
-      return;
-    }
-
-    // 左右摆 / 上下点头：沿选区自身坐标轴做带权重双线性 warp（缩放与旋转同步生效），按整数偏移缓存
+    // 四边严格归零的平滑窗：选区边界位移严格为 0，与外部像素 1:1 相接，无裁切缝隙
+    const pinEnv = (t, edge = 0.22) => {
+      if (t <= 0 || t >= 1) return 0;
+      if (t < edge) return 0.5 * (1 - Math.cos((t / edge) * Math.PI));
+      if (t > 1 - edge) return 0.5 * (1 - Math.cos(((1 - t) / edge) * Math.PI));
+      return 1;
+    };
     const dx = mode === 'sway' ? Math.round(amp * s) : 0;
     const dy = mode === 'nod' ? Math.round(amp * s) : 0;
-    if (!dx && !dy) return;
-    const useCache = !this.blinkT0 && !this.blend;
-    if (!hasRot) {
-      const cacheKey = `mm|${this.act}|${frameIdx}|${mode}|${dx}|${dy}|${x0}|${y0}|${w}|${h}|${nodTopHinge ? 1 : 0}`;
-      if (useCache) {
-        const hit = this._lruGet(this.microCache, cacheKey);
-        if (hit && hit.tile) {
-          ctx.clearRect(x0, y0, w, h);
-          ctx.drawImage(hit.tile, x0, y0);
-          return;
-        }
-      }
-      const src = ctx.getImageData(x0, y0, w, h).data;
-      const out = new Uint8ClampedArray(src);
-      for (let y = 0; y < h; y++) {
-        const t = h > 1 ? y / (h - 1) : 0;
-        const wgt = (mode === 'sway' || nodTopHinge) ? t : (1 - t);
-        for (let x = 0; x < w; x++) {
-          const wx = w > 1 ? tukeyX(x / (w - 1)) : 1;
-          const k = wgt * wx;
-          const fx = clamp(x - dx * k, 0, w - 1);
-          const fy = clamp(y - dy * k, 0, h - 1);
-          const xa = Math.floor(fx), ya = Math.floor(fy);
-          const xb = Math.min(w - 1, xa + 1), yb = Math.min(h - 1, ya + 1);
-          const tx = fx - xa, ty = fy - ya;
-          const i00 = (ya * w + xa) * 4, i10 = (ya * w + xb) * 4;
-          const i01 = (yb * w + xa) * 4, i11 = (yb * w + xb) * 4;
-          const w00 = (1 - tx) * (1 - ty) * (src[i00 + 3] / 255);
-          const w10 = tx * (1 - ty) * (src[i10 + 3] / 255);
-          const w01 = (1 - tx) * ty * (src[i01 + 3] / 255);
-          const w11 = tx * ty * (src[i11 + 3] / 255);
-          const aSum = w00 + w10 + w01 + w11;
-          const di = (y * w + x) * 4;
-          if (aSum <= 1e-4) {
-            out[di] = out[di + 1] = out[di + 2] = out[di + 3] = 0;
-          } else {
-            out[di] = Math.round((src[i00] * w00 + src[i10] * w10 + src[i01] * w01 + src[i11] * w11) / aSum);
-            out[di + 1] = Math.round((src[i00 + 1] * w00 + src[i10 + 1] * w10 + src[i01 + 1] * w01 + src[i11 + 1] * w11) / aSum);
-            out[di + 2] = Math.round((src[i00 + 2] * w00 + src[i10 + 2] * w10 + src[i01 + 2] * w01 + src[i11 + 2] * w11) / aSum);
-            out[di + 3] = Math.round(clamp(aSum, 0, 1) * 255);
-          }
-        }
-      }
-      if (useCache) {
-        const tile = makeCanvas(w, h);
-        tile.getContext('2d').putImageData(new ImageData(out, w, h), 0, 0);
-        this._lruPut(this.microCache, cacheKey, { tile }, w * h * 4, 64, 16 * 1024 * 1024);
-        ctx.clearRect(x0, y0, w, h);
-        ctx.drawImage(tile, x0, y0);
-      } else {
-        ctx.putImageData(new ImageData(out, w, h), x0, y0);
-      }
+    const rotRad = mode === 'rotate' ? (rawAmp * s * Math.PI / 180) : 0;
+    const breathDelta = mode === 'breath' ? (0.03 * s * Math.min(4, rawAmp / 4)) : 0;
+    if (mode === 'sway' || mode === 'nod') {
+      if (!dx && !dy) return;
+    } else if (Math.abs(s) < 1e-4) {
       return;
     }
 
-    // 旋转选区 OBB：算外接 AABB 做缓存，内部按局部坐标系施加摆动/点头并旋转还原
-    const cosA = Math.cos(rad), sinA = Math.sin(rad);
+    const cosA = hasRot ? Math.cos(rad) : 1;
+    const sinA = hasRot ? Math.sin(rad) : 0;
     const halfW = w * 0.5, halfH = h * 0.5;
-    const extX = Math.abs(halfW * cosA) + Math.abs(halfH * sinA);
-    const extY = Math.abs(halfW * sinA) + Math.abs(halfH * cosA);
-    const ax0 = clamp(Math.floor(cx - extX), 0, this.W - 2);
-    const ay0 = clamp(Math.floor(cy - extY), 0, this.petH - 2);
-    const ax1 = clamp(Math.ceil(cx + extX), ax0 + 2, this.W);
-    const ay1 = clamp(Math.ceil(cy + extY), ay0 + 2, this.petH);
+    const extX = hasRot ? (Math.abs(halfW * cosA) + Math.abs(halfH * sinA)) : halfW;
+    const extY = hasRot ? (Math.abs(halfW * sinA) + Math.abs(halfH * cosA)) : halfH;
+    const ax0 = hasRot ? clamp(Math.floor(cx - extX), 0, this.W - 2) : x0;
+    const ay0 = hasRot ? clamp(Math.floor(cy - extY), 0, this.petH - 2) : y0;
+    const ax1 = hasRot ? clamp(Math.ceil(cx + extX), ax0 + 2, this.W) : x1;
+    const ay1 = hasRot ? clamp(Math.ceil(cy + extY), ay0 + 2, this.petH) : y1;
     const aw = ax1 - ax0, ah = ay1 - ay0;
     if (aw < 4 || ah < 4) return;
-    const cacheKey = `mmr|${this.act}|${frameIdx}|${mode}|${dx}|${dy}|${Math.round(adjAngle * 2)}|${ax0}|${ay0}|${aw}|${ah}|${nodTopHinge ? 1 : 0}`;
+
+    const useCache = !this.blinkT0 && !this.blend;
+    const cacheKey = `mms|${this.act}|${frameIdx}|${mode}|${qStep}|${Math.round(rawAmp * 10)}|${Math.round(adjAngle * 2)}|${ax0}|${ay0}|${aw}|${ah}|${nodTopHinge ? 1 : 0}`;
     if (useCache) {
       const hit = this._lruGet(this.microCache, cacheKey);
       if (hit && hit.tile) {
@@ -1776,19 +1721,32 @@ export class Engine {
       const py = ay0 + y + 0.5 - cy;
       for (let x = 0; x < aw; x++) {
         const px = ax0 + x + 0.5 - cx;
-        const lx = px * cosA + py * sinA;
-        const ly = -px * sinA + py * cosA;
+        const lx = hasRot ? (px * cosA + py * sinA) : px;
+        const ly = hasRot ? (-px * sinA + py * cosA) : py;
         const u = (lx + halfW) / w;
         const v = (ly + halfH) / h;
-        if (u < 0 || u > 1 || v < 0 || v > 1) continue;
-        const wgt = (mode === 'sway' || nodTopHinge) ? v : (1 - v);
-        const wx = tukeyX(u);
-        const k = wgt * wx;
-        const ldx = dx * k, ldy = dy * k;
-        const sdx = ldx * cosA - ldy * sinA;
-        const sdy = ldx * sinA + ldy * cosA;
-        const fx = clamp(x - sdx, 0, aw - 1);
-        const fy = clamp(y - sdy, 0, ah - 1);
+        if (u <= 0 || u >= 1 || v <= 0 || v >= 1) continue;
+        const win = pinEnv(u, 0.22) * pinEnv(v, 0.22);
+        if (win <= 0) continue;
+        let slx = lx, sly = ly;
+        if (mode === 'rotate') {
+          const theta = -rotRad * win;
+          const cr = Math.cos(theta), sr = Math.sin(theta);
+          slx = lx * cr - ly * sr;
+          sly = lx * sr + ly * cr;
+        } else if (mode === 'breath') {
+          const sc = Math.max(0.25, 1 + breathDelta * win);
+          slx = lx / sc;
+        } else {
+          const dir = (mode === 'sway' || nodTopHinge) ? (0.25 + 0.75 * v) : (0.25 + 0.75 * (1 - v));
+          const k = dir * win;
+          slx = lx - dx * k;
+          sly = ly - dy * k;
+        }
+        const spx = hasRot ? (slx * cosA - sly * sinA + cx - ax0 - 0.5) : (slx + cx - ax0 - 0.5);
+        const spy = hasRot ? (slx * sinA + sly * cosA + cy - ay0 - 0.5) : (sly + cy - ay0 - 0.5);
+        const fx = clamp(spx, 0, aw - 1);
+        const fy = clamp(spy, 0, ah - 1);
         const xa = Math.floor(fx), ya = Math.floor(fy);
         const xb = Math.min(aw - 1, xa + 1), yb = Math.min(ah - 1, ya + 1);
         const tx = fx - xa, ty = fy - ya;

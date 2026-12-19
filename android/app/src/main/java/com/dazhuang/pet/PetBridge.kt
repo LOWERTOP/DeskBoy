@@ -30,7 +30,7 @@ class PetBridge(
 ) {
 
     companion object {
-        const val VERSION = "2.3.0-5-Dev.25"
+        const val VERSION = "2.3.0-5-Dev.26"
         // 在线更新地址固定内置，不再暴露给用户配置
         const val UPDATE_URL = "https://kejiruanku.cc.cd/dazhuang/latest.json"
 
@@ -103,8 +103,12 @@ class PetBridge(
     }
 
     @JavascriptInterface
-    fun saveConfig(text: String) {
-        prefs.edit().putString("ini", text).commit()
+    fun saveConfig(text: String): Boolean {
+        return try {
+            prefs.edit().putString("ini", text).commit()
+        } catch (_: Exception) {
+            false
+        }
     }
 
     @JavascriptInterface

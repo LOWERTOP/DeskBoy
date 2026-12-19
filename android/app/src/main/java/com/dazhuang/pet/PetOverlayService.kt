@@ -352,10 +352,17 @@ class PetOverlayService : Service() {
             lastPetRect[2] = w
             lastPetRect[3] = h
             if (fullscreenPanel) return@ui
-            params.x = (x * d0).toInt()
-            params.y = (y * d0).toInt()
-            params.width = (w * d0).toInt()
-            params.height = (h * d0).toInt()
+            val nx = Math.round(x * d0)
+            val ny = Math.round(y * d0)
+            val nw = Math.round(w * d0)
+            val nh = Math.round(h * d0)
+            if (params.x == nx && params.y == ny && params.width == nw && params.height == nh) {
+                return@ui
+            }
+            params.x = nx
+            params.y = ny
+            params.width = nw
+            params.height = nh
             try {
                 wm.updateViewLayout(web, params)
             } catch (e: Exception) {

@@ -480,7 +480,10 @@ function save(opts = {}) {
         if (includeRing) {
           fresh.ring = patch.ring.map(it => ({ ...it }));
         }
-        await bridge.saveConfig(serializeConfig(fresh));
+        const saved = await bridge.saveConfig(serializeConfig(fresh));
+        if (saved === false) {
+          throw new Error('写入本地配置失败');
+        }
         cfg = fresh;
         syncActiveChar();
         await bridge.emit('panel-cmd', { cmd: 'reload', reqId }).catch(() => {});

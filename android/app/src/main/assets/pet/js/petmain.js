@@ -644,7 +644,12 @@ async function applyConfig(cfg, initial) {
         const rep = engine.loadReport;
         if (rep && (rep.missingActions.length || rep.missingFrames.length)) {
           log('asset missing: ' + JSON.stringify(rep));
-          if (!firstLoad) engine.setOSD('info', '部分动作素材缺失，已跳过', 0, 2.5);
+          const missKey = `${charSpec.id}|${cs.variant}`;
+          if (!S.missingWarned) S.missingWarned = new Set();
+          if (!firstLoad && !S.missingWarned.has(missKey)) {
+            S.missingWarned.add(missKey);
+            engine.setOSD('info', '部分动作素材缺失，已跳过', 0, 2.5);
+          }
         }
       }
     } catch (err) {
@@ -1336,6 +1341,7 @@ function syncDragSpinPad(on) {
 // 圆环菜单打开期间松手：触发扇区并把拖拽收尾（窗口回到按下前的位置）
 function finishRingDrag(grab) {
   resolveRing();
+  clearDragRaf(false);
   S.dragging = false;
   S.dragPointerId = null;
   S.dragSamples = [];
@@ -1705,6 +1711,7 @@ function onPointerDown(e) {
   S.dragGrab = null;
   S.dragPolling = false;
   S.dragSamples = [];
+  clearDragRaf(false);
   S.lastPtrAt = now();
   S.dragPrev = isInUserLoop(engine.act) ? engine.act : pickUserLoopAction(S.dragPrev);
   bridge.setDragging(true);
@@ -1763,12 +1770,26 @@ function onPointerDown(e) {
   }
 }
 
+function clearDragRaf(flush = false) {
+  if (S.dragRaf) {
+    cancelAnimationFrame(S.dragRaf);
+    S.dragRaf = 0;
+  }
+  const tx = S.dragTargetX, ty = S.dragTargetY;
+  S.dragTargetX = NaN;
+  S.dragTargetY = NaN;
+  if (flush && Number.isFinite(tx) && Number.isFinite(ty)) {
+    moveWindow(tx, ty);
+  }
+}
+
 function onPointerMove(e) {
   if (S.dragging && S.dragPointerId !== null && e.pointerId !== undefined
     && e.pointerId !== S.dragPointerId) return;
+  // 移动端优先用原生 rawTouch，但只在帧间隔内合并窗口更新，避免每条 touchmove 阻塞动画
   const rt = (!bridge.isDesktop() && S.dragGrab && S.dragGrab.useRawTouch) ? bridge.getRawTouch() : null;
-  const curX = (rt && Number.isFinite(rt.x)) ? rt.x : e.screenX;
-  const curY = (rt && Number.isFinite(rt.y)) ? rt.y : e.screenY;
+  const curX = (rt && Number.isFinite(rt.x)) ? rt.x : (Number.isFinite(e.screenX) ? e.screenX : e.clientX);
+  const curY = (rt && Number.isFinite(rt.y)) ? rt.y : (Number.isFinite(e.screenY) ? e.screenY : e.clientY);
   // 按住判定用屏幕坐标：桌面端真正拖动后才会移动窗口，避免 clientX/Y 相对变化误取消按住
   if (S.holdStartAt && Number.isFinite(S.holdScreenX)) {
     if (Math.hypot(curX - S.holdScreenX, curY - S.holdScreenY) > 10) cancelHold();
@@ -1802,7 +1823,16 @@ function onPointerMove(e) {
   const rawX = S.dragGrab.startX + (curX - S.dragGrab.screenX);
   const rawY = S.dragGrab.startY + (curY - S.dragGrab.screenY);
   const [nx, ny] = clampToVisibleMonitors(rawX, rawY, layoutNow());
-  moveWindow(nx, ny);
+  S.dragTargetX = nx;
+  S.dragTargetY = ny;
+  if (!S.dragRaf) {
+    S.dragRaf = requestAnimationFrame(() => {
+      S.dragRaf = 0;
+      if (S.dragging && Number.isFinite(S.dragTargetX) && Number.isFinite(S.dragTargetY)) {
+        moveWindow(S.dragTargetX, S.dragTargetY);
+      }
+    });
+  }
   S.dragSamples.push({ t, x: curX, y: curY });
   S.dragSamples = S.dragSamples.filter(s => t - s.t < 0.25);
 }
@@ -1877,6 +1907,7 @@ function onPointerUp(e) {
   if (!S.dragging) return;
   const grab = S.dragGrab;
   const wasMoved = !!(grab && grab.moved);
+  clearDragRaf(wasMoved && !S.snap);
   S.dragging = false;
   S.dragPointerId = null;
   S.dragSeq++;
@@ -1954,6 +1985,7 @@ function abortDrag() {
   const grab = S.dragGrab;
   const wasMoved = !!(grab && grab.moved);
   const abortedSnap = (S.snap && wasMoved) ? S.snap : null;
+  clearDragRaf(false);
   S.dragging = false;
   S.dragPointerId = null;
   S.dragSeq++;
