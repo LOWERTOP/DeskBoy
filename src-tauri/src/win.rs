@@ -219,6 +219,12 @@ extern "system" {
         token: isize,
         ppsz_path: *mut *mut u16,
     ) -> i32;
+    fn SHChangeNotify(
+        w_event_id: i32,
+        u_flags: u32,
+        dw_item1: *const std::ffi::c_void,
+        dw_item2: *const std::ffi::c_void,
+    );
 }
 
 #[link(name = "ole32")]
@@ -969,7 +975,7 @@ fn schedule_taskbar_recheck() {
         return;
     }
     std::thread::spawn(|| {
-        for delay_ms in [30u64, 70u64] {
+        for delay_ms in [16u64, 40u64, 70u64] {
             std::thread::sleep(std::time::Duration::from_millis(delay_ms));
             if !PET_VISIBLE.load(Ordering::Relaxed) {
                 break;
@@ -991,7 +997,7 @@ fn schedule_taskbar_recheck() {
     });
 }
 
-/// 开启「全屏置顶」时：在避免抢夺系统右键菜单与输入法浮层的前提下，将桌宠保持在遮挡它的全屏/普通窗口之上
+/// 开启「全屏置顶」时：在避免抢夺系统右键菜单与输入法浮层的前提下，将桌宠保持在遮挡它的任务栏/全屏/普通窗口之上
 pub fn ensure_pin_topmost(pet_hwnd: isize, _panel_hwnd: Option<isize>) {
     if pet_hwnd == 0 || unsafe { IsWindowVisible(pet_hwnd) } == 0 {
         return;
@@ -1000,16 +1006,24 @@ pub fn ensure_pin_topmost(pet_hwnd: isize, _panel_hwnd: Option<isize>) {
     let lost_topmost = (ex_style & WS_EX_TOPMOST) == 0;
     let pet_r = visual_rect(pet_hwnd);
     let mut obscured = false;
+    let mut behind_taskbar = false;
     let mut obscured_fullscreen = false;
     let mut cur = unsafe { GetWindow(pet_hwnd, GW_HWNDPREV) };
     let mut steps = 0;
-    while cur != 0 && steps < 64 {
+    while cur != 0 && steps < 96 {
         if unsafe { IsWindowVisible(cur) } != 0 && !ours(cur) && !is_cloaked(cur) {
             let cls = class_of(cur);
             if cls == "#32768" {
                 return;
             }
-            if !is_z_overlay_exempt_class(&cls) {
+            if is_taskbar_or_preview_class(&cls) {
+                if let (Some(pr), Some(cr)) = (&pet_r, &visual_rect(cur)) {
+                    if rects_intersect(pr, cr) {
+                        behind_taskbar = true;
+                        obscured = true;
+                    }
+                }
+            } else if !is_z_overlay_exempt_class(&cls) {
                 if let (Some(pr), Some(cr)) = (&pet_r, &visual_rect(cur)) {
                     if rects_intersect(pr, cr) {
                         obscured = true;
@@ -1038,14 +1052,15 @@ pub fn ensure_pin_topmost(pet_hwnd: isize, _panel_hwnd: Option<isize>) {
         steps += 1;
     }
     if lost_topmost || obscured {
-        // 全屏独占/无边框全屏启动时，Windows DWM 常在 HWND_TOPMOST 同层把桌宠压下去；
-        // 仅在失去置顶或实际被全屏窗压住时才 NOTOPMOST->TOPMOST 重申，普通 TOPMOST 层按 250ms 节流轻量抬升。
-        let need_reassert = lost_topmost || obscured_fullscreen;
-        raise_topmost_pair_ex(pet_hwnd, 250, need_reassert);
+        // 失去 TOPMOST 或真正被全屏窗压住时才 NOTOPMOST->TOPMOST 重申；
+        // 被任务栏压住时绝不能先降为 NOTOPMOST（否则会瞬间落到任务栏后面），直接 0ms 节流抬升到 TOPMOST。
+        let need_reassert = lost_topmost || (obscured_fullscreen && !behind_taskbar);
+        let throttle = if lost_topmost || behind_taskbar { 0 } else { 120 };
+        raise_topmost_pair_ex(pet_hwnd, throttle, need_reassert);
     }
 }
 
-/// 切换全屏窗口或刚开启全屏置顶时，立即重申一次 TOPMOST（不受 Z 序误判漏掉）
+/// 切换全屏窗口或刚开启全屏置顶时，立即重申一次 TOPMOST（若已在 TOPMOST 层则不再先降层，防止被任务栏抢压）
 pub fn force_pin_topmost(pet_hwnd: isize) {
     if pet_hwnd == 0 || unsafe { IsWindowVisible(pet_hwnd) } == 0 {
         return;
@@ -1059,7 +1074,8 @@ pub fn force_pin_topmost(pet_hwnd: isize) {
         cur = unsafe { GetWindow(cur, GW_HWNDPREV) };
         steps += 1;
     }
-    raise_topmost_pair_ex(pet_hwnd, 0, true);
+    let lost_topmost = (unsafe { GetWindowLongW(pet_hwnd, GWL_EXSTYLE) } & WS_EX_TOPMOST) == 0;
+    raise_topmost_pair_ex(pet_hwnd, 0, lost_topmost);
 }
 
 fn raise_topmost_pair_ex(pet_hwnd: isize, throttle_ms: u64, reassert: bool) {
@@ -2098,6 +2114,10 @@ pub fn set_summon_menu(exe: &str, on: bool) -> Result<(), String> {
                 let _ = RegDeleteTreeW(HKEY_CURRENT_USER, sub_w.as_ptr());
             }
         }
+    }
+    unsafe {
+        // SHCNE_ASSOCCHANGED (0x08000000), SHCNF_IDLIST (0)
+        SHChangeNotify(0x0800_0000, 0, std::ptr::null(), std::ptr::null());
     }
     if on && !ok {
         return Err("写入注册表失败".to_string());
