@@ -111,7 +111,9 @@ const escHtml = s => String(s == null ? '' : s)
 
 function setToast(msg, isErr = false) {
   const el = $('toast');
+  if (!el) return;
   el.textContent = msg;
+  el.title = msg;
   el.style.color = isErr ? '#f87171' : '#4ade80';
 }
 
@@ -1807,6 +1809,7 @@ async function syncInputs() {
   if ($('inImgRot')) $('inImgRot').value = String(Math.round(Number(f.rot) || 0));
   if ($('chkFlipX')) $('chkFlipX').checked = !!f.flipX;
   if ($('chkFlipY')) $('chkFlipY').checked = !!f.flipY;
+  if ($('inActId') && document.activeElement !== $('inActId')) $('inActId').value = act.id || '';
   if ($('inActLabel') && document.activeElement !== $('inActLabel')) $('inActLabel').value = act.label || '';
   if ($('inFrameFile') && document.activeElement !== $('inFrameFile')) {
     const fr = act.frames[Math.min(curFrameIdx, act.frames.length - 1)];
@@ -2597,12 +2600,15 @@ async function drawSeatPreview() {
     bx0=Math.min(bx0,b.x0); by0=Math.min(by0,b.y0); bx1=Math.max(bx1,b.x1); by1=Math.max(by1,b.y1);
   }
   const bw=Math.max(1,bx1-bx0), bh=Math.max(1,by1-by0);
+  const pBody=c.parentElement;
+  const availW=pBody?Math.max(220,pBody.clientWidth-26):380;
+  const availH=pBody?Math.max(220,pBody.clientHeight-26):540;
   const scale = previewFit
-    ? Math.min(380/bw, 540/bh)
+    ? Math.min(availW/bw, availH/bh)
     : (380/cv.width)*previewZoom;
   const pad=12;
-  const rawPW = Math.max(380, Math.ceil(bw*scale+pad*2));
-  const rawPH = Math.max(200, Math.ceil(bh*scale+pad*2));
+  const rawPW = Math.max(220, Math.ceil(bw*scale+pad*2));
+  const rawPH = Math.max(180, Math.ceil(bh*scale+pad*2));
   const bitCap = Math.min(1, MAX_EDITOR_CANVAS_DIM / Math.max(rawPW, rawPH));
   c.width=Math.max(1, Math.ceil(rawPW * bitCap));
   c.height=Math.max(1, Math.ceil(rawPH * bitCap));
@@ -3648,6 +3654,7 @@ if ($('inClosedImg')) $('inClosedImg').onchange = async e => {
   ov.blink = { ...prev, mode: 'frame', closedFile: rel, source: 'custom', preview: blinkPreviewOn, userEdited: true };
   previewBlinkCache = { key: '', canvas: null };
   syncMicroInputs(); updateExportBox(); drawPreviews();
+  if ($('actionPropsModal') && !$('actionPropsModal').hidden) refreshActionPropsMediaUI();
   markDirtyAndScheduleAutoSave();
   setToast('已设置自定义眨眼素材');
 };
@@ -4384,7 +4391,10 @@ if ($('btnReplaceImg') && $('inReplaceImg')) {
   $('inReplaceImg').onchange = async e => {
     const file = e.target.files && e.target.files[0];
     e.target.value = '';
-    if (file) await replaceCurrentImageFile(file);
+    if (file) {
+      await replaceCurrentImageFile(file);
+      if ($('actionPropsModal') && !$('actionPropsModal').hidden) refreshActionPropsMediaUI();
+    }
   };
 }
 if ($('btnImportFrame') && $('inImportFrameImgs')) {
@@ -4392,6 +4402,7 @@ if ($('btnImportFrame') && $('inImportFrameImgs')) {
   $('inImportFrameImgs').onchange = async e => {
     const files = e.target.files;
     await importFramesToCurrentAction(files);
+    if ($('actionPropsModal') && !$('actionPropsModal').hidden) refreshActionPropsMediaUI();
     e.target.value = '';
   };
 }
@@ -5031,20 +5042,20 @@ function updateExportDirUI() {
   if (!lbl) return;
   if (bridge.isDesktop()) {
     if (desktopExportDir) {
-      lbl.textContent = `默认导出路径：${desktopExportDir}`;
-      lbl.title = desktopExportDir;
+      lbl.textContent = `路径：${desktopExportDir}`;
+      lbl.title = `默认导出路径：${desktopExportDir}`;
       if (clearBtn) clearBtn.style.display = 'inline-block';
     } else {
-      lbl.textContent = '默认导出路径：未设置（保存时手动选择）';
-      lbl.title = '点击右侧按钮可设置默认导出目录';
+      lbl.textContent = '路径：未设置';
+      lbl.title = '默认导出路径未设置（导出时手动选择），点击右侧「设路径」可预设目录';
       if (clearBtn) clearBtn.style.display = 'none';
     }
   } else if (browserExportDirHandle && browserExportDirHandle.name) {
-    lbl.textContent = `默认导出目录：${browserExportDirHandle.name}`;
+    lbl.textContent = `路径：${browserExportDirHandle.name}`;
     lbl.title = `浏览器默认起始文件夹：${browserExportDirHandle.name}`;
     if (clearBtn) clearBtn.style.display = 'inline-block';
   } else {
-    lbl.textContent = '默认导出路径：未设置（保存时手动选择）';
+    lbl.textContent = '路径：未设置';
     lbl.title = typeof window.showSaveFilePicker === 'function'
       ? '导出时弹出保存位置窗口，也可设置默认起始目录'
       : '当前浏览器不支持目录选择，将直接下载到系统下载目录';
@@ -5448,7 +5459,496 @@ window.addEventListener('keydown', e => {
   syncInputs(); refreshListRow(curActId); scheduleDraw(); markDirtyAndScheduleAutoSave({ historyKey: 'arrow_nudge' });
 });
 
+// ---------------- 可拖动窗格分割线 + JSON 弹窗 + 完整动作属性与改 ID ----------------
+const PANE_WIDTHS_KEY = 'deskboy.calibrator.paneWidths';
+const DEFAULT_LEFT_W = 265;
+const DEFAULT_RIGHT_W = 400;
+
+function applyPaneWidths(leftW, rightW, save = false) {
+  const mainEl = document.querySelector('main');
+  if (!mainEl) return;
+  const totalW = mainEl.clientWidth || window.innerWidth || 1280;
+  const minCenter = 320;
+  let lw = clamp(Math.round(Number(leftW) || DEFAULT_LEFT_W), 170, 520);
+  let rw = clamp(Math.round(Number(rightW) || DEFAULT_RIGHT_W), 260, 720);
+  if (lw + rw + minCenter + 10 > totalW) {
+    const excess = lw + rw + minCenter + 10 - totalW;
+    const takeR = Math.min(Math.max(0, rw - 260), Math.ceil(excess * 0.55));
+    rw -= takeR;
+    const takeL = Math.min(Math.max(0, lw - 170), excess - takeR);
+    lw -= takeL;
+  }
+  mainEl.style.setProperty('--left-w', `${lw}px`);
+  mainEl.style.setProperty('--right-w', `${rw}px`);
+  if (save) {
+    try { localStorage.setItem(PANE_WIDTHS_KEY, JSON.stringify({ leftW: lw, rightW: rw })); } catch (_) {}
+  }
+}
+
+function initSplitters() {
+  const mainEl = document.querySelector('main');
+  const sL = $('splitLeft');
+  const sR = $('splitRight');
+  if (!mainEl) return;
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(PANE_WIDTHS_KEY) || 'null'); } catch (_) {}
+  let curL = saved && Number.isFinite(saved.leftW) ? saved.leftW : DEFAULT_LEFT_W;
+  let curR = saved && Number.isFinite(saved.rightW) ? saved.rightW : DEFAULT_RIGHT_W;
+  applyPaneWidths(curL, curR, false);
+
+  let resizeRaf = 0;
+  const schedulePreviewFit = () => {
+    if (resizeRaf) return;
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0;
+      if (curSpec && previewFit && previewTab === 'seat') drawSeatPreview();
+    });
+  };
+  const readNumVar = (name, fallback) => {
+    const v = parseFloat(getComputedStyle(mainEl).getPropertyValue(name));
+    return Number.isFinite(v) ? v : fallback;
+  };
+  const wire = (handle, side) => {
+    if (!handle) return;
+    handle.addEventListener('dblclick', () => {
+      if (side === 'left') curL = DEFAULT_LEFT_W; else curR = DEFAULT_RIGHT_W;
+      applyPaneWidths(curL, curR, true);
+      schedulePreviewFit();
+    });
+    handle.addEventListener('pointerdown', ev => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      handle.classList.add('dragging');
+      try { handle.setPointerCapture(ev.pointerId); } catch (_) {}
+      const startX = ev.clientX;
+      const startL = readNumVar('--left-w', DEFAULT_LEFT_W);
+      const startR = readNumVar('--right-w', DEFAULT_RIGHT_W);
+      const onMove = mv => {
+        const dx = mv.clientX - startX;
+        if (side === 'left') curL = startL + dx;
+        else curR = startR - dx;
+        applyPaneWidths(curL, curR, false);
+        schedulePreviewFit();
+      };
+      const onUp = () => {
+        handle.classList.remove('dragging');
+        handle.removeEventListener('pointermove', onMove);
+        handle.removeEventListener('pointerup', onUp);
+        handle.removeEventListener('pointercancel', onUp);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        curL = readNumVar('--left-w', DEFAULT_LEFT_W);
+        curR = readNumVar('--right-w', DEFAULT_RIGHT_W);
+        applyPaneWidths(curL, curR, true);
+        schedulePreviewFit();
+      };
+      handle.addEventListener('pointermove', onMove);
+      handle.addEventListener('pointerup', onUp);
+      handle.addEventListener('pointercancel', onUp);
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+  };
+  wire(sL, 'left');
+  wire(sR, 'right');
+  window.addEventListener('resize', () => {
+    applyPaneWidths(readNumVar('--left-w', curL), readNumVar('--right-w', curR), false);
+    schedulePreviewFit();
+  });
+}
+
+function isValidActionId(id) {
+  if (!id || id.length > 64) return false;
+  if (!/^[A-Za-z0-9_-]+$/.test(id)) return false;
+  if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i.test(id)) return false;
+  return true;
+}
+
+function renameActionId(oldId, rawNewId, { silent = false } = {}) {
+  if (!curSpec || !oldId) return { ok: false, error: '当前无动作' };
+  const act = curSpec.actionMap.get(oldId);
+  if (!act) return { ok: false, error: '找不到目标动作' };
+  const nextId = String(rawNewId || '').trim();
+  if (!nextId) return { ok: false, error: '动作 ID 不能为空' };
+  if (nextId === oldId) return { ok: true, id: oldId, changed: false };
+  if (!isValidActionId(nextId)) {
+    return { ok: false, error: 'ID 仅支持 1~64 位英文字母、数字、- 或 _，且不能为 Windows 保留名' };
+  }
+  if (curSpec.actionMap.has(nextId)) {
+    return { ok: false, error: `动作 ID「${nextId}」已存在，请换一个` };
+  }
+  act.id = nextId;
+  act.userEdited = true;
+  curSpec.actionMap.delete(oldId);
+  curSpec.actionMap.set(nextId, act);
+  if (curSpec.bindings && typeof curSpec.bindings === 'object') {
+    for (const k of Object.keys(curSpec.bindings)) {
+      if (curSpec.bindings[k] === oldId) curSpec.bindings[k] = nextId;
+    }
+  }
+  if (curSpec.defaultAction === oldId) curSpec.defaultAction = nextId;
+  const newFm = new Map();
+  for (const [k, v] of frameMatteMap.entries()) {
+    const parts = k.split('::');
+    if (parts.length >= 3 && parts[1] === oldId) {
+      parts[1] = nextId;
+      newFm.set(parts.join('::'), v);
+    } else {
+      newFm.set(k, v);
+    }
+  }
+  frameMatteMap.clear();
+  for (const [k, v] of newFm.entries()) frameMatteMap.set(k, v);
+  if (curActId === oldId) curActId = nextId;
+  if (curSpec.bindings && curSpec.bindings.remindThrow === nextId) {
+    act.playback = 'loop';
+  }
+  renderActionList();
+  syncInputs();
+  updateExportBox();
+  drawPreviews();
+  markDirtyAndScheduleAutoSave();
+  if (!silent) setToast(`动作 ID 已改为「${nextId}」（已同步全部绑定与配置）`);
+  return { ok: true, id: nextId, changed: true };
+}
+
+function deleteActionById(actId) {
+  if (!curSpec || !actId) return;
+  const act = curSpec.actionMap.get(actId);
+  if (!act) return;
+  if (curSpec.actions.length <= 1) {
+    return setToast('至少保留一个动作，无法删除最后一个动作', true);
+  }
+  showConfirm(`确定删除动作「${act.label}」（${act.id}）吗？关联的交互绑定也会一并解除。`, '删除动作', async () => {
+    const idx = curSpec.actions.findIndex(a => a.id === actId);
+    if (idx < 0) return;
+    curSpec.actions.splice(idx, 1);
+    curSpec.actionMap.delete(actId);
+    if (curSpec.bindings && typeof curSpec.bindings === 'object') {
+      for (const k of Object.keys(curSpec.bindings)) {
+        if (curSpec.bindings[k] === actId) delete curSpec.bindings[k];
+      }
+    }
+    const nextFallback = curSpec.actions[Math.min(idx, curSpec.actions.length - 1)]?.id || '';
+    if (curSpec.defaultAction === actId) {
+      curSpec.defaultAction = nextFallback;
+      if (!curSpec.bindings.default && nextFallback) curSpec.bindings.default = nextFallback;
+    }
+    for (const k of Array.from(frameMatteMap.keys())) {
+      const parts = k.split('::');
+      if (parts.length >= 3 && parts[1] === actId) frameMatteMap.delete(k);
+    }
+    const apModal = $('actionPropsModal');
+    if (apModal) apModal.hidden = true;
+    renderActionList();
+    await selectAction(curActId === actId ? nextFallback : curActId, false);
+    updateExportBox();
+    markDirtyAndScheduleAutoSave();
+    setToast(`已删除动作「${act.label}」`);
+  });
+}
+
+let apProjDraft = null; // null = unchanged, '' = cleared, string = relPath
+let apClosedDraft = null;
+
+function refreshActionPropsMediaUI() {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act) return;
+  const listEl = $('apFrameList');
+  if (listEl) {
+    listEl.innerHTML = '';
+    act.frames.forEach((fr, i) => {
+      const row = document.createElement('div');
+      row.className = 'ap-frame-row' + (i === curFrameIdx ? ' active' : '');
+      const urls = resolveAssetUrls(curSpec, curVariant, fr.file, {
+        assetRoot: assetRootFor(curSpec), baseUrl: curSpec.baseUrl
+      });
+      const edited = editedAssets.get(assetKey(curVariant, fr.file));
+      const thumbUrls = edited ? [edited.thumbUrl] : urls;
+      const fname = String(fr.file || '').split('/').pop() || fr.file;
+      row.innerHTML = `
+        <img alt="">
+        <span class="fname" title="${escHtml(fr.file)}">#${i + 1} ${escHtml(fname)}</span>
+        <button data-ap-up="${i}" title="上移" ${i === 0 ? 'disabled' : ''}>↑</button>
+        <button data-ap-dn="${i}" title="下移" ${i >= act.frames.length - 1 ? 'disabled' : ''}>↓</button>
+        <button data-ap-del="${i}" class="danger" title="删除此帧" ${act.frames.length <= 1 ? 'disabled' : ''}>删</button>`;
+      bindThumbFallback(row.querySelector('img'), thumbUrls, curSpec, fr.file);
+      row.addEventListener('click', ev => {
+        if (ev.target.closest('button')) return;
+        curFrameIdx = i;
+        if ($('frameSelect')) $('frameSelect').value = String(i);
+        const f = effectiveFrameParams(act, curFrameIdx);
+        if ($('apS')) $('apS').value = Number.isFinite(f.s) ? Number(f.s.toFixed(4)) : 1;
+        if ($('apAx')) $('apAx').value = Number.isFinite(f.ax) ? Math.round(f.ax) : '';
+        if ($('apAy')) $('apAy').value = Number.isFinite(f.ay) ? Math.round(f.ay) : '';
+        if ($('apCurFrameDur')) $('apCurFrameDur').value = Number.isFinite(fr.dur) ? fr.dur : '';
+        refreshActionPropsMediaUI();
+        drawEditor();
+        drawPreviews();
+      });
+      row.querySelector('[data-ap-up]').onclick = () => {
+        if (i <= 0) return;
+        [act.frames[i - 1], act.frames[i]] = [act.frames[i], act.frames[i - 1]];
+        if (curFrameIdx === i) curFrameIdx = i - 1;
+        else if (curFrameIdx === i - 1) curFrameIdx = i;
+        act.userEdited = true;
+        refreshFrameSelectorUI(act);
+        refreshActionPropsMediaUI();
+        renderActionList();
+        markDirtyAndScheduleAutoSave();
+      };
+      row.querySelector('[data-ap-dn]').onclick = () => {
+        if (i >= act.frames.length - 1) return;
+        [act.frames[i], act.frames[i + 1]] = [act.frames[i + 1], act.frames[i]];
+        if (curFrameIdx === i) curFrameIdx = i + 1;
+        else if (curFrameIdx === i + 1) curFrameIdx = i;
+        act.userEdited = true;
+        refreshFrameSelectorUI(act);
+        refreshActionPropsMediaUI();
+        renderActionList();
+        markDirtyAndScheduleAutoSave();
+      };
+      row.querySelector('[data-ap-del]').onclick = () => {
+        if (act.frames.length <= 1) return;
+        act.frames.splice(i, 1);
+        curFrameIdx = clamp(curFrameIdx, 0, act.frames.length - 1);
+        act.userEdited = true;
+        refreshFrameSelectorUI(act);
+        refreshActionPropsMediaUI();
+        renderActionList();
+        drawEditor();
+        drawPreviews();
+        markDirtyAndScheduleAutoSave();
+      };
+      listEl.appendChild(row);
+    });
+  }
+  const cVal = apClosedDraft !== null ? apClosedDraft : ((effectiveBlinkCfg(act).closedFile) || '');
+  if ($('apClosedInfo')) $('apClosedInfo').textContent = cVal ? String(cVal).split('/').pop() : '无';
+  const pVal = apProjDraft !== null ? apProjDraft : ((act.projectile && act.projectile.file) || '');
+  if ($('apProjInfo')) $('apProjInfo').textContent = pVal ? String(pVal).split('/').pop() : '无';
+  if ($('apProjLaunch')) $('apProjLaunch').max = String(Math.max(0, act.frames.length - 1));
+}
+
+function openActionPropsModal() {
+  const act = curSpec && curSpec.actionMap.get(curActId);
+  if (!act) return;
+  apProjDraft = null;
+  apClosedDraft = null;
+  if ($('apTitle')) $('apTitle').textContent = `动作属性 · ${act.label} (${act.id})`;
+  if ($('apId')) $('apId').value = act.id;
+  if ($('apLabel')) $('apLabel').value = act.label || '';
+  if ($('apCat')) $('apCat').value = act.category || 'idle';
+  if ($('apPlayback')) $('apPlayback').value = act.playback || 'loop';
+  if ($('apFrameDur')) $('apFrameDur').value = act.frameDur || 0.24;
+  const fr = act.frames[Math.min(curFrameIdx, act.frames.length - 1)] || {};
+  if ($('apCurFrameDur')) $('apCurFrameDur').value = Number.isFinite(fr.dur) ? fr.dur : '';
+  const dw = Array.isArray(act.dwell) && act.dwell.length >= 2 ? act.dwell : [8, 18];
+  if ($('apDwellMin')) $('apDwellMin').value = dw[0];
+  if ($('apDwellMax')) $('apDwellMax').value = dw[1];
+  const ef = effectiveFrameParams(act, curFrameIdx);
+  if ($('apS')) $('apS').value = Number.isFinite(ef.s) ? Number(ef.s.toFixed(4)) : 1;
+  if ($('apAx')) $('apAx').value = Number.isFinite(ef.ax) ? Math.round(ef.ax) : '';
+  if ($('apAy')) $('apAy').value = Number.isFinite(ef.ay) ? Math.round(ef.ay) : '';
+  const bl = effectiveBlinkCfg(act);
+  if ($('apBlinkMode')) {
+    $('apBlinkMode').value = bl.mode === 'frame' ? 'frame' : (bl.mode === 'off' || bl.mode === 'none' ? 'off' : 'auto');
+  }
+  if ($('apProjLaunch')) {
+    $('apProjLaunch').value = String((act.projectile && Number.isFinite(act.projectile.launchFrame)) ? act.projectile.launchFrame : Math.max(0, act.frames.length - 1));
+  }
+  const bGrid = $('apBindingsGrid');
+  if (bGrid) {
+    bGrid.innerHTML = BINDING_SLOTS.map(s => {
+      const checked = curSpec.bindings && curSpec.bindings[s.key] === act.id;
+      return `<label class="ap-bind-opt" title="${escHtml(s.desc)}">
+        <input type="checkbox" data-ap-bind="${escHtml(s.key)}" ${checked ? 'checked' : ''}>
+        <span>${escHtml(s.label)}</span>
+      </label>`;
+    }).join('');
+  }
+  if ($('apErr')) $('apErr').textContent = '';
+  refreshActionPropsMediaUI();
+  if ($('actionPropsModal')) $('actionPropsModal').hidden = false;
+}
+
+function wireActionPropsAndJsonUI() {
+  if ($('btnAddActionLeft')) $('btnAddActionLeft').onclick = () => $('inImgs').click();
+  if ($('btnRenameActId')) {
+    $('btnRenameActId').onclick = () => {
+      const res = renameActionId(curActId, $('inActId').value);
+      if (!res.ok) setToast(res.error, true);
+    };
+  }
+  if ($('inActId')) {
+    $('inActId').addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const res = renameActionId(curActId, $('inActId').value);
+        if (!res.ok) setToast(res.error, true);
+      }
+    });
+  }
+  if ($('btnActionProps')) $('btnActionProps').onclick = openActionPropsModal;
+  const closeAp = () => { if ($('actionPropsModal')) $('actionPropsModal').hidden = true; };
+  if ($('btnApCloseX')) $('btnApCloseX').onclick = closeAp;
+  if ($('apCancel')) $('apCancel').onclick = closeAp;
+  if ($('apDeleteAct')) $('apDeleteAct').onclick = () => deleteActionById(curActId);
+  if ($('apBtnReplaceFrame')) $('apBtnReplaceFrame').onclick = () => $('inReplaceImg').click();
+  if ($('apBtnImportFrame')) $('apBtnImportFrame').onclick = () => $('inImportFrameImgs').click();
+  if ($('apBtnPickClosed')) $('apBtnPickClosed').onclick = () => $('inClosedImg').click();
+  if ($('apBtnClearClosed')) {
+    $('apBtnClearClosed').onclick = () => {
+      apClosedDraft = '';
+      if ($('apBlinkMode') && $('apBlinkMode').value === 'frame') $('apBlinkMode').value = 'auto';
+      refreshActionPropsMediaUI();
+    };
+  }
+  if ($('apBtnPickProj')) $('apBtnPickProj').onclick = () => $('inProjectileImg').click();
+  if ($('apBtnClearProj')) {
+    $('apBtnClearProj').onclick = () => {
+      apProjDraft = '';
+      refreshActionPropsMediaUI();
+    };
+  }
+  if ($('inProjectileImg')) {
+    $('inProjectileImg').onchange = async e => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      const act = curSpec && curSpec.actionMap.get(curActId);
+      if (!file || !act) return;
+      const ext = (file.name.match(/\.[^.]+$/) || ['.png'])[0].toLowerCase();
+      const rel = `actions/${act.id}_proj${ext}`;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (!(curSpec.blobMap instanceof Map)) curSpec.blobMap = new Map();
+      const url = URL.createObjectURL(file);
+      curSpec.blobMap.set(rel, url); curSpec.blobMap.set(rel.toLowerCase(), url);
+      if (curSpec.rawFileMap instanceof Map) curSpec.rawFileMap.set(rel, bytes);
+      if (curSpec.installed || curSpec.builtin) pendingRawBlobs.set(rel, bytes);
+      apProjDraft = rel;
+      refreshActionPropsMediaUI();
+      setToast('已载入投掷物图片（点「保存属性」生效）');
+    };
+  }
+  if ($('apSave')) {
+    $('apSave').onclick = () => {
+      const act = curSpec && curSpec.actionMap.get(curActId);
+      if (!act) return;
+      const errEl = $('apErr');
+      const newId = $('apId').value.trim();
+      if (newId !== act.id) {
+        const rr = renameActionId(act.id, newId, { silent: true });
+        if (!rr.ok) { if (errEl) errEl.textContent = rr.error; return; }
+      }
+      const nextLabel = $('apLabel').value.trim() || act.id;
+      act.label = nextLabel;
+      const nextCat = $('apCat').value;
+      act.category = ['idle', 'oneshot', 'trigger'].includes(nextCat) ? nextCat : 'idle';
+      let nextPlay = $('apPlayback').value;
+      act.playback = ['loop', 'pingpong', 'once'].includes(nextPlay) ? nextPlay : 'loop';
+      const fd = parseFloat($('apFrameDur').value);
+      act.frameDur = Number.isFinite(fd) ? clamp(fd, 0.02, 5) : 0.24;
+      const cfdRaw = $('apCurFrameDur').value.trim();
+      const fr = act.frames[Math.min(curFrameIdx, act.frames.length - 1)];
+      if (fr) {
+        if (cfdRaw === '') delete fr.dur;
+        else {
+          const cfd = parseFloat(cfdRaw);
+          if (Number.isFinite(cfd)) fr.dur = clamp(cfd, 0.02, 5);
+        }
+      }
+      const dwMin = clamp(parseInt($('apDwellMin').value, 10) || 8, 1, 3600);
+      const dwMax = Math.max(dwMin + 1, clamp(parseInt($('apDwellMax').value, 10) || 18, 2, 3600));
+      act.dwell = [dwMin, dwMax];
+
+      const sVal = parseFloat($('apS').value);
+      const axVal = parseFloat($('apAx').value);
+      const ayVal = parseFloat($('apAy').value);
+      const slot = ensureWritableFrameParams(act, curFrameIdx);
+      if (Number.isFinite(sVal) && sVal > 0) slot.s = clamp(sVal, 0.01, 20);
+      if (Number.isFinite(axVal)) slot.ax = Math.round(axVal);
+      if (Number.isFinite(ayVal)) slot.ay = Math.round(ayVal);
+
+      const bMode = $('apBlinkMode').value;
+      const ov = variantOverride(act, true);
+      const prevBlink = (ov.blink && typeof ov.blink === 'object') ? { ...ov.blink } : {};
+      if (bMode === 'off') {
+        prevBlink.mode = 'off';
+        if (apClosedDraft === '') delete prevBlink.closedFile;
+      } else if (bMode === 'frame') {
+        const cf = apClosedDraft !== null ? apClosedDraft : (prevBlink.closedFile || (act.blink && act.blink.closedFile) || '');
+        if (cf) { prevBlink.mode = 'frame'; prevBlink.closedFile = cf; }
+        else { prevBlink.mode = 'auto'; delete prevBlink.closedFile; }
+      } else {
+        prevBlink.mode = 'auto';
+        if (apClosedDraft === '') delete prevBlink.closedFile;
+      }
+      prevBlink.userEdited = true;
+      ov.blink = prevBlink;
+
+      const finalProj = apProjDraft !== null ? apProjDraft : (act.projectile && act.projectile.file) || '';
+      if (finalProj) {
+        const lf = clamp(parseInt($('apProjLaunch').value, 10) || 0, 0, Math.max(0, act.frames.length - 1));
+        act.projectile = {
+          ...(act.projectile || {}),
+          file: finalProj,
+          launchFrame: lf,
+          origin: (act.projectile && Array.isArray(act.projectile.origin) && act.projectile.origin.length >= 2)
+            ? act.projectile.origin : [0.3, 0.3]
+        };
+      } else {
+        act.projectile = null;
+      }
+
+      if (!curSpec.bindings || typeof curSpec.bindings !== 'object') curSpec.bindings = {};
+      document.querySelectorAll('input[data-ap-bind]').forEach(cb => {
+        const key = cb.dataset.apBind;
+        if (cb.checked) {
+          curSpec.bindings[key] = act.id;
+          if (key === 'default') curSpec.defaultAction = act.id;
+        } else if (curSpec.bindings[key] === act.id) {
+          delete curSpec.bindings[key];
+        }
+      });
+      if (!curSpec.bindings.default && curSpec.actions.length) {
+        curSpec.bindings.default = curSpec.actions[0].id;
+        curSpec.defaultAction = curSpec.actions[0].id;
+      }
+      if (act.projectile || curSpec.bindings.remindThrow === act.id) {
+        act.playback = 'loop';
+      }
+      act.userEdited = true;
+      previewBlinkCache = { key: '', canvas: null };
+      closeAp();
+      renderActionList();
+      syncInputs();
+      updateExportBox();
+      drawEditor();
+      drawPreviews();
+      markDirtyAndScheduleAutoSave();
+      setToast(`已更新动作「${act.label}」（${act.id}）`);
+    };
+  }
+
+  const openJson = () => {
+    updateExportBox(true);
+    if ($('jsonModal')) $('jsonModal').hidden = false;
+  };
+  const closeJson = () => { if ($('jsonModal')) $('jsonModal').hidden = true; };
+  if ($('btnOpenJsonModal')) $('btnOpenJsonModal').onclick = openJson;
+  if ($('btnJsonClose')) $('btnJsonClose').onclick = closeJson;
+  if ($('btnJsonCloseX')) $('btnJsonCloseX').onclick = closeJson;
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      if ($('actionPropsModal') && !$('actionPropsModal').hidden) closeAp();
+      else if ($('jsonModal') && !$('jsonModal').hidden) closeJson();
+    }
+  });
+}
+
 async function boot() {
+  initSplitters();
+  wireActionPropsAndJsonUI();
   await bridge.init();
   await initExportDirPrefs();
   await registry.refresh();
