@@ -28,25 +28,82 @@ for (const [actKey, ref] of Object.entries(POSE_REF)) {
   }
 }
 
-export function inferLegacyRefSize(filePath, rawW, rawH, frame = null, skinPose = null) {
-  if ((frame && frame.noLegacyRef) || (skinPose && skinPose.noLegacyRef)) return null;
-  if (frame && Array.isArray(frame.refSize) && frame.refSize.length >= 2) {
-    const rw = Number(frame.refSize[0]) || 0;
-    const rh = Number(frame.refSize[1]) || 0;
+// 显式坐标系声明：coordSpace 可写在帧或变体覆盖上。
+// 'ref'/'reference'/'legacy' = 锚点等坐标按参考尺寸（refSize 或内置 POSE_REF）；
+// 'raw'/'native'/'pixel'/'image'/'none' = 坐标已是原图像素，禁止再归一化；
+// [w,h] 或 {width,height} / {refSize:[w,h]} = 直接给出参考尺寸。
+function explicitCoordSpace(pose) {
+  if (!pose || pose.coordSpace === undefined || pose.coordSpace === null) return null;
+  const cs = pose.coordSpace;
+  if (Array.isArray(cs) && cs.length >= 2) {
+    const w = Number(cs[0]) || 0, h = Number(cs[1]) || 0;
+    return (w > 0 && h > 0) ? { ref: [Math.round(w), Math.round(h)] } : null;
+  }
+  if (typeof cs === 'object') {
+    const arr = Array.isArray(cs.refSize) ? cs.refSize : [cs.width, cs.height];
+    const w = Number(arr[0]) || 0, h = Number(arr[1]) || 0;
+    if (w > 0 && h > 0) return { ref: [Math.round(w), Math.round(h)] };
+    const mode = String(cs.mode || cs.space || '').trim().toLowerCase();
+    if (mode) return explicitCoordSpace({ coordSpace: mode });
+    return null;
+  }
+  const mode = String(cs).trim().toLowerCase();
+  if (['ref', 'reference', 'legacy', 'normalized'].includes(mode)) return { mode: 'ref' };
+  if (['raw', 'native', 'pixel', 'pixels', 'image', 'none', 'off'].includes(mode)) return { mode: 'raw' };
+  return null;
+}
+
+function explicitRefSize(pose) {
+  if (!pose) return null;
+  const cs = explicitCoordSpace(pose);
+  if (cs && cs.ref) return cs.ref;
+  if (Array.isArray(pose.refSize) && pose.refSize.length >= 2) {
+    const rw = Number(pose.refSize[0]) || 0;
+    const rh = Number(pose.refSize[1]) || 0;
     if (rw > 0 && rh > 0) return [Math.round(rw), Math.round(rh)];
   }
-  if (!filePath || !Number.isFinite(rawW) || !Number.isFinite(rawH)) return null;
+  return null;
+}
+
+export function inferLegacyRefSize(filePath, rawW, rawH, frame = null, skinPose = null) {
+  if ((frame && frame.noLegacyRef) || (skinPose && skinPose.noLegacyRef)) return null;
+  // 1) 显式声明优先于一切启发式：coordSpace=raw 明确禁止归一化（手调 JSON 不被误伤），
+  //    coordSpace=ref / 显式 refSize 则直接采用，不再看尺寸比例与 s。
+  for (const pose of [skinPose, frame]) {
+    const cs = explicitCoordSpace(pose);
+    if (cs && cs.mode === 'raw') return null;
+  }
+  const declared = explicitRefSize(skinPose) || explicitRefSize(frame);
+  if (declared) return declared;
+  const forceRef = [skinPose, frame].some(pose => {
+    const cs = explicitCoordSpace(pose);
+    return cs && cs.mode === 'ref';
+  });
+  if (!filePath || !Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW <= 0 || rawH <= 0) return null;
   const clean = String(filePath).replace(/\\/g, '/').split('/').pop() || '';
   const stem = clean.replace(/\.[^.]+$/, '').toLowerCase();
   const ref = POSE_REF_BY_STEM.get(stem);
-  if (!ref) return null;
+  if (!ref) return null; // 非内置同名素材不猜坐标系
+  if (forceRef) return [ref[0], ref[1]];
   const [refW, refH] = ref;
-  if (rawW <= refW * 1.3 || rawH <= refH * 1.3) return null;
+  const ratioW = rawW / refW;
+  const ratioH = rawH / refH;
+  // 2) 门控改 AND 且更保守：宽高都落在参考尺寸附近（0.75~1.3 倍）才视为
+  //    已是参考坐标系、不归一化。旧 OR 门控只要一边不超 1.3 倍就放弃，
+  //    高清宽幅图（如宽 2.8 倍、高 1.24 倍）会被原样绘制成巨大图。
+  if (ratioW >= 0.75 && ratioW <= 1.3 && ratioH >= 0.75 && ratioH <= 1.3) return null;
+  // 3) 坐标已是原图像素的强证据才放弃：锚点明显超出参考画布。
+  //    s 单独偏小不再作为证据——作者可能只是把动作调小，旧 s<0.65 猜测
+  //    会让高清图不归一化而巨大/漂移；只有 s 恰好约等于 refH/rawH
+  //    （已按高清倍率补偿缩放）时才认为作者已自行处理。
   for (const pose of [frame, skinPose]) {
     if (!pose) continue;
     if (Number.isFinite(pose.ax) && pose.ax > refW * 1.15) return null;
     if (Number.isFinite(pose.ay) && pose.ay > refH * 1.15) return null;
-    if (Number.isFinite(pose.s) && pose.s < 0.65) return null;
+    if (Number.isFinite(pose.s) && pose.s > 0 && pose.s < 0.65 && ratioH > 1.3) {
+      const compensate = refH / rawH;
+      if (Math.abs(pose.s - compensate) <= compensate * 0.25) return null;
+    }
   }
   return [refW, refH];
 }
@@ -233,7 +290,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '2.3.0-5-Dev.32',
+    version: '2.3.0-5-Dev.33',
     builtin: true,
     avatar: 'avatar_shy.png',
     defaultScale: DEFAULT_SCALE,
@@ -298,7 +355,10 @@ export function normalizeManifest(raw, meta = {}) {
         id: vid,
         name: String(v.name || v.id || '默认'),
         dir: String(v.dir || ''),
-        fixedSocks: !!v.fixedSocks
+        fixedSocks: !!v.fixedSocks,
+        // 变体专属缩略图：往返保留，外观卡片优先用它而非根目录 avatar
+        ...(typeof v.thumb === 'string' && v.thumb ? { thumb: v.thumb.replace(/\\/g, '/') } : {}),
+        ...(typeof v.avatar === 'string' && v.avatar ? { avatar: v.avatar.replace(/\\/g, '/') } : {})
       };
     })
     .filter((v, i, arr) => arr.findIndex(x => x.id === v.id) === i);
@@ -331,9 +391,16 @@ export function normalizeManifest(raw, meta = {}) {
             ? [Math.round(refW), Math.round(refH)]
             : null,
           ...(f.noLegacyRef ? { noLegacyRef: true } : {}),
+          // coordSpace 可写在帧/动作/清单任一层，帧级最优先；下放后引擎无需改调用即可生效
+          ...((f.coordSpace ?? a.coordSpace ?? src.coordSpace) !== undefined
+              && (f.coordSpace ?? a.coordSpace ?? src.coordSpace) !== null
+            ? { coordSpace: (typeof (f.coordSpace ?? a.coordSpace ?? src.coordSpace) === 'object'
+                ? JSON.parse(JSON.stringify(f.coordSpace ?? a.coordSpace ?? src.coordSpace))
+                : (f.coordSpace ?? a.coordSpace ?? src.coordSpace)) } : {}),
           ...(Number.isFinite(Number(f.rot)) && Number(f.rot) ? { rot: Number(f.rot) } : {}),
           ...(f.flipX ? { flipX: true } : {}),
-          ...(f.flipY ? { flipY: true } : {})
+          ...(f.flipY ? { flipY: true } : {}),
+          ...((f.allowCrop ?? a.allowCrop) ? { allowCrop: true } : {})
         };
       });
     if (!frames.length) continue;
@@ -383,7 +450,11 @@ export function normalizeManifest(raw, meta = {}) {
         ? a.legacyVariantId
         : ((a.userEdited && !Object.values(skinOverrides || {}).some(o => o && o.userEdited)
             && variants[0]) ? variants[0].id : null),
-      skinOverrides
+      skinOverrides,
+      ...(a.coordSpace !== undefined && a.coordSpace !== null
+        ? { coordSpace: (typeof a.coordSpace === 'object'
+            ? JSON.parse(JSON.stringify(a.coordSpace)) : a.coordSpace) } : {}),
+      ...(typeof a.thumb === 'string' && a.thumb ? { thumb: a.thumb.replace(/\\/g, '/') } : {})
     });
   }
 
@@ -408,6 +479,14 @@ export function normalizeManifest(raw, meta = {}) {
     if (a.projectile || a.id === bindings.remindThrow) a.playback = 'loop';
   }
   const defScaleN = numOrNull(src.defaultScale);
+  // 动作排序/循环随包走（与角色助手导出字段 actionOrder/loop 对齐，兼容 action_order）：
+  // 只保留仍存在的动作并去重，往返不丢；导入时由面板写入对应角色状态。
+  const cleanIdList = list => (Array.isArray(list) ? list : [])
+    .map(x => String(x || '').trim())
+    .filter((x, i, arr) => x && actionMap.has(x) && arr.indexOf(x) === i);
+  const actionOrder = cleanIdList(
+    Array.isArray(src.actionOrder) ? src.actionOrder : src.action_order);
+  const manifestLoop = cleanIdList(src.loop);
 
   return {
     schemaVersion: Number(src.schemaVersion) || 1,
@@ -430,6 +509,11 @@ export function normalizeManifest(raw, meta = {}) {
     variants,
     bindings,
     actions,
+    ...(actionOrder.length ? { actionOrder } : {}),
+    ...(manifestLoop.length ? { loop: manifestLoop } : {}),
+    ...(src.coordSpace !== undefined && src.coordSpace !== null
+      ? { coordSpace: (typeof src.coordSpace === 'object'
+          ? JSON.parse(JSON.stringify(src.coordSpace)) : src.coordSpace) } : {}),
     actionMap,
     rev: meta.rev || src.rev || 0,
     baseUrl: meta.baseUrl || src.baseUrl || '',
@@ -604,12 +688,17 @@ export function resolveAvatarUrls(charSpec, variantId, opts = {}) {
       if (u && !out.includes(u)) out.push(u);
     }
   };
-  pushAll(charSpec.avatar);
+  // 变体优先：该变体的 thumb、再默认动作首帧（按变体目录解析），
+  // 根目录 avatar 只作兜底——旧包 avatar 常是某一套服装的图，
+  // 拿它当所有变体缩略图会让全部卡片显示同一套（如正装黑袜）。
+  const variant = (charSpec.variants || []).find(v => v.id === variantId);
+  if (variant) { pushAll(variant.thumb); pushAll(variant.avatar); }
   const defAct = (charSpec.actionMap && charSpec.defaultAction && charSpec.actionMap.get(charSpec.defaultAction))
     || (charSpec.actions && charSpec.actions[0]);
   if (defAct && defAct.frames && defAct.frames[0]) {
     pushAll(defAct.frames[0].file);
   }
+  pushAll(charSpec.avatar);
   if (charSpec.actions) {
     for (const a of charSpec.actions) {
       if (a.frames && a.frames[0]) {
