@@ -1624,6 +1624,7 @@ function renderSourceSelectors() {
 
   const canModify = canModifyCurCharMeta();
   if ($('btnRenameChar')) $('btnRenameChar').style.display = canModify ? 'inline-block' : 'none';
+  if ($('btnNewChar')) $('btnNewChar').style.display = bridge.isDesktop() ? 'inline-block' : 'none';
   if ($('btnDeleteChar')) $('btnDeleteChar').style.display = canModify ? 'inline-block' : 'none';
   if ($('btnDeleteActTop')) {
     $('btnDeleteActTop').style.display = (curSpec && curSpec.actions && curSpec.actions.length > 1) ? 'inline-block' : 'none';
@@ -4995,7 +4996,54 @@ async function applyImportedJson(parsed) {
   setToast(`已导入 JSON：成功匹配并更新 ${matched}/${curSpec.actions.length} 个动作参数`);
 }
 
+function openNewCharDialog() {
+  if (!bridge.isDesktop()) return setToast('仅桌面端支持新增本地角色', true);
+  const inp = $('newCharInput');
+  const errEl = $('newCharErr');
+  const okBtn = $('btnNewCharOk');
+  const modal = $('newCharModal');
+  if (!inp || !errEl || !okBtn || !modal) return;
+  errEl.textContent = '';
+  inp.value = '';
+  okBtn.disabled = false;
+  modal.hidden = false;
+  inp.focus();
+  const close = () => { modal.hidden = true; };
+  const submit = async () => {
+    const name = inp.value.trim();
+    if (!name) { errEl.textContent = '角色名称不能为空'; return; }
+    if (isReservedName(name)) { errEl.textContent = '不能与内置角色“大壮”重名，请换一个名称'; return; }
+    const taken = collectUsedCharNames(null);
+    if (taken.has(name.toLowerCase())) {
+      errEl.textContent = `已存在名为“${name}”的角色，请换一个名称`;
+      return;
+    }
+    okBtn.disabled = true;
+    try {
+      const entry = await bridge.createCharacter(name);
+      if (!entry) { okBtn.disabled = false; return; }
+      close();
+      await registry.refresh();
+      const target = registry.get(entry.id);
+      if (target) loadCharacterSpec(target, null, entry.id);
+      setToast(`已新增角色「${entry.name || name}」${entry.notice ? `（${entry.notice}）` : ''}`);
+    } catch (err) {
+      okBtn.disabled = false;
+      errEl.textContent = String(err || '创建失败');
+    }
+  };
+  okBtn.onclick = submit;
+  if ($('btnNewCharCancel')) $('btnNewCharCancel').onclick = close;
+  if ($('btnNewCharCloseX')) $('btnNewCharCloseX').onclick = close;
+  modal.onclick = e => { if (e.target === modal) close(); };
+  inp.onkeydown = e => {
+    if (e.key === 'Enter') { e.preventDefault(); submit(); }
+    else if (e.key === 'Escape') { e.preventDefault(); close(); }
+  };
+}
+
 if ($('btnRenameChar')) $('btnRenameChar').onclick = openRenameDialog;
+if ($('btnNewChar')) $('btnNewChar').onclick = openNewCharDialog;
 if ($('btnDeleteChar')) $('btnDeleteChar').onclick = deleteCurrentCharacter;
 if ($('btnGuide')) $('btnGuide').onclick = () => { $('guideModal').hidden = false; };
 if ($('btnGuideClose')) $('btnGuideClose').onclick = () => { $('guideModal').hidden = true; };
@@ -6163,7 +6211,8 @@ function wireActionPropsAndJsonUI() {
   if ($('btnJsonCloseX')) $('btnJsonCloseX').onclick = closeJson;
   window.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
-      if ($('actionPropsModal') && !$('actionPropsModal').hidden) closeAp();
+      if ($('newCharModal') && !$('newCharModal').hidden) $('newCharModal').hidden = true;
+      else if ($('actionPropsModal') && !$('actionPropsModal').hidden) closeAp();
       else if ($('jsonModal') && !$('jsonModal').hidden) closeJson();
     }
   });
