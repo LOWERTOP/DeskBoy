@@ -41,12 +41,11 @@ export function inferLegacyRefSize(filePath, rawW, rawH, frame = null, skinPose 
   const ref = POSE_REF_BY_STEM.get(stem);
   if (!ref) return null;
   const [refW, refH] = ref;
-  if (rawW <= refW * 1.3 || rawH <= refH * 1.3) return null;
+  if (rawW <= refW * 1.3 && rawH <= refH * 1.3) return null;
   for (const pose of [frame, skinPose]) {
     if (!pose) continue;
     if (Number.isFinite(pose.ax) && pose.ax > refW * 1.15) return null;
     if (Number.isFinite(pose.ay) && pose.ay > refH * 1.15) return null;
-    if (Number.isFinite(pose.s) && pose.s < 0.65) return null;
   }
   return [refW, refH];
 }
@@ -233,7 +232,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '2.3.0-5-Dev.32',
+    version: '2.3.0-5-Dev.34',
     builtin: true,
     avatar: 'avatar_shy.png',
     defaultScale: DEFAULT_SCALE,
@@ -298,6 +297,7 @@ export function normalizeManifest(raw, meta = {}) {
         id: vid,
         name: String(v.name || v.id || '默认'),
         dir: String(v.dir || ''),
+        ...(v.avatar ? { avatar: String(v.avatar).replace(/\\/g, '/') } : {}),
         fixedSocks: !!v.fixedSocks
       };
     })
@@ -325,7 +325,7 @@ export function normalizeManifest(raw, meta = {}) {
           file: String(f.file).replace(/\\/g, '/'),
           ax: numOrNull(f.ax),
           ay: numOrNull(f.ay),
-          s: sN !== null && sN > 0 ? sN : null,
+          s: sN !== null && sN > 0 ? Math.min(20, Math.max(0.01, sN)) : null,
           dur: durN !== null && durN > 0 ? durN : null,
           refSize: (refW !== null && refW > 0 && refH !== null && refH > 0)
             ? [Math.round(refW), Math.round(refH)]
@@ -426,6 +426,10 @@ export function normalizeManifest(raw, meta = {}) {
     avatar: String(src.avatar || (actions[0] ? actions[0].frames[0].file : '')).replace(/\\/g, '/'),
     defaultScale: defScaleN !== null && defScaleN > 0 ? defScaleN : 0.35,
     defaultAction,
+    defaultLoop: Array.isArray(src.defaultLoop)
+      ? src.defaultLoop.map(x => String(x || '').trim()).filter(x => actionMap.has(x))
+      : null,
+    orderUpdatedAt: Number.isFinite(Number(src.orderUpdatedAt)) ? Number(src.orderUpdatedAt) : 0,
     canvas: { width, height, anchorX, anchorY, headTopY, feetY },
     variants,
     bindings,
@@ -516,8 +520,12 @@ export function resolveAssetUrls(charSpec, variantId, relFile, opts = {}) {
         if (!out.includes(u)) out.push(u);
       }
     }
-    const bundled = joinUrl(assetRoot, `${dir}/${clean}`);
+    const bundled = joinUrl(assetRoot, dir ? `${dir}/${clean}` : clean);
     if (!out.includes(bundled)) out.push(bundled);
+    if (!clean.includes('/')) {
+      const bundledRoot = joinUrl(assetRoot, clean);
+      if (!out.includes(bundledRoot)) out.push(bundledRoot);
+    }
     if (hasOv) {
       for (const sw of swapped) {
         for (const c of [dir ? `${dir}/${sw}` : sw, sw]) {
@@ -604,9 +612,29 @@ export function resolveAvatarUrls(charSpec, variantId, opts = {}) {
       if (u && !out.includes(u)) out.push(u);
     }
   };
-  pushAll(charSpec.avatar);
+  const variant = (charSpec.variants || []).find(v => v.id === variantId);
+  if (variant && variant.avatar) pushAll(variant.avatar);
   const defAct = (charSpec.actionMap && charSpec.defaultAction && charSpec.actionMap.get(charSpec.defaultAction))
     || (charSpec.actions && charSpec.actions[0]);
+  if (defAct && defAct.frames && defAct.frames[0]) {
+    // 多变体角色优先取各变体目录内默认动作首帧，防止导出的根目录 avatar_shy.png 把所有变体显示成同一张默认皮肤
+    if (charSpec.variants && charSpec.variants.length > 1) {
+      const vDir = variant && variant.dir ? String(variant.dir).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : '';
+      const defFile = defAct.frames[0].file;
+      if (vDir) {
+        const urls = resolveAssetUrls(charSpec, variantId, defFile, opts);
+        for (const u of urls) {
+          if (u && !out.includes(u)) out.push(u);
+        }
+      } else {
+        pushAll(defFile);
+      }
+    } else {
+      pushAll(charSpec.avatar);
+      pushAll(defAct.frames[0].file);
+    }
+  }
+  pushAll(charSpec.avatar);
   if (defAct && defAct.frames && defAct.frames[0]) {
     pushAll(defAct.frames[0].file);
   }
@@ -614,7 +642,7 @@ export function resolveAvatarUrls(charSpec, variantId, opts = {}) {
     for (const a of charSpec.actions) {
       if (a.frames && a.frames[0]) {
         pushAll(a.frames[0].file);
-        if (out.length >= 4) break;
+        if (out.length >= 6) break;
       }
     }
   }

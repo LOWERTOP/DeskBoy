@@ -10,6 +10,7 @@ import {
 
 const canvas = document.getElementById('pet');
 const engine = new Engine(canvas);
+engine._onDragSpinPadSync = () => syncDragSpinPad(true);
 const registry = new CharacterRegistry();
 
 // 多只大壮：pet.html?inst=2..6 表示额外的大壮窗口
@@ -92,7 +93,7 @@ function pushWindowRect(x, y, w, h) {
         // 原生按「最大重叠显示器」设置物理尺寸并返回该显示器的缩放：
         // 用它同步坐标比例与画布后备尺寸，WebView dpr 与窗口物理尺寸不一致时
         // 人物也不会自己变大 / 被裁
-        if (res && Number.isFinite(res.scale) && res.scale > 0) {
+        if (res && Number.isFinite(res.scale) && res.scale > 0 && !S.dragging) {
           S.coordScale = res.scale;
           engine.setWinScale(res.scale);
         }
@@ -1314,7 +1315,8 @@ function syncDragSpinPad(on) {
   const prevLay = layoutNow();
   const prevL = engine.spinPadLc || 0;
   const prevT = engine.spinPadTc || 0;
-  const res = engine.setDragSpinPad(on);
+  // 延迟画布扩容重绘至原生 SetWindowPos 返回，避免先向右跳帧再向左回位的闪烁
+  const res = engine.setDragSpinPad(on, { deferShift: true });
   if (!res || !res.changed) return false;
   const s = S.coordScale || 1;
   const dx = Math.round((res.padLc - prevL) * s);
@@ -1334,7 +1336,11 @@ function syncDragSpinPad(on) {
   S.x = S.x - dx;
   S.y = S.y - dy;
   S.maskForce = true;
-  pushWindowRect(S.x, S.y, lay.W, lay.H);
+  pushWindowRect(S.x, S.y, lay.W, lay.H).then(() => {
+    engine.commitDragSpinPadCanvas();
+  }).catch(() => {
+    engine.commitDragSpinPadCanvas();
+  });
   return true;
 }
 
@@ -1663,7 +1669,8 @@ function activateDragMotion(t = now()) {
   engine.dragging = true;
   engine.resetDragPendulum();
   const dragAct = engine.resolveBinding('drag');
-  if (!S.remind && dragAct) engine.setAction(dragAct, t, { dwell: 1e9 });
+  // 切换拎起姿态关闭交叉淡入，消除待机与旋转挣扎姿态重影导致的左右闪烁
+  if (!S.remind && dragAct) engine.setAction(dragAct, t, { dwell: 1e9, dur: 0 });
   syncDragSpinPad(true);
   return true;
 }
@@ -1741,6 +1748,7 @@ function onPointerDown(e) {
     };
     bridge.cursorPos().then(cur => {
       if (!S.dragging || S.dragSeq !== seq || !cur || !S.dragGrab) return;
+      if (S.dragGrab.moved) return;
       const mon = monitorAt(cur[0], cur[1]);
       const s = mon.scale || S.coordScale || 1;
       S.coordScale = s;
@@ -1756,7 +1764,6 @@ function onPointerDown(e) {
       S.dragGrab.startCurX = cur[0];
       S.dragGrab.startCurY = cur[1];
       S.dragSamples = [{ t: now(), x: cur[0], y: cur[1] }];
-      if (S.dragGrab.moved) pollDragCursor();
     }).catch(() => {});
   } else {
     S.dragGrab = {
@@ -1794,12 +1801,13 @@ function onPointerMove(e) {
   if (S.holdStartAt && Number.isFinite(S.holdScreenX)) {
     if (Math.hypot(curX - S.holdScreenX, curY - S.holdScreenY) > 10) cancelHold();
   }
-  // 桌面端在等待首个异步 cursorPos 返回前就收到位移时，立即响应抓起动作，不丢起手
+  // 桌面端统一由 pollDragCursor 在获得真实 cursorPos 后激活拖拽，避免双重起手与窗口瞬移
   if (bridge.isDesktop()) {
     if (S.dragging && S.dragGrab && !S.dragGrab.moved && !S.holdStartAt
+      && Number.isFinite(S.dragGrab.startCurX)
       && Number.isFinite(S.dragGrab.startScreenX) && Number.isFinite(e.screenX)
       && Math.hypot(e.screenX - S.dragGrab.startScreenX, e.screenY - S.dragGrab.startScreenY) >= 5) {
-      activateDragMotion(now());
+      pollDragCursor();
     }
     return;
   }

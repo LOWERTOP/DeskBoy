@@ -620,8 +620,10 @@ async function getRawActionMedia(spec, variantId, act) {
       const mf = media.frames[mi];
       const rawW = mf.source.naturalWidth || mf.source.width || 1;
       const rawH = mf.source.naturalHeight || mf.source.height || 1;
-      const effRef = inferLegacyRefSize(f.file, rawW, rawH, f, effectiveFrameParams(act, i));
-      if (effRef && !f.refSize) {
+      const effFrame = effectiveFrameParams(act, i);
+      const effRef = inferLegacyRefSize(f.file, rawW, rawH, f, effFrame);
+      const anyNoLegacy = !!(f.noLegacyRef || (effFrame && effFrame.noLegacyRef));
+      if (effRef && !f.refSize && !anyNoLegacy) {
         f.refSize = effRef;
         if (!userTouchedSinceLoad) {
           lastSavedManifestJson = JSON.stringify(buildExportManifest());
@@ -820,7 +822,8 @@ function effectiveFrameParams(act, frameIdx) {
     : (ov && Array.isArray(ov.frames) ? ov.frames[frameIdx] : null);
   if (frameOv && (Number.isFinite(frameOv.ax) || Number.isFinite(frameOv.ay)
     || Number.isFinite(frameOv.s) || Number.isFinite(Number(frameOv.rot))
-    || 'flipX' in frameOv || 'flipY' in frameOv)) {
+    || 'flipX' in frameOv || 'flipY' in frameOv
+    || 'noLegacyRef' in frameOv || Array.isArray(frameOv.refSize))) {
     return {
       ...f,
       ...(Number.isFinite(frameOv.ax) ? { ax: frameOv.ax } : {}),
@@ -828,7 +831,9 @@ function effectiveFrameParams(act, frameIdx) {
       ...(Number.isFinite(frameOv.s) ? { s: frameOv.s } : {}),
       ...(Number.isFinite(Number(frameOv.rot)) ? { rot: Number(frameOv.rot) } : {}),
       ...('flipX' in frameOv ? { flipX: !!frameOv.flipX } : {}),
-      ...('flipY' in frameOv ? { flipY: !!frameOv.flipY } : {})
+      ...('flipY' in frameOv ? { flipY: !!frameOv.flipY } : {}),
+      ...('noLegacyRef' in frameOv ? { noLegacyRef: !!frameOv.noLegacyRef } : {}),
+      ...(Array.isArray(frameOv.refSize) ? { refSize: frameOv.refSize.slice() } : {})
     };
   }
   if (frameIdx === 0 && isBuiltinDazhuang() && legacySharedApplies(act) === false) {
@@ -972,12 +977,15 @@ function buildExportManifest(variantIds = null) {
   if (curSpec.avatar) raw.avatar = curSpec.avatar;
   raw.defaultScale = curSpec.defaultScale;
   raw.defaultAction = curSpec.defaultAction;
+  raw.defaultLoop = curSpec.actions.filter(a => a.category !== 'trigger').map(a => a.id);
+  if (Number(curSpec.orderUpdatedAt) > 0) raw.orderUpdatedAt = Math.round(Number(curSpec.orderUpdatedAt));
   raw.canvas = { ...curSpec.canvas };
   const exportVariants = Array.isArray(variantIds) && variantIds.length
     ? curSpec.variants.filter(v => variantIds.includes(v.id))
     : curSpec.variants;
   raw.variants = exportVariants.map(v => {
     const vo = { id: v.id, name: v.name, dir: v.dir };
+    if (v.avatar) vo.avatar = v.avatar;
     if (v.fixedSocks) vo.fixedSocks = true;
     return vo;
   });
@@ -1448,12 +1456,15 @@ async function restoreHistorySnapshot(snap) {
       hasOverride: curSpec.hasOverride,
       baseUrl: curSpec.baseUrl,
       blobMap: curSpec.blobMap instanceof Map ? new Map(curSpec.blobMap) : curSpec.blobMap,
+      overrideFiles: curSpec.overrideFiles ? Array.from(curSpec.overrideFiles) : null,
       rawFileMap: curSpec.rawFileMap
     });
     curSpec.name = preserved.name;
     curSpec.avatar = preserved.avatar;
     curSpec.defaultScale = preserved.defaultScale;
     curSpec.defaultAction = preserved.defaultAction;
+    curSpec.defaultLoop = preserved.defaultLoop;
+    curSpec.orderUpdatedAt = preserved.orderUpdatedAt || 0;
     curSpec.canvas = preserved.canvas;
     curSpec.variants = preserved.variants;
     curSpec.bindings = preserved.bindings;
@@ -1658,13 +1669,31 @@ function bindThumbFallback(img, urls, spec, relFile) {
   else img.style.visibility = 'hidden';
 }
 
+let draggingActionId = null;
+
+function reorderActionByIndex(fromIdx, toIdx) {
+  if (!curSpec || fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+  if (fromIdx >= curSpec.actions.length || toIdx >= curSpec.actions.length) return;
+  const [moved] = curSpec.actions.splice(fromIdx, 1);
+  curSpec.actions.splice(toIdx, 0, moved);
+  curSpec.actionMap = new Map(curSpec.actions.map(a => [a.id, a]));
+  curSpec.orderUpdatedAt = Date.now();
+  renderActionList();
+  updateExportBox();
+  drawPreviews();
+  markDirtyAndScheduleAutoSave({ historyKey: 'reorder_actions' });
+  setToast(`已调整动作顺序：「${moved.label}」 → 第 ${toIdx + 1} 位`);
+}
+
 function renderActionList() {
   const list = $('poseList');
   list.innerHTML = '';
-  for (const act of curSpec.actions) {
+  const total = curSpec.actions.length;
+  curSpec.actions.forEach((act, idx) => {
     const item = document.createElement('div');
     item.className = 'pose-item' + (act.id === curActId ? ' active' : '');
     item.dataset.key = act.id;
+    item.draggable = total > 1;
     const f0 = act.frames[0] || {};
     const edited0 = editedAssets.get(assetKey(curVariant, f0.file));
     const thumbUrls = edited0 ? [edited0.thumbUrl] : resolveAssetUrls(curSpec, curVariant, f0.file, {
@@ -1687,15 +1716,67 @@ function renderActionList() {
           ${binds.map(b => `<span class="tag bind">${escHtml(b)}</span>`).join('')}
         </div>
         <div class="pose-coord">(${axStr}, ${ayStr}) · s=${sStr}</div>
-      </div>`;
+      </div>
+      ${total > 1 ? `<div class="pose-ord-btns">
+        <button type="button" data-move="-1" title="上移"${idx === 0 ? ' disabled' : ''}>↑</button>
+        <button type="button" data-move="1" title="下移"${idx === total - 1 ? ' disabled' : ''}>↓</button>
+      </div>` : ''}`;
     bindThumbFallback(item.querySelector('img'), thumbUrls, curSpec, f0.file);
     item.onclick = () => selectAction(act.id);
     item.oncontextmenu = ev => {
       ev.preventDefault();
       deleteActionById(act.id);
     };
+    item.querySelectorAll('[data-move]').forEach(btn => {
+      btn.onclick = ev => {
+        ev.stopPropagation();
+        const dir = Number(btn.dataset.move) || 0;
+        reorderActionByIndex(idx, idx + dir);
+      };
+    });
+    if (total > 1) {
+      item.addEventListener('dragstart', ev => {
+        draggingActionId = act.id;
+        item.classList.add('dragging');
+        if (ev.dataTransfer) {
+          ev.dataTransfer.effectAllowed = 'move';
+          try { ev.dataTransfer.setData('text/plain', act.id); } catch (_) {}
+        }
+      });
+      item.addEventListener('dragend', () => {
+        draggingActionId = null;
+        list.querySelectorAll('.pose-item').forEach(el => {
+          el.classList.remove('dragging', 'drag-over-top', 'drag-over-bot');
+        });
+      });
+      item.addEventListener('dragover', ev => {
+        if (!draggingActionId || draggingActionId === act.id) return;
+        ev.preventDefault();
+        const rect = item.getBoundingClientRect();
+        const before = ev.clientY < rect.top + rect.height * 0.5;
+        item.classList.toggle('drag-over-top', before);
+        item.classList.toggle('drag-over-bot', !before);
+      });
+      item.addEventListener('dragleave', () => {
+        item.classList.remove('drag-over-top', 'drag-over-bot');
+      });
+      item.addEventListener('drop', ev => {
+        ev.preventDefault();
+        item.classList.remove('drag-over-top', 'drag-over-bot');
+        const srcId = draggingActionId || (ev.dataTransfer && ev.dataTransfer.getData('text/plain'));
+        if (!srcId || srcId === act.id) return;
+        const fromIdx = curSpec.actions.findIndex(a => a.id === srcId);
+        let toIdx = curSpec.actions.findIndex(a => a.id === act.id);
+        if (fromIdx < 0 || toIdx < 0) return;
+        const rect = item.getBoundingClientRect();
+        const before = ev.clientY < rect.top + rect.height * 0.5;
+        if (!before) toIdx += 1;
+        if (fromIdx < toIdx) toIdx -= 1;
+        reorderActionByIndex(fromIdx, toIdx);
+      });
+    }
     list.appendChild(item);
-  }
+  });
 }
 
 function refreshListRow(actId) {
@@ -2659,26 +2740,36 @@ async function drawSeatPreview() {
     if (seq !== seatRenderSeq) return;
     if (gm[0]) ghost = { act: gAct, mf: gm[0], f: effectiveFrameParams(gAct, 0) };
   }
+  // 预览统一包住当前动作全部帧（及可选叠影），并以落地锚点 cv.anchorX 水平对称居中、cv.anchorY 垂直稳固
   let cur = null;
-  if (act) {
-    const media = await getActionMedia(curSpec, curVariant, act);
-    if (seq !== seatRenderSeq) return;
-    const tSec = performance.now() / 1000;
-    const picked = pickAnimFrame(media, act, tSec);
-    if (picked && picked.item) cur = { mf: picked.item, idx: picked.idx, f: effectiveFrameParams(act, picked.idx), tSec };
-  }
-  // 紧包实际预览图像与叠影，去掉模拟窗沿下方多余的空白灰色窗格
   let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
-  for (const it of [ghost, cur]) {
-    if (!it) continue;
-    const b = frameBounds(cv, it.mf, it.f);
+  let allMedia = [];
+  if (act) {
+    allMedia = await getActionMedia(curSpec, curVariant, act);
+    if (seq !== seatRenderSeq) return;
+    for (let mi = 0; mi < allMedia.length; mi++) {
+      const mItem = allMedia[mi];
+      if (!mItem) continue;
+      const b = frameBounds(cv, mItem, effectiveFrameParams(act, mi));
+      bx0 = Math.min(bx0, b.x0); by0 = Math.min(by0, b.y0);
+      bx1 = Math.max(bx1, b.x1); by1 = Math.max(by1, b.y1);
+    }
+  }
+  if (ghost) {
+    const b = frameBounds(cv, ghost.mf, ghost.f);
     bx0 = Math.min(bx0, b.x0); by0 = Math.min(by0, b.y0);
     bx1 = Math.max(bx1, b.x1); by1 = Math.max(by1, b.y1);
   }
+  if (act && allMedia.length) {
+    const tSec = performance.now() / 1000;
+    const picked = pickAnimFrame(allMedia, act, tSec);
+    if (picked && picked.item) cur = { mf: picked.item, idx: picked.idx, f: effectiveFrameParams(act, picked.idx), tSec };
+  }
   if (!Number.isFinite(bx0)) { bx0 = 0; by0 = 0; bx1 = cv.width; by1 = cv.anchorY; }
   const shelfMargin = 46;
-  bx0 = Math.min(bx0, cv.anchorX - 140);
-  bx1 = Math.max(bx1, cv.anchorX + 140);
+  const halfW = Math.max(140, cv.anchorX - bx0, bx1 - cv.anchorX);
+  bx0 = cv.anchorX - halfW;
+  bx1 = cv.anchorX + halfW;
   by1 = Math.max(by1, cv.anchorY + shelfMargin);
   const bw = Math.max(1, bx1 - bx0), bh = Math.max(1, by1 - by0);
   const pBody = c.parentElement;
@@ -2888,8 +2979,13 @@ function loadCharacterSpec(spec, labelInSession = null, sessionKey = null, prese
     hasOverride: !!spec.hasOverride,
     baseUrl: spec.baseUrl || '',
     blobMap: spec.blobMap || null,
+    overrideFiles: spec.overrideFiles ? Array.from(spec.overrideFiles) : null,
     rawFileMap: spec.rawFileMap || null
   });
+  // 多变体角色默认勾选「全变体」导出，避免其他变体的编辑被悄悄遗漏在本机
+  if ($('chkExportAllVariants')) {
+    $('chkExportAllVariants').checked = Array.isArray(curSpec.variants) && curSpec.variants.length > 1;
+  }
   selectedBox = null;
   boxInteract = null;
   previewBlinkCache = { key: '', canvas: null };
@@ -4179,7 +4275,33 @@ async function replaceCurrentImageFile(file) {
   if (prevRaw && prevRaw.source) {
     try { prevBounds = computeOpaqueBounds(prevRaw.source); } catch (_) { prevBounds = null; }
   }
-  const canvas = sourceToCanvas(decoded.frames[0].source);
+  const rawCanvas = sourceToCanvas(decoded.frames[0].source);
+  // 统一高清素材归一化：边长 > 640px 时裁剪透明边并等比缩放居中到 512×512 方形画布，彻底解除分辨率耦合
+  const normalizeHiResToSquare = (srcCanvas, sqSize = 512, innerMax = 488) => {
+    const sw = srcCanvas.width, sh = srcCanvas.height;
+    if (Math.max(sw, sh) <= 640) return { canvas: srcCanvas, normalized: false };
+    let ob = null;
+    try { ob = computeOpaqueBounds(srcCanvas); } catch (_) { ob = null; }
+    const cx0 = (ob && !ob.empty) ? ob.minX : 0;
+    const cy0 = (ob && !ob.empty) ? ob.minY : 0;
+    const cw = (ob && !ob.empty && ob.w > 0) ? ob.w : sw;
+    const ch = (ob && !ob.empty && ob.h > 0) ? ob.h : sh;
+    const k = Math.min(innerMax / Math.max(1, cw), innerMax / Math.max(1, ch));
+    const dw = Math.max(1, Math.round(cw * k));
+    const dh = Math.max(1, Math.round(ch * k));
+    const ox = Math.round((sqSize - dw) * 0.5);
+    const oy = Math.round((sqSize - dh) * 0.5);
+    const out = document.createElement('canvas');
+    out.width = sqSize;
+    out.height = sqSize;
+    const octx = out.getContext('2d');
+    octx.imageSmoothingEnabled = true;
+    octx.imageSmoothingQuality = 'high';
+    octx.drawImage(srcCanvas, cx0, cy0, cw, ch, ox, oy, dw, dh);
+    return { canvas: out, normalized: true };
+  };
+  const normRes = normalizeHiResToSquare(rawCanvas, 512, 488);
+  const canvas = normRes.canvas;
   const pngBytes = await canvasToPngBytes(canvas);
   const url = blobUrlFromBytes(pngBytes);
 
@@ -4306,7 +4428,8 @@ async function replaceCurrentImageFile(file) {
   // 避免闪屏后停留在空白/旧帧（drawEditor 本身离屏原子贴回、失败保留上一帧）
   setTimeout(() => { drawEditor(); drawPreviews(); }, 900);
   const multiTip = decoded.frames.length > 1 ? '（动图取首帧；如需追加全部帧请点「导入帧」）' : '';
-  setToast(`已替换当前帧图片（${canvas.width}×${canvas.height}）${multiTip}`);
+  const normTip = normRes.normalized ? ' · 已自动归一化至 1:1' : '';
+  setToast(`已替换当前帧图片（${canvas.width}×${canvas.height}${normTip}）${multiTip}`);
 }
 
 async function importFramesToCurrentAction(fileList) {
@@ -4985,6 +5108,8 @@ async function applyImportedJson(parsed) {
       cf.s = inf.s;
       if (Number.isFinite(inf.dur)) cf.dur = inf.dur;
       cf.refSize = nextRef;
+      if (inf.noLegacyRef) cf.noLegacyRef = true;
+      else delete cf.noLegacyRef;
     }
   }
   if (refSizeChanged) mediaCache.clear();
@@ -5457,7 +5582,24 @@ $('btnExportZip').onclick = async () => {
         if (act.projectile && act.projectile.file) await pushAsset(variantId, act.projectile.file);
       }
     }
-    if (curSpec.avatar) await pushAsset(variantIds[0], curSpec.avatar, firstMediaCanvas, curSpec.avatar);
+    if (curSpec.avatar) {
+      const avRel = curSpec.avatar;
+      if (curSpec.builtin && curSpec.id === 'dazhuang' && avRel === 'avatar_shy.png') {
+        try {
+          const resp = await fetch(`${assetRootFor(curSpec)}/avatar_shy.png`);
+          if (resp.ok) {
+            added.add(avRel);
+            entries.push({ path: avRel, data: new Uint8Array(await resp.arrayBuffer()) });
+          } else {
+            await pushAsset(variantIds[0], avRel, firstMediaCanvas, avRel);
+          }
+        } catch (_) {
+          await pushAsset(variantIds[0], avRel, firstMediaCanvas, avRel);
+        }
+      } else {
+        await pushAsset(variantIds[0], avRel, firstMediaCanvas, avRel);
+      }
+    }
 
     const blob = buildZipBlob(entries);
     const defaultName = exportAllVariants
@@ -5790,33 +5932,38 @@ function deleteActionById(actId) {
   if (curSpec.actions.length <= 1) {
     return setToast('至少保留一个动作，无法删除最后一个动作', true);
   }
-  showConfirm(`确定删除动作「${act.label}」（${act.id}）吗？关联的交互绑定也会一并解除。`, '删除动作', async () => {
-    const idx = curSpec.actions.findIndex(a => a.id === actId);
-    if (idx < 0) return;
-    curSpec.actions.splice(idx, 1);
-    curSpec.actionMap.delete(actId);
-    if (curSpec.bindings && typeof curSpec.bindings === 'object') {
-      for (const k of Object.keys(curSpec.bindings)) {
-        if (curSpec.bindings[k] === actId) delete curSpec.bindings[k];
+  openConfirmDialog({
+    title: '删除动作',
+    html: `确定删除动作「<b>${escHtml(act.label)}</b>」（${escHtml(act.id)}）吗？关联的交互绑定也会一并解除。`,
+    onConfirm: async () => {
+      const idx = curSpec.actions.findIndex(a => a.id === actId);
+      if (idx < 0) return;
+      curSpec.actions.splice(idx, 1);
+      curSpec.actionMap.delete(actId);
+      curSpec.orderUpdatedAt = Date.now();
+      if (curSpec.bindings && typeof curSpec.bindings === 'object') {
+        for (const k of Object.keys(curSpec.bindings)) {
+          if (curSpec.bindings[k] === actId) delete curSpec.bindings[k];
+        }
       }
+      const nextFallback = curSpec.actions[Math.min(idx, curSpec.actions.length - 1)]?.id || '';
+      if (curSpec.defaultAction === actId) {
+        curSpec.defaultAction = nextFallback;
+        if (!curSpec.bindings.default && nextFallback) curSpec.bindings.default = nextFallback;
+      }
+      for (const k of Array.from(frameMatteMap.keys())) {
+        const parts = k.split('::');
+        if (parts.length >= 3 && parts[1] === actId) frameMatteMap.delete(k);
+      }
+      const apModal = $('actionPropsModal');
+      if (apModal) apModal.hidden = true;
+      renderSourceSelectors();
+      renderActionList();
+      await selectAction(curActId === actId ? nextFallback : curActId, false);
+      updateExportBox();
+      markDirtyAndScheduleAutoSave();
+      setToast(`已删除动作「${act.label}」`);
     }
-    const nextFallback = curSpec.actions[Math.min(idx, curSpec.actions.length - 1)]?.id || '';
-    if (curSpec.defaultAction === actId) {
-      curSpec.defaultAction = nextFallback;
-      if (!curSpec.bindings.default && nextFallback) curSpec.bindings.default = nextFallback;
-    }
-    for (const k of Array.from(frameMatteMap.keys())) {
-      const parts = k.split('::');
-      if (parts.length >= 3 && parts[1] === actId) frameMatteMap.delete(k);
-    }
-    const apModal = $('actionPropsModal');
-    if (apModal) apModal.hidden = true;
-    renderSourceSelectors();
-    renderActionList();
-    await selectAction(curActId === actId ? nextFallback : curActId, false);
-    updateExportBox();
-    markDirtyAndScheduleAutoSave();
-    setToast(`已删除动作「${act.label}」`);
   });
 }
 

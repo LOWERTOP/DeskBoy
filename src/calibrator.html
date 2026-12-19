@@ -108,14 +108,15 @@
     padding: 6px 10px;
     border-bottom: 1px solid var(--border);
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    gap: 5px 6px;
     font-size: 11.5px;
     color: var(--muted);
     background: rgba(255, 255, 255, 0.02);
   }
-  .aside-head button { padding: 2px 8px; font-size: 11.5px; height: 24px; }
+  .aside-head button { padding: 2px 7px; font-size: 11px; height: 24px; }
   aside {
     background: var(--panel);
     display: flex;
@@ -153,6 +154,26 @@
   }
   .pose-item:hover { background: rgba(255,255,255,0.04); }
   .pose-item.active { background: rgba(56,189,248,0.14); border-color: var(--accent); }
+  .pose-item.dragging { opacity: 0.45; }
+  .pose-item.drag-over-top { border-top: 2px solid var(--accent); }
+  .pose-item.drag-over-bot { border-bottom: 2px solid var(--accent); }
+  .pose-ord-btns {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    opacity: 0;
+    transition: opacity 0.12s ease;
+    flex-shrink: 0;
+  }
+  .pose-item:hover .pose-ord-btns,
+  .pose-item.active .pose-ord-btns { opacity: 1; }
+  .pose-ord-btns button {
+    padding: 0 4px;
+    font-size: 10px;
+    line-height: 13px;
+    height: 15px;
+    border-radius: 3px;
+  }
   .pose-item img {
     width: 34px; height: 38px; object-fit: contain;
     background-image:
@@ -609,7 +630,6 @@
     <button id="btnRenameChar" title="重命名当前自定义角色">重命名</button>
     <button id="btnNewChar" class="primary" title="新建自定义角色（选择至少一张初始图片，自动附带基础 3 动作）">新增角色</button>
     <button id="btnDeleteChar" class="danger" title="删除当前自定义角色">删除角色</button>
-    <button id="btnDeleteActTop" class="danger" title="删除当前选中的动作">删除当前动作</button>
     <button id="btnResetBuiltin" class="danger" title="清除已保存的自定义覆盖，恢复原装大壮默认参数与素材">恢复原装默认</button>
   </div>
   <div class="field">
@@ -635,10 +655,11 @@
       <label>脚底 Y <input type="number" id="cFeet" min="0" max="2048"></label>
     </div>
     <div class="aside-head">
-      <span>动作列表</span>
-      <div style="display:flex;gap:4px">
+      <span>动作列表（可拖动排序）</span>
+      <div style="display:flex;gap:4px;flex-wrap:wrap">
         <button id="btnAddBase3Actions" title="一键添加「清凉·光脚」的拎起拖拽、抛出飞行、落地翻滚三个基础动作到列表末尾">+基础3动作</button>
         <button id="btnAddActionLeft" class="primary" title="新增动作（选择一张或多张图片/动图）">+ 新建动作</button>
+        <button id="btnDeleteActTop" class="danger" title="删除当前选中的动作">删当前动作</button>
       </div>
     </div>
     <div class="pose-list" id="poseList"></div>

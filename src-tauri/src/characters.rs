@@ -1078,7 +1078,7 @@ fn sanitize_manifest_assets(stage_dir: &Path, manifest: &mut serde_json::Value) 
         .to_string();
     if resolve_existing_rel(&cur_avatar).is_none() {
         let replacement = fallback_by_basename(&cur_avatar)
-            .or(first_action_file)
+            .or(first_action_file.clone())
             .or_else(|| all_images.first().map(|(rel, _)| rel.clone()));
         if let Some(av) = replacement {
             if let Some(obj) = manifest.as_object_mut() {

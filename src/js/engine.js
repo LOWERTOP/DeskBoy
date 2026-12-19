@@ -137,6 +137,8 @@ export class Engine {
     this.scaleCache = new Map();
     this.hip = HIP_RATIO;
     this._origCanvas = null;
+    this._onDragSpinPadSync = null;
+    this._dragPadDeferred = false;
     this.charSpec = BUILTIN_DAZHUANG;
     this.charId = BUILTIN_DAZHUANG.id;
     this.variantId = DEFAULT_SKIN;
@@ -455,6 +457,8 @@ export class Engine {
     this.headTopY = headTopY;
     this.feetY = feetY;
     this._origCanvas = null;
+    this._onDragSpinPadSync = null;
+    this._dragPadDeferred = false;
     this.hip = clamp(anchorY / CH, 0.3, 0.9);
     this.sprites = new Map();
     this.closed = new Map();
@@ -493,6 +497,13 @@ export class Engine {
           }
           if (!Number.isFinite(ax)) ax = fit.ax;
           if (!Number.isFinite(ay)) ay = fit.ay;
+        }
+        // 高清图防巨图兜底：若任意未规范化帧的实际绘制尺寸远超角色画布（>1.85x），等比收敛至画布内并保留原图锚点比例
+        const maxDrawW = CW * 1.85;
+        const maxDrawH = CH * 1.85;
+        if (iw * s > maxDrawW || ih * s > maxDrawH) {
+          const clampK = Math.min(CW / Math.max(1, iw * s), CH / Math.max(1, ih * s));
+          s = Math.max(0.01, s * clampK);
         }
         const rot = (skinPose && Number.isFinite(Number(skinPose.rot))) ? Number(skinPose.rot) : (fe.rot || 0);
         const flipX = skinPose && 'flipX' in skinPose ? !!skinPose.flipX : !!fe.flipX;
@@ -596,11 +607,14 @@ export class Engine {
         let closedCanvas = null;
         if (idx === 0 && closedImg) {
           const cw = sourceWidth(closedImg), ch = sourceHeight(closedImg);
+          const closedRf = (cw > 0 && ch > 0 && (Math.abs(cw - iw) > 2 || Math.abs(ch - ih) > 2))
+            ? { ...rf, iw: cw, ih: ch, s: rf.s * Math.min(iw / cw, ih / ch), ax: rf.ax * (cw / iw), ay: rf.ay * (ch / ih) }
+            : rf;
           closedCanvas = makeCanvas(CW, CH);
           const ccx = closedCanvas.getContext('2d');
           ccx.imageSmoothingEnabled = true;
           ccx.imageSmoothingQuality = 'high';
-          drawTransformed(ccx, closedImg, cw, ch, rf);
+          drawTransformed(ccx, closedImg, cw, ch, closedRf);
         } else if (autoClosedRaw.has(`${act.id}#${idx}`) || (idx === 0 && autoClosedRaw.has(act.id))) {
           const rc = autoClosedRaw.get(`${act.id}#${idx}`) || autoClosedRaw.get(act.id);
           closedCanvas = makeCanvas(CW, CH);
@@ -734,9 +748,31 @@ export class Engine {
     const tr = this.poseTransform.get(key);
     if (!tr) return [nx, ny];
     const es = tr.effS ?? tr.s;
-    const rx = nx * tr.rawCW - tr.rawOffX;
-    const ry = ny * tr.rawCH - tr.rawOffY;
-    return [(tr.dx + rx * es) / this.CW, (tr.dy + ry * es) / this.CH];
+    const rawW = Math.max(1, tr.rawCW || this.CW);
+    const rawH = Math.max(1, tr.rawCH || this.CH);
+    const effOffX = Math.abs(tr.rawOffX || 0) > rawW * 0.65 ? 0 : (tr.rawOffX || 0);
+    const effOffY = Math.abs(tr.rawOffY || 0) > rawH * 0.65 ? 0 : (tr.rawOffY || 0);
+    const rx = nx * rawW - effOffX;
+    const ry = ny * rawH - effOffY;
+    const ox = (tr.dx + rx * es) / Math.max(1, this.CW);
+    const oy = (tr.dy + ry * es) / Math.max(1, this.CH);
+    // 若高清图替换导致归一化坐标飞出画布，回落至角色实际锚点与头脚高度范围
+    if (ox < -0.15 || ox > 1.15 || oy < -0.15 || oy > 1.15) {
+      const top = clamp((this.headTopY || 0) / Math.max(1, this.CH), 0.05, 0.5);
+      const bot = clamp((this.feetY || this.CH) / Math.max(1, this.CH), 0.5, 0.98);
+      return [clamp(nx, 0.08, 0.92), top + clamp(ny, 0, 1) * (bot - top)];
+    }
+    return [ox, oy];
+  }
+
+  // 特效显示缩放系数：严格跟随角色在屏幕上的实际显示高度，与素材原始分辨率解耦
+  effectScale() {
+    const dpr = this.dpr || 1;
+    const bodyFrac = clamp(((this.feetY || this.CH * 0.9) - (this.headTopY || this.CH * 0.14)) / Math.max(1, this.CH), 0.25, 1.0);
+    const bodyPx = this.petH * bodyFrac;
+    const refPx = 480; // 标准大壮 (feetY 605 - headTopY 125)
+    const es = bodyPx > 1 ? bodyPx / refPx : this.petH / 712;
+    return clamp(es, 0.08 * dpr, 8 * dpr);
   }
 
   _mapNormBox(key, [x0, y0, x1, y1]) {
@@ -914,7 +950,10 @@ export class Engine {
       this.fx = [];
       this.sweatDrops = [];
     }
-    if (this.dragging) this.setDragSpinPad(true);
+    if (this.dragging) {
+      if (this._onDragSpinPadSync) this._onDragSpinPadSync();
+      else this.setDragSpinPad(true);
+    }
   }
 
   _scaleTo(src, tw, th) {
@@ -1036,7 +1075,7 @@ export class Engine {
    * 拖拽旋转外扩画布：按抓取点到挣扎动作包围盒的最大旋转半径给四周补齐留白，
    * 支持 360° 倒立与连续无限旋转不裁脚/不裁头；只改主画布尺寸，不清空缓存。
    */
-  setDragSpinPad(on) {
+  setDragSpinPad(on, opts = {}) {
     let padLc = 0, padRc = 0, padTc = 0, padBc = 0;
     if (on && this.Wc > 0 && this.petHc > 0) {
       const m = this._clampedDragMetrics();
@@ -1053,7 +1092,7 @@ export class Engine {
     const changed = padLc !== this.spinPadLc || padRc !== this.spinPadRc
       || padTc !== this.spinPadTc || padBc !== this.spinPadBc;
     if (!changed) return { padLc, padRc, padTc, padBc, changed: false };
-    const prevSnap = this._stageRendered ? this._snapshotPet() : null;
+    const prevSnap = (!opts.deferShift && this._stageRendered) ? this._snapshotPet() : null;
     this.hitMaskCache.clear();
     this._stageMaskKey = '';
     const dpr = this.dpr || 1;
@@ -1067,23 +1106,45 @@ export class Engine {
     this.spinPadR = Math.round(padRc * dpr);
     this.spinPadT = Math.round(padTc * dpr);
     this.spinPadB = Math.round(padBc * dpr);
-    const totalW = this.W + this.spinPadL + this.spinPadR;
-    const totalH = this.H + this.spinPadT + this.spinPadB;
-    const totalWc = this.Wc + padLc + padRc;
-    const totalHc = this.Hc + padTc + padBc;
-    this.canvas.width = Math.max(1, totalW);
-    this.canvas.height = Math.max(1, totalH);
-    this.canvas.style.width = (totalWc * cssK).toFixed(2) + 'px';
-    this.canvas.style.height = (totalHc * cssK).toFixed(2) + 'px';
-    this.ctx.imageSmoothingQuality = 'high';
-    if (prevSnap) {
-      this.ctx.drawImage(prevSnap, this.spinPadL, this.spinPadT + this.headroom);
-      this._stageRendered = true;
+    if (!opts.deferShift) {
+      this._dragPadDeferred = false;
+      const totalW = this.W + this.spinPadL + this.spinPadR;
+      const totalH = this.H + this.spinPadT + this.spinPadB;
+      const totalWc = this.Wc + padLc + padRc;
+      const totalHc = this.Hc + padTc + padBc;
+      this.canvas.width = Math.max(1, totalW);
+      this.canvas.height = Math.max(1, totalH);
+      this.canvas.style.width = (totalWc * cssK).toFixed(2) + 'px';
+      this.canvas.style.height = (totalHc * cssK).toFixed(2) + 'px';
+      this.ctx.imageSmoothingQuality = 'high';
+      if (prevSnap) {
+        this.ctx.drawImage(prevSnap, this.spinPadL, this.spinPadT + this.headroom);
+        this._stageRendered = true;
+      } else {
+        this._stageRendered = false;
+      }
     } else {
-      this._stageRendered = false;
+      this._dragPadDeferred = true;
     }
     this._dirty = true;
     return { padLc, padRc, padTc, padBc, changed: true };
+  }
+
+  commitDragSpinPadCanvas() {
+    this._dragPadDeferred = false;
+    const dpr = this.dpr || 1;
+    const webDpr = this._webDpr || dpr;
+    const cssK = dpr / webDpr;
+    const totalW = this.W + this.spinPadL + this.spinPadR;
+    const totalH = this.H + this.spinPadT + this.spinPadB;
+    const totalWc = this.Wc + this.spinPadLc + this.spinPadRc;
+    const totalHc = this.Hc + this.spinPadTc + this.spinPadBc;
+    if (this.canvas.width !== Math.max(1, totalW)) this.canvas.width = Math.max(1, totalW);
+    if (this.canvas.height !== Math.max(1, totalH)) this.canvas.height = Math.max(1, totalH);
+    this.canvas.style.width = (totalWc * cssK).toFixed(2) + 'px';
+    this.canvas.style.height = (totalHc * cssK).toFixed(2) + 'px';
+    this.ctx.imageSmoothingQuality = 'high';
+    this._dirty = true;
   }
 
   layout() {
@@ -1442,7 +1503,7 @@ export class Engine {
     if (now - this.handT0 >= HAND_TAP_DUR || now < this.handT0) return;
     const p = (now - this.handT0) / HAND_TAP_DUR;
     const amt = Math.sin(Math.PI * clamp(p, 0, 1));
-    const dy = Math.round(Math.max(1, 3 * this.ps) * amt);
+    const dy = Math.round(Math.max(1, 3 * this.effectScale()) * amt);
     if (dy <= 0) return;
     const boxL = (cfg && cfg.boxL) || DEFAULT_HAND_BOX_L;
     const boxR = (cfg && cfg.boxR) || DEFAULT_HAND_BOX_R;
@@ -1470,7 +1531,7 @@ export class Engine {
     const p = this.scratchT0 > 0 ? (now - this.scratchT0) / SCRATCH_DUR : 2;
     if (p >= 0 && p <= 1) {
       const env = Math.sin(Math.PI * p);
-      const amp = Math.max(1.5, 3 * this.ps) * env;
+      const amp = Math.max(1.5 * (this.dpr || 1), 3 * this.effectScale()) * env;
       const ph = now * Math.PI * 2 * 5;
       const dx = Math.round(amp * Math.sin(ph));
       const dy = Math.round(amp * 0.8 * (Math.cos(ph) - 1));
@@ -1577,7 +1638,7 @@ export class Engine {
     this.keyTimes.push(now);
     if (this.keyTimes.length > 60) this.keyTimes.shift();
     const [row, frac] = keyPos(ch);
-    const size = Math.max(16, 46 * this.ps);
+    const size = Math.max(16 * (this.dpr || 1), 46 * this.effectScale());
     const typingId = this.resolveBinding('typing') || this.act;
     const meta = this.getActionMeta(typingId);
     const bCfg = meta && meta.effects && meta.effects.typingBubbles;
@@ -1731,7 +1792,7 @@ export class Engine {
     const cx = x0 + w * 0.5, cy = y0 + h * 0.5;
     const mode = ['sway', 'nod', 'rotate', 'breath'].includes(effCfg.mode) ? effCfg.mode : 'sway';
     const rawAmp = Number(effCfg.amp) > 0 ? Number(effCfg.amp) : 6;
-    const amp = Math.max(0.5, rawAmp * this.ps);
+    const amp = Math.max(0.5 * (this.dpr || 1), rawAmp * this.effectScale());
     const period = Math.max(0.4, Number(effCfg.period) > 0 ? Number(effCfg.period) : 3);
     const qStep = this._microQuantizedStep(now, period);
     const ph = (qStep / 20) * Math.PI * 2;
@@ -1848,7 +1909,7 @@ export class Engine {
     const [mx, my] = this._mapNormPt(this.act, origin[0], origin[1]);
     const bx = this.W * mx;
     const by = this.headroom + this.petH * my;
-    const k = Math.max(0.6, this.ps * 1.5);
+    const k = Math.max(0.6 * (this.dpr || 1), this.effectScale() * 1.5);
     const period = 2.6;
     ctx.save();
     for (let i = 0; i < 3; i++) {
@@ -1902,12 +1963,13 @@ export class Engine {
     ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
     ctx.fill();
     // 外层光环与旋转能量弧
-    ctx.lineWidth = Math.max(2.5, 4 * this.ps);
+    const es = this.effectScale();
+    ctx.lineWidth = Math.max(2.5, 4 * es);
     ctx.strokeStyle = 'rgba(200,244,255,0.92)';
     ctx.beginPath();
     ctx.ellipse(cx, cy, rx * 0.94, ry * 0.94, 0, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.lineWidth = Math.max(1.8, 2.8 * this.ps);
+    ctx.lineWidth = Math.max(1.8, 2.8 * es);
     ctx.strokeStyle = 'rgba(125,211,252,0.88)';
     ctx.beginPath();
     ctx.ellipse(cx, cy, rx * 0.78, ry * 0.84, now * 3.4, 0, Math.PI * 1.35);
@@ -1956,6 +2018,7 @@ export class Engine {
 
   // ---------- 每帧合成 ----------
   render(now) {
+    if (this._dragPadDeferred) return;
     this._dirty = false;
     this._lastPeekTilt = this.peekTilt || 0;
     this._lastThrowMirror = !!this.throwMirror;
@@ -2210,14 +2273,15 @@ export class Engine {
   }
 
   _drawDizzy(ctx, now, intensity, cfg) {
-    const k = this.ps * 1.35;
+    const es = this.effectScale();
+    const k = es * 1.35;
     const origin = (cfg && cfg.origin) || [0.5, 0.14];
     const [mx, my] = (cfg && cfg.origin)
       ? this._mapNormPt(this.act, origin[0], origin[1])
       : origin;
     const cx = this.W * mx;
     const cy = Math.max(8 * k, this.headroom + this.petH * my);
-    const orbit = Math.max(10, 44 * this.ps);
+    const orbit = Math.max(10 * (this.dpr || 1), 44 * es);
     const speed = 2.6;
     ctx.save();
     for (let i = 0; i < 3; i++) {
@@ -2234,7 +2298,7 @@ export class Engine {
 
   _drawSweat(ctx, now, cfg) {
     const s = this.sweat;
-    const k = Math.max(0.35, this.ps * 1.25);
+    const k = Math.max(0.35 * (this.dpr || 1), this.effectScale() * 1.25);
     const interval = 0.62 - 0.48 * s;
     if (s > 0.02 && now - this.lastSweatSpawn >= interval) {
       this.lastSweatSpawn = now;
@@ -2280,7 +2344,7 @@ export class Engine {
   _drawBubbles(ctx, now) {
     if (!this.bubbles.length) return;
     this.bubbles = this.bubbles.filter(b => now - b.t0 < BUBBLE_LIFE);
-    const size = Math.max(16, 46 * this.ps);
+    const size = Math.max(16 * (this.dpr || 1), 46 * this.effectScale());
     for (const b of this.bubbles) {
       const p = (now - b.t0) / BUBBLE_LIFE;
       const alpha = Math.min(1, p / 0.12) * (1 - Math.pow(p, 1.6));
@@ -2302,7 +2366,7 @@ export class Engine {
       const w = Math.min(maxW, Math.max(size, fitTw + pad * 2));
       const h = size;
       const rise = this.petH * 0.20 * p;
-      const x = clamp(b.x + 2 * this.ps * p - w / 2, 2, Math.max(2, this.W - w - 2));
+      const x = clamp(b.x + 2 * this.effectScale() * p - w / 2, 2, Math.max(2, this.W - w - 2));
       const y = clamp(b.y - rise - h / 2, 2, Math.max(2, this.H - h - 2));
       ctx.fillStyle = 'rgba(252,253,255,0.94)';
       ctx.strokeStyle = 'rgba(64,78,104,1)';
@@ -2324,10 +2388,11 @@ export class Engine {
     for (const n of this.notes) {
       const p = (now - n.t0) / n.life;
       const alpha = p < 0.15 ? p / 0.15 : 1 - (p - 0.15) / 0.85;
-      const px = Math.max(12, 44 * this.ps * (1 + 0.15 * Math.sin(p * Math.PI * 3)));
+      const es = this.effectScale();
+      const px = Math.max(12 * (this.dpr || 1), 44 * es * (1 + 0.15 * Math.sin(p * Math.PI * 3)));
       const margin = px * 0.6 + 2;
-      const nx = clamp(n.x + Math.sin(p * Math.PI * 3.2) * 6 * this.ps, margin, Math.max(margin, this.W - margin));
-      const ny = clamp(n.y - p * 46 * this.ps, margin, Math.max(margin, this.H - margin));
+      const nx = clamp(n.x + Math.sin(p * Math.PI * 3.2) * 6 * es, margin, Math.max(margin, this.W - margin));
+      const ny = clamp(n.y - p * 46 * es, margin, Math.max(margin, this.H - margin));
       ctx.save();
       ctx.globalAlpha = clamp(alpha, 0, 1);
       ctx.font = `600 ${px}px ${FONT_STACK}`;
@@ -2342,7 +2407,7 @@ export class Engine {
   _drawFx(ctx, now) {
     if (!this.fx.length) return;
     this.fx = this.fx.filter(f => now - f.t0 < FX_DUR);
-    const k = this.ps * 1.5;
+    const k = this.effectScale() * 1.5;
     for (const f of this.fx) {
       const t = clamp((now - f.t0) / FX_DUR, 0, 1);
       const fade = Math.pow(1 - t, 1.5);
@@ -2411,7 +2476,7 @@ export class Engine {
       this._lastBoardIdx = idx;
       b = { text: SIGN_PHRASES[idx], t0: now, dur: SIGN_PHRASE_DUR };
     }
-    let px = Math.round(clamp(34 * this.ps, 12, Math.max(26, 26 * (this.dpr || 1))));
+    let px = Math.round(clamp(34 * this.effectScale(), 12 * (this.dpr || 1), Math.max(26, 26 * (this.dpr || 1))));
     const minPx = Math.max(10, Math.round(px * 0.72));
     ctx.save();
     const headTop = this.headroom + Math.round(this.headTopY * (this.petH / this.CH));
@@ -2459,7 +2524,7 @@ export class Engine {
     const tw = Math.max(...lines.map(l => ctx.measureText(l).width), 0);
     const baseW = grip
       ? Math.min(maxBoardW, (grip.rx - grip.lx) * 1.25)
-      : Math.min(maxBoardW, 120 * Math.max(this.dpr || 1, this.ps));
+      : Math.min(maxBoardW, 120 * Math.max(this.dpr || 1, this.effectScale()));
     const bw = Math.min(maxBoardW, Math.max(baseW, tw + pad * 2));
     const bh = Math.min(maxBoardH, Math.round(lines.length * lh + pad * 1.6));
     const cx = grip ? (grip.lx + grip.rx) / 2 : this.W / 2;
@@ -2488,7 +2553,7 @@ export class Engine {
     if (now - o.t0 > o.dur) { this.osd = null; return; }
     const p = (now - o.t0) / o.dur;
     const alpha = p < 0.1 ? p / 0.1 : p > 0.75 ? (1 - p) / 0.25 : 1;
-    let px = Math.round(clamp(30 * this.ps, 12, 22));
+    let px = Math.round(clamp(30 * this.effectScale(), 12 * (this.dpr || 1), 22 * (this.dpr || 1)));
     const label = String(o.text == null ? '' : o.text);
     const maxW = Math.max(48, this.W - 12);
     const headTop = this.headroom + Math.round(this.headTopY * (this.petH / this.CH));

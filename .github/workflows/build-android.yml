@@ -1,9 +1,7 @@
 name: Build Android Release
 
 on:
-  push:
-    tags:
-      - 'v*'
+  # 主分支已舍弃自动构建安卓版本，仅保留手动触发以防误影响历史配置
   workflow_dispatch:
 
 permissions:
