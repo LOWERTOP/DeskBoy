@@ -944,7 +944,7 @@ async function fitZoomToView() {
   const wrap = $('canvasWrap');
   const availW = Math.max(120, wrap.clientWidth - 48);
   const availH = Math.max(120, wrap.clientHeight - 48);
-  const fv = computeEditorView(mf, effectiveFrameParams(act, curFrameIdx), 1);
+  const fv = computeEditorView(mf, effectiveFrameParams(act, curFrameIdx), 1, act);
   const fit = Math.min(availW / (fv.bw * fv.fs), availH / (fv.bh * fv.fs));
   setZoom(clamp(Math.round(fit * 100) / 100, 0.05, 8));
 }
@@ -1859,8 +1859,9 @@ function drawCrosshair(ctx, x, y, color, label) {
 
 
 // 编辑器变换映射：图像坐标经镜像/绕锚点旋转/体型缩放 s 后落到画布，
-// 画布尺寸取变换后包围盒不裁切；编辑逻辑仍用图像坐标，指针逆变换回图像坐标。
-function computeEditorView(mf, f, zoomVal) {
+// 画布尺寸取图像与全部可见选区框（含手柄与旋转钮）的联合包围盒，避免超界选区被裁切；
+// 编辑逻辑仍用图像坐标，指针逆变换回图像坐标。
+function computeEditorView(mf, f, zoomVal, act = null) {
   const ax = Number.isFinite(f.ax) ? f.ax : mf.w * 0.5;
   const ay = Number.isFinite(f.ay) ? f.ay : mf.h * 0.85;
   const fs = Number.isFinite(f.s) && f.s > 0 ? f.s : 1;
@@ -1868,17 +1869,49 @@ function computeEditorView(mf, f, zoomVal) {
   const rad = rot * Math.PI / 180;
   const cosA = Math.cos(rad), sinA = Math.sin(rad);
   const fx = f.flipX ? -1 : 1, fy = f.flipY ? -1 : 1;
-  const pts = [[0,0],[mf.w,0],[0,mf.h],[mf.w,mf.h]].map(([x,y]) => {
+  const toView = (x, y) => {
     const px = (x - ax) * fx, py = (y - ay) * fy;
     return [px * cosA - py * sinA, px * sinA + py * cosA];
-  });
-  const minX = Math.min(...pts.map(q=>q[0])), minY = Math.min(...pts.map(q=>q[1]));
-  const bw = Math.max(1, Math.max(...pts.map(q=>q[0])) - minX);
-  const bh = Math.max(1, Math.max(...pts.map(q=>q[1])) - minY);
+  };
+  const imgPts = [[0,0],[mf.w,0],[0,mf.h],[mf.w,mf.h]].map(([x,y]) => toView(x, y));
+  const imgMinX = Math.min(...imgPts.map(q=>q[0])), imgMaxX = Math.max(...imgPts.map(q=>q[0]));
+  const imgMinY = Math.min(...imgPts.map(q=>q[1])), imgMaxY = Math.max(...imgPts.map(q=>q[1]));
+  let minX = imgMinX, maxX = imgMaxX, minY = imgMinY, maxY = imgMaxY;
   const rawK = zoomVal * fs;
+  const safeK = Math.max(0.08, rawK);
+  const maxPad = Math.max(mf.w, mf.h) * 0.5;
+  const handleDist = Math.min(maxPad, 28 / safeK);
+  const boxPad = Math.min(maxPad, 22 / safeK);
+  const expandWithPt = (vx, vy, pad = 0) => {
+    if (vx - pad < minX) minX = vx - pad;
+    if (vx + pad > maxX) maxX = vx + pad;
+    if (vy - pad < minY) minY = vy - pad;
+    if (vy + pad > maxY) maxY = vy + pad;
+  };
+  if (act) {
+    for (const item of listVisibleBoxes(act, mf)) {
+      const obb = item.obb;
+      const br = (obb.deg || 0) * Math.PI / 180;
+      const bc = Math.cos(br), bs = Math.sin(br);
+      const hw = obb.w * 0.5, hh = obb.h * 0.5;
+      for (const [lx, ly] of [[-hw,-hh],[hw,-hh],[hw,hh],[-hw,hh],[0,-hh - handleDist]]) {
+        const [vx, vy] = toView(obb.cx + lx * bc - ly * bs, obb.cy + lx * bs + ly * bc);
+        expandWithPt(vx, vy, boxPad);
+      }
+    }
+  }
+  if (typeof boxInteract !== 'undefined' && boxInteract && boxInteract.op === 'create') {
+    for (const [ix, iy] of [[boxInteract.x0, boxInteract.y0], [boxInteract.x1, boxInteract.y1]]) {
+      const [vx, vy] = toView(ix, iy);
+      expandWithPt(vx, vy, boxPad * 0.6);
+    }
+  }
+  const hasExtraMargin = minX < imgMinX - 0.5 || minY < imgMinY - 0.5 || maxX > imgMaxX + 0.5 || maxY > imgMaxY + 0.5;
+  const bw = Math.max(1, maxX - minX);
+  const bh = Math.max(1, maxY - minY);
   const maxBitK = Math.min(MAX_EDITOR_CANVAS_DIM / bw, MAX_EDITOR_CANVAS_DIM / bh);
   const k = Math.min(rawK, maxBitK);
-  return { k, rawK, ax, ay, minX, minY, rot, flipX: !!f.flipX, flipY: !!f.flipY, bw, bh, fs };
+  return { k, rawK, ax, ay, minX, minY, rot, flipX: !!f.flipX, flipY: !!f.flipY, bw, bh, fs, hasExtraMargin };
 }
 function imgToCanvasPt(x, y) {
   const v = editorView;
@@ -1927,7 +1960,7 @@ async function drawEditor() {
   applyCanvasBgClass();
   const f = effectiveFrameParams(act, curFrameIdx);
   lastEditorParams = { ...f };
-  editorView = computeEditorView(mf, f, zoom);
+  editorView = computeEditorView(mf, f, zoom, act);
   const v = editorView;
   const tw = Math.max(1, Math.round(v.bw * v.k));
   const th = Math.max(1, Math.round(v.bh * v.k));
@@ -1943,6 +1976,30 @@ async function drawEditor() {
   ctx.translate(-v.ax, -v.ay);
   ctx.drawImage(mf.source, 0, 0, mf.w, mf.h);
   ctx.restore();
+  if (v.hasExtraMargin) {
+    const ic = [[0,0],[mf.w,0],[mf.w,mf.h],[0,mf.h]].map(([ix, iy]) => imgToCanvasPt(ix, iy));
+    ctx.save();
+    ctx.fillStyle = 'rgba(10, 12, 16, 0.45)';
+    ctx.beginPath();
+    ctx.rect(0, 0, tw, th);
+    ctx.moveTo(ic[0][0], ic[0][1]);
+    ctx.lineTo(ic[1][0], ic[1][1]);
+    ctx.lineTo(ic[2][0], ic[2][1]);
+    ctx.lineTo(ic[3][0], ic[3][1]);
+    ctx.closePath();
+    ctx.fill('evenodd');
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.72)';
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(ic[0][0], ic[0][1]);
+    ctx.lineTo(ic[1][0], ic[1][1]);
+    ctx.lineTo(ic[2][0], ic[2][1]);
+    ctx.lineTo(ic[3][0], ic[3][1]);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.restore();
+  }
 
   const ax = Number.isFinite(f.ax) ? f.ax : Math.round(mf.w * 0.5);
   const ay = Number.isFinite(f.ay) ? f.ay : Math.round(mf.h * 0.85);
@@ -2309,7 +2366,10 @@ function drawMicroOverlays(ctx, mf) {
     const angText = Math.abs(obb.deg || 0) >= 0.5 ? ` ${Math.round(obb.deg)}°` : '';
     ctx.fillStyle = color;
     ctx.font = '600 12px "Microsoft YaHei UI", sans-serif';
-    ctx.fillText(label + angText, corners[0][0] + 2, corners[0][1] - 6);
+    const fullLbl = label + angText;
+    const lx = clamp(corners[0][0] + 2, 4, Math.max(4, ctx.canvas.width - ctx.measureText(fullLbl).width - 6));
+    const ly = clamp(corners[0][1] - 6, 14, Math.max(14, ctx.canvas.height - 4));
+    ctx.fillText(fullLbl, lx, ly);
     if (showHandles) {
       const topMid = localPt(0, -hh);
       const rotPt = localPt(0, -hh - 22 / editorK());
@@ -6037,6 +6097,26 @@ function wireActionPropsAndJsonUI() {
 }
 
 async function boot() {
+  const OPTS_COLLAPSED_KEY = 'deskboy_calibrator_opts_collapsed_v1';
+  const subbar = $('editorSubbar');
+  const btnToggleSubbar = $('btnToggleSubbar');
+  const applySubbarCollapsed = (collapsed, save = false) => {
+    if (!subbar || !btnToggleSubbar) return;
+    subbar.classList.toggle('opts-collapsed', !!collapsed);
+    btnToggleSubbar.textContent = collapsed ? '展开选项 ▾' : '收起选项 ▴';
+    btnToggleSubbar.classList.toggle('active', !!collapsed);
+    if (save) {
+      try { localStorage.setItem(OPTS_COLLAPSED_KEY, collapsed ? '1' : '0'); } catch (_) {}
+    }
+  };
+  if (subbar && btnToggleSubbar) {
+    let initCollapsed = false;
+    try { initCollapsed = localStorage.getItem(OPTS_COLLAPSED_KEY) === '1'; } catch (_) {}
+    applySubbarCollapsed(initCollapsed, false);
+    btnToggleSubbar.onclick = () => applySubbarCollapsed(!subbar.classList.contains('opts-collapsed'), true);
+  }
+  if ($('gridCanvas')) $('gridCanvas').style.display = previewTab === 'grid' ? 'block' : 'none';
+  if ($('seatCanvas')) $('seatCanvas').style.display = previewTab === 'seat' ? 'block' : 'none';
   initSplitters();
   wireActionPropsAndJsonUI();
   await bridge.init();
