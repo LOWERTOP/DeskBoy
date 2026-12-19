@@ -11,8 +11,9 @@ import {
 
 const PAGES = [
   ['home', '首页'], ['look', '外观'], ['actions', '动作'],
-  ['remind', '提醒'], ['ring', '圆环'], ['setup', '设置'], ['help', '帮助']
+  ['remind', '提醒'], ['setup', '设置'], ['help', '帮助']
 ];
+let scrollToRingAfterRender = false;
 
 let cfg = null;
 const registry = new CharacterRegistry();
@@ -507,7 +508,12 @@ function save(opts = {}) {
 function switchPage(p) {
   if (endHoverPreview) endHoverPreview();
   cancelHotkeyCapture();
-  page = p;
+  if (p === 'ring') {
+    page = 'setup';
+    scrollToRingAfterRender = true;
+  } else {
+    page = p;
+  }
   render();
 }
 
@@ -560,8 +566,9 @@ async function render() {
 const switchHtml = (on, tag) =>
   `<button class="switch ${on ? 'on' : ''}" data-tag="${tag}"></button>`;
 
-function bindSwitches(scope, onChange) {
+function bindSwitches(scope, onChange, excludeSelector = '') {
   scope.querySelectorAll('.switch').forEach(el => {
+    if (excludeSelector && el.closest(excludeSelector)) return;
     el.addEventListener('click', () => {
       const tag = el.dataset.tag;
       const val = !el.classList.contains('on');
@@ -922,8 +929,20 @@ function openActionEditorModal(existingAct) {
           });
           dlg.close('ok');
           await reload();
+          if (isNew && category !== 'trigger') {
+            const curOrder = charState.action_order.includes(idRaw)
+              ? charState.action_order.slice()
+              : [...charState.action_order, idRaw];
+            const curLoop = charState.loop.includes(idRaw)
+              ? charState.loop.slice()
+              : [...charState.loop, idRaw];
+            charState = setActiveCharState(cfg, activeChar, { action_order: curOrder, loop: curLoop });
+            cfg.pet.loop = charState.loop.slice();
+            cfg.pet.action_order = charState.action_order.slice();
+            await saveNow();
+          }
           await render();
-          toast(isNew ? '动作已添加' : '动作已更新');
+          toast(isNew ? '动作已添加并默认激活' : '动作已更新');
         } catch (err) {
           toast('保存动作失败：' + err);
         }
@@ -1522,16 +1541,16 @@ function renderRing() {
           <button class="icon-btn" data-del="${i}" title="删除">✕</button>
         </div>`).join('') : '<div class="hint">还没有快捷方式。点下面的按钮添加，按住桌宠后在圆环里选中即可打开。</div>';
       return `
-      <div class="section">
+      <div class="section setting-group" id="ring-section">
         <div class="section-title">圆环快捷菜单</div>
-        <div class="row"><div class="grow"><div class="label">按住出现圆环菜单</div><div class="desc">按住角色约 0.35 秒出现圆环，拖到扇区松手即打开；拖到中心或「添加」打开本页；按住 3 秒照旧打开设置面板</div></div>${switchHtml(!!cfg.pet.ring_menu, 'ring_menu')}</div>
+        <div class="row"><div class="grow"><div class="label">按住出现圆环菜单</div><div class="desc">按住角色约 0.35 秒出现圆环，拖到扇区松手即打开；拖到中心或「添加」回到本处</div></div>${switchHtml(!!cfg.pet.ring_menu, 'ring_menu')}</div>
         ${rows}
         <div class="btn-row">
           <button class="btn" id="ring-add-file">＋ 文件</button>
           <button class="btn" id="ring-add-dir">＋ 文件夹</button>
           <button class="btn" id="ring-add-url">＋ 网址</button>
         </div>
-        <div class="hint">最多 7 个快捷方式，另有一个「添加」扇区。截图、召唤等开关在「设置」页。</div>
+        <div class="hint">最多 7 个快捷方式，另有一个「添加」扇区。</div>
       </div>`;
     },
     bind(scope) {
@@ -1630,6 +1649,7 @@ function renderRing() {
 // ---------------- 设置 ----------------
 function renderSetup() {
   const mobile = bridge.isAndroid();
+  const ringView = renderRing();
   return {
     html() {
       const p = cfg.pet;
@@ -1641,11 +1661,11 @@ function renderSetup() {
         <div class="row"><div class="grow"><div class="label">右键菜单</div><div class="desc">右键角色打开本设置面板</div></div>${switchHtml(p.right_click !== 0, 'right_click')}</div>
         <div class="row"><div class="grow"><div class="label">吸附窗口</div><div class="desc">坐到前台窗口上边缘并跟随移动，关闭则固定在原地</div></div>${switchHtml(!!p.follow, 'follow')}</div>
         <div class="row"><div class="grow"><div class="label">任务栏遮挡保护</div><div class="desc">桌宠与任务栏重叠时始终压在任务栏之上</div></div>${switchHtml(p.taskbar_guard !== 0, 'taskbar_guard')}</div>
-        <div class="row"><div class="grow"><div class="label">全屏置顶</div><div class="desc">置于所有应用（含全屏）之上，重刷频率加快</div></div>${switchHtml(p.pin_topmost !== 0, 'pin_topmost')}</div>
+        <div class="row"><div class="grow"><div class="label">全屏置顶</div><div class="desc">置于所有应用（含全屏与任务栏）之上，重刷频率加快</div></div>${switchHtml(p.pin_topmost !== 0, 'pin_topmost')}</div>
         <div class="row"><div class="grow"><div class="label">贴边偷看</div><div class="desc">靠近屏幕四边时半露头偷偷眨眼，点击或拖出即恢复</div></div>${switchHtml(!!p.snap_edge, 'snap_edge')}</div>
-        <div class="row"><div class="grow"><div class="label">多只大壮</div><div class="desc">额外放出的同伴数量（皮肤、动作、体型 ±10% 随机且带碰撞）</div></div>
+        <div class="row"><div class="grow"><div class="label">多只大壮</div><div class="desc">同屏显示的总数量（1 = 仅当前本体，2~6 = 额外放出同伴且带碰撞）</div></div>
           <div class="seg" id="inst-seg">
-            ${[0, 1, 2, 3, 4, 5].map(n => `<button data-n="${n}" class="${(p.instances | 0) === n ? 'active' : ''}">${n}</button>`).join('')}
+            ${[1, 2, 3, 4, 5, 6].map(n => `<button data-n="${n}" class="${(p.instances | 0) + 1 === n ? 'active' : ''}">${n}</button>`).join('')}
           </div>
         </div>
       </div>
@@ -1655,8 +1675,8 @@ function renderSetup() {
         <div class="row"><div class="grow"><div class="label">听歌检测</div><div class="desc">扬声器播放声音时自动戴耳机（仅 Windows）</div></div>${switchHtml(!!p.music, 'music')}</div>
         <div class="row"><div class="grow"><div class="label">剪贴板提醒</div><div class="desc">复制文字后点击角色快速添加提醒</div></div>${switchHtml(!!p.clip, 'clip')}</div>
         <div class="row"><div class="grow"><div class="label">犯困冒 Z</div><div class="desc">犯困、打盹时头顶飘出 Z 气泡</div></div>${switchHtml(p.zzz !== 0, 'zzz')}</div>
-        <div class="row"><div class="grow"><div class="label">围观新建文件夹</div><div class="desc">桌面新建文件夹时偷偷传送过来围观</div></div>${switchHtml(!!p.peek_folder, 'peek_folder')}</div>
-        <div class="row"><div class="grow"><div class="label">桌面右键召唤大壮</div><div class="desc">文件/桌面右键出现「召唤大壮」纸飞机扔废纸演出（纯趣味动画，不删真实文件）</div></div>${switchHtml(!!p.summon_menu, 'summon_menu')}</div>
+        <div class="row"><div class="grow"><div class="label">围观新建文件夹</div><div class="desc">桌面新建文件夹时偷偷传送过来围观（支持 OneDrive 重定向桌面）</div></div>${switchHtml(!!p.peek_folder, 'peek_folder')}</div>
+        <div class="row"><div class="grow"><div class="label">桌面右键召唤大壮</div><div class="desc">文件/桌面右键出现「召唤大壮」纸飞机演出（Win11 中位于右键菜单「显示更多选项」内，不删真实文件）</div></div>${switchHtml(!!p.summon_menu, 'summon_menu')}</div>
       </div>
       <div class="section setting-group">
         <div class="section-title">快捷键与截图</div>
@@ -1674,6 +1694,7 @@ function renderSetup() {
           <button class="btn primary" id="shot-now" ${p.shot_enabled ? '' : 'disabled'}>立即截图</button>
         </div>
       </div>`}
+      ${ringView.html()}
       <div class="section setting-group">
         <div class="section-title">系统与配置</div>
         ${mobile ? '' : `<div class="row"><div class="grow"><div class="label">开机自启</div><div class="desc">登录系统后自动启动桌宠</div></div>${switchHtml(!!p.autostart, 'autostart')}</div>`}
@@ -1711,6 +1732,14 @@ function renderSetup() {
       </div>`;
     },
     bind(scope) {
+      const ringEl = scope.querySelector('#ring-section');
+      if (ringEl) {
+        ringView.bind(ringEl);
+        if (scrollToRingAfterRender) {
+          scrollToRingAfterRender = false;
+          setTimeout(() => ringEl.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+        }
+      }
       bindSwitches(scope, (tag, val) => {
         cfg.pet[tag] = val ? 1 : 0;
         if (tag === 'shot_enabled') {
@@ -1727,13 +1756,13 @@ function renderSetup() {
           }
         }
         scheduleSave();
-      });
+      }, '#ring-section');
       const seg = scope.querySelector('#inst-seg');
       if (seg) {
         seg.querySelectorAll('button').forEach(btn => {
           btn.addEventListener('click', () => {
-            const n = Number(btn.dataset.n) || 0;
-            cfg.pet.instances = n;
+            const n = Math.max(1, Number(btn.dataset.n) || 1);
+            cfg.pet.instances = Math.max(0, Math.min(5, n - 1));
             seg.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
             save();
           });
@@ -1989,7 +2018,7 @@ function renderHelp() {
         <div class="list">
           <div class="list-item"><div class="grow">窗口吸附与置顶：可开启跟随前台窗口顶边落座、任务栏防遮挡、全屏应用内强制置顶，以及屏幕边缘贴边偷看 / 新建文件夹围观</div></div>
           <div class="list-item"><div class="grow">打字与声音响应：支持敲键盘弹出气泡互动、系统音量变化提示与扬声器播放音乐自动戴耳机听歌</div></div>
-          <div class="list-item"><div class="grow">长按圆环菜单（当前：${ringOn ? '已开启' : '默认关闭'}）：在「圆环」配置常用文件、文件夹或网址，按住角色 0.35 秒呼出径向菜单，拖到扇区或中心设置松手即可打开</div></div>
+          <div class="list-item"><div class="grow">长按圆环菜单（当前：${ringOn ? '已开启' : '默认关闭'}）：在「设置 → 圆环快捷菜单」配置常用文件、文件夹或网址，按住角色 0.35 秒呼出径向菜单，拖到扇区或中心设置松手即可打开</div></div>
           <div class="list-item"><div class="grow">全局截图与召唤（截图当前：${shotOn ? '已开启' : '默认关闭'}）：开启截图后按 ${esc(shotKey)} 可框选/复制/保存截图；桌面右键「召唤大壮」可触发纸飞机趣味互动（仅演出，绝不删除真实文件）</div></div>
         </div>
       </div>

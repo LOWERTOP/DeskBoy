@@ -617,7 +617,7 @@ dependencies = [
 
 [[package]]
 name = "dazhuang"
-version = "2.3.0-5-Dev.27"
+version = "2.3.0-5-Dev.28"
 dependencies = [
  "arboard",
  "hex",

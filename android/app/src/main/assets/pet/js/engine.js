@@ -1652,12 +1652,13 @@ export class Engine {
     const rawBox = Array.isArray(effCfg.box) && effCfg.box.length >= 4
       ? effCfg.box : [0.30, 0.52, 0.70, 0.98];
     const box = this._mapImageNormBox(this.act, frameIdx, rawBox);
-    const x0 = clamp(Math.floor(box[0] * this.W), 0, this.W - 2);
-    const y0 = clamp(Math.floor(box[1] * this.petH), 0, this.petH - 2);
-    const x1 = clamp(Math.ceil(box[2] * this.W), x0 + 2, this.W);
-    const y1 = clamp(Math.ceil(box[3] * this.petH), y0 + 2, this.petH);
+    const x0 = Math.floor(box[0] * this.W);
+    const y0 = Math.floor(box[1] * this.petH);
+    const x1 = Math.ceil(box[2] * this.W);
+    const y1 = Math.ceil(box[3] * this.petH);
     const w = x1 - x0, h = y1 - y0;
     if (w < 4 || h < 4) return;
+    if (x1 <= 0 || y1 <= 0 || x0 >= this.W || y0 >= this.petH) return;
     const angleDeg = Number.isFinite(Number(effCfg.angle))
       ? Number(effCfg.angle)
       : (rawBox.length >= 5 && Number.isFinite(Number(rawBox[4])) ? Number(rawBox[4]) : 0);
@@ -1698,10 +1699,10 @@ export class Engine {
     const halfW = w * 0.5, halfH = h * 0.5;
     const extX = hasRot ? (Math.abs(halfW * cosA) + Math.abs(halfH * sinA)) : halfW;
     const extY = hasRot ? (Math.abs(halfW * sinA) + Math.abs(halfH * cosA)) : halfH;
-    const ax0 = hasRot ? clamp(Math.floor(cx - extX), 0, this.W - 2) : x0;
-    const ay0 = hasRot ? clamp(Math.floor(cy - extY), 0, this.petH - 2) : y0;
-    const ax1 = hasRot ? clamp(Math.ceil(cx + extX), ax0 + 2, this.W) : x1;
-    const ay1 = hasRot ? clamp(Math.ceil(cy + extY), ay0 + 2, this.petH) : y1;
+    const ax0 = clamp(Math.floor(cx - extX), 0, this.W - 2);
+    const ay0 = clamp(Math.floor(cy - extY), 0, this.petH - 2);
+    const ax1 = clamp(Math.ceil(cx + extX), ax0 + 2, this.W);
+    const ay1 = clamp(Math.ceil(cy + extY), ay0 + 2, this.petH);
     const aw = ax1 - ax0, ah = ay1 - ay0;
     if (aw < 4 || ah < 4) return;
 
@@ -1816,26 +1817,38 @@ export class Engine {
     if (!p) return;
     const t = (now - p.t0) / p.dur;
     if (t >= 1 || t < 0) { this.portal = null; return; }
-    const k = p.dir === 'in' ? t : 1 - t; // 0=完全收拢 1=完全展开
-    const pm = this.peekMetrics();
-    const cx = pm.cx * (this.dpr || 1);
-    const cy = (this.headroom + this.petH * 0.42);
-    const rx = Math.max(10, this.W * 0.34) * (0.25 + 0.75 * k);
-    const ry = Math.max(14, this.petH * 0.44) * (0.25 + 0.75 * k);
+    const rawK = p.dir === 'in' ? t : 1 - t; // 0=完全收拢 1=完全展开
+    const k = rawK * rawK * (3 - 2 * rawK);
+    const cx = this.W * 0.5;
+    const cy = this.headroom + this.petH * 0.48;
+    // 确保时空之门明显大于当前角色尺寸（略留画布安全边距避免裁切）
+    const baseRx = Math.max(24, this.W * 0.62);
+    const baseRy = Math.max(28, this.petH * 0.60);
+    const maxRx = Math.max(24, Math.min(baseRx, this.W * 0.5 + (this.spinPadL || 0) - 2));
+    const maxRy = Math.max(28, Math.min(baseRy, (this.petH + this.headroom) * 0.5 - 2));
+    const rx = Math.max(12, Math.max(this.W * 0.49, maxRx)) * (0.22 + 0.78 * k);
+    const ry = Math.max(16, Math.max(this.petH * 0.52, maxRy)) * (0.22 + 0.78 * k);
     ctx.save();
-    ctx.globalAlpha = clamp(1 - Math.abs(k - 0.5) * 1.2, 0.25, 1);
-    const g = ctx.createRadialGradient(cx, cy, Math.max(1, rx * 0.2), cx, cy, Math.max(2, ry));
-    g.addColorStop(0, 'rgba(120,220,255,0.85)');
-    g.addColorStop(0.55, 'rgba(96,150,255,0.45)');
-    g.addColorStop(1, 'rgba(40,60,140,0)');
+    ctx.globalAlpha = clamp(1 - Math.abs(k - 0.5) * 0.9, 0.35, 1);
+    const g = ctx.createRadialGradient(cx, cy, Math.max(1, rx * 0.12), cx, cy, Math.max(4, Math.max(rx, ry) * 1.08));
+    g.addColorStop(0, 'rgba(186,238,255,0.92)');
+    g.addColorStop(0.45, 'rgba(56,189,248,0.62)');
+    g.addColorStop(0.75, 'rgba(79,70,229,0.34)');
+    g.addColorStop(1, 'rgba(30,41,110,0)');
     ctx.fillStyle = g;
     ctx.beginPath();
     ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.lineWidth = Math.max(2, 3 * this.ps);
-    ctx.strokeStyle = 'rgba(200,240,255,0.95)';
+    // 外层光环与旋转能量弧
+    ctx.lineWidth = Math.max(2.5, 4 * this.ps);
+    ctx.strokeStyle = 'rgba(200,244,255,0.92)';
     ctx.beginPath();
-    ctx.ellipse(cx, cy, rx * 0.82, ry * 0.9, now * 3, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy, rx * 0.94, ry * 0.94, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.lineWidth = Math.max(1.8, 2.8 * this.ps);
+    ctx.strokeStyle = 'rgba(125,211,252,0.88)';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx * 0.78, ry * 0.84, now * 3.4, 0, Math.PI * 1.35);
     ctx.stroke();
     ctx.restore();
   }
