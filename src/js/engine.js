@@ -274,12 +274,12 @@ export class Engine {
     } : null;
 
     const canvasCfg = charSpec.canvas || POSE_CANVAS;
-    const CW = Math.max(64, Number(canvasCfg.width) || POSE_CANVAS.W);
-    const CH = Math.max(64, Number(canvasCfg.height) || POSE_CANVAS.H);
-    const anchorX = Number.isFinite(Number(canvasCfg.anchorX)) ? Number(canvasCfg.anchorX) : Math.round(CW * 0.5);
-    const anchorY = Number.isFinite(Number(canvasCfg.anchorY)) ? Number(canvasCfg.anchorY) : Math.round(CH * 0.8);
-    const headTopY = Number.isFinite(Number(canvasCfg.headTopY)) ? Number(canvasCfg.headTopY) : Math.round(CH * 0.14);
-    const feetY = Number.isFinite(Number(canvasCfg.feetY)) ? Number(canvasCfg.feetY) : Math.round(CH * 0.9);
+    let CW = Math.max(64, Number(canvasCfg.width) || POSE_CANVAS.W);
+    let CH = Math.max(64, Number(canvasCfg.height) || POSE_CANVAS.H);
+    let anchorX = Number.isFinite(Number(canvasCfg.anchorX)) ? Number(canvasCfg.anchorX) : Math.round(CW * 0.5);
+    let anchorY = Number.isFinite(Number(canvasCfg.anchorY)) ? Number(canvasCfg.anchorY) : Math.round(CH * 0.8);
+    let headTopY = Number.isFinite(Number(canvasCfg.headTopY)) ? Number(canvasCfg.headTopY) : Math.round(CH * 0.14);
+    let feetY = Number.isFinite(Number(canvasCfg.feetY)) ? Number(canvasCfg.feetY) : Math.round(CH * 0.9);
     const staticOnly = !!charSpec.builtin;
 
     const missingFrames = [];
@@ -514,6 +514,52 @@ export class Engine {
       // 防止任意动作替换为 2K/4K 高清图或被侧卧宽图（640）拉大全局基准、把听歌音符/打字气泡推离角色
       rawCW = 472;
       rawCH = 525;
+    } else {
+      // 自定义角色（含旧版 600×600 画布附带基础动作的角色）：若任意动作缩放/旋转后超出画布，自动安全补边防止裁切
+      let minX = 0, minY = 0, maxX = CW, maxY = CH;
+      for (const item of resolvedItems) {
+        for (const rf of item.resolvedFrames) {
+          const { iw, ih, s, ax, ay, rot, flipX, flipY } = rf;
+          const rad = rot * Math.PI / 180;
+          const cosA = Math.cos(rad), sinA = Math.sin(rad);
+          const fx = (flipX ? -1 : 1) * s, fy = (flipY ? -1 : 1) * s;
+          for (const [cx0, cy0] of [[0, 0], [iw, 0], [0, ih], [iw, ih]]) {
+            const px = (cx0 - ax) * fx, py = (cy0 - ay) * fy;
+            const gx = anchorX + px * cosA - py * sinA;
+            const gy = anchorY + px * sinA + py * cosA;
+            if (gx < minX) minX = gx;
+            if (gy < minY) minY = gy;
+            if (gx > maxX) maxX = gx;
+            if (gy > maxY) maxY = gy;
+          }
+        }
+      }
+      const MAX_EXTRA_PAD = 360;
+      const padL = Math.min(MAX_EXTRA_PAD, Math.ceil(Math.max(0, -minX)));
+      const padT = Math.min(MAX_EXTRA_PAD, Math.ceil(Math.max(0, -minY)));
+      const padR = Math.min(MAX_EXTRA_PAD, Math.ceil(Math.max(0, maxX - CW)));
+      const padB = Math.min(MAX_EXTRA_PAD, Math.ceil(Math.max(0, maxY - CH)));
+      if (padL || padT || padR || padB) {
+        CW += padL + padR;
+        CH += padT + padB;
+        anchorX += padL;
+        anchorY += padT;
+        headTopY += padT;
+        feetY += padT;
+        this.CW = CW;
+        this.CH = CH;
+        this.anchorX = anchorX;
+        this.anchorY = anchorY;
+        this.headTopY = headTopY;
+        this.feetY = feetY;
+        this.hip = clamp(anchorY / CH, 0.3, 0.9);
+        for (const item of resolvedItems) {
+          for (const rf of item.resolvedFrames) {
+            rf.dx += padL;
+            rf.dy += padT;
+          }
+        }
+      }
     }
 
     const drawTransformed = (ctx2, src, sw, sh, rf) => {

@@ -2766,7 +2766,7 @@ async function drawSeatPreview() {
   }
   ctx.strokeStyle='#00f0ff'; ctx.lineWidth=1.5;
   ctx.beginPath();
-  ctx.moveTo(0,ay); ctx.lineTo(c.width,ay);
+  ctx.moveTo(0,ay); ctx.lineTo(rawPW,ay);
   ctx.moveTo(ax,ay-14); ctx.lineTo(ax,ay+14);
   ctx.stroke();
   if (pendingPrevZoomAnchor && pBody && lastPreviewGeom) {
@@ -2871,6 +2871,8 @@ function clearEditingCaches() {
 }
 
 function loadCharacterSpec(spec, labelInSession = null, sessionKey = null, preserveState = null) {
+  pendingPrevZoomAnchor = null;
+  lastPreviewGeom = null;
   clearTimeout(autoSaveTimer);
   clearTimeout(pendingDirtyTimer);
   pendingDirtyTimer = 0;
@@ -4664,6 +4666,7 @@ $('btnClearGrab').onclick = () => {
 };
 
 $('tabSeat').onclick = () => {
+  pendingPrevZoomAnchor = null;
   previewTab = 'seat';
   $('tabSeat').classList.add('active');
   $('tabGrid').classList.remove('active');
@@ -4673,6 +4676,7 @@ $('tabSeat').onclick = () => {
   drawPreviews();
 };
 $('tabGrid').onclick = () => {
+  pendingPrevZoomAnchor = null;
   previewTab = 'grid';
   $('tabGrid').classList.add('active');
   $('tabSeat').classList.remove('active');
@@ -5897,25 +5901,28 @@ async function addBase3ActionsFromBarefoot() {
   const defs = [
     {
       id: 'struggle', label: '拎起拖拽', slot: 'drag', file: 'actions/base_struggle.webp',
-      src: 'assets/summer/S_barefoot/struggle.webp',
-      ax: 217, ay: 324, s: 1.2, grabPoint: { x: 192, y: 14 }, effects: {}
+      src: 'assets/summer/S_barefoot/struggle.webp', w: 391, h: 441,
+      ax: 193, ay: 334, s: 1.2, grabPoint: { x: 192, y: 14 }, effects: {}
     },
     {
       id: 'fall', label: '抛出飞行', slot: 'throwFly', file: 'actions/base_fall.webp',
-      src: 'assets/summer/S_barefoot/fall.webp',
-      ax: 160, ay: 352, s: 1.26, grabPoint: null,
-      effects: { microMotion: { enabled: true, box: [0.156, 0.688, 0.683, 1.0], angle: 0, mode: 'sway', amp: 6, period: 3 } }
+      src: 'assets/summer/S_barefoot/fall.webp', w: 297, h: 520,
+      ax: 160, ay: 352, s: 1.2, grabPoint: null,
+      effects: { microMotion: { enabled: true, box: [0.216, 0.689, 0.668, 1.0], angle: 0, mode: 'sway', amp: 6, period: 3 } }
     },
     {
       id: 'tumble', label: '落地翻滚', slot: 'throwLand', file: 'actions/base_tumble.webp',
-      src: 'assets/summer/S_barefoot/tumble.webp',
-      ax: 222, ay: 164, s: 1.27, grabPoint: null,
-      effects: { microMotion: { enabled: true, box: [0.002, 0.004, 0.386, 1.0], angle: 0, mode: 'nod', amp: 6, period: 3 } }
+      src: 'assets/summer/S_barefoot/tumble.webp', w: 472, h: 221,
+      ax: 222, ay: 164, s: 1.24, grabPoint: null,
+      effects: { microMotion: { enabled: true, box: [0.0, 0.0, 0.41, 1.0], angle: 0, mode: 'nod', amp: 6, period: 3 } }
     }
   ];
   const addedLabels = [];
+  const usedIds = new Set(curSpec.actions.map(a => String(a.id || '').toLowerCase()));
   if (!(curSpec.blobMap instanceof Map)) curSpec.blobMap = new Map();
   if (!curSpec.bindings || typeof curSpec.bindings !== 'object') curSpec.bindings = {};
+  const cv = curSpec.canvas || { width: 600, height: 712, anchorX: 284, anchorY: 496, headTopY: 125, feetY: 605 };
+  let minX = 0, minY = 0, maxX = cv.width, maxY = cv.height;
   for (const d of defs) {
     const resp = await fetch(d.src).catch(() => null);
     if (!resp || !resp.ok) {
@@ -5925,12 +5932,21 @@ async function addBase3ActionsFromBarefoot() {
     const bytes = new Uint8Array(await resp.arrayBuffer());
     let aid = d.id;
     let k = 2;
-    while (curSpec.actionMap.has(aid)) aid = `${d.id}_${k++}`;
+    while (usedIds.has(aid.toLowerCase())) aid = `${d.id}_${k++}`;
+    usedIds.add(aid.toLowerCase());
     const url = URL.createObjectURL(new Blob([bytes], { type: 'image/webp' }));
     curSpec.blobMap.set(d.file, url);
     curSpec.blobMap.set(d.file.toLowerCase(), url);
     if (curSpec.rawFileMap instanceof Map) curSpec.rawFileMap.set(d.file, bytes);
     if (curSpec.installed || curSpec.builtin) pendingRawBlobs.set(d.file, bytes);
+    const x0 = cv.anchorX - d.ax * d.s;
+    const y0 = cv.anchorY - d.ay * d.s;
+    const x1 = x0 + d.w * d.s;
+    const y1 = y0 + d.h * d.s;
+    if (x0 < minX) minX = x0;
+    if (y0 < minY) minY = y0;
+    if (x1 > maxX) maxX = x1;
+    if (y1 > maxY) maxY = y1;
     const act = {
       id: aid,
       label: d.label,
@@ -5951,12 +5967,30 @@ async function addBase3ActionsFromBarefoot() {
     addedLabels.push(d.label);
   }
   if (!addedLabels.length) return;
+  // 若目标角色画布过小（如旧版 600×600），安全扩展四边并同步平移锚点，避免新增动作被裁切
+  const padL = Math.ceil(Math.max(0, -minX));
+  const padT = Math.ceil(Math.max(0, -minY));
+  const padR = Math.ceil(Math.max(0, maxX - cv.width));
+  const padB = Math.ceil(Math.max(0, maxY - cv.height));
+  let expandedNote = '';
+  if (padL || padT || padR || padB) {
+    cv.width += padL + padR;
+    cv.height += padT + padB;
+    cv.anchorX += padL;
+    cv.anchorY += padT;
+    cv.headTopY = (Number.isFinite(cv.headTopY) ? cv.headTopY : 125) + padT;
+    cv.feetY = (Number.isFinite(cv.feetY) ? cv.feetY : 605) + padT;
+    curSpec.canvas = cv;
+    syncCanvasInputs();
+    expandedNote = `，并自动扩展画布至 ${cv.width}×${cv.height}`;
+  }
   renderSourceSelectors();
   renderActionList();
   updateExportBox();
+  drawEditor();
   drawPreviews();
   markDirtyAndScheduleAutoSave();
-  setToast(`已添加基础动作：${addedLabels.join('、')}（清凉·光脚形象）`);
+  setToast(`已添加基础动作：${addedLabels.join('、')}（清凉·光脚形象）${expandedNote}`);
 }
 
 function wireActionPropsAndJsonUI() {

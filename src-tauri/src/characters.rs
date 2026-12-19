@@ -805,11 +805,11 @@ pub fn auto_generate_manifest(
         "defaultAction": default_act,
         "canvas": {
             "width": 600,
-            "height": 600,
-            "anchorX": 300,
-            "anchorY": 480,
-            "headTopY": 80,
-            "feetY": 540
+            "height": 712,
+            "anchorX": 284,
+            "anchorY": 496,
+            "headTopY": 125,
+            "feetY": 605
         },
         "variants": variants,
         "bindings": serde_json::Value::Object(bindings),
@@ -1467,8 +1467,8 @@ fn append_default_base_actions(
             "drag",
             "base_struggle.webp",
             STRUGGLE_WEBP,
-            217,
-            324,
+            193,
+            334,
             1.2,
             Some((192, 14)),
             None,
@@ -1481,10 +1481,10 @@ fn append_default_base_actions(
             FALL_WEBP,
             160,
             352,
-            1.26,
+            1.2,
             None,
             Some(serde_json::json!({
-                "microMotion": { "enabled": true, "box": [0.156, 0.688, 0.683, 1.0], "angle": 0, "mode": "sway", "amp": 6, "period": 3 }
+                "microMotion": { "enabled": true, "box": [0.216, 0.689, 0.668, 1.0], "angle": 0, "mode": "sway", "amp": 6, "period": 3 }
             })),
         ),
         (
@@ -1495,10 +1495,10 @@ fn append_default_base_actions(
             TUMBLE_WEBP,
             222,
             164,
-            1.27,
+            1.24,
             None,
             Some(serde_json::json!({
-                "microMotion": { "enabled": true, "box": [0.002, 0.004, 0.386, 1.0], "angle": 0, "mode": "nod", "amp": 6, "period": 3 }
+                "microMotion": { "enabled": true, "box": [0.0, 0.0, 0.41, 1.0], "angle": 0, "mode": "nod", "amp": 6, "period": 3 }
             })),
         ),
     ];
