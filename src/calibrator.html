@@ -152,13 +152,69 @@
     background: #121418;
   }
   .subbar {
-    padding: 7px 12px;
+    padding: 6px 10px;
     background: var(--panel);
     border-bottom: 1px solid var(--border);
     display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .subbar-row {
+    display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 7px 10px;
+    gap: 6px 8px;
+  }
+  .subbar-row + .subbar-row {
+    padding-top: 6px;
+    border-top: 1px solid rgba(52, 57, 70, 0.7);
+  }
+  .tb-group {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    padding: 3px 7px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid rgba(52, 57, 70, 0.85);
+    border-radius: 7px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .tb-group > span { white-space: nowrap; }
+  .tb-group button,
+  .tb-group select,
+  .tb-group input[type="text"],
+  .tb-group input[type="number"] {
+    height: 26px;
+    padding: 2px 7px;
+    font-size: 12px;
+  }
+  .tb-group label.field { gap: 3px; white-space: nowrap; cursor: pointer; }
+  .num-xs { width: 52px !important; }
+  .num-sm { width: 60px !important; }
+  .json-drawer {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: #151820;
+    overflow: hidden;
+  }
+  .json-drawer > summary {
+    padding: 4px 8px;
+    font-size: 11.5px;
+    color: var(--muted);
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+  }
+  .json-drawer > summary::-webkit-details-marker { display: none; }
+  .json-drawer > summary::before { content: "\25B8 "; }
+  .json-drawer[open] > summary::before { content: "\25BE "; }
+  .json-drawer textarea {
+    border: none;
+    border-top: 1px solid var(--border);
+    border-radius: 0;
+    height: 110px;
   }
   .matte-bar {
     padding: 8px 12px;
@@ -373,104 +429,113 @@
 
   <section class="editor-pane">
     <div class="subbar">
-      <div class="field">
-        <button id="btnUndo" title="后退：撤销上一步修改 (Ctrl+Z)" disabled>↶ 后退</button>
-        <button id="btnRedo" title="前进：重做已撤销的修改 (Ctrl+Y / Ctrl+Shift+Z)" disabled>↷ 前进</button>
+      <div class="subbar-row">
+        <div class="tb-group">
+          <button id="btnUndo" title="后退：撤销上一步修改 (Ctrl+Z)" disabled>↶ 后退</button>
+          <button id="btnRedo" title="前进：重做已撤销的修改 (Ctrl+Y / Ctrl+Shift+Z)" disabled>↷ 前进</button>
+        </div>
+        <div class="tb-group">
+          <span>视图</span>
+          <button id="btnZoomFit" title="自适应画布窗口大小">自适应</button>
+          <button id="btnZoomOut" title="缩小视图">-</button>
+          <input type="range" id="zoomRange" min="5" max="1600" step="1" value="150" style="width:92px">
+          <button id="btnZoomIn" title="放大视图">+</button>
+          <input type="number" id="inZoomPct" class="num-sm" min="5" max="6400" step="5" value="150"><span>%</span>
+          <button id="btnZoom100">100%</button>
+        </div>
+        <div class="tb-group" id="frameCtrl" style="display:none">
+          <span>帧</span>
+          <select id="frameSelect"></select>
+          <button id="btnSyncFrames" title="把当前帧的 ax/ay/s 同步到本动作所有帧">同步全部帧</button>
+        </div>
+        <div class="tb-group" style="margin-left:auto">
+          <button id="btnToggleMatte">智能抠图</button>
+          <button id="btnResetOne">还原当前</button>
+          <button id="btnSaveTop" class="ok" title="保存当前角色的锚点、体型与抠图修改 (Ctrl+S)">保存修改</button>
+          <label class="field" id="autoSaveWrap" title="调整锚点、体型或画布后自动保存">
+            <input type="checkbox" id="chkAutoSave" checked> 自动保存
+          </label>
+          <span class="tag" id="saveStatusBadge">已保存</span>
+        </div>
       </div>
-      <div class="field">
-        <span>视图</span>
-        <button id="btnZoomFit" title="自适应画布窗口大小">自适应</button>
-        <button id="btnZoomOut" title="缩小视图">-</button>
-        <input type="range" id="zoomRange" min="5" max="800" step="1" value="150" style="width:92px">
-        <button id="btnZoomIn" title="放大视图">+</button>
-        <input type="number" id="inZoomPct" min="5" max="1600" step="5" value="150" style="width:62px"><span>%</span>
-        <button id="btnZoom100">100%</button>
+
+      <div class="subbar-row">
+        <div class="tb-group">
+          <span>当前图片</span>
+          <button id="btnReplaceImg" title="替换或变更当前动作当前帧的图片（支持 PNG/WebP/JPG/GIF）">替换图片</button>
+          <button id="btnImportFrame" title="向当前动作导入并追加一帧或多帧图片">导入帧</button>
+          <button id="btnDelFrame" class="danger" title="删除当前动作的这一帧（多帧动作可用）" style="display:none">删当前帧</button>
+          <button id="btnExportCurImg" title="导出当前帧图片为 PNG（包含已应用的抠图效果）">导出当前图</button>
+        </div>
+        <div class="tb-group">
+          <span>动作名</span><input type="text" id="inActLabel" style="width:100px" title="直接修改当前动作名称（含原装角色新增动作）">
+          <span>文件名</span><input type="text" id="inFrameFile" style="width:130px" title="直接修改当前图片文件名（保持扩展名）">
+          <button id="btnRenameFrameFile" title="应用图片文件名修改">改文件名</button>
+        </div>
+        <div class="tb-group">
+          <span>旋转</span><input type="number" id="inImgRot" class="num-xs" min="-180" max="180" step="1" value="0" title="图片旋转角度（度，绕锚点）"><span>°</span>
+          <button id="btnRotL" title="逆时针旋转 90°">↺90°</button>
+          <button id="btnRotR" title="顺时针旋转 90°">↻90°</button>
+          <label class="field"><input type="checkbox" id="chkFlipX"> 水平镜像</label>
+          <label class="field"><input type="checkbox" id="chkFlipY"> 垂直镜像</label>
+        </div>
       </div>
-      <div class="field" id="frameCtrl" style="display:none">
-        <span>帧</span>
-        <select id="frameSelect"></select>
-        <button id="btnSyncFrames" title="把当前帧的 ax/ay/s 同步到本动作所有帧">同步全部帧</button>
+
+      <div class="subbar-row">
+        <div class="tb-group">
+          <span>点位</span>
+          <button id="modeAnchor" class="active">青色: 着地锚点</button>
+          <button id="modeGrab">绿色: 拎起抓点</button>
+          <button id="btnClearGrab" title="移除当前动作的拎起抓点" style="display:none">清除抓点</button>
+          <span>ax</span><input type="number" id="inAx" class="num-sm" step="1">
+          <span>ay</span><input type="number" id="inAy" class="num-sm" step="1">
+        </div>
+        <div class="tb-group">
+          <span>体型 s</span>
+          <input type="range" id="inSRange" min="0.02" max="8" step="0.01" value="1" style="width:76px">
+          <input type="number" id="inS" class="num-sm" step="0.01" min="0.01" max="20">
+          <button id="btnAutoFitOne" title="根据非透明区域自动匹配当前动作大小与落脚点">自动适配</button>
+          <button id="btnAutoFitAll" title="为当前角色所有动作自动适配大小与落脚点">全部适配</button>
+        </div>
+        <div class="tb-group">
+          <span>微动 / 眨眼</span>
+          <button id="modeMicro" title="在画布上拖出微动区域，也可直接拖动已添加选区的边框/角点缩放或顶部手柄旋转">黄色: 微动区域</button>
+          <button id="modeEyes" title="在画布上依次拖出左右两只眼睛的范围，也可直接拖动已添加选区缩放或旋转">品红: 眼睛范围</button>
+          <span>旋转</span><input type="number" id="inBoxAngle" class="num-xs" min="-180" max="180" step="1" value="0" title="当前选中选区的旋转角度（度）"><span>°</span>
+          <button id="btnBoxAngle0" title="重置当前选区角度为 0°">0°</button>
+          <button id="btnDelSelBox" title="删除当前选中的选区 (Delete)" style="display:none">删选区</button>
+          <button id="btnClearMicro" title="清除当前动作的微动区域">清除微动</button>
+          <button id="btnClearEyes" title="清除当前动作的眼睛范围（恢复自动找眼）">清除眼睛</button>
+        </div>
+        <div class="tb-group">
+          <label class="field" title="关闭后当前动作不做微动"><input type="checkbox" id="chkMicroOn"> 微动</label>
+          <select id="microMode" title="微动方向">
+            <option value="sway">左右摆</option>
+            <option value="nod">上下点头</option>
+            <option value="rotate">旋转</option>
+            <option value="breath">呼吸</option>
+          </select>
+          <span>幅度</span><input type="number" id="microAmp" class="num-xs" min="0.5" max="60" step="0.5" value="6">
+          <span>周期</span><input type="number" id="microPeriod" class="num-xs" min="0.4" max="20" step="0.1" value="3">
+          <span>秒</span>
+        </div>
+        <div class="tb-group">
+          <label class="field" title="开启后按下面的频率自动眨眼"><input type="checkbox" id="chkBlinkOn"> 眨眼</label>
+          <span>间隔</span>
+          <input type="number" id="blinkGapMin" class="num-xs" min="0.3" max="30" step="0.1" value="2">
+          <span>~</span>
+          <input type="number" id="blinkGapMax" class="num-xs" min="0.4" max="60" step="0.1" value="6">
+          <span>秒 · 时长</span>
+          <input type="number" id="blinkDurMin" class="num-xs" min="0.05" max="2" step="0.01" value="0.12">
+          <span>~</span>
+          <input type="number" id="blinkDurMax" class="num-xs" min="0.06" max="3" step="0.01" value="0.30">
+          <span>秒</span>
+          <label class="field" title="默认开启：新图添加眨眼后自动播放眨眼预览"><input type="checkbox" id="chkBlinkPreview" checked> 预览眨眼</label>
+          <span id="blinkSrcLabel">默认眨眼素材</span>
+          <button id="btnPickClosed" title="选择自定义闭眼素材">改眨眼素材</button>
+          <button id="btnDefaultClosed" title="恢复默认眨眼素材（按眼睛范围自动合成）">默认素材</button>
+        </div>
       </div>
-      <div class="field">
-        <span>当前图片</span>
-        <button id="btnReplaceImg" title="替换或变更当前动作当前帧的图片（支持 PNG/WebP/JPG/GIF）">替换图片</button>
-        <button id="btnImportFrame" title="向当前动作导入并追加一帧或多帧图片">导入帧</button>
-        <button id="btnDelFrame" class="danger" title="删除当前动作的这一帧（多帧动作可用）" style="display:none">删当前帧</button>
-        <button id="btnExportCurImg" title="导出当前帧图片为 PNG（包含已应用的抠图效果）">导出当前图</button>
-      </div>
-      <div class="field">
-        <span>动作名称</span><input type="text" id="inActLabel" style="width:110px" title="直接修改当前动作名称（含原装角色新增动作）">
-        <span>图片文件名</span><input type="text" id="inFrameFile" style="width:150px" title="直接修改当前图片文件名（保持扩展名）">
-        <button id="btnRenameFrameFile" title="应用图片文件名修改">改文件名</button>
-      </div>
-      <div class="field">
-        <span>图片变换</span>
-        <span>旋转</span><input type="number" id="inImgRot" min="-180" max="180" step="1" value="0" style="width:58px" title="图片旋转角度（度，绕锚点）"><span>°</span>
-        <button id="btnRotL" title="逆时针旋转 90°">↺90°</button>
-        <button id="btnRotR" title="顺时针旋转 90°">↻90°</button>
-        <label class="field"><input type="checkbox" id="chkFlipX"> 水平镜像</label>
-        <label class="field"><input type="checkbox" id="chkFlipY"> 垂直镜像</label>
-      </div>
-      <div class="field">
-        <span>点位</span>
-        <button id="modeAnchor" class="active">青色: 着地锚点</button>
-        <button id="modeGrab">绿色: 拎起抓点</button>
-        <button id="btnClearGrab" title="移除当前动作的拎起抓点" style="display:none">清除抓点</button>
-      </div>
-      <div class="field">
-        <span>微动 / 眨眼</span>
-        <button id="modeMicro" title="在画布上拖出微动区域，也可直接拖动已添加选区的边框/角点缩放或顶部手柄旋转">黄色: 微动区域</button>
-        <button id="modeEyes" title="在画布上依次拖出左右两只眼睛的范围，也可直接拖动已添加选区缩放或旋转">品红: 眼睛范围</button>
-        <span>旋转</span><input type="number" id="inBoxAngle" min="-180" max="180" step="1" value="0" style="width:56px" title="当前选中选区的旋转角度（度）"><span>°</span>
-        <button id="btnBoxAngle0" title="重置当前选区角度为 0°">0°</button>
-        <button id="btnDelSelBox" title="删除当前选中的选区 (Delete)" style="display:none">删选区</button>
-        <button id="btnClearMicro" title="清除当前动作的微动区域">清除微动</button>
-        <button id="btnClearEyes" title="清除当前动作的眼睛范围（恢复自动找眼）">清除眼睛</button>
-      </div>
-      <div class="field">
-        <label class="field" title="关闭后当前动作不做微动"><input type="checkbox" id="chkMicroOn"> 微动</label>
-        <select id="microMode" title="微动方向">
-          <option value="sway">左右摆</option>
-          <option value="nod">上下点头</option>
-          <option value="rotate">旋转</option>
-          <option value="breath">呼吸</option>
-        </select>
-        <span>幅度</span><input type="number" id="microAmp" min="0.5" max="60" step="0.5" value="6">
-        <span>周期</span><input type="number" id="microPeriod" min="0.4" max="20" step="0.1" value="3">
-        <span>秒</span>
-      </div>
-      <div class="field">
-        <label class="field" title="开启后按下面的频率自动眨眼"><input type="checkbox" id="chkBlinkOn"> 眨眼</label>
-        <span>间隔</span>
-        <input type="number" id="blinkGapMin" min="0.3" max="30" step="0.1" value="2" style="width:56px">
-        <span>~</span>
-        <input type="number" id="blinkGapMax" min="0.4" max="60" step="0.1" value="6" style="width:56px">
-        <span>秒 · 时长</span>
-        <input type="number" id="blinkDurMin" min="0.05" max="2" step="0.01" value="0.12" style="width:62px">
-        <span>~</span>
-        <input type="number" id="blinkDurMax" min="0.06" max="3" step="0.01" value="0.30" style="width:62px">
-        <span>秒</span>
-        <label class="field" title="默认开启：新图添加眨眼后自动播放眨眼预览"><input type="checkbox" id="chkBlinkPreview" checked> 预览眨眼</label>
-        <span id="blinkSrcLabel">默认眨眼素材</span>
-        <button id="btnPickClosed" title="选择自定义闭眼素材">改眨眼素材</button>
-        <button id="btnDefaultClosed" title="恢复默认眨眼素材（按眼睛范围自动合成）">默认素材</button>
-      </div>
-      <div class="field">ax <input type="number" id="inAx" step="1"></div>
-      <div class="field">ay <input type="number" id="inAy" step="1"></div>
-      <div class="field">
-        <span>体型 s</span>
-        <input type="range" id="inSRange" min="0.02" max="8" step="0.01" value="1" style="width:82px">
-        <input type="number" id="inS" step="0.01" min="0.01" max="20" style="width:64px">
-        <button id="btnAutoFitOne" title="根据非透明区域自动匹配当前动作大小与落脚点">自动适配</button>
-        <button id="btnAutoFitAll" title="为当前角色所有动作自动适配大小与落脚点">全部适配</button>
-      </div>
-      <button id="btnToggleMatte">智能抠图</button>
-      <button id="btnResetOne">还原当前</button>
-      <button id="btnSaveTop" class="ok" title="保存当前角色的锚点、体型与抠图修改 (Ctrl+S)">保存修改</button>
-      <label class="field" id="autoSaveWrap" title="调整锚点、体型或画布后自动保存">
-        <input type="checkbox" id="chkAutoSave" checked> 自动保存
-      </label>
-      <span class="tag" id="saveStatusBadge">已保存</span>
     </div>
 
     <div class="matte-bar" id="matteBar" hidden>
@@ -599,7 +664,10 @@
           <button id="btnClearExportDir" title="清除默认导出路径" style="display:none">清除</button>
         </div>
       </div>
-      <textarea id="outBox" spellcheck="false" placeholder="实时生成的 character.json；也可粘贴 character.json 或旧版 POSE_LAYOUT 后点「导入文本」"></textarea>
+      <details class="json-drawer" id="jsonDrawer">
+        <summary>查看 / 编辑 JSON 文本（默认折叠）</summary>
+        <textarea id="outBox" spellcheck="false" placeholder="实时生成的 character.json；也可粘贴 character.json 或旧版 POSE_LAYOUT 后点「导入文本」"></textarea>
+      </details>
       <div class="toast" id="toast">已就绪：支持自由缩放、智能抠图羽化、重名自动处理与 JSON/ZIP 导入导出</div>
     </div>
   </section>

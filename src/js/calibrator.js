@@ -877,17 +877,18 @@ function setWritableGrabPoint(act, pt) {
 }
 
 // ---------------- 视图自由缩放 ----------------
+const MAX_EDITOR_ZOOM = 64;
+const MAX_EDITOR_CANVAS_DIM = 4096;
+const MAX_PREVIEW_ZOOM = 16;
+
 function applyZoomUI() {
   const pct = Math.round(zoom * 100);
   $('inZoomPct').value = pct;
-  $('zoomRange').value = clamp(pct, 5, 800);
+  $('zoomRange').value = clamp(pct, 5, 1600);
 }
 
 function setZoom(nextZoom, anchor = null) {
-  const maxSafeZoom = (lastEditorFrameSize.w > 0 && lastEditorFrameSize.h > 0)
-    ? Math.min(16, Math.max(1, 4096 / Math.max(lastEditorFrameSize.w, lastEditorFrameSize.h)))
-    : 16;
-  const next = clamp(Number(nextZoom) || 1, 0.05, maxSafeZoom);
+  const next = clamp(Number(nextZoom) || 1, 0.05, MAX_EDITOR_ZOOM);
   if (Math.abs(next - zoom) < 1e-6) return;
   const wrap = $('canvasWrap');
   const c = $('editCanvas');
@@ -1865,9 +1866,10 @@ function computeEditorView(mf, f, zoomVal) {
   const minX = Math.min(...pts.map(q=>q[0])), minY = Math.min(...pts.map(q=>q[1]));
   const bw = Math.max(1, Math.max(...pts.map(q=>q[0])) - minX);
   const bh = Math.max(1, Math.max(...pts.map(q=>q[1])) - minY);
-  let k = zoomVal * fs;
-  k = Math.min(k, 4096 / bw, 4096 / bh);
-  return { k, ax, ay, minX, minY, rot, flipX: !!f.flipX, flipY: !!f.flipY, bw, bh, fs };
+  const rawK = zoomVal * fs;
+  const maxBitK = Math.min(MAX_EDITOR_CANVAS_DIM / bw, MAX_EDITOR_CANVAS_DIM / bh);
+  const k = Math.min(rawK, maxBitK);
+  return { k, rawK, ax, ay, minX, minY, rot, flipX: !!f.flipX, flipY: !!f.flipY, bw, bh, fs };
 }
 function imgToCanvasPt(x, y) {
   const v = editorView;
@@ -1974,6 +1976,9 @@ async function drawEditor() {
   const c = $('editCanvas');
   if (c.width !== tw) c.width = tw;
   if (c.height !== th) c.height = th;
+  c.style.width = `${Math.max(1, Math.round(v.bw * v.rawK))}px`;
+  c.style.height = `${Math.max(1, Math.round(v.bh * v.rawK))}px`;
+  c.style.imageRendering = v.rawK >= 2 ? 'pixelated' : 'auto';
   const mainCtx = c.getContext('2d');
   mainCtx.clearRect(0, 0, tw, th);
   mainCtx.drawImage(off, 0, 0);
@@ -2470,51 +2475,96 @@ function drawFrameTransformed(ctx, src, mf, f, cv, scale, ox, oy) {
   ctx.drawImage(src, -ax, -ay, mf.w, mf.h);
   ctx.restore();
 }
+function _pinEnv(t, edge = 0.22) {
+  if (t <= 0 || t >= 1) return 0;
+  if (t < edge) return 0.5 * (1 - Math.cos((t / edge) * Math.PI));
+  if (t > 1 - edge) return 0.5 * (1 - Math.cos(((1 - t) / edge) * Math.PI));
+  return 1;
+}
+
 function applyMicroRegionPreview(tmp, reg, fs, scale, tSec) {
   const tc = tmp.getContext('2d');
-  const bx0 = clamp(reg.box[0],0,1)*tmp.width, by0 = clamp(reg.box[1],0,1)*tmp.height;
-  const bx1 = clamp(reg.box[2],0,1)*tmp.width, by1 = clamp(reg.box[3],0,1)*tmp.height;
-  const bw = Math.max(2,Math.round(bx1-bx0)), bh = Math.max(2,Math.round(by1-by0));
-  const bcx=(bx0+bx1)/2, bcy=(by0+by1)/2;
-  const ang=(Number(reg.angle)||0)*Math.PI/180;
-  const amp=Math.max(0.5,(Number(reg.amp)>0?Number(reg.amp):6)*fs*scale);
-  const period=Math.max(0.4,Number(reg.period)>0?Number(reg.period):3);
-  const sVal=Math.sin((tSec/period)*Math.PI*2);
-  const mode=reg.mode||'sway';
-  const snap=sourceToCanvas(tmp);
-  // 选区局部层：只取 OBB 内内容（旋转裁切一次），变换后贴回同一 OBB，
-  // 避免旋转前轴对齐裁切残留与旋转后裁切叠加的双重裁切
-  const layer=document.createElement('canvas');
-  layer.width=bw; layer.height=bh;
-  const lc=layer.getContext('2d');
-  lc.translate(bw/2,bh/2); lc.rotate(-ang); lc.translate(-bcx,-bcy);
-  lc.drawImage(snap,0,0);
-  const out=document.createElement('canvas');
-  out.width=bw; out.height=bh;
-  const oc=out.getContext('2d');
-  if (mode==='rotate'||mode==='breath') {
-    oc.translate(bw/2,bh/2);
-    if (mode==='rotate') oc.rotate(amp*sVal*Math.PI/180);
-    else oc.scale(1+0.02*sVal*Math.min(4,amp/4),1);
-    oc.drawImage(layer,-bw/2,-bh/2);
-  } else {
-    const dxM=mode==='sway'?amp*sVal:0, dyM=mode==='nod'?amp*sVal:0;
-    if (!dxM && !dyM) return;
-    const steps=24;
-    for (let i=0;i<steps;i++) {
-      const v=(i+0.5)/steps;
-      const nodTop=(reg.box[1]+reg.box[3])>1.0;
-      const wgt=(mode==='sway'||nodTop)?v:(1-v);
-      const sy=bh*i/steps, sh=bh/steps+1;
-      oc.drawImage(layer, 0, sy, bw, sh, dxM*wgt, sy+dyM*wgt, bw, sh);
+  const bx0 = clamp(reg.box[0], 0, 1) * tmp.width, by0 = clamp(reg.box[1], 0, 1) * tmp.height;
+  const bx1 = clamp(reg.box[2], 0, 1) * tmp.width, by1 = clamp(reg.box[3], 0, 1) * tmp.height;
+  const bw = Math.max(4, Math.round(bx1 - bx0)), bh = Math.max(4, Math.round(by1 - by0));
+  const bcx = (bx0 + bx1) * 0.5, bcy = (by0 + by1) * 0.5;
+  const ang = (Number(reg.angle) || 0) * Math.PI / 180;
+  const cosA = Math.cos(ang), sinA = Math.sin(ang);
+  const rawAmp = Number(reg.amp) > 0 ? Number(reg.amp) : 6;
+  const amp = Math.max(0.5, rawAmp * fs * scale);
+  const period = Math.max(0.4, Number(reg.period) > 0 ? Number(reg.period) : 3);
+  const sVal = Math.sin((tSec / period) * Math.PI * 2);
+  const mode = reg.mode || 'sway';
+  if (Math.abs(sVal) < 1e-4) return;
+  const halfW = bw * 0.5, halfH = bh * 0.5;
+  const extX = Math.abs(halfW * cosA) + Math.abs(halfH * sinA);
+  const extY = Math.abs(halfW * sinA) + Math.abs(halfH * cosA);
+  const ax0 = clamp(Math.floor(bcx - extX), 0, tmp.width - 2);
+  const ay0 = clamp(Math.floor(bcy - extY), 0, tmp.height - 2);
+  const ax1 = clamp(Math.ceil(bcx + extX), ax0 + 2, tmp.width);
+  const ay1 = clamp(Math.ceil(bcy + extY), ay0 + 2, tmp.height);
+  const aw = ax1 - ax0, ah = ay1 - ay0;
+  if (aw < 4 || ah < 4) return;
+  const srcImg = tc.getImageData(ax0, ay0, aw, ah);
+  const src = srcImg.data;
+  const out = new Uint8ClampedArray(src);
+  const nodTop = (reg.box[1] + reg.box[3]) > 1.0;
+  const dxM = mode === 'sway' ? amp * sVal : 0;
+  const dyM = mode === 'nod' ? amp * sVal : 0;
+  const rotM = mode === 'rotate' ? (rawAmp * sVal * Math.PI / 180) : 0;
+  const breathM = mode === 'breath' ? (0.03 * sVal * Math.min(4, rawAmp / 4)) : 0;
+  for (let y = 0; y < ah; y++) {
+    const py = ay0 + y + 0.5 - bcy;
+    for (let x = 0; x < aw; x++) {
+      const px = ax0 + x + 0.5 - bcx;
+      const lx = px * cosA + py * sinA;
+      const ly = -px * sinA + py * cosA;
+      const u = (lx + halfW) / bw;
+      const v = (ly + halfH) / bh;
+      if (u <= 0 || u >= 1 || v <= 0 || v >= 1) continue;
+      // 四边严格归零的平滑窗：选区边界像素与外部 1:1 相接，无裁切缝隙
+      const win = _pinEnv(u, 0.22) * _pinEnv(v, 0.22);
+      if (win <= 0) continue;
+      let slx = lx, sly = ly;
+      if (mode === 'rotate') {
+        const theta = -rotM * win;
+        const cr = Math.cos(theta), sr = Math.sin(theta);
+        slx = lx * cr - ly * sr;
+        sly = lx * sr + ly * cr;
+      } else if (mode === 'breath') {
+        const sc = Math.max(0.25, 1 + breathM * win);
+        slx = lx / sc;
+      } else {
+        const dir = (mode === 'sway' || nodTop) ? (0.25 + 0.75 * v) : (0.25 + 0.75 * (1 - v));
+        const k = dir * win;
+        slx = lx - dxM * k;
+        sly = ly - dyM * k;
+      }
+      const spx = slx * cosA - sly * sinA + bcx - ax0 - 0.5;
+      const spy = slx * sinA + sly * cosA + bcy - ay0 - 0.5;
+      const fx = clamp(spx, 0, aw - 1), fy = clamp(spy, 0, ah - 1);
+      const xa = Math.floor(fx), ya = Math.floor(fy);
+      const xb = Math.min(aw - 1, xa + 1), yb = Math.min(ah - 1, ya + 1);
+      const tx = fx - xa, ty = fy - ya;
+      const i00 = (ya * aw + xa) * 4, i10 = (ya * aw + xb) * 4;
+      const i01 = (yb * aw + xa) * 4, i11 = (yb * aw + xb) * 4;
+      const w00 = (1 - tx) * (1 - ty) * (src[i00 + 3] / 255);
+      const w10 = tx * (1 - ty) * (src[i10 + 3] / 255);
+      const w01 = (1 - tx) * ty * (src[i01 + 3] / 255);
+      const w11 = tx * ty * (src[i11 + 3] / 255);
+      const aSum = w00 + w10 + w01 + w11;
+      const di = (y * aw + x) * 4;
+      if (aSum <= 1e-4) {
+        out[di] = out[di + 1] = out[di + 2] = out[di + 3] = 0;
+      } else {
+        out[di] = Math.round((src[i00] * w00 + src[i10] * w10 + src[i01] * w01 + src[i11] * w11) / aSum);
+        out[di + 1] = Math.round((src[i00 + 1] * w00 + src[i10 + 1] * w10 + src[i01 + 1] * w01 + src[i11 + 1] * w11) / aSum);
+        out[di + 2] = Math.round((src[i00 + 2] * w00 + src[i10 + 2] * w10 + src[i01 + 2] * w01 + src[i11 + 2] * w11) / aSum);
+        out[di + 3] = Math.round(clamp(aSum, 0, 1) * 255);
+      }
     }
   }
-  // 擦除 OBB 足迹后贴回变换层（同裁切），不残留旋转前内容
-  tc.save(); tc.translate(bcx,bcy); tc.rotate(ang);
-  tc.clearRect(-bw/2,-bh/2,bw,bh);
-  tc.beginPath(); tc.rect(-bw/2,-bh/2,bw,bh); tc.clip();
-  tc.drawImage(out,-bw/2,-bh/2);
-  tc.restore();
+  tc.putImageData(new ImageData(out, aw, ah), ax0, ay0);
 }
 
 async function drawSeatPreview() {
@@ -2551,10 +2601,18 @@ async function drawSeatPreview() {
     ? Math.min(380/bw, 540/bh)
     : (380/cv.width)*previewZoom;
   const pad=12;
-  c.width=Math.max(380, Math.ceil(bw*scale+pad*2));
-  c.height=Math.max(200, Math.ceil(bh*scale+pad*2));
+  const rawPW = Math.max(380, Math.ceil(bw*scale+pad*2));
+  const rawPH = Math.max(200, Math.ceil(bh*scale+pad*2));
+  const bitCap = Math.min(1, MAX_EDITOR_CANVAS_DIM / Math.max(rawPW, rawPH));
+  c.width=Math.max(1, Math.ceil(rawPW * bitCap));
+  c.height=Math.max(1, Math.ceil(rawPH * bitCap));
   lastPreviewScale = scale;
   c.style.maxWidth = previewFit ? '100%' : 'none';
+  c.style.width = previewFit ? '' : `${rawPW}px`;
+  c.style.height = previewFit ? '' : `${rawPH}px`;
+  c.style.imageRendering = (!previewFit && previewZoom >= 2) ? 'pixelated' : 'auto';
+  if (bitCap < 1) ctx.setTransform(bitCap, 0, 0, bitCap, 0, 0);
+  else ctx.setTransform(1, 0, 0, 1, 0, 0);
   const ox=pad-bx0*scale, oy=pad-by0*scale;
   const ax=ox+cv.anchorX*scale, ay=oy+cv.anchorY*scale;
   ctx.clearRect(0,0,c.width,c.height);
@@ -2596,18 +2654,22 @@ async function drawSeatPreview() {
     const fs=Number.isFinite(f.s)?f.s:1;
     const regs=animOn?microRegionsOf(effectiveMicroMotionCfg(act,cur.idx)).filter(r=>r.enabled!==false):[];
     if (regs.length) {
+      const rawTW=Math.max(1,Math.round(mf.w*fs*scale));
+      const rawTH=Math.max(1,Math.round(mf.h*fs*scale));
+      // 高倍预览（最高 16x）时限制微动软光栅像素预算，避免每帧 JS 双重循环卡顿
+      const microCap=Math.min(1,768/Math.max(rawTW,rawTH));
       const tmp=document.createElement('canvas');
-      tmp.width=Math.max(1,Math.round(mf.w*fs*scale));
-      tmp.height=Math.max(1,Math.round(mf.h*fs*scale));
+      tmp.width=Math.max(1,Math.round(rawTW*microCap));
+      tmp.height=Math.max(1,Math.round(rawTH*microCap));
       tmp.getContext('2d').drawImage(drawSrc,0,0,tmp.width,tmp.height);
-      for (const reg of regs) applyMicroRegionPreview(tmp,reg,fs,scale,tSec);
+      for (const reg of regs) applyMicroRegionPreview(tmp,reg,fs,scale*microCap,tSec);
       const fax=Number.isFinite(f.ax)?f.ax:mf.w*0.5;
       const fay=Number.isFinite(f.ay)?f.ay:mf.h*0.85;
       ctx.save();
       ctx.translate(ax,ay);
       if (Number(f.rot)) ctx.rotate(Number(f.rot)*Math.PI/180);
       ctx.scale(f.flipX?-1:1,f.flipY?-1:1);
-      ctx.drawImage(tmp,-fax*fs*scale,-fay*fs*scale);
+      ctx.drawImage(tmp,-fax*fs*scale,-fay*fs*scale,mf.w*fs*scale,mf.h*fs*scale);
       ctx.restore();
     } else {
       drawFrameTransformed(ctx,drawSrc,mf,f,cv,scale,ox,oy);
@@ -3607,8 +3669,8 @@ function syncPreviewZoomUI() {
   if ($('btnPrevFit')) $('btnPrevFit').classList.toggle('active', previewFit);
 }
 if ($('btnPrevFit')) $('btnPrevFit').onclick = () => { previewFit = true; previewZoom = 1; syncPreviewZoomUI(); drawPreviews(); };
-if ($('btnPrevIn')) $('btnPrevIn').onclick = () => { previewFit = false; previewZoom = clamp(previewZoom * 1.25, 0.2, 6); syncPreviewZoomUI(); drawPreviews(); };
-if ($('btnPrevOut')) $('btnPrevOut').onclick = () => { previewFit = false; previewZoom = clamp(previewZoom / 1.25, 0.2, 6); syncPreviewZoomUI(); drawPreviews(); };
+if ($('btnPrevIn')) $('btnPrevIn').onclick = () => { previewFit = false; previewZoom = clamp(previewZoom * 1.25, 0.2, MAX_PREVIEW_ZOOM); syncPreviewZoomUI(); drawPreviews(); };
+if ($('btnPrevOut')) $('btnPrevOut').onclick = () => { previewFit = false; previewZoom = clamp(previewZoom / 1.25, 0.2, MAX_PREVIEW_ZOOM); syncPreviewZoomUI(); drawPreviews(); };
 // 预览滚轮缩放：以鼠标位置为中心（适应模式先换算当前等效缩放）
 {
   const seatC = $('seatCanvas');
@@ -3621,7 +3683,7 @@ if ($('btnPrevOut')) $('btnPrevOut').onclick = () => { previewFit = false; previ
       const effZoom = previewFit && lastPreviewScale > 0
         ? lastPreviewScale * cv.width / 380 : previewZoom;
       const factor = ev.deltaY < 0 ? 1.12 : 1 / 1.12;
-      const next = clamp(effZoom * factor, 0.2, 6);
+      const next = clamp(effZoom * factor, 0.2, MAX_PREVIEW_ZOOM);
       if (Math.abs(next - effZoom) < 1e-6 && !previewFit) return;
       const r0 = seatC.getBoundingClientRect();
       const mx = r0.width > 0 ? (ev.clientX - r0.left) / r0.width : 0.5;
