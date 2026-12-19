@@ -341,11 +341,13 @@
     padding: 10px;
     display: flex;
     flex-direction: column;
-    align-items: center;
+    align-items: flex-start;
     justify-content: flex-start;
     gap: 8px;
   }
+  /* 使用 margin: auto 居中，避免放大超屏时 flex align-items:center 产生无法滚动到达的负向溢出 */
   #seatCanvas, #gridCanvas {
+    margin: auto;
     border: 1px solid var(--border);
     border-radius: 6px;
     background: #1b1e25;
