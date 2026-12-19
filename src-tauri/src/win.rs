@@ -384,6 +384,7 @@ static FX_HWND: AtomicIsize = AtomicIsize::new(0);
 static SOCK_HWND: AtomicIsize = AtomicIsize::new(0);
 static SHOT_HWND: AtomicIsize = AtomicIsize::new(0);
 static TASKBAR_GUARD: AtomicBool = AtomicBool::new(true);
+static TASKBAR_RECHECK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static PIN_TOPMOST: AtomicBool = AtomicBool::new(false);
 static PET_VISIBLE: AtomicBool = AtomicBool::new(false);
 static Z_EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -915,6 +916,10 @@ pub fn show_window_no_activate(hwnd: isize, topmost: bool, click_through: bool) 
 /// 防止任务栏或预览缩略图压住桌宠：只有当失去置顶或任务栏确实排在桌宠上方时才抬升，
 /// 避免坐于任务栏上时每秒10次反复抢 TOPMOST 压住输入法候选窗或画中画，且始终避让系统右键菜单。
 pub fn ensure_above_taskbar(pet_hwnd: isize, _panel_hwnd: Option<isize>, guard: bool) {
+    ensure_above_taskbar_ex(pet_hwnd, guard, false);
+}
+
+fn ensure_above_taskbar_ex(pet_hwnd: isize, guard: bool, immediate: bool) {
     if pet_hwnd == 0 || unsafe { IsWindowVisible(pet_hwnd) } == 0 {
         return;
     }
@@ -951,8 +956,39 @@ pub fn ensure_above_taskbar(pet_hwnd: isize, _panel_hwnd: Option<isize>, guard: 
         }
     }
     if !menu_above && (lost_topmost || behind_taskbar) {
-        raise_topmost_pair(pet_hwnd, None, 500);
+        let throttle = if immediate || lost_topmost { 0 } else { 40 };
+        raise_topmost_pair_ex(pet_hwnd, throttle, false);
     }
+}
+
+fn schedule_taskbar_recheck() {
+    if TASKBAR_RECHECK_ACTIVE
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    std::thread::spawn(|| {
+        for delay_ms in [30u64, 70u64] {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            if !PET_VISIBLE.load(Ordering::Relaxed) {
+                break;
+            }
+            let pin = PIN_TOPMOST.load(Ordering::Relaxed);
+            let guard = TASKBAR_GUARD.load(Ordering::Relaxed);
+            if !pin && !guard {
+                break;
+            }
+            for pet in live_pet_hwnds() {
+                if pin {
+                    ensure_pin_topmost(pet, None);
+                } else {
+                    ensure_above_taskbar_ex(pet, guard, true);
+                }
+            }
+        }
+        TASKBAR_RECHECK_ACTIVE.store(false, Ordering::Release);
+    });
 }
 
 /// 开启「全屏置顶」时：在避免抢夺系统右键菜单与输入法浮层的前提下，将桌宠保持在遮挡它的全屏/普通窗口之上
@@ -1026,10 +1062,6 @@ pub fn force_pin_topmost(pet_hwnd: isize) {
     raise_topmost_pair_ex(pet_hwnd, 0, true);
 }
 
-fn raise_topmost_pair(pet_hwnd: isize, _panel_hwnd: Option<isize>, throttle_ms: u64) {
-    raise_topmost_pair_ex(pet_hwnd, throttle_ms, false);
-}
-
 fn raise_topmost_pair_ex(pet_hwnd: isize, throttle_ms: u64, reassert: bool) {
     if throttle_ms > 0 {
         let epoch = Z_EPOCH.get_or_init(Instant::now);
@@ -1095,11 +1127,14 @@ unsafe extern "system" fn z_event_proc(
         let epoch = Z_EPOCH.get_or_init(Instant::now);
         let now_ms = epoch.elapsed().as_millis() as u64 + 1;
         let prev = Z_EVENT_LAST_MS.load(Ordering::Relaxed);
-        if now_ms.saturating_sub(prev) < 80 {
+        if now_ms.saturating_sub(prev) < 16 {
             return;
         }
         Z_EVENT_LAST_MS.store(now_ms, Ordering::Relaxed);
     }
+    let taskbar_fg = event == EVENT_SYSTEM_FOREGROUND
+        && hwnd != 0
+        && is_taskbar_or_preview_class(&class_of(hwnd));
     for pet in live_pet_hwnds() {
         if pin {
             if event == EVENT_SYSTEM_FOREGROUND {
@@ -1108,8 +1143,11 @@ unsafe extern "system" fn z_event_proc(
                 ensure_pin_topmost(pet, None);
             }
         } else {
-            ensure_above_taskbar(pet, None, guard);
+            ensure_above_taskbar_ex(pet, guard, event == EVENT_SYSTEM_FOREGROUND);
         }
+    }
+    if taskbar_fg && (pin || guard) {
+        schedule_taskbar_recheck();
     }
 }
 
