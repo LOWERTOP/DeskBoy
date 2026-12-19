@@ -136,6 +136,7 @@ export class Engine {
     this.ps = DEFAULT_SCALE;
     this.scaleCache = new Map();
     this.hip = HIP_RATIO;
+    this._origCanvas = null;
     this.charSpec = BUILTIN_DAZHUANG;
     this.charId = BUILTIN_DAZHUANG.id;
     this.variantId = DEFAULT_SKIN;
@@ -457,6 +458,7 @@ export class Engine {
     this.anchorY = anchorY;
     this.headTopY = headTopY;
     this.feetY = feetY;
+    this._origCanvas = null;
     this.hip = clamp(anchorY / CH, 0.3, 0.9);
     this.sprites = new Map();
     this.closed = new Map();
@@ -544,6 +546,9 @@ export class Engine {
       const padR = Math.min(MAX_EXTRA_PAD, Math.ceil(Math.max(0, maxX - CW)));
       const padB = Math.min(MAX_EXTRA_PAD, Math.ceil(Math.max(0, maxY - CH)));
       if (padL || padT || padR || padB) {
+        const origCW = CW;
+        const origCH = CH;
+        const origAnchorY = anchorY;
         CW += padL + padR;
         CH += padT + padB;
         anchorX += padL;
@@ -556,7 +561,9 @@ export class Engine {
         this.anchorY = anchorY;
         this.headTopY = headTopY;
         this.feetY = feetY;
-        this.hip = clamp(anchorY / CH, 0.3, 0.9);
+        // 保存原始画布尺寸与补边偏移：外部配置的 hip 比例始终相对原始画布，避免自动补边导致任务栏/窗口吸附锚点偏移
+        this._origCanvas = { W: origCW, H: origCH, padL, padT, padR, padB };
+        this.hip = this._mapHip(origAnchorY / origCH);
         for (const item of resolvedItems) {
           for (const rf of item.resolvedFrames) {
             rf.dx += padL;
@@ -674,9 +681,11 @@ export class Engine {
         while (this._pendingReload) {
           const job = this._pendingReload;
           this._pendingReload = null;
+          const baseW = this._origCanvas ? this._origCanvas.W : this.CW;
+          const baseH = this._origCanvas ? this._origCanvas.H : this.CH;
           const sameDims = this.charSpec && job.charSpec && job.charSpec.canvas
-            && this.CW === (job.charSpec.canvas.width || this.CW)
-            && this.CH === (job.charSpec.canvas.height || this.CH);
+            && baseW === (job.charSpec.canvas.width || baseW)
+            && baseH === (job.charSpec.canvas.height || baseH);
           const snapshot = sameDims ? this._snapshotPet() : null;
           await this.load(job.charSpec, job.variantId, { ...job.opts, keepStyle: true });
           if (snapshot && !this._pendingReload) {
@@ -808,8 +817,15 @@ export class Engine {
     this._dirty = true;
   }
 
+  _mapHip(rawHip) {
+    const base = clamp(rawHip, 0.3, 0.9);
+    const oc = this._origCanvas;
+    if (!oc || (!oc.padT && !oc.padB)) return base;
+    return clamp((base * oc.H + oc.padT) / Math.max(1, this.CH), 0.05, 0.98);
+  }
+
   setHip(hip) {
-    const next = clamp(hip, 0.3, 0.9);
+    const next = this._mapHip(hip);
     if (Math.abs(next - this.hip) <= 1e-5) return false;
     this.hip = next;
     this.legBoxCache.clear();
