@@ -59,6 +59,8 @@ let editorRenderSeq = 0;
 let editorView = null; // {k,ax,ay,minX,minY,rot,flipX,flipY,bw,bh,fs} 图像坐标->编辑器画布映射
 let lastEditorParams = null;
 let lastPreviewScale = 0;
+let lastPreviewGeom = null; // {scale,ox,oy,rawPW,rawPH} 供鼠标中心缩放精确锚定
+let pendingPrevZoomAnchor = null; // {wx,wy,clientX,clientY}
 let lastSavedManifestJson = '';
 let saveInFlight = false;
 let savePromise = null;
@@ -2691,13 +2693,14 @@ async function drawSeatPreview() {
   c.width = Math.max(1, Math.ceil(rawPW * bitCap));
   c.height = Math.max(1, Math.ceil(rawPH * bitCap));
   lastPreviewScale = scale;
+  const ox = pad - bx0 * scale, oy = pad - by0 * scale;
+  lastPreviewGeom = { scale, ox, oy, rawPW, rawPH };
   c.style.maxWidth = previewFit ? '100%' : 'none';
   c.style.width = previewFit ? '' : `${rawPW}px`;
   c.style.height = previewFit ? '' : `${rawPH}px`;
   c.style.imageRendering = (!previewFit && previewZoom >= 2) ? 'pixelated' : 'auto';
   if (bitCap < 1) ctx.setTransform(bitCap, 0, 0, bitCap, 0, 0);
   else ctx.setTransform(1, 0, 0, 1, 0, 0);
-  const ox = pad - bx0 * scale, oy = pad - by0 * scale;
   const ax = ox + cv.anchorX * scale, ay = oy + cv.anchorY * scale;
   ctx.clearRect(0, 0, rawPW, rawPH);
   const barH = Math.max(24, Math.min(34, rawPH - ay));
@@ -2766,6 +2769,21 @@ async function drawSeatPreview() {
   ctx.moveTo(0,ay); ctx.lineTo(c.width,ay);
   ctx.moveTo(ax,ay-14); ctx.lineTo(ax,ay+14);
   ctx.stroke();
+  if (pendingPrevZoomAnchor && pBody && lastPreviewGeom) {
+    const anchor = pendingPrevZoomAnchor;
+    pendingPrevZoomAnchor = null;
+    const g1 = lastPreviewGeom;
+    const r1 = c.getBoundingClientRect();
+    if (r1.width > 0 && r1.height > 0) {
+      const dispK1 = r1.width / Math.max(1, g1.rawPW);
+      const px1 = r1.left + (g1.ox + anchor.wx * g1.scale) * dispK1;
+      const py1 = r1.top + (g1.oy + anchor.wy * g1.scale) * dispK1;
+      const maxL = Math.max(0, pBody.scrollWidth - pBody.clientWidth);
+      const maxT = Math.max(0, pBody.scrollHeight - pBody.clientHeight);
+      pBody.scrollLeft = clamp(pBody.scrollLeft + (px1 - anchor.clientX), 0, maxL);
+      pBody.scrollTop = clamp(pBody.scrollTop + (py1 - anchor.clientY), 0, maxT);
+    }
+  }
 }
 
 async function drawGridPreview() {
@@ -3755,10 +3773,41 @@ function syncPreviewZoomUI() {
   if ($('prevZoomLabel')) $('prevZoomLabel').textContent = previewFit ? '适应' : `${Math.round(previewZoom * 100)}%`;
   if ($('btnPrevFit')) $('btnPrevFit').classList.toggle('active', previewFit);
 }
-if ($('btnPrevFit')) $('btnPrevFit').onclick = () => { previewFit = true; previewZoom = 1; syncPreviewZoomUI(); drawPreviews(); };
-if ($('btnPrevIn')) $('btnPrevIn').onclick = () => { previewFit = false; previewZoom = clamp(previewZoom * 1.25, 0.2, MAX_PREVIEW_ZOOM); syncPreviewZoomUI(); drawPreviews(); };
-if ($('btnPrevOut')) $('btnPrevOut').onclick = () => { previewFit = false; previewZoom = clamp(previewZoom / 1.25, 0.2, MAX_PREVIEW_ZOOM); syncPreviewZoomUI(); drawPreviews(); };
-// 预览滚轮缩放：以鼠标位置为中心（适应模式先换算当前等效缩放）
+function capturePreviewZoomAnchor(clientX, clientY) {
+  const seatC = $('seatCanvas');
+  if (!seatC || !lastPreviewGeom) return;
+  const g0 = lastPreviewGeom;
+  const r0 = seatC.getBoundingClientRect();
+  if (r0.width <= 0 || r0.height <= 0) return;
+  const dispK0 = r0.width / Math.max(1, g0.rawPW);
+  pendingPrevZoomAnchor = {
+    wx: ((clientX - r0.left) / Math.max(1e-6, dispK0) - g0.ox) / Math.max(1e-6, g0.scale),
+    wy: ((clientY - r0.top) / Math.max(1e-6, dispK0) - g0.oy) / Math.max(1e-6, g0.scale),
+    clientX,
+    clientY
+  };
+}
+function currentPreviewEffZoom() {
+  const cv = curSpec && curSpec.canvas;
+  return (previewFit && lastPreviewScale > 0 && cv) ? lastPreviewScale * cv.width / 380 : previewZoom;
+}
+function zoomPreviewByBtn(mult) {
+  const seatC = $('seatCanvas');
+  const body = seatC && seatC.parentElement;
+  if (body) {
+    const br = body.getBoundingClientRect();
+    capturePreviewZoomAnchor(br.left + body.clientWidth * 0.5, br.top + body.clientHeight * 0.5);
+  }
+  const eff = currentPreviewEffZoom();
+  previewFit = false;
+  previewZoom = clamp(eff * mult, 0.2, MAX_PREVIEW_ZOOM);
+  syncPreviewZoomUI();
+  drawPreviews();
+}
+if ($('btnPrevFit')) $('btnPrevFit').onclick = () => { pendingPrevZoomAnchor = null; previewFit = true; previewZoom = 1; syncPreviewZoomUI(); drawPreviews(); };
+if ($('btnPrevIn')) $('btnPrevIn').onclick = () => zoomPreviewByBtn(1.25);
+if ($('btnPrevOut')) $('btnPrevOut').onclick = () => zoomPreviewByBtn(1 / 1.25);
+// 预览滚轮缩放：以鼠标位置为精确世界坐标中心（抗并发/动画帧竞争，且不因 padding 或负向居中偏移）
 {
   const seatC = $('seatCanvas');
   const body = seatC && seatC.parentElement;
@@ -3766,25 +3815,15 @@ if ($('btnPrevOut')) $('btnPrevOut').onclick = () => { previewFit = false; previ
     body.addEventListener('wheel', ev => {
       if (!curSpec || previewTab !== 'seat') return;
       ev.preventDefault();
-      const cv = curSpec.canvas;
-      const effZoom = previewFit && lastPreviewScale > 0
-        ? lastPreviewScale * cv.width / 380 : previewZoom;
+      const effZoom = currentPreviewEffZoom();
       const factor = ev.deltaY < 0 ? 1.12 : 1 / 1.12;
       const next = clamp(effZoom * factor, 0.2, MAX_PREVIEW_ZOOM);
       if (Math.abs(next - effZoom) < 1e-6 && !previewFit) return;
-      const r0 = seatC.getBoundingClientRect();
-      const mx = r0.width > 0 ? (ev.clientX - r0.left) / r0.width : 0.5;
-      const my = r0.height > 0 ? (ev.clientY - r0.top) / r0.height : 0.5;
+      capturePreviewZoomAnchor(ev.clientX, ev.clientY);
       previewFit = false;
       previewZoom = next;
       syncPreviewZoomUI();
-      drawSeatPreview().then(() => {
-        const r1 = seatC.getBoundingClientRect();
-        body.scrollLeft = clamp(body.scrollLeft + (r1.left + mx * r1.width) - ev.clientX,
-          0, Math.max(0, body.scrollWidth - body.clientWidth));
-        body.scrollTop = clamp(body.scrollTop + (r1.top + my * r1.height) - ev.clientY,
-          0, Math.max(0, body.scrollHeight - body.clientHeight));
-      });
+      drawSeatPreview();
     }, { passive: false });
   }
 }
