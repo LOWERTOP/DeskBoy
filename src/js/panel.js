@@ -1,4 +1,4 @@
-// 设置面板：首页 / 外观 / 动作 / 提醒 / 设置 / 帮助
+// 设置面板：首页 / 外观 / 动作 / 提醒 / 设置（帮助在设置内以可滚动弹窗打开）
 import { bridge } from './bridge.js';
 import {
   loadConfig, serializeConfig, getActiveCharState, setActiveCharState,
@@ -11,12 +11,8 @@ import {
 
 const PAGES = [
   ['home', '首页'], ['look', '外观'], ['actions', '动作'],
-  ['remind', '提醒'], ['setup', '设置'], ['help', '帮助']
+  ['remind', '提醒'], ['setup', '设置']
 ];
-// 移动端不提供圆环菜单（避免与长按打开设置面板冲突），隐藏对应配置页
-function visiblePages() {
-  return PAGES.filter(([k]) => !(bridge.isAndroid() && k === 'ring'));
-}
 let scrollToRingAfterRender = false;
 
 let cfg = null;
@@ -64,14 +60,15 @@ async function handleDownloadDone(path) {
 let remindPrefill = '';
 let saveTimer = 0;
 let savePending = false;
-let saveChain = Promise.resolve();
-let latestSaveRun = 0; // 保存串行队列：防连续勾选的 apply 乱序落盘互相覆盖
+let saveChain = Promise.resolve(); // 保存串行队列：防连续勾选的 apply 乱序落盘互相覆盖
 let toastTimer = 0;
 let captureHotkey = false;
 let hotkeyHandler = null;
 let appliedWaiters = new Map(); // reqId -> resolve，applied 带请求 id 对应（M21）
 let saveReqSeq = 0;
 let panelInitialized = false;
+let persistedCharIds = new Set(); // pet.ini 里已有排序/循环的角色，清单顺序不覆盖其本地偏好
+let manifestOrderEchoUntil = 0; // 面板自己同步清单排序引发的 characters-changed 回声，跳过重渲染防滚动跳动
 const HOVER_PREVIEW_DELAY = 600;
 let endHoverPreview = null;
 
@@ -104,6 +101,64 @@ function syncActiveChar() {
     cfg.pet.action_order = charState.action_order.slice();
     cfg.pet.action = charState.action;
   }
+}
+
+// 清单里的 actionOrder/loop（角色助手导出字段）写入对应角色状态：
+// 导入时无条件采用包内顺序；本地 pet.ini 已有偏好的角色不被清单覆盖。
+function applyManifestOrder(spec, force = false) {
+  if (!cfg || !spec) return false;
+  const order0 = Array.isArray(spec.actionOrder) ? spec.actionOrder : [];
+  const loop0 = Array.isArray(spec.loop) ? spec.loop : [];
+  if (!order0.length && !loop0.length) return false;
+  if (!force && persistedCharIds.has(spec.id)) return false;
+  const allIds = spec.actions.map(a => a.id);
+  const allowed = new Set(allIds);
+  // 展开成全量顺序再写入，避免 getActiveCharState 把未列动作当新动作自动塞进循环
+  const order = [...order0.filter(k => allowed.has(k)),
+    ...allIds.filter(k => !order0.includes(k))];
+  const patch = { action_order: order };
+  const loop = loop0.filter(k => allowed.has(k));
+  if (loop.length) patch.loop = order.filter(k => loop.includes(k));
+  const st = setActiveCharState(cfg, spec, patch);
+  if (spec.id === activeChar.id) {
+    charState = st;
+    cfg.pet.loop = st.loop.slice();
+    cfg.pet.action_order = st.action_order.slice();
+  }
+  persistedCharIds.add(spec.id);
+  return true;
+}
+
+// 面板排序/勾选后同步回清单顺序（内存 + 自定义/已有覆盖的角色落盘 character.json），
+// 这样再导出角色包时顺序/循环随包走；内置无覆盖不为排序强行生成覆盖清单。
+let manifestSyncTimer = 0;
+function syncManifestOrder() {
+  if (!activeChar || !charState) return;
+  const order = charState.action_order.slice();
+  const loop = charState.loop.slice();
+  activeChar.actionOrder = order;
+  activeChar.loop = loop;
+  if (activeChar.raw && typeof activeChar.raw === 'object') {
+    activeChar.raw.actionOrder = order.slice();
+    activeChar.raw.loop = loop.slice();
+  }
+  if (!bridge.isDesktop()) return;
+  if (activeChar.builtin && !activeChar.hasOverride) return;
+  if (!activeChar.raw || typeof activeChar.raw !== 'object') return;
+  const spec = activeChar;
+  const manifest = JSON.parse(JSON.stringify(spec.raw));
+  manifest.actionOrder = order;
+  manifest.loop = loop;
+  clearTimeout(manifestSyncTimer);
+  manifestSyncTimer = setTimeout(async () => {
+    manifestOrderEchoUntil = Date.now() + 3000;
+    try {
+      await bridge.saveCharacterManifest(spec.id, manifest);
+    } catch (e) {
+      manifestOrderEchoUntil = 0;
+      toast('动作顺序已存本地，同步到角色清单失败：' + e, 2600);
+    }
+  }, 600);
 }
 
 function actionBindingsMap(spec) {
@@ -221,7 +276,8 @@ export async function initPanel(container, opts = {}) {
   if (!embedded) {
     try {
       const qPage = new URLSearchParams(location.search).get('page');
-      if (qPage && visiblePages().some(x => x[0] === qPage)) page = qPage;
+      if (qPage === 'help') page = 'setup'; // 旧链接兼容：帮助已并入设置弹窗
+      else if (qPage && PAGES.some(x => x[0] === qPage)) page = qPage;
     } catch (_) { /* 忽略 */ }
   }
   const env = await bridge.init();
@@ -233,13 +289,17 @@ export async function initPanel(container, opts = {}) {
   await registry.refresh();
   const text = env && env.config !== undefined ? env.config : await bridge.loadConfig();
   cfg = loadConfig(text, []);
+  persistedCharIds = new Set(Object.entries(cfg.chars || {})
+    .filter(([, v]) => v && ((v.loop && v.loop.length) || (v.action_order && v.action_order.length)))
+    .map(([k]) => k));
   syncActiveChar();
+  applyManifestOrder(activeChar);
   await render();
   applyDprZoom();
   bridge.on('panel-open', async p => {
     if (embedded) rootEl.hidden = false;
     cancelHotkeyCapture();
-    page = (p && p.page) || 'home';
+    page = ((p && p.page) === 'help' ? 'setup' : (p && p.page)) || 'home';
     const pre = await bridge.takePanelPrefill().catch(() => null);
     if (pre) {
       remindPrefill = pre;
@@ -260,8 +320,9 @@ export async function initPanel(container, opts = {}) {
     if (embedded) rootEl.hidden = true;
   });
   bridge.on('characters-changed', async () => {
+    const echo = Date.now() < manifestOrderEchoUntil;
     await reload(); // reload 内等 saveChain 落盘
-    await render();
+    if (!echo) await render(); // 自己同步排序的回声只刷新数据，不重渲染打断滚动/拖拽
   });
   bridge.on('panel-cmd', p => {
     if (!p) return;
@@ -323,7 +384,11 @@ function reload() {
       await registry.refresh();
       const text = await bridge.loadConfig();
       cfg = loadConfig(text, []);
+      persistedCharIds = new Set(Object.entries(cfg.chars || {})
+        .filter(([, v]) => v && ((v.loop && v.loop.length) || (v.action_order && v.action_order.length)))
+        .map(([k]) => k));
       syncActiveChar();
+      applyManifestOrder(activeChar);
     } catch (e) { /* 忽略读取失败 */ }
   };
   reloadChain = reloadChain.then(run, run);
@@ -336,8 +401,6 @@ function bindImgFallbacks(scope) {
     let urls = [];
     try { urls = JSON.parse(img.getAttribute('data-fallbacks') || '[]'); } catch (_) {}
     let idx = 0;
-    // 首图可能在绑定前已 error：complete 且 naturalWidth=0 时主动推进兜底
-    if (img.complete && img.naturalWidth === 0 && urls.length > 1) { idx = 1; img.src = urls[1]; }
     img.addEventListener('error', () => {
       idx += 1;
       if (idx < urls.length && urls[idx]) {
@@ -352,12 +415,7 @@ function bindImgFallbacks(scope) {
   });
 }
 
-let lastToastMsg = '', lastToastAt = 0;
 function toast(msg, ms = 1800) {
-  // 相同提醒 3 秒内去重，避免保存队列逐个失败时「一直弹」
-  const tNow = Date.now();
-  if (msg === lastToastMsg && tNow - lastToastAt < 3000) return;
-  lastToastMsg = msg; lastToastAt = tNow;
   let el = document.getElementById('toast');
   if (!el) {
     el = document.createElement('div');
@@ -461,9 +519,7 @@ function save(opts = {}) {
   const charSpecSnap = activeChar;
   savePending = true;
   const reqId = 'save' + (++saveReqSeq) + '-' + Date.now();
-  const myRun = ++latestSaveRun;
   const run = async () => {
-    if (myRun !== latestSaveRun) return; // 已被更新的保存取代，跳过防队列逐个弹
     try {
       if (bridge.isAndroid()) {
         // 安卓设置页与悬浮窗分属独立 WebView，直接读取并原子合并写入 pet.ini，
@@ -495,8 +551,10 @@ function save(opts = {}) {
         if (includeRing) {
           fresh.ring = patch.ring.map(it => ({ ...it }));
         }
-        const savedOk = await bridge.saveConfig(serializeConfig(fresh));
-        if (savedOk === false) throw new Error('原生写入返回失败');
+        const saved = await bridge.saveConfig(serializeConfig(fresh));
+        if (saved === false) {
+          throw new Error('写入本地配置失败');
+        }
         cfg = fresh;
         syncActiveChar();
         await bridge.emit('panel-cmd', { cmd: 'reload', reqId }).catch(() => {});
@@ -520,6 +578,7 @@ function save(opts = {}) {
 function switchPage(p) {
   if (endHoverPreview) endHoverPreview();
   cancelHotkeyCapture();
+  if (p === 'help') { page = 'setup'; render().then(() => openHelpDialog()); return; }
   if (p === 'ring') {
     page = 'setup';
     scrollToRingAfterRender = true;
@@ -549,7 +608,7 @@ async function render() {
         <div class="spacer"></div>
         <button class="icon-btn" id="btn-close" title="关闭">✕</button>
       </div>
-      <div class="nav">${visiblePages().map(([k, n]) =>
+      <div class="nav">${PAGES.map(([k, n]) =>
         `<button class="${k === page ? 'active' : ''}" data-page="${k}">${n}</button>`).join('')}</div>
       <div class="content" id="content"></div>
       <div class="footer"><span class="chip">${embedded ? 'Android' : (window.__TAURI__ ? 'Desktop' : 'Preview')}</span><span>${verText}</span></div>
@@ -564,15 +623,13 @@ async function render() {
     bridge.closePanel();
   });
 
-  if (bridge.isAndroid() && page === 'ring') page = 'home';
   const content = rootEl.querySelector('#content');
   const build = {
     home: renderHome, actions: renderActions, look: renderLook,
-    remind: renderRemind, ring: renderRing, setup: renderSetup, help: renderHelp
+    remind: renderRemind, ring: renderRing, setup: renderSetup
   }[page] || renderHome;
   const view = build();
   content.innerHTML = view.html();
-  content.classList.toggle('help-page', page === 'help');
   view.bind(content);
   bindImgFallbacks(rootEl);
 }
@@ -665,7 +722,7 @@ function renderHome() {
       <div class="section">
         <div class="section-title">快捷操作</div>
         <div class="btn-row">
-          ${mobile ? '' : '<button class="btn" id="btn-hide">隐藏桌宠</button>'}
+          <button class="btn" id="btn-hide">隐藏桌宠</button>
           <button class="btn" id="btn-recall">把大壮叫回来</button>
           <button class="btn danger" id="btn-quit">退出程序</button>
         </div>
@@ -689,8 +746,7 @@ function renderHome() {
           });
         });
       }
-      const hideBtn = scope.querySelector('#btn-hide');
-      if (hideBtn) hideBtn.addEventListener('click', async () => {
+      scope.querySelector('#btn-hide').addEventListener('click', async () => {
         await bridge.emit('panel-cmd', { cmd: 'set-hidden', hidden: true });
         toast(embedded ? '已隐藏，可在 APP 首页重新显示' : `已隐藏，按快捷键 ${cfg.pet.hide_key || 'Ctrl+Alt+H'} 唤回`);
       });
@@ -1073,7 +1129,7 @@ function renderActions() {
           charState = setActiveCharState(cfg, activeChar, { loop: nextLoop, action_order: order });
           cfg.pet.loop = charState.loop.slice();
           cfg.pet.action_order = charState.action_order.slice();
-          saveNow();
+          saveNow().then(() => syncManifestOrder());
         });
       });
       const actList = scope.querySelector('#act-list');
@@ -1163,7 +1219,7 @@ function renderActions() {
         charState = setActiveCharState(cfg, activeChar, { action_order: order, loop });
         cfg.pet.action_order = charState.action_order.slice();
         cfg.pet.loop = charState.loop.slice();
-        save();
+        save().then(() => syncManifestOrder());
       };
       list.querySelectorAll('.list-item').forEach(item => {
         const grip = item.querySelector('.grip') || item;
@@ -1224,14 +1280,27 @@ function renderLook() {
         <div class="section-title">${isDazhuang ? '皮肤' : '形象变体'}</div>
         <div class="skin-cards">
           ${variants.map(v => {
-            const thumbFile = isDazhuang
-              ? 'e444b9ae.webp'
-              : (activeChar.avatar || (activeChar.actions[0] && activeChar.actions[0].frames[0].file) || '');
-            const thumbList = resolveAssetUrls(activeChar, v.id, thumbFile);
+            // 变体卡片按变体目录取图：变体 thumb → 默认动作首帧（变体目录解析）
+            // → 首个动作首帧 → 根目录 avatar 兜底。旧逻辑非内置全用根 avatar，
+            // avatar 多为某一套服装图，致全部变体卡片都显示正装黑袜。
+            const defAct = activeChar.actionMap.get(activeChar.defaultAction) || activeChar.actions[0];
+            const thumbFiles = isDazhuang
+              ? ['e444b9ae.webp']
+              : [v.thumb, v.avatar,
+                 defAct && defAct.frames[0] && defAct.frames[0].file,
+                 activeChar.actions[0] && activeChar.actions[0].frames[0].file,
+                 activeChar.avatar].filter(Boolean);
+            const thumbList = [];
+            for (const f of thumbFiles) {
+              for (const u of resolveAssetUrls(activeChar, v.id, f)) {
+                if (!thumbList.includes(u)) thumbList.push(u);
+              }
+            }
             const fallbackAv = resolveAvatarUrls(activeChar, v.id);
             for (const u of fallbackAv) if (!thumbList.includes(u)) thumbList.push(u);
             // 兜底：某套皮肤目录缺图时退回当前正在用的皮肤缩略图，绝不留空白卡片
-            const liveThumb = resolveAssetUrls(activeChar, charState.variant, thumbFile)[0] || '';
+            const liveThumb = thumbFiles.length
+              ? (resolveAssetUrls(activeChar, charState.variant, thumbFiles[0])[0] || '') : '';
             if (liveThumb && !thumbList.includes(liveThumb)) thumbList.push(liveThumb);
             const thumb = thumbList[0] || '';
             return `
@@ -1265,6 +1334,7 @@ function renderLook() {
         await registry.refresh();
         cfg.pet.character = entry.id;
         syncActiveChar();
+        applyManifestOrder(activeChar, true); // 包内 actionOrder/loop 导入时写入角色状态
         saveNow();
         await render();
         if (entry.notice) {
@@ -1559,14 +1629,13 @@ function renderRing() {
       <div class="section setting-group" id="ring-section">
         <div class="section-title">圆环快捷菜单</div>
         <div class="row"><div class="grow"><div class="label">按住出现圆环菜单</div><div class="desc">按住角色约 0.35 秒出现圆环，拖到扇区松手即打开；拖到中心或「添加」回到本处</div></div>${switchHtml(!!cfg.pet.ring_menu, 'ring_menu')}</div>
-        <div class="hint">提示：开启后需要先按住角色不动约 0.35 秒再拖动选择扇区；若直接拖动角色不会触发圆环。</div>
         ${rows}
         <div class="btn-row">
           <button class="btn" id="ring-add-file">＋ 文件</button>
           <button class="btn" id="ring-add-dir">＋ 文件夹</button>
           <button class="btn" id="ring-add-url">＋ 网址</button>
         </div>
-        <div class="hint">最多 7 个快捷方式，另有一个「添加」扇区。${bridge.isAndroid() ? '移动端目前支持网址快捷方式，本地文件/文件夹请使用桌面端配置。' : ''}</div>
+        <div class="hint">最多 7 个快捷方式，另有一个「添加」扇区。</div>
       </div>`;
     },
     bind(scope) {
@@ -1600,10 +1669,6 @@ function renderRing() {
           }
           name = parsedUrl.hostname || '网址';
         } else {
-          if (bridge.isAndroid()) {
-            toast('移动端暂不支持选择本地文件，可先添加快捷网址');
-            return;
-          }
           const picked = await bridge.pickPath(kind);
           if (!picked) return;
           path = picked;
@@ -1721,6 +1786,10 @@ function renderSetup() {
         <div class="row"><div class="grow"><div class="label">配置文件</div>
           <div class="desc">所有设置、统计与提醒统一保存在单个 <code>pet.ini</code> 中，可直接拷贝迁移。</div></div>
         </div>
+        <div class="row"><div class="grow"><div class="label">帮助</div>
+          <div class="desc">导入导出、变体与锚点、排序删除、快捷键与排查说明</div></div>
+          <button class="btn" id="btn-help">打开帮助</button>
+        </div>
       </div>
       <div class="section setting-group">
         <div class="section-title">在线更新与网络</div>
@@ -1752,6 +1821,8 @@ function renderSetup() {
       </div>`;
     },
     bind(scope) {
+      const helpBtn = scope.querySelector('#btn-help');
+      if (helpBtn) helpBtn.addEventListener('click', () => openHelpDialog());
       const ringEl = scope.querySelector('#ring-section');
       if (ringEl) {
         ringView.bind(ringEl);
@@ -2006,138 +2077,95 @@ function renderSetup() {
   };
 }
 
-// ---------------- 帮助 ----------------
-function renderHelp() {
-  if (bridge.isAndroid()) {
-    return {
-      html() {
-        return `
-        <div class="section">
-          <div class="section-title">基础操作</div>
-          <div class="list">
-            <div class="list-item"><div class="grow"><b>单击角色</b>：摸头互动，不会误触发拎起动作。</div></div>
-            <div class="list-item"><div class="grow"><b>按住拖动</b>：拎起角色并跟随手指移动，拖拽时有摇晃单摆、头晕星星和 360° 旋转效果；松手后落地带轻微回弹与翻滚，快速甩动会扔出去。</div></div>
-            <div class="list-item"><div class="grow"><b>打开设置</b>：在应用首页切换到「设置」页，或在桌宠上按住约 3 秒打开设置页；设置页打开时桌宠依然正常显示，也可以直接拖动。</div></div>
-            <div class="list-item"><div class="grow"><b>双击角色</b>：立即取消当前提醒和扔袜子动画。</div></div>
-            <div class="list-item"><div class="grow"><b>调整大小</b>：在应用首页拖动「桌宠大小」滑杆实时调整；也可在设置页「外观」里拖动滑杆。</div></div>
-            <div class="list-item"><div class="grow"><b>叫回桌宠</b>：在设置页「首页」点击「把大壮叫回来」，或在应用首页点击「启动悬浮桌宠」即可重新显示。</div></div>
-          </div>
-        </div>
-        <div class="section">
-          <div class="section-title">外观与自定义角色</div>
-          <div class="list">
-            <div class="list-item"><div class="grow"><b>内置服装</b>：内置 9 套大壮服装，在「外观」页点击卡片即可实时换装。</div></div>
-            <div class="list-item"><div class="grow"><b>导入角色</b>：支持导入 .zip 或 .deskboy 角色包，也可以在已安装角色之间切换。</div></div>
-            <div class="list-item"><div class="grow"><b>动作与绑定</b>：支持编辑并热保存原装大壮及自定义角色；原装支持一键恢复默认；可以增删动作并绑定交互事件，包括日常、拎起、抛飞、落地、打字、悬停、听歌、举牌、投掷。</div></div>
-            <div class="list-item"><div class="grow"><b>动作编排与预览</b>：支持勾选日常循环动作、拖动把手排序以及顺序或随机播放；点击动作项可立即预览，长按动作项约 0.35 秒可持续循环预览，预览期间暂停后台自动切换，松手恢复。</div></div>
-            <div class="list-item"><div class="grow"><b>角色助手</b>：支持校准画布基准线、着地锚点、拎起抓点，拖动旋转与缩放的微动区域（左右摆、点头、旋转、呼吸）以及眨眼眼框；支持替换当前帧图片、向当前动作导入多帧、导出当前帧 PNG、智能去底抠图与笔刷修边，全程支持撤销与重做及 ZIP、JSON 导出。</div></div>
-          </div>
-        </div>
-        <div class="section">
-          <div class="section-title">提醒与互动</div>
-          <div class="list">
-            <div class="list-item"><div class="grow"><b>定时提醒</b>：在「提醒」页添加一次性或每日提醒，到点先举牌展示文字，随后触发扔袜子互动动画。</div></div>
-            <div class="list-item"><div class="grow"><b>剪贴板提醒</b>：在「首页」开启剪贴板开关后，复制内容再点一下桌宠即可快速添加提醒。</div></div>
-            <div class="list-item"><div class="grow"><b>听歌检测</b>：在「首页」开启听歌检测后，系统媒体播放音乐时大壮会自动戴上耳机并飘出音符。</div></div>
-            <div class="list-item"><div class="grow"><b>其他开关</b>：顺序播放、记住位置、犯困冒 Z 等开关可在「首页」按需开启。</div></div>
-          </div>
-        </div>
-        <div class="section">
-          <div class="section-title">设置、数据与在线更新</div>
-          <div class="list">
-            <div class="list-item"><div class="grow"><b>配置文件</b>：所有设置、统计与提醒统一保存在单个 pet.ini 中，可在应用内导出或迁移。</div></div>
-            <div class="list-item"><div class="grow"><b>在线更新</b>：在「设置」页点击「检查更新」获取新版，打开「检查测试版更新」可接收测试版；支持跟随系统代理、直连或自定义代理；安装包下载后强制校验 SHA256，校验通过后自动启动安装。</div></div>
-            <div class="list-item"><div class="grow"><b>权限说明</b>：需要「悬浮窗权限」才能显示桌宠，需要「安装未知应用」权限才能自动更新；如果桌宠被系统清理，可在应用首页重新启动悬浮桌宠。</div></div>
-          </div>
-        </div>
-        <div class="section">
-          <div class="section-title">常见问题</div>
-          <div class="list">
-            <div class="list-item"><div class="grow"><b>桌宠拖不动怎么办？</b>桌宠在任何时候都会保持正常显示且可拖动，包括设置页打开时；如果仍无法拖动，请在应用首页点击「启动悬浮桌宠」重新拉起。</div></div>
-            <div class="list-item"><div class="grow"><b>找不到桌宠了？</b>打开应用首页，点击「启动悬浮桌宠」或「把大壮叫回来」。</div></div>
-            <div class="list-item"><div class="grow"><b>设置没有生效？</b>重新打开设置页会重新读取配置；如果提示保存失败，请检查存储权限后重试。</div></div>
-            <div class="list-item"><div class="grow"><b>移动端支持哪些功能？</b>支持动作展示、拖拽摇晃与抛飞物理、缩放、换肤、自定义角色、动作编排、定时提醒、剪贴板提醒、听歌检测和在线更新。</div></div>
-          </div>
-        </div>`;
-      },
-      bind() {}
-    };
-  }
+// ---------------- 帮助（设置内按钮打开的可滚动弹窗） ----------------
+// 旧帮助页用 .list-item .grow 排版，该样式是单行省略号（nowrap+ellipsis），
+// 长句既不换行也看不全；改为弹窗内普通段落：自动换行、整窗可滚动。
+function openHelpDialog() {
   const hideKey = (cfg && cfg.pet && cfg.pet.hide_key) || '未设置';
   const shotKey = (cfg && cfg.pet && cfg.pet.shot_key) || 'Ctrl+Alt+S';
   const shotOn = !!(cfg && cfg.pet && cfg.pet.shot_enabled);
   const ringOn = !!(cfg && cfg.pet && cfg.pet.ring_menu);
-  const mobile = bridge.isAndroid();
-  return {
-    html() {
-      return `
-      <div class="section">
-        <div class="section-title">基础互动</div>
-        <div class="list">
-          <div class="list-item"><div class="grow"><b>单击 / 拖拽</b>：点击角色不会误切动作；按住拖动会进入拎起摆动（带摇晃单摆与头晕星星，支持 360° 旋转），松手可吸附窗口 / 任务栏或快速甩出，落地后带轻微回弹与翻滚</div></div>
-          <div class="list-item"><div class="grow"><b>长按圆环</b>：开启圆环菜单后，按住角色约 0.35 秒（保持不动）呼出径向菜单，拖到扇区松手即可打开对应快捷方式；拖到中心「设置」或「添加」扇区松手打开设置页；继续按住约 3 秒可直接打开设置面板</div></div>
-          <div class="list-item"><div class="grow"><b>打开设置面板</b>：${mobile ? '点击应用首页或长按角色 3 秒打开设置页' : '右键角色快速打开设置面板（可在「首页」关闭右键打开，避免与系统操作冲突）'}；双击角色可立即取消当前提醒与飞袜动画</div></div>
-          <div class="list-item"><div class="grow"><b>悬停互动</b>：${mobile ? '手指按住动作项约 0.35 秒可预览该动作' : '鼠标悬停角色 2 秒触发互动动作（默认害羞挠头）；鼠标在动作项停留 0.6 秒持续循环预览并暂停后台自动切换，移开恢复'}；双击角色可立即取消提醒</div></div>
-          <div class="list-item"><div class="grow"><b>缩放大小</b>：${mobile ? '在「首页 → 桌宠大小」或设置页「外观」拖动滑杆实时调整' : 'Ctrl + 滚轮以当前位置为中心自由缩放桌宠体型；也可在设置页「外观」拖动滑杆'}</div></div>
-          <div class="list-item"><div class="grow"><b>隐藏与叫回</b>：${mobile ? '设置页「首页」可隐藏桌宠或把大壮叫回屏幕；也可在应用首页「启动悬浮桌宠」重新显示' : `快捷键（当前：${esc(hideKey)}）一键隐藏/显示，系统托盘可「叫回大壮」并调整同屏多只大壮（1~6 只）碰撞互动`}</div></div>
-        </div>
-      </div>
-      <div class="section">
-        <div class="section-title">外观与自定义角色</div>
-        <div class="list">
-          <div class="list-item"><div class="grow"><b>内置外观</b>：内置 9 套大壮服装（含黑袜/白袜、夏装等），在「外观」页点击卡片即可实时换装</div></div>
-          <div class="list-item"><div class="grow"><b>导入角色</b>：${mobile ? '支持导入 .zip / .deskboy 角色包或从已安装角色切换' : '可导入本地角色文件夹、.zip / .deskboy 角色包，或创建全新自定义角色'}</div></div>
-          <div class="list-item"><div class="grow"><b>动作与绑定</b>：支持编辑并热保存原装大壮及自定义角色；原装支持一键恢复默认；可增删动作并绑定交互事件（日常 / 拎起 / 抛飞 / 落地 / 打字 / 悬停 / 听歌 / 举牌 / 投掷）</div></div>
-          <div class="list-item"><div class="grow"><b>动作编排与预览</b>：支持勾选日常循环动作、拖动把手排序及「顺序 / 随机」播放；点击动作项可立即预览，${mobile ? '长按动作项 0.35 秒可持续预览' : '悬停动作项 0.6 秒持续循环预览'}，后台自动切换会暂停，移开恢复</div></div>
-          <div class="list-item"><div class="grow"><b>角色助手（编辑与制作）</b>：支持校准画布基准线、着地锚点、拎起抓点，拖动旋转与缩放的微动区域（左右摆 / 点头 / 旋转 / 呼吸）与眨眼眼框；支持替换当前帧图片、向当前动作导入多帧、导出当前帧 PNG、智能去底抠图与笔刷修边，全程支持${mobile ? '撤销 / 重做' : ' Ctrl+Z / Ctrl+Y 撤销与重做'}及 ZIP / JSON 导出</div></div>
-        </div>
-      </div>
-      <div class="section">
-        <div class="section-title">提醒与圆环快捷菜单</div>
-        <div class="list">
-          <div class="list-item"><div class="grow"><b>定时提醒</b>：在「提醒」页添加一次性或每日提醒，到点先举牌展示文字，随后触发扔袜子互动动画；${mobile ? '剪贴板提醒可在「首页」开关，复制内容后点桌宠即可快速加提醒' : '桌面端复制内容后点角色即可加提醒'}</div></div>
-          <div class="list-item"><div class="grow"><b>圆环菜单（当前：${ringOn ? '已开启' : '默认关闭'}）</b>：在「设置 → 圆环快捷菜单」开启后最多可配置 7 个快捷方式（另有 1 个「添加」扇区）；支持${mobile ? '网址（本地文件/文件夹请在桌面端配置）' : '文件、文件夹和网址'}；圆环中可改自定义显示名称或删除</div></div>
-          <div class="list-item"><div class="grow"><b>圆环操作提示</b>：按住角色不动约 0.35 秒才会出现圆环，出现后手指/鼠标移动只切换扇区高亮，不会拖动角色；松手即打开所选项目；不选扇区松手或拖出圆环外则取消</div></div>
-        </div>
-      </div>
-      <div class="section">
-        <div class="section-title">陪伴与桌面功能${mobile ? '（移动端说明）' : ''}</div>
-        <div class="list">
-          <div class="list-item"><div class="grow"><b>窗口吸附与置顶</b>：${mobile ? '移动端为悬浮窗模式，不支持跨应用窗口吸附、任务栏防遮挡与全屏置顶' : '可开启跟随前台窗口顶边落座、任务栏防遮挡、全屏应用内强制置顶，以及屏幕边缘贴边偷看 / 新建文件夹围观'}</div></div>
-          <div class="list-item"><div class="grow"><b>打字与声音响应</b>：${mobile ? '移动端不支持全局键盘监听与系统音频捕获；听歌检测可用系统媒体播放状态触发戴耳机动作' : '支持敲键盘弹出气泡互动、系统音量变化提示与扬声器播放音乐自动戴耳机听歌'}</div></div>
-          <div class="list-item"><div class="grow"><b>其他开关</b>：顺序播放 / 随机播放、记住位置、犯困冒 Z、多只大壮（桌面 1~6 只碰撞互动）等可在「首页」或「设置」页按需开启</div></div>
-          <div class="list-item"><div class="grow"><b>全局截图与召唤（仅桌面）</b>（截图当前：${shotOn ? '已开启' : '默认关闭'}）：开启截图后按 ${esc(shotKey)} 可框选/复制/保存截图；桌面右键「召唤大壮」可触发纸飞机趣味互动（仅演出，绝不删除真实文件）</div></div>
-        </div>
-      </div>
-      <div class="section">
-        <div class="section-title">设置、数据与在线更新</div>
-        <div class="list">
-          <div class="list-item"><div class="grow"><b>配置文件</b>：所有设置、统计与提醒统一保存在单个 pet.ini 中，可随程序一起拷贝迁移；移动端与桌面端配置项保持一致（部分桌面专属项移动端不生效）</div></div>
-          <div class="list-item"><div class="grow"><b>在线更新</b>：在「设置」页点击「检查更新」获取新版（打开「检查测试版更新」可接收 Dev 测试版）；支持跟随系统代理 / 直连 / 自定义代理；安装包下载后会强制校验 SHA256，校验通过后自动启动安装</div></div>
-          <div class="list-item"><div class="grow"><b>权限提示</b>：${mobile ? '移动端需要「悬浮窗权限」才能显示桌宠，需要「安装未知应用」权限才能自动更新；若桌宠被系统清理，可在应用首页重新启动悬浮桌宠' : '桌面端如开启跟随窗口（macOS 需辅助功能权限）、全局键盘或截图功能，请按系统提示授予对应权限'}</div></div>
-        </div>
-      </div>
-      <div class="section">
-        <div class="section-title">平台差异一览</div>
-        <div class="hint">
-          Windows：完整支持跟随前台窗口、全屏置顶、键盘打字互动、扬声器听歌检测、音量提示、剪贴板快捷提醒、全局截图、召唤动画、多只大壮、圆环（文件/文件夹/网址）。<br>
-          macOS：支持跟随前台窗口（需在系统设置授予辅助功能权限）与音量提示；受系统权限限制，不支持全局键盘监听与系统音频捕获。<br>
-          Android：以悬浮窗模式运行，支持动作展示、拖拽摇晃与抛飞物理、缩放、换肤、自定义角色、定时提醒、圆环网址快捷方式与在线更新；不支持跨应用窗口吸附、任务栏保护、全局键盘监听、全局截图与召唤动画，圆环暂不支持选择本地文件/文件夹。<br>
-          在线更新：桌面端与 Android 端均在「设置」页检查更新；安装包下载后强制校验 SHA256，校验通过后自动启动安装。
-        </div>
-      </div>
-      <div class="section">
-        <div class="section-title">常见问题</div>
-        <div class="list">
-          <div class="list-item"><div class="grow"><b>按住圆环不出现？</b>先在「圆环」页打开「按住出现圆环菜单」，按住角色保持不动约 0.35 秒；若直接拖动角色会进入拖拽而不会触发圆环。</div></div>
-          <div class="list-item"><div class="grow"><b>桌宠点不动 / 拖不动？</b>${mobile ? '请确认没有打开设置页遮挡触摸（设置页打开时桌宠仅展示不可触摸，关闭设置页即可恢复拖动）；如仍异常可在应用首页重新启动悬浮桌宠' : '请确认没有开启「隐藏桌宠」或快捷键隐藏；若角色处于贴边偷看，点击或拖出即可恢复'}</div></div>
-          <div class="list-item"><div class="grow"><b>找不到桌宠了？</b>${mobile ? '打开应用首页点击「启动悬浮桌宠 / 叫回大壮」' : '使用托盘「叫回大壮」或快捷键显示；失位兜底也会在 1 秒内自动拉回可见区域'}</div></div>
-          <div class="list-item"><div class="grow"><b>设置没有生效？</b>切换页面或重新打开设置页会重新读取配置；若保存提示失败，请检查存储权限或稍后重试。</div></div>
-        </div>
-      </div>`;
-    },
-    bind() {}
-  };
+  const sec = (title, items) => `
+    <h2 style="margin:14px 0 6px;font-size:14px">${title}</h2>
+    ${items.map(t => `<p style="margin:0 0 7px">${t}</p>`).join('')}`;
+  const body = `
+  <div style="max-height:min(72vh,680px);overflow-y:auto;overflow-x:hidden;
+       white-space:normal;overflow-wrap:anywhere;word-break:break-word;
+       font-size:13px;line-height:1.75;padding-right:6px">
+    ${sec('基础互动', [
+      '左键单击 / 拖拽：直接点击不会误切抓起动画；拖动移动时进入拎起摆动（支持 360° 旋转），松手可吸附窗口或快速甩出落地翻滚。',
+      '右键角色：快速打开设置面板（可在「设置」关闭右键打开，避免与系统操作冲突）。',
+      '鼠标悬停角色 2 秒：触发互动动作（默认害羞挠头）；双击角色可立即取消当前提醒与飞袜。',
+      'Ctrl + 滚轮：以当前位置为中心自由缩放桌宠体型大小，每个角色独立记忆大小。',
+      `显示 / 隐藏快捷键（当前：${esc(hideKey)}）与系统托盘：支持一键隐藏、托盘「叫回大壮」，以及同屏多只大壮（1~6 只）碰撞互动。`
+    ])}
+    ${sec('导入与导出（范围说明）', [
+      '导入：在「外观」可导入角色文件夹、.zip / .deskboy 角色包，或纯 PNG / GIF / WebP / JPG 图片文件夹（自动识别生成动作）；重名会自动避让，不覆盖已有角色。含 character.json 的标准包按清单还原动作、变体、绑定与锚点。',
+      '动作顺序与循环随包走：清单里的 actionOrder（动作排序）与 loop（日常循环勾选）在导入时写入该角色的状态；在面板里拖动排序或改勾选后，也会同步回自定义角色的 character.json，之后再导出仍带最新顺序。内置大壮未做过覆盖修改时，排序只存本地 pet.ini，不强行生成覆盖清单。',
+      '导出：在角色助手里导出 ZIP / JSON。导出 ZIP 时可选「全部变体」或仅当前变体：只导出当前变体时，包内只含该变体目录的素材与对应清单条目，其余变体的图片不会被带进去；要分享完整多套服装，请勾选全部变体。',
+      'JSON 导出只是 character.json 清单本身（动作、帧、锚点、绑定等），不含图片文件；换机或分享给别人请用 ZIP 角色包，单发 JSON 对方会缺图。',
+      '导入后图片不显示：先确认包内图片与 character.json 的相对路径一致（变体图片应在各自变体目录下）；旧包只有根目录 avatar 时外观卡片会退回用默认动作首帧按变体目录取图，仍缺图则退回 avatar 兜底，不会留空白卡。'
+    ])}
+    ${sec('形象变体与锚点', [
+      '变体（皮肤）是同一角色的多套外观：每个变体有自己的素材目录，动作帧文件名相同、目录不同，切换变体即整套换图。外观卡片缩略图优先用变体目录里的图（清单 variants[].thumb 或默认动作首帧），根目录 avatar 只作兜底。',
+      '锚点是每帧的着地点（ax / ay）与缩放（s）：决定这帧图片的哪个点落在桌面/窗口边缘上、显示多大。坐姿、躺姿等不同姿势锚点不同，切换动作不跳位靠的就是逐帧锚点对齐。',
+      '变体之间锚点相互隔离：在角色助手里改某个变体的锚点、微动、眨眼，只影响该变体（skinOverrides），不会串到其它服装；未单独调过的变体沿用动作共享基础值。',
+      '角色助手里可校准画布基准线、着地锚点、拎起抓点，以及可拖动旋转缩放的微动区域（左右摆 / 点头 / 旋转 / 呼吸）和眨眼眼框；原装大壮支持一键恢复默认，自定义角色支持增删动作与绑定交互事件（日常 / 拎起 / 抛飞 / 落地 / 打字 / 悬停 / 听歌 / 举牌 / 投掷）。',
+      '改完锚点若角色整体漂移：先看是不是只改了单个变体而当前显示的是另一套；再看该帧 s 是否被改得过小/过大。撤销用 Ctrl+Z、重做 Ctrl+Y。'
+    ])}
+    ${sec('动作排序、循环与删除', [
+      '「动作」页勾选的是日常循环列表，拖动把手调整播放顺序，「顺序 / 随机」决定轮播方式；鼠标在动作项停留 0.6 秒会持续预览该动作并暂停后台自动切换，移开恢复。至少保留一个循环动作，取消最后一个勾选会被拦下。',
+      '触发类动作（拎起、抛飞、落地、打字、听歌、举牌、投掷等）由事件触发，不进日常循环也照常工作；绑定关系在角色助手里改。',
+      '删除动作在「动作」页每行右侧，删除后绑定到它的触发事件一并解除；删除当前自定义角色在「外观」页，角色目录与素材会被永久移除，操作前请先导出 ZIP 备份。内置大壮不能删除，改坏了在角色助手恢复默认即可。',
+      '排序/勾选保存在 pet.ini 的对应角色段，同时同步进自定义角色清单；若导出后在另一台机器导入顺序不对，先确认导出的是最新包（旧包里的 actionOrder 是导出当时的顺序）。'
+    ])}
+    ${sec('pet.ini 与 dazhuang.log 分工', [
+      'pet.ini 是唯一配置文件：常规设置、陪伴统计、每个角色的大小/变体/动作排序与循环（[char:角色id] 段）、提醒事项都存在里面。备份或换机迁移，拷贝 pet.ini 加角色目录即可；手改前先退出桌宠，改完再启动，避免被运行中的程序回写覆盖。',
+      'dazhuang.log 是诊断日志（与程序同目录），只记录运行与排障信息，不保存设置：删掉它不影响任何配置。反馈问题时附上出问题时间段的日志最有用；不要把 pet.ini 当日志改，也不要指望改日志能修设置。',
+      '角色素材与清单在角色目录里（character.json + 图片），与 pet.ini 分开：删角色目录会丢素材，删 pet.ini 只会把设置恢复默认、角色还在。'
+    ])}
+    ${sec('高清素材规范化', [
+      '替换帧图时建议与原帧同姿势、同构图，透明底 PNG / WebP 最佳；分辨率可以更高（高清图会自动按参考尺寸规范化绘制，锚点、眨眼框按同一变换映射，不会因为图变大就整体变大或漂移）。',
+      '坐标系以清单为准：帧上写了 refSize，或 coordSpace 为 ref，表示锚点按参考尺寸标定；coordSpace 为 raw 表示锚点已是原图像素、不再规范化。手调 JSON 时二选一写清楚，不要靠猜。',
+      '高清图显示异常（巨大、偏移、被裁）：多半是新图构图/留白与原帧差别大，或锚点仍是旧图坐标。在角色助手里重新对齐锚点与 s，或把 coordSpace 改对；只把 s 调得很小去压大图不是正确做法，规范化后会双重缩小。',
+      '智能去底抠图与笔刷修边在角色助手里；替换当前帧、向当前动作导入多帧、导出当前帧 PNG 也在那里，全程支持撤销/重做。'
+    ])}
+    ${sec('提醒、圆环与桌面功能', [
+      '定时提醒：支持一次性或每日提醒，到点先举牌展示文字，超时触发扔袜子；双击角色可立即取消。',
+      `长按圆环菜单（当前：${ringOn ? '已开启' : '默认关闭'}）：在「设置 → 圆环快捷菜单」配置常用文件、文件夹或网址（最多 7 个），按住角色约 0.35 秒呼出，拖到扇区松手打开，拖到中心回到设置。`,
+      '窗口吸附与置顶：可开启跟随前台窗口顶边落座、任务栏防遮挡、全屏强制置顶、屏幕边缘贴边偷看、新建文件夹围观。',
+      '打字与声音响应：敲键盘弹出气泡互动、系统音量变化提示、扬声器播放音乐自动戴耳机（听歌检测仅 Windows）。'
+    ])}
+    ${sec('快捷键', [
+      `显示 / 隐藏桌宠：当前 ${esc(hideKey)}，在「设置 → 快捷键与截图」点「修改」后按新组合键（至少含一个修饰键）。`,
+      `全局截图：当前${shotOn ? '已开启' : '默认关闭'}，开启后按 ${esc(shotKey)} 框选截图，可标注、打马赛克、复制或保存；两个快捷键不能设成相同组合。`,
+      '角色助手内：Ctrl+Z 撤销、Ctrl+Y 重做；面板内 Esc 关闭弹窗/面板。快捷键注册失败通常是被系统或其它软件占用，换一组即可。'
+    ])}
+    ${sec('平台差异与在线更新', [
+      'Windows：完整支持跟随前台窗口、全屏置顶、键盘打字互动、扬声器听歌检测、音量提示、剪贴板快捷提醒、全局截图与召唤动画。',
+      'macOS：支持跟随前台窗口（需在系统设置授予辅助功能权限）与音量提示；受系统权限限制，不支持全局键盘监听与系统音频捕获。',
+      'Android：以悬浮窗模式运行，支持动作展示、拖拽、缩放、换肤与提醒，不支持跨应用窗口吸附与全局键盘监听。',
+      '在线更新：在「设置」页点「检查更新」（打开「检查测试版更新」可接收 Dev 测试版）；安装包下载后强制校验 SHA256，通过后自动启动安装。更新慢或失败先看「网络代理」设置是否与当前网络匹配。'
+    ])}
+    ${sec('常见排查', [
+      '桌宠不见了：先按显示/隐藏快捷键或托盘「叫回大壮」；贴边偷看开启时它可能半藏在屏幕边缘，点击或拖出即恢复。',
+      '设置改了不生效/被还原：确认不是同时开了两份程序；手改 pet.ini 前先退出桌宠。排序勾选类改动会立即保存，保存未确认的提示出现时先看桌宠窗口是否还在运行。',
+      '某个动作不播放：看它是否在日常循环勾选内（触发类动作要等对应事件）；动作被删或绑定被解除时在角色助手重新绑定。',
+      '变体卡片图片都一样：多半是旧包只有根目录 avatar、各变体目录缺默认动作帧图；补齐变体目录素材或在清单 variants 里给每个变体写 thumb 路径。',
+      '导入失败：确认 ZIP 内 character.json 在根目录（不要多套一层文件夹）、图片路径与清单一致；纯图片文件夹导入则确认图片格式为 PNG / GIF / WebP / JPG。',
+      '仍解决不了：记下发生时间与操作步骤，附 dazhuang.log 对应时段内容反馈；涉及角色包的问题请同时附导出 ZIP，方便复现。'
+    ])}
+  </div>`;
+  openModalDialog({
+    title: '帮助',
+    bodyHtml: body,
+    footHtml: '<button type="button" class="btn primary" id="help-ok" autofocus>知道了</button>',
+    className: 'help-dialog',
+    onMount(dlg) {
+      dlg.style.width = 'min(640px, calc(100vw - 32px))';
+      dlg.querySelector('#help-ok').addEventListener('click', () => dlg.close('ok'));
+    }
+  });
 }
 
 if (document.body.classList.contains('panel-page')) {

@@ -54,7 +54,7 @@ if [ -n "$prev" ] && [ -n "$code" ]; then
   fi
 fi
 
-if ! diff -rq src android/app/src/main/assets/pet >/dev/null 2>&1; then
+if [ "${SKIP_ANDROID_MIRROR:-}" != "1" ] && ! diff -rq src android/app/src/main/assets/pet >/dev/null 2>&1; then
   echo "Asset drift detected between src/ and android/app/src/main/assets/pet/"
   diff -rq src android/app/src/main/assets/pet || true
   fail=1

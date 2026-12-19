@@ -166,6 +166,10 @@
     border-radius: 4px; flex-shrink: 0;
   }
   .pose-meta { flex: 1; min-width: 0; }
+  .pose-item.dragging { opacity: 0.45; }
+  .pose-order { display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
+  .pose-order button { padding: 0 5px; font-size: 11px; line-height: 1.5; }
+  .aside-head { flex-wrap: wrap; gap: 4px; }
   .pose-name { font-weight: 600; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
   .pose-coord { font-size: 11px; color: var(--muted); font-family: Consolas, monospace; }
   .tag { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(56,189,248,0.16); color: #7dd3fc; }
@@ -609,7 +613,6 @@
     <button id="btnRenameChar" title="重命名当前自定义角色">重命名</button>
     <button id="btnNewChar" class="primary" title="新建自定义角色（选择至少一张初始图片，自动附带基础 3 动作）">新增角色</button>
     <button id="btnDeleteChar" class="danger" title="删除当前自定义角色">删除角色</button>
-    <button id="btnDeleteActTop" class="danger" title="删除当前选中的动作">删除当前动作</button>
     <button id="btnResetBuiltin" class="danger" title="清除已保存的自定义覆盖，恢复原装大壮默认参数与素材">恢复原装默认</button>
   </div>
   <div class="field">
@@ -639,6 +642,7 @@
       <div style="display:flex;gap:4px">
         <button id="btnAddBase3Actions" title="一键添加「清凉·光脚」的拎起拖拽、抛出飞行、落地翻滚三个基础动作到列表末尾">+基础3动作</button>
         <button id="btnAddActionLeft" class="primary" title="新增动作（选择一张或多张图片/动图）">+ 新建动作</button>
+        <button id="btnDeleteActTop" class="danger" title="删除当前选中的动作">删除动作</button>
       </div>
     </div>
     <div class="pose-list" id="poseList"></div>

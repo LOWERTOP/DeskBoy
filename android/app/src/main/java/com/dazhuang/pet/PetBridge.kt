@@ -30,7 +30,7 @@ class PetBridge(
 ) {
 
     companion object {
-        const val VERSION = "2.3.0-5"
+        const val VERSION = "2.3.0-5-Dev.33"
         // 在线更新地址固定内置，不再暴露给用户配置
         const val UPDATE_URL = "https://kejiruanku.cc.cd/dazhuang/latest.json"
 
@@ -60,9 +60,6 @@ class PetBridge(
         // 下载单飞：重复点击只允许一个在跑，避免写同一 .part 互相截断
         val downloading = AtomicBoolean(false)
 
-        @Volatile
-        var panelWebRef: java.lang.ref.WeakReference<WebView>? = null
-
         fun emit(web: WebView, event: String, payload: String) {
             val payloadObj = try { JSONObject(payload) } catch (e: Exception) { JSONObject() }
             val msg = JSONObject()
@@ -78,20 +75,12 @@ class PetBridge(
     private fun optCleanString(obj: JSONObject, key: String): String =
         if (obj.isNull(key)) "" else obj.optString(key, "")
 
-    init {
-        // 设置页 Activity 的 WebView 注册为回执接收端（悬浮窗 Service 不注册）
-        if (ctx is android.app.Activity) panelWebRef = java.lang.ref.WeakReference(web)
-    }
-
     private val appCtx = ctx.applicationContext
     private val webRef = java.lang.ref.WeakReference(web)
     private val prefs = appCtx.getSharedPreferences("pet", Context.MODE_PRIVATE)
     private fun emitSelf(event: String, payload: String) {
         webRef.get()?.let { emit(it, event, payload) }
     }
-
-    @JavascriptInterface
-    fun log(msg: String) { android.util.Log.d("DaZhuangJS", msg) }
 
     @JavascriptInterface
     fun getEnv(): String = JSONObject()
@@ -115,20 +104,11 @@ class PetBridge(
 
     @JavascriptInterface
     fun saveConfig(text: String): Boolean {
-        // apply 异步落盘避免拖拽/保存时 commit fsync 顿挫；回读校验保证 JS 能判失败
-        prefs.edit().putString("ini", text).apply()
-        return prefs.getString("ini", null) == text
-    }
-
-    @JavascriptInterface
-    fun notifyPanel(event: String, payload: String) {
-        // 桌宠 -> 设置页对称通道（applied 回执等）
-        panelWebRef?.get()?.let { emit(it, event, payload) }
-    }
-
-    @JavascriptInterface
-    fun setPetPreviewVisible(show: Boolean) {
-        PetOverlayService.setPreviewVisible(ctx, show)
+        return try {
+            prefs.edit().putString("ini", text).commit()
+        } catch (_: Exception) {
+            false
+        }
     }
 
     @JavascriptInterface
@@ -140,45 +120,21 @@ class PetBridge(
     fun getRawTouch(): String = PetOverlayService.getRawTouchJson()
 
     @JavascriptInterface
-    fun getTouchHistory(): String = PetOverlayService.getTouchHistoryJson()
-
-    @JavascriptInterface
     fun getScreen(): String {
-        val (w, h) = PetOverlayService.screenSizeDp(ctx)
+        val dm = ctx.resources.displayMetrics
+        val d = if (dm.density > 0f) dm.density else 1f
         return JSONObject()
-            .put("w", w.toInt())
-            .put("h", h.toInt())
+            .put("w", (dm.widthPixels / d).toInt())
+            .put("h", (dm.heightPixels / d).toInt())
             .toString()
     }
 
     @JavascriptInterface
-    fun setHitMask(w: Int, h: Int, cells: String) {
-        if (ctx is PetOverlayService) ctx.setHitMask(w, h, cells)
-    }
-
-    @JavascriptInterface
-    fun setCropRect(x: Int, y: Int, w: Int, h: Int) {
-        if (ctx is PetOverlayService) ctx.setCropRect(x, y, w, h)
-    }
+    fun setHitMask(w: Int, h: Int, cells: String) { /* 安卓悬浮窗无需透明穿透 */ }
 
     @JavascriptInterface
     fun showPet(show: Boolean) {
         if (ctx is PetOverlayService) ctx.showPet(show)
-    }
-
-    @JavascriptInterface
-    fun openPath(path: String): Boolean {
-        val p = path.trim()
-        if (p.isEmpty()) return false
-        return try {
-            val raw = if (Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(p)) p else "https://$p"
-            val uri = android.net.Uri.parse(raw)
-            val scheme = (uri.scheme ?: "").lowercase()
-            if (scheme != "http" && scheme != "https") return false
-            val it = Intent(Intent.ACTION_VIEW, uri).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-            ctx.startActivity(it)
-            true
-        } catch (_: Exception) { false }
     }
 
     @JavascriptInterface
