@@ -546,14 +546,14 @@ async function render() {
   const avatarUrl = avatarUrls[0] || resolveAvatarUrl(activeChar, charState.variant);
   rootEl.innerHTML = `
     <div class="card">
-      <div class="header" ${embedded ? '' : 'data-tauri-drag-region'}>
+      <div class="header">
         <img class="avatar" src="${esc(avatarUrl)}" data-fallbacks="${esc(JSON.stringify(avatarUrls))}" alt="" title="${esc(activeChar.name)}">
         <div>
           <div class="title">${esc(activeChar.name)}</div>
           <div class="sub">${embedded ? '安卓悬浮桌宠' : verText}</div>
         </div>
         <div class="spacer"></div>
-        <button class="icon-btn" id="btn-close" title="关闭">✕</button>
+        ${embedded ? '<button class="icon-btn" id="btn-close" title="关闭">✕</button>' : ''}
       </div>
       <div class="nav">${PAGES.map(([k, n]) =>
         `<button class="${k === page ? 'active' : ''}" data-page="${k}">${n}</button>`).join('')}</div>
@@ -564,7 +564,8 @@ async function render() {
   rootEl.querySelectorAll('.nav button').forEach(btn => {
     btn.addEventListener('click', () => switchPage(btn.dataset.page));
   });
-  rootEl.querySelector('#btn-close').addEventListener('click', () => {
+  const closeBtn = rootEl.querySelector('#btn-close');
+  if (closeBtn) closeBtn.addEventListener('click', () => {
     // 安卓悬浮窗是整屏窗口，必须走原生关闭，否则窗口不会还原成桌宠尺寸，
     // 整块屏幕都会卡住（不能滑动、不能切换应用）
     bridge.closePanel();
