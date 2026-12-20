@@ -5,7 +5,7 @@ import { sourceToCanvas, computeOpaqueBounds, computeAutoFit, analyzeBackground,
 import { normDeg } from '../shared/math.js';
 import { CS, IMAGE_EXT_RE, assetKey, clamp, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, ensureWritableFrameParams, frameKey, frameMatteMap, hexToRgb, isMultiVariantSpec, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, rgbToHex, sanitizeId, sessionChars, setToast, setWritableGrabPoint, syncSkinFramesDelete, variantOverride , $ } from './state.js';
 import { buildSpecFromVirtualFiles } from './importer.js';
-import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, applyMatteToFrame, blobUrlFromBytes, bumpMattePreview, canvasToRuntimeProxyBytes, ensureExpandedGifFrames, ensurePngExt, ensureWebpExt, getActionMedia, getMatteConfigForFrame, getRawActionMedia, loadMatteStateForCurrentFrame, normalizeToRuntimeProxy, syncMatteControlsUI, syncMatteStatusBadge } from './media.js';
+import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, applyMatteToFrame, blobUrlFromBytes, bumpMattePreview, canvasToRuntimeProxyBytes, ensureExpandedGifFrames, ensurePngExt, ensureWebpExt, getActionMedia, getMatteConfigForFrame, getRawActionMedia, loadMatteStateForCurrentFrame, normalizeToRuntimeProxy, syncMatteControlsUI, syncMatteStatusBadge, transcodeBytesToWebp } from './media.js';
 import { MAX_PREVIEW_ZOOM, canAutoSaveNow, fitZoomToView, flushPendingDirtyWork, isDirty, markDirtyAndScheduleAutoSave, performRedo, performUndo, recordHistory, saveAllChanges, setZoom, updateExportBox, updateSaveUI } from './history.js';
 import { applyMicroInputs, effectiveBlinkCfg, effectiveEyeFixedList, effectiveMicroMotionCfg, ensureEditableEyeList, ensureEditableMicroCfg, hitTestBoxes, microRegionsOf, syncBoxAngleUI, syncMicroCompat, syncMicroInputs, toBoxLocal, writeBoxOBB } from './geometry.js';
 import { applyCanvasBgClass, canvasToImgPt, drawEditor, drawPreviews, drawSeatPreview, editorK, imgToCanvasPt, loadCharacterSpec, scheduleDraw } from './renderer.js';
@@ -33,15 +33,24 @@ export async function appendPickedImageFiles(fileList) {
   const frames = [];
   for (const f of files) {
     const extMatch = f.name.match(/(\.[^.]+)$/);
-    const ext = extMatch ? extMatch[1].toLowerCase() : '.png';
-    const stem = f.name.slice(0, f.name.length - ext.length) || 'pose';
+    let ext = extMatch ? extMatch[1].toLowerCase() : '.png';
+    const stem = f.name.slice(0, f.name.length - (extMatch ? extMatch[1].length : 0)) || 'pose';
+    let rawBytes = new Uint8Array(await f.arrayBuffer());
+    let url = '';
+    if (!/\.gif$/i.test(ext)) {
+      const converted = await transcodeBytesToWebp(rawBytes, { maxSide: RUNTIME_PROXY_SIZE });
+      if (converted && converted.bytes && converted.bytes.length) {
+        rawBytes = converted.bytes;
+        ext = `.${converted.ext || 'png'}`;
+        url = blobUrlFromBytes(rawBytes, converted.mime);
+      }
+    }
+    if (!url) url = URL.createObjectURL(f);
     let rel = `actions/${stem}${ext}`;
     let kIdx = 2;
     while (CS.curSpec.blobMap.has(rel) || CS.curSpec.blobMap.has(rel.toLowerCase()) || pendingRawBlobs.has(rel)) {
       rel = `actions/${stem}_${kIdx++}${ext}`;
     }
-    const url = URL.createObjectURL(f);
-    const rawBytes = new Uint8Array(await f.arrayBuffer());
     const diskRel = resolveDiskRelPath(CS.curSpec, CS.curVariant, rel);
     CS.curSpec.blobMap.set(rel, url);
     CS.curSpec.blobMap.set(rel.toLowerCase(), url);
@@ -1044,7 +1053,7 @@ $('btnMatteRestore').onclick = async () => {
     editedAssets.delete(ak);
   }
   const backup = rawSourceBackup.get(ak);
-  if (backup && backup.origRel && backup.origRel !== f.file && ensurePngExt(backup.origRel) === f.file) {
+  if (backup && backup.origRel && backup.origRel !== f.file && (ensurePngExt(backup.origRel) === f.file || ensureWebpExt(backup.origRel) === f.file)) {
     const oldRel = f.file;
     if (CS.curSpec.builtin || CS.curSpec.installed) {
       pendingDeleteAssets.add(resolveDiskRelPath(CS.curSpec, CS.curVariant, oldRel));
