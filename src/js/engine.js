@@ -316,6 +316,12 @@ export class Engine {
             rot: Number(f.rot) || 0,
             flipX: !!f.flipX,
             flipY: !!f.flipY,
+            // 代理标记跟随实际生效文件：皮肤专属文件覆盖时只认覆盖项标记，
+            // 避免基础帧为代理、专属帧为高清原图时误判（反之亦然）
+            noLegacyRef: !!((skinPose && typeof skinPose.file === 'string' && skinPose.file.trim())
+              ? skinPose.noLegacyRef : f.noLegacyRef),
+            proxySize: Number((skinPose && typeof skinPose.file === 'string' && skinPose.file.trim())
+              ? skinPose.proxySize : f.proxySize) || 0,
             sourceFrameIdx: fi
           });
         }
@@ -521,8 +527,10 @@ export class Engine {
         const dh = ih * s;
         const dx = Math.round(anchorX - ax * s);
         const dy = Math.round(anchorY - ay * s);
-        // 仅当原图本身大于 640px 且被缩小绘制时才按高清图归一化处理，防止普通 512px 动作调小体型被误判
-        const isHiRes = s < 0.75 && Math.max(iw, ih) > 640;
+        // 768×768 规范化代理图（proxySize===768 / noLegacyRef===true）直接使用用户设定的体型 s，
+        // 避免 s < 0.75 时误命中 isHiRes 被强制覆盖为 effS = 1.0 导致运行时比例不变或跳变。
+        const isProxy = !!(fe.noLegacyRef || fe.proxySize === 768);
+        const isHiRes = !isProxy && s < 0.75 && Math.max(iw, ih) > 640;
         const effW = isHiRes ? dw : iw;
         const effH = isHiRes ? dh : ih;
         const effS = isHiRes ? 1.0 : s;

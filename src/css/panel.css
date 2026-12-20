@@ -20,7 +20,7 @@ body.panel-page {
   padding: 0;
   width: 100%;
   height: 100%;
-  background: transparent;
+  background: rgb(var(--card));
   overflow: hidden;
 }
 
@@ -34,7 +34,7 @@ body.panel-page {
 #panel-root {
   width: 100vw;
   height: 100vh;
-  padding: 24px 32px 40px 32px;
+  padding: 0;
 }
 
 /* 注意：.embedded 设了 display:flex，会盖掉 hidden 属性默认的 display:none，必须显式兜住 */
@@ -61,6 +61,12 @@ body.panel-page {
   box-shadow: 0 10px 28px rgba(15, 23, 42, 0.22), 0 2px 8px rgba(15, 23, 42, 0.10);
   border: 1px solid rgba(226, 232, 240, 0.85);
   overflow: hidden;
+}
+
+#panel-root:not(.embedded) .card {
+  border-radius: 0;
+  box-shadow: none;
+  border: none;
 }
 
 #panel-root.embedded .card {
