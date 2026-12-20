@@ -3086,12 +3086,71 @@ async function appendPickedImageFiles(fileList) {
 }
 
 // ---------------- 抠图交互、多帧 GIF 展开与批量应用 ----------------
+const RUNTIME_PROXY_SIZE = 768;
+const RUNTIME_SAFE_PAD = 8;
+
 function ensurePngExt(relPath) {
   return String(relPath).replace(/\.(jpe?g|gif|webp)$/i, '.png');
 }
 
-function blobUrlFromBytes(bytes) {
-  return URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+function ensureWebpExt(relPath) {
+  return String(relPath).replace(/\.(jpe?g|gif|png|webp)$/i, '.webp');
+}
+
+function isWebpBytes(bytes) {
+  if (!bytes || bytes.length < 12) return false;
+  return bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
+}
+
+async function canvasToRuntimeProxyBytes(canvas) {
+  try {
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', 1.0));
+    if (blob && blob.type === 'image/webp') {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      if (isWebpBytes(bytes)) return { bytes, mime: 'image/webp', ext: 'webp' };
+    }
+  } catch (_) {}
+  const pngBytes = await canvasToPngBytes(canvas);
+  return { bytes: pngBytes, mime: 'image/png', ext: 'png' };
+}
+
+function blobUrlFromBytes(bytes, mime) {
+  // pngBytes 字段现可能装 WebP 代理字节，未显式给 mime 时按魔数识别，避免恢复草稿后缩略图类型错标
+  const type = mime || (isWebpBytes(bytes) ? 'image/webp' : 'image/png');
+  return URL.createObjectURL(new Blob([bytes], { type }));
+}
+
+// 运行时代理归一化：统一为 768×768 方形画布并保留 8px 安全透明留白（保障 _pinEnv 微动边缘形变不裁切）
+// 替换与导入帧共用，避免导入路径绕过管线留下任意分辨率帧
+function normalizeToRuntimeProxy(srcCanvas, sqSize = RUNTIME_PROXY_SIZE, pad = RUNTIME_SAFE_PAD) {
+  const sw = srcCanvas.width, sh = srcCanvas.height;
+  const innerMax = Math.max(1, sqSize - pad * 2);
+  if (sw === sqSize && sh === sqSize) {
+    let ob0 = null;
+    try { ob0 = computeOpaqueBounds(srcCanvas); } catch (_) { ob0 = null; }
+    const safe = !ob0 || ob0.empty || (ob0.minX >= pad && ob0.minY >= pad && ob0.maxX <= sqSize - 1 - pad && ob0.maxY <= sqSize - 1 - pad);
+    if (safe) return { canvas: srcCanvas, normalized: false };
+  }
+  let ob = null;
+  try { ob = computeOpaqueBounds(srcCanvas); } catch (_) { ob = null; }
+  const cx0 = (ob && !ob.empty) ? ob.minX : 0;
+  const cy0 = (ob && !ob.empty) ? ob.minY : 0;
+  const cw = (ob && !ob.empty && ob.w > 0) ? ob.w : sw;
+  const ch = (ob && !ob.empty && ob.h > 0) ? ob.h : sh;
+  const k = Math.min(innerMax / Math.max(1, cw), innerMax / Math.max(1, ch));
+  const dw = Math.max(1, Math.round(cw * k));
+  const dh = Math.max(1, Math.round(ch * k));
+  const ox = Math.round((sqSize - dw) * 0.5);
+  const oy = Math.round((sqSize - dh) * 0.5);
+  const out = document.createElement('canvas');
+  out.width = sqSize;
+  out.height = sqSize;
+  const octx = out.getContext('2d');
+  octx.imageSmoothingEnabled = true;
+  octx.imageSmoothingQuality = 'high';
+  octx.drawImage(srcCanvas, cx0, cy0, cw, ch, ox, oy, dw, dh);
+  return { canvas: out, normalized: true };
 }
 
 async function ensureExpandedGifFrames(act, variantId, rawList) {
@@ -4230,11 +4289,11 @@ $('btnSyncFrames').onclick = () => {
   setToast('已把当前帧定位同步到本动作全部帧');
 };
 
-function allocUniqueActionFrameRel(actId, suffix = 'frame') {
+function allocUniqueActionFrameRel(actId, suffix = 'frame', ext = 'png') {
   const stem = `actions/${sanitizeId(actId || 'act', 'act')}_${suffix}`;
   let idx = 1;
   while (true) {
-    const rel = `${stem}_${idx++}.png`;
+    const rel = `${stem}_${idx++}.${ext}`;
     const clashAct = curSpec && curSpec.actions.some(a => a.frames.some(fr => fr.file === rel));
     const clashBlob = curSpec && curSpec.blobMap instanceof Map
       && (curSpec.blobMap.has(rel) || curSpec.blobMap.has(rel.toLowerCase()));
@@ -4278,38 +4337,16 @@ async function replaceCurrentImageFile(file) {
     try { prevBounds = computeOpaqueBounds(prevRaw.source); } catch (_) { prevBounds = null; }
   }
   const rawCanvas = sourceToCanvas(decoded.frames[0].source);
-  // 统一高清素材归一化：边长 > 640px 时裁剪透明边并等比缩放居中到 512×512 方形画布，彻底解除分辨率耦合
-  const normalizeHiResToSquare = (srcCanvas, sqSize = 512, innerMax = 488) => {
-    const sw = srcCanvas.width, sh = srcCanvas.height;
-    if (Math.max(sw, sh) <= 640) return { canvas: srcCanvas, normalized: false };
-    let ob = null;
-    try { ob = computeOpaqueBounds(srcCanvas); } catch (_) { ob = null; }
-    const cx0 = (ob && !ob.empty) ? ob.minX : 0;
-    const cy0 = (ob && !ob.empty) ? ob.minY : 0;
-    const cw = (ob && !ob.empty && ob.w > 0) ? ob.w : sw;
-    const ch = (ob && !ob.empty && ob.h > 0) ? ob.h : sh;
-    const k = Math.min(innerMax / Math.max(1, cw), innerMax / Math.max(1, ch));
-    const dw = Math.max(1, Math.round(cw * k));
-    const dh = Math.max(1, Math.round(ch * k));
-    const ox = Math.round((sqSize - dw) * 0.5);
-    const oy = Math.round((sqSize - dh) * 0.5);
-    const out = document.createElement('canvas');
-    out.width = sqSize;
-    out.height = sqSize;
-    const octx = out.getContext('2d');
-    octx.imageSmoothingEnabled = true;
-    octx.imageSmoothingQuality = 'high';
-    octx.drawImage(srcCanvas, cx0, cy0, cw, ch, ox, oy, dw, dh);
-    return { canvas: out, normalized: true };
-  };
-  const normRes = normalizeHiResToSquare(rawCanvas, 512, 488);
+  const normRes = normalizeToRuntimeProxy(rawCanvas, RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD);
   const canvas = normRes.canvas;
-  const pngBytes = await canvasToPngBytes(canvas);
-  const url = blobUrlFromBytes(pngBytes);
+  const proxy = await canvasToRuntimeProxyBytes(canvas);
+  const pngBytes = proxy.bytes;
+  const url = blobUrlFromBytes(pngBytes, proxy.mime);
 
   const oldRel = f.file;
-  const newRel = ensurePngExt(oldRel);
-  const diskNew = ensurePngExt(resolveDiskRelPath(curSpec, curVariant, oldRel, prevRaw ? prevRaw.loadedUrl : ''));
+  const ensureProxyExt = proxy.ext === 'webp' ? ensureWebpExt : ensurePngExt;
+  const newRel = ensureProxyExt(oldRel);
+  const diskNew = ensureProxyExt(resolveDiskRelPath(curSpec, curVariant, oldRel, prevRaw ? prevRaw.loadedUrl : ''));
 
   const backupPayload = {
     origRel: newRel,
@@ -4343,6 +4380,13 @@ async function replaceCurrentImageFile(file) {
   if (oldRel !== newRel) {
     f.file = newRel;
     if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
+    // 扩展名变化（如 png→webp）后旧文件无人引用：清 raw 映射并排队删磁盘旧覆盖图，防导出带孤儿文件
+    if (curSpec.rawFileMap instanceof Map) curSpec.rawFileMap.delete(oldRel);
+    const stillUsed = curSpec.actions.some(a => a.frames.some(fr => fr.file === oldRel))
+      || curSpec.avatar === oldRel;
+    if (!stillUsed && (curSpec.builtin || curSpec.installed)) {
+      pendingDeleteAssets.add(resolveDiskRelPath(curSpec, curVariant, oldRel, prevRaw ? prevRaw.loadedUrl : ''));
+    }
   }
   const hasMultiVar = !!(curSpec && Array.isArray(curSpec.variants) && curSpec.variants.length > 1);
   if (!hasMultiVar) {
@@ -4418,7 +4462,8 @@ async function replaceCurrentImageFile(file) {
       if (out[3] - out[1] < 0.01) out[3] = clamp(r(out[1] + 0.01), 0, 1);
       return out;
     };
-    if (mmEff && typeof mmEff === 'object' && mmEff.enabled !== false) {
+    // 微动当前关闭也要重投影：选区数据仍在，日后重新启用时不能沿用旧画布坐标
+    if (mmEff && typeof mmEff === 'object') {
       const mmRegs = microRegionsOf(mmEff);
       if (mmRegs.length) {
         const mmSlot = ensureEditableMicroCfg(act, safeIdx);
@@ -4457,8 +4502,9 @@ async function replaceCurrentImageFile(file) {
   // 避免闪屏后停留在空白/旧帧（drawEditor 本身离屏原子贴回、失败保留上一帧）
   setTimeout(() => { drawEditor(); drawPreviews(); }, 900);
   const multiTip = decoded.frames.length > 1 ? '（动图取首帧；如需追加全部帧请点「导入帧」）' : '';
-  const normTip = normRes.normalized ? ' · 已自动归一化至 1:1' : '';
-  setToast(`已替换当前帧图片（${canvas.width}×${canvas.height}${normTip}）${multiTip}`);
+  const fmtLabel = proxy.ext === 'webp' ? 'WebP 代理' : 'PNG 回退代理';
+  const normTip = normRes.normalized ? ` · ${RUNTIME_SAFE_PAD}px 安全留白` : '';
+  setToast(`已替换当前帧图片（${canvas.width}×${canvas.height} · ${fmtLabel}${normTip}）${multiTip}`);
 }
 
 async function importFramesToCurrentAction(fileList) {
@@ -4485,10 +4531,12 @@ async function importFramesToCurrentAction(fileList) {
     try { decoded = await decodeBlobMedia(file, file.name); } catch (_) { decoded = null; }
     if (!decoded || !decoded.frames.length) continue;
     for (const mf of decoded.frames) {
-      const canvas = sourceToCanvas(mf.source);
-      const pngBytes = await canvasToPngBytes(canvas);
-      const url = blobUrlFromBytes(pngBytes);
-      const rel = allocUniqueActionFrameRel(act.id, 'imp');
+      // 与替换路径统一走 768 WebP 代理管线，避免导入帧留下任意分辨率与锚点漂移
+      const canvas = normalizeToRuntimeProxy(sourceToCanvas(mf.source)).canvas;
+      const proxy = await canvasToRuntimeProxyBytes(canvas);
+      const pngBytes = proxy.bytes;
+      const url = blobUrlFromBytes(pngBytes, proxy.mime);
+      const rel = allocUniqueActionFrameRel(act.id, 'imp', proxy.ext);
       const diskRel = resolveDiskRelPath(curSpec, curVariant, rel);
       const frameIdx = act.frames.length;
       const dur = mf.dur || act.frameDur || 0.24;
