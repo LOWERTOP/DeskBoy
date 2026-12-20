@@ -783,9 +783,9 @@ $('btnExportZip').onclick = async () => {
     }
     if (CS.curSpec.avatar) {
       const avRel = CS.curSpec.avatar;
-      if (CS.curSpec.builtin && CS.curSpec.id === 'dazhuang' && avRel === 'avatar_shy.png') {
+      if (CS.curSpec.builtin && CS.curSpec.id === 'dazhuang' && avRel === 'avatar_shy.webp') {
         try {
-          const resp = await fetch(`${assetRootFor(CS.curSpec)}/avatar_shy.png`);
+          const resp = await fetch(`${assetRootFor(CS.curSpec)}/avatar_shy.webp`);
           if (resp.ok) {
             await addExportEntry(avRel, new Uint8Array(await resp.arrayBuffer()));
           } else {

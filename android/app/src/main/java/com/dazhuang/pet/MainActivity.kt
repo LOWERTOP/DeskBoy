@@ -150,7 +150,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
             contentDescription = "大壮"
             try {
-                assets.open("pet/assets/avatar_shy.png").use { stream ->
+                assets.open("pet/assets/avatar_shy.webp").use { stream ->
                     val bmp = BitmapFactory.decodeStream(stream)
                     if (bmp != null) {
                         setImageDrawable(
