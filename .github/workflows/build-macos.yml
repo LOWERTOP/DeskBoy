@@ -70,7 +70,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release create "${GITHUB_REF_NAME}" --title "DaZhuang ${GITHUB_REF_NAME}" --notes "DaZhuang ${GITHUB_REF_NAME} release" || true
+          TAG="${GITHUB_REF_NAME}"
+          PRERELEASE_FLAG=""
+          if echo "$TAG" | grep -Eiq -- '-(alpha|beta|rc|pre|dev)'; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" $PRERELEASE_FLAG --title "DaZhuang $TAG" --notes "DaZhuang $TAG release" || true
           fi
           gh release upload "${GITHUB_REF_NAME}" out/*.dmg out/DaZhuang.app.zip --clobber

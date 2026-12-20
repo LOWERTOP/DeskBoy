@@ -408,7 +408,7 @@ const BOOL_KEYS = new Set(['follow', 'pin', 'seq', 'clip', 'music', 'remember',
   'sock_black', 'autostart', 'right_click', 'key_log', 'pin_topmost', 'beta_update',
   'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_enabled', 'summon_menu']);
 const NUM_KEYS = new Set(['ver', 'x', 'y', 'scale', 'hip', 'music_peak',
-  'backlight', 'instances']);
+  'backlight', 'instances', 'panel_w', 'panel_h', 'panel_x', 'panel_y']);
 const LIST_KEYS = new Set(['loop', 'action_order']);
 
 export function parseIni(text) {
@@ -572,7 +572,8 @@ export function loadConfig(text, availableKeys) {
       hip: Number.isFinite(cHip) ? Math.min(0.9, Math.max(0.3, cHip)) : undefined,
       action: s.action || '',
       loop: s.loop ? s.loop.split(',').map(x => x.trim()).filter(Boolean) : undefined,
-      action_order: s.action_order ? s.action_order.split(',').map(x => x.trim()).filter(Boolean) : undefined
+      action_order: s.action_order ? s.action_order.split(',').map(x => x.trim()).filter(Boolean) : undefined,
+      order_synced_at: Number(s.order_synced_at) || 0
     };
   }
   if (cfg.chars.dazhuang) {
@@ -652,19 +653,26 @@ export function getActiveCharState(cfg, charSpec) {
     ? charSpec.actions.map(a => a.id)
     : ACTIONS.map(a => a[0]);
   const allowed = new Set(allIds);
-  const defaultLoop = (charSpec && Array.isArray(charSpec.actions) && charSpec.actions.length)
-    ? charSpec.actions.filter(a => a.category !== 'trigger').map(a => a.id)
-    : DEFAULT_LOOP.slice();
+  const defaultLoop = (charSpec && Array.isArray(charSpec.defaultLoop) && charSpec.defaultLoop.length)
+    ? charSpec.defaultLoop.filter(k => allowed.has(k))
+    : ((charSpec && Array.isArray(charSpec.actions) && charSpec.actions.length)
+      ? charSpec.actions.filter(a => a.category !== 'trigger').map(a => a.id)
+      : DEFAULT_LOOP.slice());
   const variants = (charSpec && Array.isArray(charSpec.variants) && charSpec.variants.length)
     ? charSpec.variants
     : [{ id: 'default' }];
   const cur = cfg.chars[id] || {};
-  const prevOrder = Array.isArray(cur.action_order) ? cur.action_order : [];
+  const manifestOrderAt = Number(charSpec && charSpec.orderUpdatedAt) || 0;
+  const localOrderAt = Number(cur.order_synced_at) || 0;
+  const useManifestOrder = manifestOrderAt > localOrderAt;
+  const prevOrder = (!useManifestOrder && Array.isArray(cur.action_order)) ? cur.action_order : [];
   const prevKnown = new Set(prevOrder);
   const hasSavedLoop = Array.isArray(cur.loop) && cur.loop.length > 0;
-  let order = prevOrder.filter((k, i, a) => allowed.has(k) && a.indexOf(k) === i);
+  let order = useManifestOrder
+    ? allIds.slice()
+    : prevOrder.filter((k, i, a) => allowed.has(k) && a.indexOf(k) === i);
   const newlyAdded = allIds.filter(k => !prevKnown.has(k));
-  order = order.concat(newlyAdded);
+  if (!useManifestOrder) order = order.concat(newlyAdded);
   let loop = Array.isArray(cur.loop)
     ? cur.loop.filter((k, i, a) => allowed.has(k) && a.indexOf(k) === i)
     : [];
@@ -697,7 +705,8 @@ export function getActiveCharState(cfg, charSpec) {
     : Math.min(SCALE_MAX, Math.max(SCALE_MIN, (charSpec && charSpec.defaultScale) || DEFAULT_SCALE));
   const hip = Number.isFinite(cur.hip) ? Math.min(0.9, Math.max(0.3, cur.hip)) : Math.min(0.9, Math.max(0.3, defHip));
   const sock_black = cur.sock_black !== undefined ? (cur.sock_black ? 1 : 0) : 1;
-  const out = { variant, sock_black, scale, hip, action, loop, action_order: order };
+  const order_synced_at = Math.max(localOrderAt, manifestOrderAt);
+  const out = { variant, sock_black, scale, hip, action, loop, action_order: order, order_synced_at };
   cfg.chars[id] = out;
   return out;
 }
@@ -760,6 +769,9 @@ export function serializeConfig(cfg) {
   push('instances', Math.min(5, Math.max(0, Math.round(Number(p.instances) || 0))));
   push('proxy_mode', ['system', 'direct', 'custom'].includes(p.proxy_mode) ? p.proxy_mode : 'system');
   push('proxy_url', p.proxy_url || '');
+  for (const k of ['panel_w', 'panel_h', 'panel_x', 'panel_y']) {
+    if (Number.isFinite(Number(p[k])) && p[k] !== undefined && p[k] !== null && p[k] !== '') push(k, Math.round(Number(p[k])));
+  }
   lines.push('', '[stat]');
   lines.push(`date = ${cfg.stat.date || ''}`);
   lines.push(`touch = ${cfg.stat.touch | 0}`);
@@ -777,6 +789,7 @@ export function serializeConfig(cfg) {
     if (cs.action) lines.push(`action = ${iniSingleLine(cs.action)}`);
     if (Array.isArray(cs.loop)) lines.push(`loop = ${cs.loop.map(iniSingleLine).join(',')}`);
     if (Array.isArray(cs.action_order)) lines.push(`action_order = ${cs.action_order.map(iniSingleLine).join(',')}`);
+    if (Number(cs.order_synced_at) > 0) lines.push(`order_synced_at = ${Math.round(Number(cs.order_synced_at))}`);
   }
   for (const r of cfg.reminders || []) {
     lines.push('', `[${iniSingleLine(r.id)}]`);
