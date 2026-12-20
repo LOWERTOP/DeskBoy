@@ -10,6 +10,9 @@ import { enterPeek, exitPeek, maybeSnapEdge, updatePeek, onFolderNew, onSummon, 
 import { onKey, onVolume, onAudio, stopMusic, onClip, endRemind, updateThrowMirror, throwGuardActive, updateRemind } from './reactions.js';
 
 engine._onDragSpinPadSync = () => syncDragSpinPad(true);
+// 桌面端常驻拖拽旋转留白：抓起/松手不再动态扩缩 Win32 窗口和偏移画布原点，
+// 从根源消除 DWM 与 WebView2 异步合成导致的左上移位消失、松手右下瞬移裁切
+if (bridge.isDesktop()) engine.alwaysSpinPad = true;
 
 export async function boot() {
   log('boot: start');

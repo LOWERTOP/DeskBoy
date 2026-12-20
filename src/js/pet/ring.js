@@ -129,7 +129,27 @@ export function syncDragSpinPad(on, opts = {}) {
   const prevR = engine.spinPadRc || 0;
   const prevB = engine.spinPadBc || 0;
   const res = engine.setDragSpinPad(on, { deferShift: true });
-  if (!res || !res.changed) return false;
+  if (!res || !res.changed) {
+    // 常驻 spinPad 模式下窗口尺寸与画布原点不变：仅更新抓取锚点比例、必要时纯平移对齐光标并立即同步重绘
+    const lay = layoutNow();
+    const s = S.coordScale || 1;
+    if (on && S.dragGrab && S.dragging) {
+      if (!S.dragFromPeek) {
+        S.dragGrab.fx = clamp((Number.isFinite(lay.grabX) ? lay.grabX : lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
+        S.dragGrab.fy = clamp((Number.isFinite(lay.grabY) ? lay.grabY : lay.H * 0.25) / Math.max(1, lay.H), 0, 1);
+      }
+      if (Array.isArray(opts.cursor) && opts.cursor.length >= 2) {
+        const rawX = opts.cursor[0] - S.dragGrab.fx * lay.W * s;
+        const rawY = opts.cursor[1] - S.dragGrab.fy * lay.H * s;
+        const [tx, ty] = clampToVisibleMonitors(rawX, rawY, lay);
+        S.x = Math.round(tx);
+        S.y = Math.round(ty);
+        pushWindowRect(S.x, S.y, lay.W, lay.H);
+      }
+    }
+    engine.render(now());
+    return false;
+  }
   const s = S.coordScale || 1;
   const dx = Math.round((res.padLc - prevL) * s);
   const dy = Math.round((res.padTc - prevT) * s);

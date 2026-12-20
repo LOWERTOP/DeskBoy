@@ -12,10 +12,13 @@ import { clearPhysicsState, isInUserLoop, pickUserLoopAction, wakeTick, persist 
 export function nearestEdge() {
   const lay = layoutNow();
   const s = S.coordScale || 1;
+  const padL = lay.padL || 0;
+  const padT = lay.padT || 0;
+  const baseW = lay.baseW || lay.W;
   const pm = engine.peekMetrics();
-  const mon = monitorAt(S.x, S.y, lay.W * s, lay.H * s);
-  const hx = S.x + pm.cx * s;
-  const hy = S.y + pm.cy * s;
+  const mon = monitorAt(S.x + (padL + baseW * 0.5) * s, S.y + seatAnchorY(lay, s));
+  const hx = S.x + (padL + pm.cx) * s;
+  const hy = S.y + (padT + pm.cy) * s;
   const cands = [
     ['left', Math.abs(hx - mon.x)],
     ['right', Math.abs(mon.x + mon.w - hx)],
@@ -29,26 +32,33 @@ export function enterPeek(side) {
   if (!S.ready || S.dragging || S.show) return;
   const lay = layoutNow();
   const s = S.coordScale || 1;
-  const mon = monitorAt(S.x, S.y, lay.W * s, lay.H * s);
+  const padL = lay.padL || 0;
+  const padT = lay.padT || 0;
+  const baseW = lay.baseW || lay.W;
+  const baseH = lay.baseH || lay.H;
+  const mon = monitorAt(S.x + (padL + baseW * 0.5) * s, S.y + seatAnchorY(lay, s));
   const pm = engine.peekMetrics();
   const sc = mon.scale || s;
+  const eyeX = (padL + pm.cx) * sc;
+  const eyeY = (padT + pm.cy) * sc;
   let x = S.x;
   let y = S.y;
-  if (side === 'left') x = mon.x - pm.cx * sc;
-  else if (side === 'right') x = mon.x + mon.w - pm.cx * sc;
-  else if (side === 'top') y = mon.y - pm.cy * sc;
+  if (side === 'left') x = mon.x - eyeX;
+  else if (side === 'right') x = mon.x + mon.w - eyeX;
+  else if (side === 'top') y = mon.y - eyeY;
   // 从下边偷看：贴工作区底边（任务栏上沿）而不是屏幕底边，
   // 否则整张脸压在任务栏上，看着别扭、点起来还容易点到任务栏
-  else y = mon.work_y + mon.work_h - pm.cy * sc;
-  // 屏幕内至少留一条能看清、能点中的边：分别校验各侧可见宽度/高度是否 >= sliver
-  const wPhys = lay.W * sc;
-  const hPhys = lay.H * sc;
+  else y = mon.work_y + mon.work_h - eyeY;
+  // 屏幕内至少留一条能看清、能点中的本体边：按本体区域（不含旋转留白）校验可见宽度/高度 >= sliver
+  const bx0 = padL * sc, by0 = padT * sc;
+  const wPhys = baseW * sc;
+  const hPhys = baseH * sc;
   const sliverX = Math.min(36 * sc, wPhys * 0.45);
   const sliverY = Math.min(36 * sc, hPhys * 0.45);
-  if (side === 'left' && x + wPhys - mon.x < sliverX) x = mon.x - wPhys + sliverX;
-  else if (side === 'right' && mon.x + mon.w - x < sliverX) x = mon.x + mon.w - sliverX;
-  else if (side === 'top' && y + hPhys - mon.y < sliverY) y = mon.y - hPhys + sliverY;
-  else if (side === 'bottom' && mon.work_y + mon.work_h - y < sliverY) y = mon.work_y + mon.work_h - sliverY;
+  if (side === 'left' && x + bx0 + wPhys - mon.x < sliverX) x = mon.x - bx0 - wPhys + sliverX;
+  else if (side === 'right' && mon.x + mon.w - (x + bx0) < sliverX) x = mon.x + mon.w - bx0 - sliverX;
+  else if (side === 'top' && y + by0 + hPhys - mon.y < sliverY) y = mon.y - by0 - hPhys + sliverY;
+  else if (side === 'bottom' && mon.work_y + mon.work_h - (y + by0) < sliverY) y = mon.work_y + mon.work_h - by0 - sliverY;
   S.peek = { side };
   S.snapHold = null;
   S.peekHome = { x: S.x, y: S.y };
@@ -86,7 +96,7 @@ export function maybeSnapEdge(force) {
   // 阈值须随人物缩放走：只按 DPI 的 180px 在大缩放下够不到——
   // 坐在任务栏上时眼睛到屏幕底的距离随人物变大，底边偷看永不触发
   const lay = layoutNow();
-  if (force || e.dist <= Math.max(180 * s, lay.H * s * 0.45)) enterPeek(e.side);
+  if (force || e.dist <= Math.max(180 * s, (lay.baseH || lay.H) * s * 0.45)) enterPeek(e.side);
   else if (S.peek) exitPeek(false);
 }
 
@@ -101,7 +111,7 @@ export function updatePeek(t) {
     const lay = layoutNow();
     const s = S.coordScale || 1;
     const pm = engine.peekMetrics();
-    const dx = cur[0] - (S.x + pm.cx * s);
+    const dx = cur[0] - (S.x + ((lay.padL || 0) + pm.cx) * s);
     engine.peekTilt = clamp(dx / 700, -1, 1) * 0.2;
   }).catch(() => {});
 }
@@ -127,8 +137,10 @@ export async function onFolderNew(p) {
   const s = S.coordScale || 1;
   try {
     const cur = await bridge.cursorPos().catch(() => null);
-    let tx = cur ? cur[0] - lay.W * s * 0.5 : S.x;
-    let ty = cur ? cur[1] - lay.H * s * 0.62 : S.y;
+    const cxOff = ((lay.padL || 0) + (lay.baseW || lay.W) * 0.5) * s;
+    const cyOff = ((lay.padT || 0) + (lay.baseH || lay.H) * 0.62) * s;
+    let tx = cur ? cur[0] - cxOff : S.x;
+    let ty = cur ? cur[1] - cyOff : S.y;
     [tx, ty] = clampToVisibleMonitors(tx, ty, lay);
     await teleportTo(tx, ty);
     engine.setOSD('info', '咦，新建文件夹？', 0, 2.4);
@@ -158,7 +170,11 @@ export async function onSummon(p) {
       await sleep(1450);
     }
     // 2) 大壮开传送门到文件旁
-    const [px, py] = clampToVisibleMonitors(p.x - lay.W * s * 0.5, p.y - lay.H * s * 0.55, lay);
+    const [px, py] = clampToVisibleMonitors(
+      p.x - ((lay.padL || 0) + (lay.baseW || lay.W) * 0.5) * s,
+      p.y - ((lay.padT || 0) + (lay.baseH || lay.H) * 0.55) * s,
+      lay
+    );
     await teleportTo(px, py);
     // 3) 脱袜子把废纸团扔出屏幕
     const throwAct = engine.resolveBinding('remindThrow');
@@ -224,7 +240,9 @@ export async function updateCollide(t) {
     for (const p of peers) {
       // 用身体中段矩形做碰撞（忽略头顶留白与左右透明边）
       const ay0 = S.y + headLine(lay, s), ay1 = S.y + footLine(lay, s);
-      const ax0 = S.x + w * BODY_X0, ax1 = S.x + w * BODY_X1;
+      const bxBase = S.x + (lay.padL || 0) * s;
+      const bwBase = (lay.baseW || lay.W) * s;
+      const ax0 = bxBase + bwBase * BODY_X0, ax1 = bxBase + bwBase * BODY_X1;
       const hy = lay.H > 0 ? headLine(lay, 1) / lay.H : 0.35;
       const fy = lay.H > 0 ? footLine(lay, 1) / lay.H : 1;
       const bx0 = p.x + p.w * BODY_X0, bx1 = p.x + p.w * BODY_X1, by0 = p.y + p.h * hy, by1 = p.y + p.h * fy;

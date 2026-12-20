@@ -175,9 +175,11 @@ export function defaultSeat(slot) {
   const pm = (S.monitors && (S.monitors.find(m => m.primary) || S.monitors[0])) || fallbackMonitor();
   const s = pm.scale || S.coordScale || 1;
   const idx = Math.max(0, Number(slot) || 0);
-  const step = lay.W * s * 0.62;
-  let x = pm.work_x + pm.work_w - lay.W * s - 40 * s - idx * step;
-  x = Math.max(pm.work_x + 20 * s, x);
+  const padL = lay.padL || 0;
+  const baseW = lay.baseW || lay.W;
+  const step = baseW * s * 0.62;
+  let x = pm.work_x + pm.work_w - (padL + baseW) * s - 40 * s - idx * step;
+  x = Math.max(pm.work_x + 20 * s - padL * s, x);
   return {
     x: Math.round(x),
     y: seatBottomY({ x: pm.work_x, y: pm.work_y, w: pm.work_w, h: pm.work_h }, lay, s),
@@ -240,13 +242,12 @@ export function applyResizeKeepAnchor(oldLay, oldScale) {
   const mon = monitorAt(S.x, S.y, oldLay.W * oldScale, oldLay.H * oldScale);
   const newScale = mon.scale || oldScale || 1;
   S.coordScale = newScale;
-  const oldW = oldLay.W * oldScale;
   const oldAnchorY = seatAnchorY(oldLay, oldScale);
-  const newW = newLay.W * newScale;
   const newAnchorY = seatAnchorY(newLay, newScale);
-  const cx = S.x + oldW * 0.5;
+  const cx = S.x + ((oldLay.padL || 0) + (oldLay.baseW || oldLay.W) * 0.5) * oldScale;
+  const newCxOff = ((newLay.padL || 0) + (newLay.baseW || newLay.W) * 0.5) * newScale;
   const anchorY = S.y + oldAnchorY;
-  const [nx, ny] = clampToVisibleMonitors(cx - newW * 0.5, anchorY - newAnchorY, newLay);
+  const [nx, ny] = clampToVisibleMonitors(cx - newCxOff, anchorY - newAnchorY, newLay);
   S.x = nx;
   S.y = ny;
   pushWindowRect(S.x, S.y, newLay.W, newLay.H);

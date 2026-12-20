@@ -141,10 +141,13 @@ export function applySeat() {
   const s = mon.scale || 1;
   const wk = work || { x: mon.work_x, y: mon.work_y, w: mon.work_w, h: mon.work_h };
   const s0 = S.coordScale || 1;
-  const petMon = monitorAt(S.x + lay.W * s0 * 0.5, S.y + seatAnchorY(lay, s0));
+  const padL0 = lay.padL || 0;
+  const baseW0 = lay.baseW || lay.W;
+  const petMon = monitorAt(S.x + (padL0 + baseW0 * 0.5) * s0, S.y + seatAnchorY(lay, s0));
   const cross = petMon.x !== mon.x || petMon.y !== mon.y;
   S.coordScale = s;
-  const W = Math.round(lay.W * s);
+  const padL = Math.round(padL0 * s);
+  const baseW = Math.round(baseW0 * s);
   const anchorY = Math.round(seatAnchorY(lay, s));
   const headTopY = Math.round(headLine(lay, s));
   const bottom = seatBottomY(wk, lay, s);
@@ -162,15 +165,17 @@ export function applySeat() {
         || (S.snapHold && S.snapHold.id === rect.id);
       if (applied && applied.id === rect.id && seatedHere) tx = S.x + (rect.x - applied.x);
       const pad = Math.round(8 * s);
-      const xmin = rect.x + pad;
-      const xmax = rect.x + rect.w - W - pad;
-      tx = xmax < xmin ? rect.x + Math.round((rect.w - W) / 2) : clamp(tx, xmin, xmax);
+      const xmin = rect.x + pad - padL;
+      const xmax = rect.x + rect.w - baseW - pad - padL;
+      tx = xmax < xmin ? rect.x + Math.round((rect.w - baseW) / 2) - padL : clamp(tx, xmin, xmax);
       ty = Math.min(y0, bottom);
       seatedWindow = ty < bottom - 1;
     }
   }
-  // 水平方向始终限制在工作区内：窗口跨屏/部分出屏时人也不能挂到屏外
-  tx = clamp(tx, wk.x, Math.max(wk.x, wk.x + wk.w - W));
+  // 水平方向始终按人物本体边界限制在工作区内（忽略常驻旋转透明留白）
+  const wkMin = wk.x - padL;
+  const wkMax = Math.max(wkMin, wk.x + wk.w - baseW - padL);
+  tx = clamp(tx, wkMin, wkMax);
   S.seatApplied = { id: rect.is_taskbar ? 0 : (rect.id || 0), x: rect.x };
   // 头顶放不下而落回任务栏时不能记成「坐在窗口上」，否则后续跟随位移判定全错
   S.attached = seatedWindow ? { kind: 'window', id: rect.id || 0 } : { kind: 'taskbar' };

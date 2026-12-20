@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.03');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.04');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -448,6 +448,34 @@ await test('回归测试：拖拽补边 deferShift 立即清空旧位图、序�
   const ringEnd = ringSrc.slice(ringSrc.indexOf('export function finishRingDrag'));
   assert.ok(ringEnd.indexOf('engine.setAction(') > 0 && ringEnd.indexOf('engine.setAction(') < ringEnd.indexOf('syncDragSpinPad(false)'),
     'finishRingDrag 必须先 engine.setAction 再 syncDragSpinPad(false)');
+});
+
+// 16. 回归测试（桌面端常驻 spinPad）：抓起/松手零扩缩窗、零画布重置、零延迟提交
+await test('回归测试：alwaysSpinPad 模式下抓起与松手零扩缩窗、零画布原点偏移', async () => {
+  const { Engine } = await import('../src/js/engine/engine.js');
+  const canvas = document.createElement('canvas');
+  const eng = new Engine(canvas);
+  eng.alwaysSpinPad = true;
+  eng.CW = 600; eng.CH = 712;
+  eng.resize();
+  const w0 = canvas.width;
+  const h0 = canvas.height;
+  assert.ok(eng.spinPadLc > 0 || eng.spinPadRc > 0 || eng.spinPadTc > 0 || eng.spinPadBc > 0,
+    'alwaysSpinPad=true 时 resize 应预分配旋转留白');
+  assert.ok(w0 > eng.W || h0 > eng.H, 'alwaysSpinPad=true 时画布应包含旋转留白');
+  const rOn = eng.setDragSpinPad(true, { deferShift: true });
+  assert.equal(rOn.changed, false, '抓起时窗口与画布尺寸不得变动');
+  assert.equal(eng._dragPadDeferred, false, '抓起时不得进入延迟绘制状态');
+  assert.equal(canvas.width, w0);
+  assert.equal(canvas.height, h0);
+  const rOff = eng.setDragSpinPad(false, { deferShift: true });
+  assert.equal(rOff.changed, false, '松手时窗口与画布尺寸不得变动');
+  assert.equal(eng._dragPadDeferred, false, '松手时不得进入延迟绘制状态');
+  assert.equal(canvas.width, w0);
+  assert.equal(canvas.height, h0);
+  const mainSrc = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
+  assert.ok(mainSrc.includes('if (bridge.isDesktop()) engine.alwaysSpinPad = true;'),
+    'pet/main.js 必须在桌面端启用 engine.alwaysSpinPad = true');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);
