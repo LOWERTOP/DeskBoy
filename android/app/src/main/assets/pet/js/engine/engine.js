@@ -234,12 +234,14 @@ export class Engine {
             rot: Number(f.rot) || 0,
             flipX: !!f.flipX,
             flipY: !!f.flipY,
-            // 代理标记跟随实际生效文件：皮肤专属文件覆盖时只认覆盖项标记，
-            // 避免基础帧为代理、专属帧为高清原图时误判（反之亦然）
+            // 代理标记跟随实际生效文件：皮肤专属文件覆盖时只认覆盖项标记；
+            // 同名覆盖（如 webp->webp）未单独写 skinPose.file 时，也应继承 skinPose 的 noLegacyRef/proxySize
             noLegacyRef: !!((skinPose && typeof skinPose.file === 'string' && skinPose.file.trim())
-              ? skinPose.noLegacyRef : f.noLegacyRef),
+              ? skinPose.noLegacyRef
+              : (skinPose && 'noLegacyRef' in skinPose ? skinPose.noLegacyRef : f.noLegacyRef)),
             proxySize: Number((skinPose && typeof skinPose.file === 'string' && skinPose.file.trim())
-              ? skinPose.proxySize : f.proxySize) || 0,
+              ? skinPose.proxySize
+              : (skinPose && Number(skinPose.proxySize) > 0 ? skinPose.proxySize : f.proxySize)) || 0,
             sourceFrameIdx: fi
           });
         }
@@ -389,8 +391,8 @@ export class Engine {
     this.headTopY = headTopY;
     this.feetY = feetY;
     this._origCanvas = null;
-    this._onDragSpinPadSync = null;
     this._dragPadDeferred = false;
+    this._dragPadSeq = (this._dragPadSeq || 0) + 1;
     // 与 _mapHip 保持同一钳制区间 [0.05, 0.98]，避免脚底锚点低于画布 90% 时被强行抬高几像素
     this.hip = clamp(anchorY / CH, 0.05, 0.98);
     this.sprites = new Map();
@@ -415,9 +417,13 @@ export class Engine {
         const sfi = Number.isInteger(fe.sourceFrameIdx) ? fe.sourceFrameIdx : idx;
         const frameOv = sfi === 0 ? ovPose
           : (ovPose && Array.isArray(ovPose.frames) ? ovPose.frames[sfi] : null);
-        const skinPose = (frameOv && (Number.isFinite(frameOv.ax) || Number.isFinite(frameOv.ay)
+        const hasFrameOv = !!(frameOv && (Number.isFinite(frameOv.ax) || Number.isFinite(frameOv.ay)
           || Number.isFinite(frameOv.s) || Number.isFinite(Number(frameOv.rot))
-          || frameOv.flipX || frameOv.flipY)) ? frameOv : (sfi === 0 ? tablePose : null);
+          || 'flipX' in frameOv || 'flipY' in frameOv));
+        // 与角色助手 effectiveFrameParams 保持一致：局部变体覆盖叠加在内置按皮肤基线之上，不丢未改字段
+        const skinPose = hasFrameOv
+          ? (sfi === 0 && tablePose ? { ...tablePose, ...frameOv } : frameOv)
+          : (sfi === 0 ? tablePose : null);
         let s = (skinPose && Number.isFinite(skinPose.s)) ? skinPose.s : fe.s;
         let ax = (skinPose && Number.isFinite(skinPose.ax)) ? skinPose.ax : fe.ax;
         let ay = (skinPose && Number.isFinite(skinPose.ay)) ? skinPose.ay : fe.ay;
@@ -431,12 +437,18 @@ export class Engine {
           if (!Number.isFinite(ax)) ax = fit.ax;
           if (!Number.isFinite(ay)) ay = fit.ay;
         }
-        // 高清图防巨图兜底：若任意未规范化帧的实际绘制尺寸远超角色画布（>1.85x），等比收敛至画布内并保留原图锚点比例
-        const maxDrawW = CW * 1.85;
-        const maxDrawH = CH * 1.85;
-        if (iw * s > maxDrawW || ih * s > maxDrawH) {
-          const clampK = Math.min(CW / Math.max(1, iw * s), CH / Math.max(1, ih * s));
-          s = Math.max(0.01, s * clampK);
+        // 768×768 规范化代理图（proxySize===768 / noLegacyRef===true）以及用户显式调整过的体型 s
+        // 严格按设定值渲染，与角色助手预览 1:1 一致；仅对未规范化且未经用户编辑的异常巨图做防爆兜底
+        const isProxy = !!(fe.noLegacyRef || fe.proxySize === 768);
+        const hasExplicitScale = !!(act.userEdited || (ovPose && ovPose.userEdited)
+          || (frameOv && Number.isFinite(frameOv.s)));
+        if (!isProxy && !hasExplicitScale) {
+          const maxDrawW = CW * 2.5;
+          const maxDrawH = CH * 2.5;
+          if (iw * s > maxDrawW || ih * s > maxDrawH) {
+            const clampK = Math.min(maxDrawW / Math.max(1, iw * s), maxDrawH / Math.max(1, ih * s));
+            s = Math.max(0.01, s * clampK);
+          }
         }
         const rot = (skinPose && Number.isFinite(Number(skinPose.rot))) ? Number(skinPose.rot) : (fe.rot || 0);
         const flipX = skinPose && 'flipX' in skinPose ? !!skinPose.flipX : !!fe.flipX;
@@ -445,9 +457,6 @@ export class Engine {
         const dh = ih * s;
         const dx = Math.round(anchorX - ax * s);
         const dy = Math.round(anchorY - ay * s);
-        // 768×768 规范化代理图（proxySize===768 / noLegacyRef===true）直接使用用户设定的体型 s，
-        // 避免 s < 0.75 时误命中 isHiRes 被强制覆盖为 effS = 1.0 导致运行时比例不变或跳变。
-        const isProxy = !!(fe.noLegacyRef || fe.proxySize === 768);
         const isHiRes = !isProxy && s < 0.75 && Math.max(iw, ih) > 640;
         const effW = isHiRes ? dw : iw;
         const effH = isHiRes ? dh : ih;
@@ -1047,7 +1056,8 @@ export class Engine {
     }
     const changed = padLc !== this.spinPadLc || padRc !== this.spinPadRc
       || padTc !== this.spinPadTc || padBc !== this.spinPadBc;
-    if (!changed) return { padLc, padRc, padTc, padBc, changed: false };
+    if (!changed) return { padLc, padRc, padTc, padBc, changed: false, seq: this._dragPadSeq || 0 };
+    const seq = (this._dragPadSeq = (this._dragPadSeq || 0) + 1);
     const prevSnap = (!opts.deferShift && this._stageRendered) ? this._snapshotPet() : null;
     this.hitMaskCache.clear();
     this._stageMaskKey = '';
@@ -1081,12 +1091,18 @@ export class Engine {
       }
     } else {
       this._dragPadDeferred = true;
+      // 同步清掉旧姿态像素：SetWindowPos 移动/缩放窗口与 WebView 重绘之间不再把旧图带偏到左上角或右下角裁切
+      if (this.ctx && this.canvas && this.canvas.width > 0 && this.canvas.height > 0) {
+        this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      }
+      this._stageRendered = false;
     }
     this._dirty = true;
-    return { padLc, padRc, padTc, padBc, changed: true };
+    return { padLc, padRc, padTc, padBc, changed: true, seq };
   }
 
-  commitDragSpinPadCanvas(nowSec = performance.now() / 1000) {
+  commitDragSpinPadCanvas(nowSec = performance.now() / 1000, expectedSeq = null) {
+    if (expectedSeq != null && expectedSeq !== this._dragPadSeq) return;
     this._dragPadDeferred = false;
     const dpr = this.dpr || 1;
     const webDpr = this._webDpr || dpr;

@@ -158,10 +158,11 @@ export function syncDragSpinPad(on, opts = {}) {
   S.x = Math.round(targetX);
   S.y = Math.round(targetY);
   S.maskForce = true;
+  const padSeq = res.seq;
   pushWindowRect(S.x, S.y, lay.W, lay.H).then(() => {
-    engine.commitDragSpinPadCanvas(now());
+    engine.commitDragSpinPadCanvas(now(), padSeq);
   }).catch(() => {
-    engine.commitDragSpinPadCanvas(now());
+    engine.commitDragSpinPadCanvas(now(), padSeq);
   });
   return true;
 }
@@ -178,6 +179,7 @@ export function finishRingDrag(grab) {
   S.dragPolling = false;
   engine.dragging = false;
   engine.resetDragPendulum();
+  if (grab && grab.moved && !S.remind) engine.setAction(pickUserLoopAction(S.dragPrev), now(), { dwell: 2.5, dur: 0 });
   syncDragSpinPad(false);
   S.maskForce = true;
   bridge.setDragging(false);
@@ -186,6 +188,5 @@ export function finishRingDrag(grab) {
   if (grab && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
     moveWindow(grab.startX, grab.startY);
   }
-  if (grab && grab.moved && !S.remind) engine.setAction(pickUserLoopAction(S.dragPrev), now(), { dwell: 2.5 });
 }
 
