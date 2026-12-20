@@ -1535,7 +1535,7 @@ async function onSummon(p) {
     if (throwAct && engine.hasAction(throwAct)) {
       engine.setAction(throwAct, now(), { dwell: 1e9 });
       const meta = engine.getActionMeta(throwAct);
-      const proj = meta && meta.projectile;
+      const proj = meta && engine.getEffectiveProjectile(meta);
       const spriteUrl = (proj && proj.file)
         ? resolveAssetUrls(S.charSpec, engine.variantId, proj.file) : '';
       bridge.sockPrepare(engine.variantId || S.cfg.pet.skin, spriteUrl);
@@ -2430,7 +2430,7 @@ let throwMirrorPollAt = -10;
 let throwMirrorPolling = false;
 function updateThrowMirror(t) {
   const meta = engine.getActionMeta(engine.act);
-  if (!meta || !meta.projectile) {
+  if (!meta || !engine.getEffectiveProjectile(meta)) {
     engine.throwMirror = false;
     throwMirrorCycle = '';
     throwLaunchedCycle = '';
@@ -2465,13 +2465,13 @@ function updateThrowMirror(t) {
   // 进入投掷动作首帧即预热 sock 窗口与飞袜贴图，避免到 launchFrame 时冷建 WebView 错失首轮飞行
   if (IS_MAIN && !S.hidden && !S.show && !S.peek && !S.ring && throwPreparedCycle !== cycle) {
     throwPreparedCycle = cycle;
-    const projFile = meta.projectile && meta.projectile.file;
+    const projFile = engine.getEffectiveProjectile(meta)?.file;
     const spriteUrl = projFile ? resolveAssetUrls(S.charSpec, engine.variantId, projFile) : '';
     bridge.sockPrepare(engine.variantId || S.cfg.pet.skin, spriteUrl);
   }
   // 真扔出袜子：所有激活路径（动作循环/手动预览）到抛掷帧每轮发射一次飞袜朝鼠标。
   // 提醒触发路径由 updateRemind 自行发射（带取消校验），此处跳过防双发。
-  const launchIdx = Math.min(frames.length - 1, meta.projectile.launchFrame || 0);
+  const launchIdx = Math.min(frames.length - 1, engine.getEffectiveProjectile(meta)?.launchFrame || 0);
   let launchAt = 0;
   for (let i = 0; i < launchIdx; i++) launchAt += Math.max(0.05, frames[i].dur || meta.frameDur || 0.45);
   const inCycle = elapsed - cycleIdx * total;
@@ -2503,7 +2503,7 @@ function updateThrowMirror(t) {
       const lay2 = layoutNow();
       const cx2 = ((lay2.padL || 0) + (lay2.baseW || lay2.W) * 0.5) * currentScale();
       engine.throwMirror = S.lastTouchX > cx2;
-      const o = meta.projectile.origin ? meta.projectile.origin[0] : 0.26;
+      const o = engine.getEffectiveProjectile(meta)?.origin ? engine.getEffectiveProjectile(meta).origin[0] : 0.26;
       S.throwOriginX = engine.throwMirror ? 1 - o : o;
       S.throwOriginAct = engine.act;
     }
@@ -2521,7 +2521,7 @@ function updateThrowMirror(t) {
         const lay2 = layoutNow();
         const cx2 = ((lay2.padL || 0) + (lay2.baseW || lay2.W) * 0.5) * currentScale();
         engine.throwMirror = S.lastTouchX > cx2;
-        const o = meta.projectile.origin ? meta.projectile.origin[0] : 0.26;
+        const o = engine.getEffectiveProjectile(meta)?.origin ? engine.getEffectiveProjectile(meta).origin[0] : 0.26;
         S.throwOriginX = engine.throwMirror ? 1 - o : o;
         S.throwOriginAct = actAtStart;
       }
@@ -2531,8 +2531,9 @@ function updateThrowMirror(t) {
     const centerX = S.x + ((lay.padL || 0) + (lay.baseW || lay.W) * 0.5) * currentScale();
     engine.throwMirror = cur[0] > centerX;
     // 飞袜起点随镜像换边（origin.x 关于中心翻转），与手的位置一致
-    S.throwOriginX = engine.throwMirror ? 1 - (meta.projectile.origin ? meta.projectile.origin[0] : 0.26)
-      : (meta.projectile.origin ? meta.projectile.origin[0] : 0.26);
+    const effOrigin = engine.getEffectiveProjectile(meta)?.origin;
+    S.throwOriginX = engine.throwMirror ? 1 - (effOrigin ? effOrigin[0] : 0.26)
+      : (effOrigin ? effOrigin[0] : 0.26);
     S.throwOriginAct = actAtStart;
   }).catch(() => { throwMirrorPolling = false; });
 }
@@ -2541,10 +2542,10 @@ function updateThrowMirror(t) {
 // 不得抢走动作，否则自动切换到扔袜子后第一轮还没扔就被切走。
 function throwGuardActive(t) {
   const meta = engine.getActionMeta(engine.act);
-  if (!meta || !meta.projectile || (S.remind && S.remind.phase === 'sock')) return false;
+  if (!meta || !engine.getEffectiveProjectile(meta) || (S.remind && S.remind.phase === 'sock')) return false;
   const frames = engine.actionFrames.get(engine.act) || [];
   if (!frames.length) return false;
-  const launchIdx = Math.min(frames.length - 1, meta.projectile.launchFrame || 0);
+  const launchIdx = Math.min(frames.length - 1, engine.getEffectiveProjectile(meta)?.launchFrame || 0);
   let launchAt = 0;
   for (let i = 0; i < launchIdx; i++) launchAt += Math.max(0.05, frames[i].dur || meta.frameDur || 0.45);
   const total = Math.max(0.5, frames.reduce((a, f) => a + Math.max(0.05, f.dur || meta.frameDur || 0.45), 0));
@@ -2555,7 +2556,7 @@ function throwGuardActive(t) {
 async function launchProjectile(throwMeta, opts = {}) {
   if (!bridge.isDesktop()) return false;
   const rid = S.remind && S.remind.id;
-  const proj = throwMeta && throwMeta.projectile;
+  const proj = throwMeta && engine.getEffectiveProjectile(throwMeta);
   const origin = (proj && Array.isArray(proj.origin)) ? proj.origin : [0.26, 0.28];
   // 候选 URL 全部下发：本地覆盖目录可能没有 sockfly，只取 [0] 会 404 导致整轮不飞
   const spriteUrl = (proj && proj.file)
@@ -2626,13 +2627,14 @@ function updateRemind(t) {
   if (!frames.length) return; // 无帧不发射（launchIdx=-1 误发，M17）
   const durs = frames.map(f => Math.max(0.05, f.dur || (meta && meta.frameDur) || 0.45));
   const total = Math.max(0.5, durs.reduce((a, b) => a + b, 0));
-  const launchIdx = meta && meta.projectile ? Math.min(durs.length - 1, meta.projectile.launchFrame || 0) : Math.max(0, durs.length - 1);
+  const effProj2 = meta && engine.getEffectiveProjectile(meta);
+  const launchIdx = effProj2 ? Math.min(durs.length - 1, effProj2.launchFrame || 0) : Math.max(0, durs.length - 1);
   let launchAt = 0;
   for (let i = 0; i < launchIdx; i++) launchAt += durs[i];
 
   const elapsed = t - r.cycleT0;
   if (!r.launched && !r.launching && elapsed >= launchAt && t - (r.lastTryAt || -10) > 0.15) {
-    if ((meta && meta.projectile) || S.charSpec.id === 'dazhuang') {
+    if ((meta && engine.getEffectiveProjectile(meta)) || S.charSpec.id === 'dazhuang') {
       r.launching = true;
       r.lastTryAt = t;
       launchProjectile(meta).then(ok => {
@@ -2715,7 +2717,7 @@ async function onPanelCmd(p) {
           S.typingActive = false;
           S.shyActive = false;
           engine.setAction(p.action, now(), { dwell: 1e9 });
-        } else if (engine.getActionMeta(p.action)?.projectile) {
+        } else if (engine.getEffectiveProjectile(engine.getActionMeta(p.action))) {
           // 已在投掷动作时预览也要从头播并重新发射，不能只延长停留
           engine.setAction(p.action, now(), { dwell: 1e9 });
         } else {

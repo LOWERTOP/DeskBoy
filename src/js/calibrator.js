@@ -35,6 +35,46 @@ let curVariant = DEFAULT_SKIN;
 let curActId = 'glance';
 let curFrameIdx = 0;
 let zoom = 1.5;
+let editorCam = { panX: 0, panY: 0, dpr: 1, vw: 0, vh: 0 };
+let seatCam = { panX: 0, panY: 0, dpr: 1, vw: 0, vh: 0 };
+let spacePanKeyDown = false;
+let editorPanDrag = null;
+let seatPanDrag = null;
+
+function syncViewportCanvasSize(canvas, container, cam) {
+  if (!canvas || !container) return { vw: 0, vh: 0, dpr: 1 };
+  const vw = Math.max(1, Math.round(container.clientWidth));
+  const vh = Math.max(1, Math.round(container.clientHeight));
+  const dpr = clamp(window.devicePixelRatio || 1, 1, 2);
+  const bw = Math.max(1, Math.round(vw * dpr));
+  const bh = Math.max(1, Math.round(vh * dpr));
+  if (canvas.width !== bw) canvas.width = bw;
+  if (canvas.height !== bh) canvas.height = bh;
+  cam.vw = vw; cam.vh = vh; cam.dpr = dpr;
+  return { vw, vh, dpr };
+}
+
+function drawInfiniteChecker(ctx, vw, vh, panX, panY, dpr, style) {
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (style === 'white') { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, vw, vh); ctx.restore(); return; }
+  if (style === 'black') { ctx.fillStyle = '#000000'; ctx.fillRect(0, 0, vw, vh); ctx.restore(); return; }
+  if (style === 'magenta') { ctx.fillStyle = '#ff00ff'; ctx.fillRect(0, 0, vw, vh); ctx.restore(); return; }
+  if (style === 'dark') { ctx.fillStyle = '#1c1f26'; ctx.fillRect(0, 0, vw, vh); ctx.restore(); return; }
+  const cell = 16;
+  ctx.fillStyle = '#1c2028';
+  ctx.fillRect(0, 0, vw, vh);
+  const ox = ((vw * 0.5 + panX) % (cell * 2) + cell * 2) % (cell * 2);
+  const oy = ((vh * 0.5 + panY) % (cell * 2) + cell * 2) % (cell * 2);
+  ctx.fillStyle = '#252a34';
+  for (let y = oy - cell * 2; y < vh; y += cell) {
+    const row = Math.round((y - oy) / cell);
+    for (let x = ox - cell * 2 + (row & 1 ? cell : 0); x < vw; x += cell * 2) {
+      ctx.fillRect(x, y, cell, cell);
+    }
+  }
+  ctx.restore();
+}
 let lastEditorFrameSize = { w: 0, h: 0 };
 let editMode = 'anchor'; // 'anchor' | 'grab' | 'eyedropper' | 'hole' | 'erase' | 'restore' | 'micro' | 'eyes'
 let selectedBox = null; // { kind: 'micro', index } | { kind: 'eye', index: number }
@@ -419,6 +459,21 @@ function sanitizeImportedManifest(manifest, blobMap) {
           repaired = true;
         }
       }
+      if (act.skinOverrides && typeof act.skinOverrides === 'object') {
+        for (const ov of Object.values(act.skinOverrides)) {
+          if (!ov || typeof ov !== 'object') continue;
+          const fixRef = (obj, key) => {
+            if (obj && typeof obj[key] === 'string' && obj[key].trim()) {
+              const fixed = resolveRelInMap(obj[key].trim());
+              if (fixed && fixed !== obj[key]) { obj[key] = fixed; repaired = true; }
+            }
+          };
+          fixRef(ov, 'file');
+          if (Array.isArray(ov.frames)) for (const ofr of ov.frames) fixRef(ofr, 'file');
+          fixRef(ov.blink, 'closedFile');
+          fixRef(ov.projectile, 'file');
+        }
+      }
     }
   }
 
@@ -453,6 +508,20 @@ function isPackAlreadyProxyNormalized(manifestJson) {
       if (!f.noLegacyRef) return false;
       if (Number(f.proxySize) !== RUNTIME_PROXY_SIZE) return false;
       if (!/\.webp$/i.test(String(f.file))) return false;
+    }
+    if (act.skinOverrides && typeof act.skinOverrides === 'object') {
+      for (const ov of Object.values(act.skinOverrides)) {
+        if (!ov || typeof ov !== 'object') continue;
+        const slots = [ov, ...(Array.isArray(ov.frames) ? ov.frames : [])];
+        for (const slot of slots) {
+          if (!slot || typeof slot.file !== 'string' || !slot.file.trim()) continue;
+          if (/\.gif$/i.test(slot.file.trim())) continue;
+          frameCount++;
+          if (!slot.noLegacyRef) return false;
+          if (Number(slot.proxySize) !== RUNTIME_PROXY_SIZE) return false;
+          if (!/\.webp$/i.test(slot.file.trim())) return false;
+        }
+      }
     }
   }
   return frameCount > 0;
@@ -601,7 +670,14 @@ async function normalizeImportedPack(manifestJson, blobMap, rawFileMap) {
     if (act.blink && act.blink.closedFile) addPathRef(act.blink.closedFile);
     if (act.skinOverrides && typeof act.skinOverrides === 'object') {
       for (const ov of Object.values(act.skinOverrides)) {
-        if (ov && ov.blink && ov.blink.closedFile) addPathRef(ov.blink.closedFile);
+        if (!ov || typeof ov !== 'object') continue;
+        if (typeof ov.file === 'string' && ov.file.trim()) addPathRef(ov.file.trim());
+        if (Array.isArray(ov.frames)) {
+          for (const ofr of ov.frames) {
+            if (ofr && typeof ofr.file === 'string' && ofr.file.trim()) addPathRef(ofr.file.trim());
+          }
+        }
+        if (ov.blink && ov.blink.closedFile) addPathRef(ov.blink.closedFile);
       }
     }
   }
@@ -681,6 +757,31 @@ async function normalizeImportedPack(manifestJson, blobMap, rawFileMap) {
         const ax0 = Number.isFinite(Number(f.ax)) ? Number(f.ax) * conv.cx : d.fitAx;
         const ay0 = Number.isFinite(Number(f.ay)) ? Number(f.ay) * conv.cy : d.fitAy;
         refPoseByDisk.set(dp, { s: s0, ax: ax0, ay: ay0 });
+      }
+    }
+  }
+  // 皮肤专属帧文件同样记录参考姿态（坐标取覆盖项、缺失回落基础帧）
+  for (const act of actions) {
+    if (!act || !Array.isArray(act.frames) || !act.skinOverrides) continue;
+    for (const ov of Object.values(act.skinOverrides)) {
+      if (!ov || typeof ov !== 'object') continue;
+      const slots = [{ slot: ov, base: act.frames[0] },
+        ...(Array.isArray(ov.frames) ? ov.frames.map((slot, i) => ({ slot, base: act.frames[i] })) : [])];
+      for (const { slot, base } of slots) {
+        if (!slot || typeof slot.file !== 'string' || !slot.file.trim() || !base) continue;
+        for (const vp of resolveImportVariantPaths(manifestJson, slot.file.trim())) {
+          const dp = decodedMap.has(vp.diskPath) ? vp.diskPath
+            : (Array.from(decodedMap.keys()).find(k => k.toLowerCase() === vp.diskPath.toLowerCase()) || '');
+          if (!dp || refPoseByDisk.has(dp)) continue;
+          const d = decodedMap.get(dp);
+          const pose = { ...base, ...slot };
+          const conv = frameRefConv(pose, d);
+          refPoseByDisk.set(dp, {
+            s: Number.isFinite(Number(pose.s)) && Number(pose.s) > 0 ? Number(pose.s) * conv.kRef : d.fitS,
+            ax: Number.isFinite(Number(pose.ax)) ? Number(pose.ax) * conv.cx : d.fitAx,
+            ay: Number.isFinite(Number(pose.ay)) ? Number(pose.ay) * conv.cy : d.fitAy
+          });
+        }
       }
     }
   }
@@ -894,38 +995,54 @@ async function normalizeImportedPack(manifestJson, blobMap, rawFileMap) {
     if (act.skinOverrides && typeof act.skinOverrides === 'object') {
       for (const ov of Object.values(act.skinOverrides)) {
         if (!ov || typeof ov !== 'object') continue;
-        if (firstMeta) {
-          const ovConv = poseRefConv(ov, act.frames[0], firstMeta, firstConv);
-          if (Number.isFinite(Number(ov.ax))) ov.ax = Math.round(Number(ov.ax) * ovConv.cx * firstMeta.k + firstMeta.tx);
-          if (Number.isFinite(Number(ov.ay))) ov.ay = Math.round(Number(ov.ay) * ovConv.cy * firstMeta.k + firstMeta.ty);
-          if (Number.isFinite(Number(ov.s)) && Number(ov.s) > 0 && firstMeta.k > 0) {
-            ov.s = Math.round((Number(ov.s) * ovConv.kRef / firstMeta.k) * 10000) / 10000;
+        const ovOwnMeta = (typeof ov.file === 'string' && ov.file.trim()) ? findMeta(ov.file.trim()) : null;
+        const ovMeta = ovOwnMeta || firstMeta;
+        if (ovMeta) {
+          const ovConv = poseRefConv(ov, act.frames[0], ovMeta, ovOwnMeta ? null : firstConv);
+          if (Number.isFinite(Number(ov.ax))) ov.ax = Math.round(Number(ov.ax) * ovConv.cx * ovMeta.k + ovMeta.tx);
+          if (Number.isFinite(Number(ov.ay))) ov.ay = Math.round(Number(ov.ay) * ovConv.cy * ovMeta.k + ovMeta.ty);
+          if (Number.isFinite(Number(ov.s)) && Number(ov.s) > 0 && ovMeta.k > 0) {
+            ov.s = Math.round((Number(ov.s) * ovConv.kRef / ovMeta.k) * 10000) / 10000;
           }
           if (ov.grabPoint && Number.isFinite(Number(ov.grabPoint.x)) && Number.isFinite(Number(ov.grabPoint.y))) {
             ov.grabPoint = {
-              x: Math.round(clamp(Number(ov.grabPoint.x) * ovConv.cx * firstMeta.k + firstMeta.tx, 0, RUNTIME_PROXY_SIZE)),
-              y: Math.round(clamp(Number(ov.grabPoint.y) * ovConv.cy * firstMeta.k + firstMeta.ty, 0, RUNTIME_PROXY_SIZE))
+              x: Math.round(clamp(Number(ov.grabPoint.x) * ovConv.cx * ovMeta.k + ovMeta.tx, 0, RUNTIME_PROXY_SIZE)),
+              y: Math.round(clamp(Number(ov.grabPoint.y) * ovConv.cy * ovMeta.k + ovMeta.ty, 0, RUNTIME_PROXY_SIZE))
             };
           }
-          if (ov.microMotion) remapMicroMotionWithMeta(ov.microMotion, firstMeta);
-          if (Array.isArray(ov.refSize) || 'noLegacyRef' in ov) {
+          if (ov.microMotion) remapMicroMotionWithMeta(ov.microMotion, ovMeta);
+          if (ovOwnMeta) {
+            ov.file = remapRelPath(ov.file.trim(), ovOwnMeta);
+            delete ov.refSize;
+            ov.noLegacyRef = true;
+            ov.proxySize = RUNTIME_PROXY_SIZE;
+          } else if (Array.isArray(ov.refSize) || 'noLegacyRef' in ov) {
             delete ov.refSize;
             ov.noLegacyRef = true;
           }
+        }
+        if (ov.projectile && ov.projectile.file) {
+          const pm = findMeta(ov.projectile.file);
+          if (pm) ov.projectile.file = remapRelPath(ov.projectile.file, pm);
         }
         if (ov.blink && typeof ov.blink === 'object') {
           if (ov.blink.closedFile) {
             const cm = findMeta(ov.blink.closedFile);
             if (cm) ov.blink.closedFile = remapRelPath(ov.blink.closedFile, cm);
           }
-          const ovBlinkConv = firstMeta ? poseRefConv(ov, act.frames[0], firstMeta, firstConv) : firstConv;
-          if (firstMeta && Array.isArray(ov.blink.eyeFixed)) {
-            ov.blink.eyeFixed = ov.blink.eyeFixed.map(b => remapPixelBoxWithMeta(b, firstMeta, ovBlinkConv));
+          const ovBlinkMeta = ovMeta || firstMeta;
+          const ovBlinkConv = ovBlinkMeta ? poseRefConv(ov, act.frames[0], ovBlinkMeta, ovBlinkMeta === firstMeta ? firstConv : null) : firstConv;
+          if (ovBlinkMeta && Array.isArray(ov.blink.eyeFixed)) {
+            ov.blink.eyeFixed = ov.blink.eyeFixed.map(b => remapPixelBoxWithMeta(b, ovBlinkMeta, ovBlinkConv));
           }
           if (Array.isArray(ov.blink.eyeFixedList)) {
             ov.blink.eyeFixedList = ov.blink.eyeFixedList.map((list, i) => {
-              const fm = frameMetas[i] || firstMeta;
-              const fc = fm ? poseRefConv(ov, act.frames[i] || act.frames[0], fm, frameConvs[i] || firstConv) : firstConv;
+              const foSlot = i === 0 ? ov : (Array.isArray(ov.frames) ? ov.frames[i] : null);
+              const ownFm = i === 0 ? (ovOwnMeta || null)
+                : ((foSlot && typeof foSlot.file === 'string' && foSlot.file.trim())
+                  ? findMeta(foSlot.file.trim()) : null);
+              const fm = ownFm || frameMetas[i] || firstMeta;
+              const fc = fm ? poseRefConv(foSlot || ov, act.frames[i] || act.frames[0], fm, ownFm ? null : (frameConvs[i] || firstConv)) : firstConv;
               return Array.isArray(list) && fm ? list.map(b => remapPixelBoxWithMeta(b, fm, fc)) : list;
             });
           }
@@ -933,15 +1050,22 @@ async function normalizeImportedPack(manifestJson, blobMap, rawFileMap) {
         if (Array.isArray(ov.frames)) {
           for (let i = 0; i < ov.frames.length; i++) {
             const fo = ov.frames[i];
-            const fm = frameMetas[i];
-            if (!fo || !fm) continue;
-            const foConv = poseRefConv(fo, act.frames[i], fm, frameConvs[i]);
+            if (!fo) continue;
+            const ownFm = (typeof fo.file === 'string' && fo.file.trim()) ? findMeta(fo.file.trim()) : null;
+            const fm = ownFm || frameMetas[i];
+            if (!fm) continue;
+            const foConv = poseRefConv(fo, act.frames[i], fm, ownFm ? null : frameConvs[i]);
             if (Number.isFinite(Number(fo.ax))) fo.ax = Math.round(Number(fo.ax) * foConv.cx * fm.k + fm.tx);
             if (Number.isFinite(Number(fo.ay))) fo.ay = Math.round(Number(fo.ay) * foConv.cy * fm.k + fm.ty);
             if (Number.isFinite(Number(fo.s)) && Number(fo.s) > 0 && fm.k > 0) {
               fo.s = Math.round((Number(fo.s) * foConv.kRef / fm.k) * 10000) / 10000;
             }
-            if (Array.isArray(fo.refSize) || 'noLegacyRef' in fo) {
+            if (ownFm) {
+              fo.file = remapRelPath(fo.file.trim(), ownFm);
+              delete fo.refSize;
+              fo.noLegacyRef = true;
+              fo.proxySize = RUNTIME_PROXY_SIZE;
+            } else if (Array.isArray(fo.refSize) || 'noLegacyRef' in fo) {
               delete fo.refSize;
               fo.noLegacyRef = true;
               fo.proxySize = RUNTIME_PROXY_SIZE;
@@ -1122,9 +1246,15 @@ function normalizeRefCanvas(src, refSize) {
 async function getRawActionMedia(spec, variantId, act) {
   const staticOnly = !!(spec && spec.builtin);
   const out = [];
+  const ovAct = act.skinOverrides && act.skinOverrides[variantId];
   for (let i = 0; i < act.frames.length; i++) {
     const f = act.frames[i];
-    const ak = assetKey(variantId, f.file);
+    const frameOv = i === 0 ? ovAct : (ovAct && Array.isArray(ovAct.frames) ? ovAct.frames[i] : null);
+    const effFile = (frameOv && typeof frameOv.file === 'string' && frameOv.file.trim())
+      ? frameOv.file.trim() : f.file;
+    const effDur = (frameOv && Number.isFinite(Number(frameOv.dur)) && Number(frameOv.dur) > 0)
+      ? Number(frameOv.dur) : f.dur;
+    const ak = assetKey(variantId, effFile);
     const backup = rawSourceBackup.get(ak);
     if (backup && backup.frames && backup.frames.length) {
       for (const bf of backup.frames) {
@@ -1132,36 +1262,36 @@ async function getRawActionMedia(spec, variantId, act) {
           source: bf.source,
           w: bf.w,
           h: bf.h,
-          dur: bf.dur ?? f.dur ?? act.frameDur ?? 0.24,
+          dur: bf.dur ?? effDur ?? act.frameDur ?? 0.24,
           frameCfg: f,
-          relFile: f.file,
-          origRel: backup.origRel || f.file,
-          diskRelPath: backup.diskRelPath || resolveDiskRelPath(spec, variantId, f.file),
+          relFile: effFile,
+          origRel: backup.origRel || effFile,
+          diskRelPath: backup.diskRelPath || resolveDiskRelPath(spec, variantId, effFile),
           loadedUrl: ''
         });
       }
       continue;
     }
 
-    const urls = resolveAssetUrls(spec, variantId, f.file, {
+    const urls = resolveAssetUrls(spec, variantId, effFile, {
       assetRoot: assetRootFor(spec),
       baseUrl: spec.baseUrl
     });
     const key = `${spec.id}|${variantId}|${spec.rev || 0}|${urls[0] || f.file}`;
     let media = mediaCache.get(key);
     if (!media) {
-      media = await loadMediaFrames(urls, f.file, { staticOnly });
+      media = await loadMediaFrames(urls, effFile, { staticOnly });
       if (media) mediaCache.set(key, media);
     }
     if (!media) continue;
-    const diskRelPath = resolveDiskRelPath(spec, variantId, f.file, media.url || urls[0] || '');
+    const diskRelPath = resolveDiskRelPath(spec, variantId, effFile, media.url || urls[0] || '');
     for (let mi = 0; mi < media.frames.length; mi++) {
       const mf = media.frames[mi];
       const rawW = mf.source.naturalWidth || mf.source.width || 1;
       const rawH = mf.source.naturalHeight || mf.source.height || 1;
       const effFrame = effectiveFrameParams(act, i);
       const anyNoLegacy = !!(f.noLegacyRef || (effFrame && effFrame.noLegacyRef));
-      const effRef = anyNoLegacy ? null : inferLegacyRefSize(f.file, rawW, rawH, f, effFrame);
+      const effRef = anyNoLegacy ? null : inferLegacyRefSize(effFile, rawW, rawH, f, effFrame);
       if (effRef && !f.refSize && !anyNoLegacy) {
         f.refSize = effRef;
         if (!userTouchedSinceLoad) {
@@ -1174,10 +1304,10 @@ async function getRawActionMedia(spec, variantId, act) {
         source: src,
         w: src.naturalWidth || src.width || 1,
         h: src.naturalHeight || src.height || 1,
-        dur: mf.dur ?? f.dur ?? act.frameDur ?? 0.24,
+        dur: mf.dur ?? effDur ?? act.frameDur ?? 0.24,
         frameCfg: f,
-        relFile: f.file,
-        origRel: f.file,
+        relFile: effFile,
+        origRel: effFile,
         diskRelPath,
         loadedUrl: media.url || urls[0] || ''
       });
@@ -1359,12 +1489,21 @@ function effectiveFrameParams(act, frameIdx) {
   const ov = variantOverride(act);
   const frameOv = frameIdx === 0 ? ov
     : (ov && Array.isArray(ov.frames) ? ov.frames[frameIdx] : null);
+  const tableBase = (frameIdx === 0 && isBuiltinDazhuang()
+    && ((legacySharedApplies(act) === false)
+      || !isLegacySharedEdit(act)))
+    ? ((POSE_LAYOUT_BY_SKIN[act.id] && POSE_LAYOUT_BY_SKIN[act.id][curVariant])
+      || (legacySharedApplies(act) === false ? POSE_LAYOUT[act.id] : null))
+    : null;
   if (frameOv && (Number.isFinite(frameOv.ax) || Number.isFinite(frameOv.ay)
     || Number.isFinite(frameOv.s) || Number.isFinite(Number(frameOv.rot))
     || 'flipX' in frameOv || 'flipY' in frameOv
-    || 'noLegacyRef' in frameOv || Array.isArray(frameOv.refSize))) {
+    || 'noLegacyRef' in frameOv || Array.isArray(frameOv.refSize)
+    || (typeof frameOv.file === 'string' && frameOv.file.trim())
+    || Number.isFinite(Number(frameOv.dur)))) {
     return {
       ...f,
+      ...(tableBase || {}),
       ...(Number.isFinite(frameOv.ax) ? { ax: frameOv.ax } : {}),
       ...(Number.isFinite(frameOv.ay) ? { ay: frameOv.ay } : {}),
       ...(Number.isFinite(frameOv.s) ? { s: frameOv.s } : {}),
@@ -1372,7 +1511,9 @@ function effectiveFrameParams(act, frameIdx) {
       ...('flipX' in frameOv ? { flipX: !!frameOv.flipX } : {}),
       ...('flipY' in frameOv ? { flipY: !!frameOv.flipY } : {}),
       ...('noLegacyRef' in frameOv ? { noLegacyRef: !!frameOv.noLegacyRef } : {}),
-      ...(Array.isArray(frameOv.refSize) ? { refSize: frameOv.refSize.slice() } : {})
+      ...(Array.isArray(frameOv.refSize) ? { refSize: frameOv.refSize.slice() } : {}),
+      ...(typeof frameOv.file === 'string' && frameOv.file.trim() ? { file: frameOv.file.trim() } : {}),
+      ...(Number.isFinite(Number(frameOv.dur)) && Number(frameOv.dur) > 0 ? { dur: Number(frameOv.dur) } : {})
     };
   }
   if (frameIdx === 0 && isBuiltinDazhuang() && legacySharedApplies(act) === false) {
@@ -1387,6 +1528,88 @@ function effectiveFrameParams(act, frameIdx) {
   return f;
 }
 
+function effectiveProjectile(act, vid = curVariant) {
+  if (!act) return null;
+  const ov = act.skinOverrides && act.skinOverrides[vid];
+  if (ov && Object.prototype.hasOwnProperty.call(ov, 'projectile')) {
+    return ov.projectile || null;
+  }
+  return act.projectile || null;
+}
+function effectiveFrameFile(act, frameIdx, vid = curVariant) {
+  const f = act.frames[Math.min(frameIdx, act.frames.length - 1)] || act.frames[0];
+  if (!f) return '';
+  const ov = act.skinOverrides && act.skinOverrides[vid];
+  const frameOv = frameIdx === 0 ? ov : (ov && Array.isArray(ov.frames) ? ov.frames[frameIdx] : null);
+  return (frameOv && typeof frameOv.file === 'string' && frameOv.file.trim())
+    ? frameOv.file.trim() : f.file;
+}
+function effectiveFrameDur(act, frameIdx, vid = curVariant) {
+  const f = act.frames[Math.min(frameIdx, act.frames.length - 1)] || act.frames[0];
+  const ov = act.skinOverrides && act.skinOverrides[vid];
+  const frameOv = frameIdx === 0 ? ov : (ov && Array.isArray(ov.frames) ? ov.frames[frameIdx] : null);
+  if (frameOv && Number.isFinite(Number(frameOv.dur)) && Number(frameOv.dur) > 0) return Number(frameOv.dur);
+  return (f && Number.isFinite(Number(f.dur))) ? Number(f.dur) : undefined;
+}
+function isMultiVariantSpec() {
+  return !!(curSpec && Array.isArray(curSpec.variants) && curSpec.variants.length > 1);
+}
+function currentVariantLabel() {
+  const v = curSpec && Array.isArray(curSpec.variants)
+    ? curSpec.variants.find(x => x.id === curVariant) : null;
+  return v ? (v.name || v.id) : curVariant;
+}
+function syncSkinFramesSwap(act, i, j) {
+  if (!act || !act.skinOverrides) return;
+  for (const ov of Object.values(act.skinOverrides)) {
+    if (!ov || typeof ov !== 'object') continue;
+    const getSlot = idx => idx === 0 ? ov : (Array.isArray(ov.frames) ? ov.frames[idx] : null);
+    const a = getSlot(i), b = getSlot(j);
+    const keys = ['file', 'dur', 'ax', 'ay', 's', 'rot', 'flipX', 'flipY', 'refSize', 'noLegacyRef', 'proxySize'];
+    const av = {}, bv = {};
+    for (const k of keys) { if (a && k in a) av[k] = a[k]; if (b && k in b) bv[k] = b[k]; }
+    const setSlot = (idx, vals) => {
+      let slot = getSlot(idx);
+      if (!slot || typeof slot !== 'object') {
+        if (!Object.keys(vals).length) return;
+        if (!Array.isArray(ov.frames)) ov.frames = [];
+        ov.frames[idx] = {};
+        slot = ov.frames[idx];
+      }
+      for (const k of keys) { if (k in vals) slot[k] = vals[k]; else delete slot[k]; }
+    };
+    setSlot(i, bv); setSlot(j, av);
+    if (ov.blink && Array.isArray(ov.blink.eyeFixedList)) {
+      [ov.blink.eyeFixedList[i], ov.blink.eyeFixedList[j]] = [ov.blink.eyeFixedList[j], ov.blink.eyeFixedList[i]];
+    }
+    if (ov.microMotion && Array.isArray(ov.microMotion.list)) {
+      [ov.microMotion.list[i], ov.microMotion.list[j]] = [ov.microMotion.list[j], ov.microMotion.list[i]];
+    }
+  }
+}
+function syncSkinFramesDelete(act, delIdx) {
+  if (!act || !act.skinOverrides) return;
+  for (const ov of Object.values(act.skinOverrides)) {
+    if (!ov || typeof ov !== 'object') continue;
+    if (Array.isArray(ov.frames) && ov.frames.length > delIdx) {
+      if (delIdx === 0 && ov.frames[1] && typeof ov.frames[1] === 'object') {
+        for (const k of ['file', 'dur', 'ax', 'ay', 's', 'rot', 'flipX', 'flipY', 'refSize', 'noLegacyRef', 'proxySize']) {
+          if (k in ov.frames[1]) ov[k] = ov.frames[1][k]; else delete ov[k];
+        }
+      }
+      ov.frames.splice(delIdx, 1);
+      if (delIdx === 0 && ov.frames.length) ov.frames[0] = null;
+    } else if (delIdx === 0) {
+      for (const k of ['file', 'dur']) delete ov[k];
+    }
+    if (ov.blink && Array.isArray(ov.blink.eyeFixedList) && ov.blink.eyeFixedList.length > delIdx) {
+      ov.blink.eyeFixedList.splice(delIdx, 1);
+    }
+    if (ov.microMotion && Array.isArray(ov.microMotion.list) && ov.microMotion.list.length > delIdx) {
+      ov.microMotion.list.splice(delIdx, 1);
+    }
+  }
+}
 function effectiveGrabPoint(act) {
   if (!act) return null;
   const ov = variantOverride(act);
@@ -1439,46 +1662,22 @@ function setZoom(nextZoom, anchor = null) {
   const next = clamp(Number(nextZoom) || 1, 0.05, MAX_EDITOR_ZOOM);
   if (Math.abs(next - zoom) < 1e-6) return;
   const wrap = $('canvasWrap');
-  const c = $('editCanvas');
   const prevZoom = zoom;
-  let imgX = 0, imgY = 0, ax = 0, ay = 0;
-  let keepAnchor = false;
-  if (wrap && c && lastEditorFrameSize.w > 0 && lastEditorFrameSize.h > 0) {
-    const cr = c.getBoundingClientRect();
+  if (wrap) {
     const wr = wrap.getBoundingClientRect();
-    if (cr.width > 0 && cr.height > 0) {
-      ax = (anchor && Number.isFinite(anchor.clientX)) ? anchor.clientX : (wr.left + wrap.clientWidth * 0.5);
-      ay = (anchor && Number.isFinite(anchor.clientY)) ? anchor.clientY : (wr.top + wrap.clientHeight * 0.5);
-      imgX = (ax - cr.left) / prevZoom;
-      imgY = (ay - cr.top) / prevZoom;
-      keepAnchor = true;
-    }
-  }
-  // 锚点图像坐标（逆变换），缩放后该点仍在鼠标下
-  let anchorImg = null;
-  if (keepAnchor && editorView) {
-    const cr0 = c.getBoundingClientRect();
-    anchorImg = canvasToImgPt((ax - cr0.left) * (c.width / Math.max(1, cr0.width)),
-      (ay - cr0.top) * (c.height / Math.max(1, cr0.height)));
+    const vw = Math.max(1, wrap.clientWidth);
+    const vh = Math.max(1, wrap.clientHeight);
+    const ax = (anchor && Number.isFinite(anchor.clientX)) ? (anchor.clientX - wr.left) : vw * 0.5;
+    const ay = (anchor && Number.isFinite(anchor.clientY)) ? (anchor.clientY - wr.top) : vh * 0.5;
+    const ratio = next / Math.max(1e-6, prevZoom);
+    const dx = ax - vw * 0.5;
+    const dy = ay - vh * 0.5;
+    editorCam.panX = dx - (dx - editorCam.panX) * ratio;
+    editorCam.panY = dy - (dy - editorCam.panY) * ratio;
   }
   zoom = next;
   applyZoomUI();
-  // 不预先改画布尺寸清屏（闪空白根源），drawEditor 离屏绘制后一次性贴回
-  drawEditor().then(() => {
-    if (!wrap || !c) return;
-    const maxL = Math.max(0, wrap.scrollWidth - wrap.clientWidth);
-    const maxT = Math.max(0, wrap.scrollHeight - wrap.clientHeight);
-    if (keepAnchor && anchorImg && editorView) {
-      const [npx, npy] = imgToCanvasPt(anchorImg[0], anchorImg[1]);
-      const newCr = c.getBoundingClientRect();
-      const dispK = newCr.width / Math.max(1, c.width);
-      wrap.scrollLeft = clamp(wrap.scrollLeft + (newCr.left + npx * dispK) - ax, 0, maxL);
-      wrap.scrollTop = clamp(wrap.scrollTop + (newCr.top + npy * dispK) - ay, 0, maxT);
-    } else {
-      wrap.scrollLeft = clamp(wrap.scrollLeft, 0, maxL);
-      wrap.scrollTop = clamp(wrap.scrollTop, 0, maxT);
-    }
-  });
+  drawEditor();
 }
 
 async function fitZoomToView() {
@@ -1488,11 +1687,15 @@ async function fitZoomToView() {
   const mf = media[Math.min(curFrameIdx, media.length - 1)];
   if (!mf) return;
   const wrap = $('canvasWrap');
-  const availW = Math.max(120, wrap.clientWidth - 48);
-  const availH = Math.max(120, wrap.clientHeight - 48);
+  const availW = Math.max(120, wrap.clientWidth - 64);
+  const availH = Math.max(120, wrap.clientHeight - 64);
   const fv = computeEditorView(mf, effectiveFrameParams(act, curFrameIdx), 1, act);
-  const fit = Math.min(availW / (fv.bw * fv.fs), availH / (fv.bh * fv.fs));
-  setZoom(clamp(Math.round(fit * 100) / 100, 0.05, 8));
+  const fit = Math.min(availW / Math.max(1, fv.bw * fv.fs), availH / Math.max(1, fv.bh * fv.fs));
+  zoom = clamp(Math.round(fit * 100) / 100, 0.05, 8);
+  editorCam.panX = -((fv.minX + fv.maxX) * 0.5) * zoom * fv.fs;
+  editorCam.panY = -((fv.minY + fv.maxY) * 0.5) * zoom * fv.fs;
+  applyZoomUI();
+  drawEditor();
 }
 
 function syncCanvasInputs() {
@@ -1774,11 +1977,11 @@ async function saveAllChanges({ manual = false, silent = false } = {}) {
                 }
               }
             }
-            const uploadIfNeeded = async (rel, required = false) => {
+            const uploadIfNeeded = async (rel, required = false, vid = curVariant) => {
               if (!rel) return;
-              const ak = assetKey(curVariant, rel);
+              const ak = assetKey(vid, rel);
               const ed = editedAssets.get(ak);
-              const diskRel = ed ? (ed.diskRelPath || resolveDiskRelPath(curSpec, curVariant, rel)) : resolveDiskRelPath(curSpec, curVariant, rel);
+              const diskRel = ed ? (ed.diskRelPath || resolveDiskRelPath(curSpec, vid, rel)) : resolveDiskRelPath(curSpec, vid, rel);
               if (uploadedRels.has(diskRel)) return;
               if (ed) {
                 const bytes = ed.pngBytes || (/\.webp$/i.test(diskRel) ? (await canvasToRuntimeProxyBytes(ed.canvas)).bytes : await canvasToPngBytes(ed.canvas));
@@ -1802,7 +2005,7 @@ async function saveAllChanges({ manual = false, silent = false } = {}) {
                   return;
                 }
               }
-              const urls = resolveAssetUrls(curSpec, curVariant, rel, {
+              const urls = resolveAssetUrls(curSpec, vid, rel, {
                 assetRoot: assetRootFor(curSpec), baseUrl: curSpec.baseUrl
               });
               for (const u of urls) {
@@ -1822,6 +2025,19 @@ async function saveAllChanges({ manual = false, silent = false } = {}) {
               for (const fr of a.frames) await uploadIfNeeded(fr.file, true);
               if (a.blink && a.blink.closedFile) await uploadIfNeeded(a.blink.closedFile, false);
               if (a.projectile && a.projectile.file) await uploadIfNeeded(a.projectile.file, false);
+              if (a.skinOverrides && typeof a.skinOverrides === 'object') {
+                for (const [vid, ov] of Object.entries(a.skinOverrides)) {
+                  if (!ov || typeof ov !== 'object') continue;
+                  if (typeof ov.file === 'string' && ov.file.trim()) await uploadIfNeeded(ov.file.trim(), false, vid);
+                  if (Array.isArray(ov.frames)) {
+                    for (const ofr of ov.frames) {
+                      if (ofr && typeof ofr.file === 'string' && ofr.file.trim()) await uploadIfNeeded(ofr.file.trim(), false, vid);
+                    }
+                  }
+                  if (ov.blink && ov.blink.closedFile) await uploadIfNeeded(ov.blink.closedFile, false, vid);
+                  if (ov.projectile && ov.projectile.file) await uploadIfNeeded(ov.projectile.file, false, vid);
+                }
+              }
             }
             if (failedRels.length) {
               throw new Error(`以下动作素材未能写入磁盘（已中止覆盖清单以防热更新损坏）：${failedRels.slice(0, 3).join(', ')}`);
@@ -2278,13 +2494,14 @@ function renderActionList() {
     item.dataset.key = act.id;
     item.draggable = total > 1;
     const f0 = act.frames[0] || {};
-    const edited0 = editedAssets.get(assetKey(curVariant, f0.file));
-    const thumbUrls = edited0 ? [edited0.thumbUrl] : resolveAssetUrls(curSpec, curVariant, f0.file, {
+    const eff0File = effectiveFrameFile(act, 0);
+    const edited0 = editedAssets.get(assetKey(curVariant, eff0File));
+    const thumbUrls = edited0 ? [edited0.thumbUrl] : resolveAssetUrls(curSpec, curVariant, eff0File, {
       assetRoot: assetRootFor(curSpec),
       baseUrl: curSpec.baseUrl
     });
     const binds = actionBindingBadges(act.id);
-    const hasEdited = act.frames.some(fr => editedAssets.has(assetKey(curVariant, fr.file)));
+    const hasEdited = act.frames.some((fr, fi) => editedAssets.has(assetKey(curVariant, effectiveFrameFile(act, fi))));
     const ef0 = effectiveFrameParams(act, 0);
     const axStr = Number.isFinite(ef0.ax) ? ef0.ax : 'auto';
     const ayStr = Number.isFinite(ef0.ay) ? ef0.ay : 'auto';
@@ -2485,8 +2702,8 @@ async function syncInputs() {
   if ($('inActId') && document.activeElement !== $('inActId')) $('inActId').value = act.id || '';
   if ($('inActLabel') && document.activeElement !== $('inActLabel')) $('inActLabel').value = act.label || '';
   if ($('inFrameFile') && document.activeElement !== $('inFrameFile')) {
-    const fr = act.frames[Math.min(curFrameIdx, act.frames.length - 1)];
-    $('inFrameFile').value = fr ? String(fr.file).split('/').pop() : '';
+    const effRel = effectiveFrameFile(act, curFrameIdx);
+    $('inFrameFile').value = effRel ? String(effRel).split('/').pop() : '';
   }
   $('btnClearGrab').style.display = effectiveGrabPoint(act) ? 'inline-block' : 'none';
   syncMicroInputs();
@@ -2576,9 +2793,10 @@ function computeEditorView(mf, f, zoomVal, act = null) {
   const hasExtraMargin = minX < imgMinX - 0.5 || minY < imgMinY - 0.5 || maxX > imgMaxX + 0.5 || maxY > imgMaxY + 0.5;
   const bw = Math.max(1, maxX - minX);
   const bh = Math.max(1, maxY - minY);
-  const maxBitK = Math.min(MAX_EDITOR_CANVAS_DIM / bw, MAX_EDITOR_CANVAS_DIM / bh);
-  const k = Math.min(rawK, maxBitK);
-  return { k, rawK, ax, ay, minX, minY, rot, flipX: !!f.flipX, flipY: !!f.flipY, bw, bh, fs, hasExtraMargin };
+  const dpr = editorCam.dpr || 1;
+  const ox = editorCam.vw * 0.5 + editorCam.panX;
+  const oy = editorCam.vh * 0.5 + editorCam.panY;
+  return { k: rawK * dpr, rawK, dpr, ox, oy, ax, ay, minX, maxX, minY, maxY, rot, flipX: !!f.flipX, flipY: !!f.flipY, bw, bh, fs, hasExtraMargin };
 }
 function imgToCanvasPt(x, y) {
   const v = editorView;
@@ -2586,14 +2804,16 @@ function imgToCanvasPt(x, y) {
   const rad = v.rot * Math.PI / 180;
   const cosA = Math.cos(rad), sinA = Math.sin(rad);
   const px = (x - v.ax) * (v.flipX ? -1 : 1), py = (y - v.ay) * (v.flipY ? -1 : 1);
-  return [(px * cosA - py * sinA - v.minX) * v.k, (px * sinA + py * cosA - v.minY) * v.k];
+  const vx = px * cosA - py * sinA, vy = px * sinA + py * cosA;
+  return [(v.ox + vx * v.rawK) * v.dpr, (v.oy + vy * v.rawK) * v.dpr];
 }
 function canvasToImgPt(cx, cy) {
   const v = editorView;
   if (!v) return [cx / zoom, cy / zoom];
   const rad = v.rot * Math.PI / 180;
   const cosA = Math.cos(rad), sinA = Math.sin(rad);
-  const qx = cx / v.k + v.minX, qy = cy / v.k + v.minY;
+  const qx = (cx / v.dpr - v.ox) / Math.max(1e-6, v.rawK);
+  const qy = (cy / v.dpr - v.oy) / Math.max(1e-6, v.rawK);
   const px = qx * cosA + qy * sinA, py = -qx * sinA + qy * cosA;
   return [v.ax + px * (v.flipX ? -1 : 1), v.ay + py * (v.flipY ? -1 : 1)];
 }
@@ -2627,46 +2847,45 @@ async function drawEditor() {
   applyCanvasBgClass();
   const f = effectiveFrameParams(act, curFrameIdx);
   lastEditorParams = { ...f };
+  const c = $('editCanvas');
+  const wrap = $('canvasWrap');
+  const vp = syncViewportCanvasSize(c, wrap, editorCam);
   editorView = computeEditorView(mf, f, zoom, act);
   const v = editorView;
-  const tw = Math.max(1, Math.round(v.bw * v.k));
-  const th = Math.max(1, Math.round(v.bh * v.k));
-  // 离屏整帧绘制后一次性贴回：改尺寸/清屏不闪空白，加载失败保留上一帧
-  const off = document.createElement('canvas');
-  off.width = tw; off.height = th;
-  const ctx = off.getContext('2d');
-  ctx.imageSmoothingEnabled = v.k < 1;
+  const ctx = c.getContext('2d');
+  drawInfiniteChecker(ctx, vp.vw, vp.vh, editorCam.panX, editorCam.panY, vp.dpr, matteBgStyle);
+  // Subtle infinite-canvas world crosshair at anchor origin (0,0)
   ctx.save();
-  ctx.translate(-v.minX * v.k, -v.minY * v.k);
+  ctx.setTransform(vp.dpr, 0, 0, vp.dpr, 0, 0);
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, v.oy); ctx.lineTo(vp.vw, v.oy);
+  ctx.moveTo(v.ox, 0); ctx.lineTo(v.ox, vp.vh);
+  ctx.stroke();
+  ctx.restore();
+  // Frame boundary shadow & dashed outline in world space
+  const ic = [[0,0],[mf.w,0],[mf.w,mf.h],[0,mf.h]].map(([ix, iy]) => imgToCanvasPt(ix, iy));
+  ctx.save();
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+  ctx.lineWidth = Math.max(1, vp.dpr);
+  ctx.setLineDash([5 * vp.dpr, 4 * vp.dpr]);
+  ctx.beginPath();
+  ctx.moveTo(ic[0][0], ic[0][1]);
+  ctx.lineTo(ic[1][0], ic[1][1]);
+  ctx.lineTo(ic[2][0], ic[2][1]);
+  ctx.lineTo(ic[3][0], ic[3][1]);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.restore();
+  ctx.imageSmoothingEnabled = v.rawK < 2;
+  ctx.save();
+  ctx.translate(v.ox * v.dpr, v.oy * v.dpr);
   if (v.rot) ctx.rotate(v.rot * Math.PI / 180);
   ctx.scale((v.flipX ? -1 : 1) * v.k, (v.flipY ? -1 : 1) * v.k);
   ctx.translate(-v.ax, -v.ay);
   ctx.drawImage(mf.source, 0, 0, mf.w, mf.h);
   ctx.restore();
-  if (v.hasExtraMargin) {
-    const ic = [[0,0],[mf.w,0],[mf.w,mf.h],[0,mf.h]].map(([ix, iy]) => imgToCanvasPt(ix, iy));
-    ctx.save();
-    ctx.fillStyle = 'rgba(10, 12, 16, 0.45)';
-    ctx.beginPath();
-    ctx.rect(0, 0, tw, th);
-    ctx.moveTo(ic[0][0], ic[0][1]);
-    ctx.lineTo(ic[1][0], ic[1][1]);
-    ctx.lineTo(ic[2][0], ic[2][1]);
-    ctx.lineTo(ic[3][0], ic[3][1]);
-    ctx.closePath();
-    ctx.fill('evenodd');
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.72)';
-    ctx.lineWidth = 1.2;
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.moveTo(ic[0][0], ic[0][1]);
-    ctx.lineTo(ic[1][0], ic[1][1]);
-    ctx.lineTo(ic[2][0], ic[2][1]);
-    ctx.lineTo(ic[3][0], ic[3][1]);
-    ctx.closePath();
-    ctx.stroke();
-    ctx.restore();
-  }
 
   const ax = Number.isFinite(f.ax) ? f.ax : Math.round(mf.w * 0.5);
   const ay = Number.isFinite(f.ay) ? f.ay : Math.round(mf.h * 0.85);
@@ -2705,16 +2924,6 @@ async function drawEditor() {
     ctx.restore();
   }
   drawMicroOverlays(ctx, mf);
-  if (seq !== editorRenderSeq) return;
-  const c = $('editCanvas');
-  if (c.width !== tw) c.width = tw;
-  if (c.height !== th) c.height = th;
-  c.style.width = `${Math.max(1, Math.round(v.bw * v.rawK))}px`;
-  c.style.height = `${Math.max(1, Math.round(v.bh * v.rawK))}px`;
-  c.style.imageRendering = v.rawK >= 2 ? 'pixelated' : 'auto';
-  const mainCtx = c.getContext('2d');
-  mainCtx.clearRect(0, 0, tw, th);
-  mainCtx.drawImage(off, 0, 0);
 }
 
 // 选区 OBB 工具：统一将微动归一化框 / 眼睛像素框转为画布像素中心矩形 { cx, cy, w, h, deg }
@@ -3356,28 +3565,23 @@ async function drawSeatPreview() {
   by1 = Math.max(by1, cv.anchorY + shelfMargin);
   const bw = Math.max(1, bx1 - bx0), bh = Math.max(1, by1 - by0);
   const pBody = c.parentElement;
-  const availW = pBody ? Math.max(220, pBody.clientWidth - 26) : 380;
-  const availH = pBody ? Math.max(180, pBody.clientHeight - 26) : 500;
+  const vp = syncViewportCanvasSize(c, pBody, seatCam);
+  const rawPW = vp.vw;
+  const rawPH = vp.vh;
+  const availW = Math.max(120, rawPW - 28);
+  const availH = Math.max(120, rawPH - 28);
   const scale = previewFit
     ? Math.min(availW / bw, availH / bh)
     : (380 / cv.width) * previewZoom;
-  const pad = 12;
-  const rawPW = Math.max(220, Math.ceil(bw * scale + pad * 2));
-  const rawPH = Math.max(140, Math.ceil(bh * scale + pad * 2));
-  const bitCap = Math.min(1, MAX_EDITOR_CANVAS_DIM / Math.max(rawPW, rawPH));
-  c.width = Math.max(1, Math.ceil(rawPW * bitCap));
-  c.height = Math.max(1, Math.ceil(rawPH * bitCap));
   lastPreviewScale = scale;
-  const ox = pad - bx0 * scale, oy = pad - by0 * scale;
+  const ox = rawPW * 0.5 + seatCam.panX - (bx0 + bw * 0.5) * scale;
+  const oy = rawPH * 0.5 + seatCam.panY - (by0 + bh * 0.5) * scale;
   lastPreviewGeom = { scale, ox, oy, rawPW, rawPH };
-  c.style.maxWidth = previewFit ? '100%' : 'none';
-  c.style.width = previewFit ? '' : `${rawPW}px`;
-  c.style.height = previewFit ? '' : `${rawPH}px`;
-  c.style.imageRendering = (!previewFit && previewZoom >= 2) ? 'pixelated' : 'auto';
-  if (bitCap < 1) ctx.setTransform(bitCap, 0, 0, bitCap, 0, 0);
-  else ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.setTransform(vp.dpr, 0, 0, vp.dpr, 0, 0);
+  ctx.imageSmoothingEnabled = previewFit || previewZoom < 2;
   const ax = ox + cv.anchorX * scale, ay = oy + cv.anchorY * scale;
-  ctx.clearRect(0, 0, rawPW, rawPH);
+  ctx.fillStyle = '#1b1e25';
+  ctx.fillRect(0, 0, rawPW, rawPH);
   const barH = Math.max(24, Math.min(34, rawPH - ay));
   if (barH > 4) {
     ctx.fillStyle = '#303643'; ctx.fillRect(10, ay, rawPW - 20, Math.min(28, barH));
@@ -3807,7 +4011,7 @@ async function applyMatteToFrame(act, fIdx, opts = {}) {
   const rawItem = rawList[Math.min(safeIdx, rawList.length - 1)];
   if (!rawItem) return { ok: false, reason: 'missing' };
 
-  const oldRel = f.file;
+  const oldRel = effectiveFrameFile(act, safeIdx);
   const origRel = rawItem.origRel || oldRel;
   const newRel = ensurePngExt(oldRel);
   const diskOld = rawItem.diskRelPath || resolveDiskRelPath(curSpec, curVariant, oldRel, rawItem.loadedUrl);
@@ -3847,8 +4051,12 @@ async function applyMatteToFrame(act, fIdx, opts = {}) {
   });
 
   if (oldRel !== newRel) {
-    f.file = newRel;
-    if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
+    if (isMultiVariantSpec()) {
+      ensureWritableFrameParams(act, safeIdx).file = newRel;
+    } else {
+      f.file = newRel;
+      if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
+    }
     if (curSpec.blobMap instanceof Map) {
       curSpec.blobMap.set(newRel, url);
       curSpec.blobMap.set(newRel.toLowerCase(), url);
@@ -3857,12 +4065,13 @@ async function applyMatteToFrame(act, fIdx, opts = {}) {
 
   if (!opts.skipAutoFit) {
     const fit = computeAutoFit(matted, curSpec.canvas);
-    f.ax = fit.ax;
-    f.ay = fit.ay;
+    const slot = ensureWritableFrameParams(act, safeIdx);
+    slot.ax = fit.ax;
+    slot.ay = fit.ay;
     const cw = curSpec.canvas.width, ch = curSpec.canvas.height;
-    if (!Number.isFinite(f.s) || matted.width > cw * 0.92 || matted.height > ch * 0.92
+    if (!Number.isFinite(slot.s) || matted.width > cw * 0.92 || matted.height > ch * 0.92
       || (fit.bounds.w < cw * 0.22 && fit.bounds.h < ch * 0.22)) {
-      f.s = fit.s;
+      slot.s = fit.s;
     }
   }
 
@@ -4163,7 +4372,34 @@ function eventToImgPt(ev) {
   return canvasToImgPt((ev.clientX - r.left) * sx, (ev.clientY - r.top) * sy);
 }
 
+window.addEventListener('keydown', ev => {
+  if (ev.code === 'Space' && !(ev.target && (ev.target.isContentEditable
+    || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(ev.target.tagName || '')))) {
+    ev.preventDefault();
+    if (!spacePanKeyDown) {
+      spacePanKeyDown = true;
+      const ec = $('editCanvas');
+      if (ec) ec.classList.add('pan-ready');
+    }
+  }
+});
+window.addEventListener('keyup', ev => {
+  if (ev.code === 'Space' && spacePanKeyDown) {
+    ev.preventDefault();
+    spacePanKeyDown = false;
+    const ec = $('editCanvas');
+    if (ec) ec.classList.remove('pan-ready');
+  }
+});
+
 $('editCanvas').addEventListener('pointerdown', ev => {
+  if (ev.button === 1 || (ev.button === 0 && spacePanKeyDown)) {
+    ev.preventDefault();
+    editorPanDrag = { id: ev.pointerId, sx: ev.clientX, sy: ev.clientY, px: editorCam.panX, py: editorCam.panY };
+    $('editCanvas').classList.add('panning');
+    $('editCanvas').setPointerCapture(ev.pointerId);
+    return;
+  }
   if (ev.button !== 0) return;
   draggingPt = true;
   if (!['eyedropper', 'hole'].includes(editMode)) $('editCanvas').setPointerCapture(ev.pointerId);
@@ -4173,6 +4409,12 @@ $('editCanvas').addEventListener('pointerdown', ev => {
 });
 
 $('editCanvas').addEventListener('pointermove', async ev => {
+  if (editorPanDrag && ev.pointerId === editorPanDrag.id) {
+    editorCam.panX = editorPanDrag.px + (ev.clientX - editorPanDrag.sx);
+    editorCam.panY = editorPanDrag.py + (ev.clientY - editorPanDrag.sy);
+    drawEditor();
+    return;
+  }
   const [x, y] = eventToImgPt(ev);
   lastHoverPt = [x, y];
   const ix = Math.round(x), iy = Math.round(y);
@@ -4201,6 +4443,19 @@ $('editCanvas').addEventListener('pointermove', async ev => {
     if (matteOpen && (editMode === 'erase' || editMode === 'restore')) {
       drawEditor();
     }
+  }
+});
+
+window.addEventListener('pointerup', ev => {
+  if (editorPanDrag && ev.pointerId === editorPanDrag.id) {
+    editorPanDrag = null;
+    const ec = $('editCanvas');
+    if (ec) ec.classList.remove('panning');
+  }
+  if (seatPanDrag && ev.pointerId === seatPanDrag.id) {
+    seatPanDrag = null;
+    const sc = $('seatCanvas');
+    if (sc) sc.classList.remove('panning');
   }
 });
 
@@ -4434,7 +4689,7 @@ async function renameCurrentFrameFile() {
   if (!act) return;
   const fr = act.frames[Math.min(curFrameIdx, act.frames.length - 1)];
   if (!fr) return;
-  const oldRel = fr.file;
+  const oldRel = effectiveFrameFile(act, curFrameIdx);
   const oldName = String(oldRel).split('/').pop();
   const ext = (oldName.match(/\.[^.]+$/) || ['.png'])[0].toLowerCase();
   let newName = $('inFrameFile').value.trim().replace(/[\\/:*?"<>|]/g, '_');
@@ -4475,6 +4730,15 @@ async function renameCurrentFrameFile() {
     for (const x of a.frames) if (x.file === oldRel) x.file = newRel;
     if (a.blink && a.blink.closedFile === oldRel) a.blink.closedFile = newRel;
     if (a.projectile && a.projectile.file === oldRel) a.projectile.file = newRel;
+    if (a.skinOverrides && typeof a.skinOverrides === 'object') {
+      for (const ov of Object.values(a.skinOverrides)) {
+        if (!ov || typeof ov !== 'object') continue;
+        if (ov.file === oldRel) ov.file = newRel;
+        if (Array.isArray(ov.frames)) for (const ofr of ov.frames) if (ofr && ofr.file === oldRel) ofr.file = newRel;
+        if (ov.blink && ov.blink.closedFile === oldRel) ov.blink.closedFile = newRel;
+        if (ov.projectile && ov.projectile.file === oldRel) ov.projectile.file = newRel;
+      }
+    }
   }
   if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
   act.userEdited = true;
@@ -4550,19 +4814,16 @@ function currentPreviewEffZoom() {
   return (previewFit && lastPreviewScale > 0 && cv) ? lastPreviewScale * cv.width / 380 : previewZoom;
 }
 function zoomPreviewByBtn(mult) {
-  const seatC = $('seatCanvas');
-  const body = seatC && seatC.parentElement;
-  if (body) {
-    const br = body.getBoundingClientRect();
-    capturePreviewZoomAnchor(br.left + body.clientWidth * 0.5, br.top + body.clientHeight * 0.5);
-  }
   const eff = currentPreviewEffZoom();
   previewFit = false;
   previewZoom = clamp(eff * mult, 0.2, MAX_PREVIEW_ZOOM);
+  const ratio = previewZoom / Math.max(1e-6, eff);
+  seatCam.panX *= ratio;
+  seatCam.panY *= ratio;
   syncPreviewZoomUI();
   drawPreviews();
 }
-if ($('btnPrevFit')) $('btnPrevFit').onclick = () => { pendingPrevZoomAnchor = null; previewFit = true; previewZoom = 1; syncPreviewZoomUI(); drawPreviews(); };
+if ($('btnPrevFit')) $('btnPrevFit').onclick = () => { pendingPrevZoomAnchor = null; previewFit = true; previewZoom = 1; seatCam.panX = 0; seatCam.panY = 0; syncPreviewZoomUI(); drawPreviews(); };
 if ($('btnPrevIn')) $('btnPrevIn').onclick = () => zoomPreviewByBtn(1.25);
 if ($('btnPrevOut')) $('btnPrevOut').onclick = () => zoomPreviewByBtn(1 / 1.25);
 // 预览滚轮缩放：以鼠标位置为精确世界坐标中心（抗并发/动画帧竞争，且不因 padding 或负向居中偏移）
@@ -4577,12 +4838,41 @@ if ($('btnPrevOut')) $('btnPrevOut').onclick = () => zoomPreviewByBtn(1 / 1.25);
       const factor = ev.deltaY < 0 ? 1.12 : 1 / 1.12;
       const next = clamp(effZoom * factor, 0.2, MAX_PREVIEW_ZOOM);
       if (Math.abs(next - effZoom) < 1e-6 && !previewFit) return;
-      capturePreviewZoomAnchor(ev.clientX, ev.clientY);
+      const sr = seatC.getBoundingClientRect();
+      const sx = ev.clientX - sr.left;
+      const sy = ev.clientY - sr.top;
+      const dx = sx - sr.width * 0.5;
+      const dy = sy - sr.height * 0.5;
+      const ratio = next / Math.max(1e-6, effZoom);
+      seatCam.panX = dx - (dx - seatCam.panX) * ratio;
+      seatCam.panY = dy - (dy - seatCam.panY) * ratio;
       previewFit = false;
       previewZoom = next;
       syncPreviewZoomUI();
       drawSeatPreview();
     }, { passive: false });
+    seatC.addEventListener('pointerdown', ev => {
+      if (ev.button !== 0 && ev.button !== 1) return;
+      ev.preventDefault();
+      seatPanDrag = { id: ev.pointerId, sx: ev.clientX, sy: ev.clientY, px: seatCam.panX, py: seatCam.panY };
+      seatC.classList.add('panning');
+      seatC.setPointerCapture(ev.pointerId);
+    });
+    seatC.addEventListener('pointermove', ev => {
+      if (!seatPanDrag || ev.pointerId !== seatPanDrag.id) return;
+      seatCam.panX = seatPanDrag.px + (ev.clientX - seatPanDrag.sx);
+      seatCam.panY = seatPanDrag.py + (ev.clientY - seatPanDrag.sy);
+      drawSeatPreview();
+    });
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(() => {
+        if (!curSpec) return;
+        drawEditor();
+        if (previewTab === 'seat') drawSeatPreview();
+      });
+      if ($('canvasWrap')) ro.observe($('canvasWrap'));
+      ro.observe(body);
+    }
   }
 }
 
@@ -4814,9 +5104,13 @@ $('btnMatteRestore').onclick = async () => {
     }
     // f 可能是 effectiveFrameParams 返回的副本,必须改真实帧,
     // 否则清单仍指向已删除编辑图的 .png,保存后图片整张丢失
-    const realFrame = act.frames[Math.min(curFrameIdx, act.frames.length - 1)];
-    if (realFrame) realFrame.file = backup.origRel;
-    if (curSpec.avatar === oldRel) curSpec.avatar = backup.origRel;
+    if (isMultiVariantSpec()) {
+      ensureWritableFrameParams(act, curFrameIdx).file = backup.origRel;
+    } else {
+      const realFrame = act.frames[Math.min(curFrameIdx, act.frames.length - 1)];
+      if (realFrame) realFrame.file = backup.origRel;
+      if (curSpec.avatar === oldRel) curSpec.avatar = backup.origRel;
+    }
   }
   frameMatteMap.delete(frameKey(curVariant, curActId, curFrameIdx));
   compareOriginal = false;
@@ -4941,7 +5235,7 @@ async function replaceCurrentImageFile(file) {
   const pngBytes = proxy.bytes;
   const url = blobUrlFromBytes(pngBytes, proxy.mime);
 
-  const oldRel = f.file;
+  const oldRel = effectiveFrameFile(act, safeIdx);
   const ensureProxyExt = proxy.ext === 'webp' ? ensureWebpExt : ensurePngExt;
   const newRel = ensureProxyExt(oldRel);
   const diskNew = ensureProxyExt(resolveDiskRelPath(curSpec, curVariant, oldRel, prevRaw ? prevRaw.loadedUrl : ''));
@@ -4949,7 +5243,7 @@ async function replaceCurrentImageFile(file) {
   const backupPayload = {
     origRel: newRel,
     diskRelPath: diskNew,
-    frames: [{ source: canvas, w: canvas.width, h: canvas.height, dur: f.dur || act.frameDur || 0.24 }]
+    frames: [{ source: canvas, w: canvas.width, h: canvas.height, dur: effectiveFrameDur(act, safeIdx) || act.frameDur || 0.24 }]
   };
   rawSourceBackup.set(assetKey(curVariant, newRel), backupPayload);
   if (oldRel !== newRel) rawSourceBackup.delete(assetKey(curVariant, oldRel));
@@ -4975,23 +5269,27 @@ async function replaceCurrentImageFile(file) {
     savedDraft: false
   });
 
+  const hasMultiVar = isMultiVariantSpec();
   if (oldRel !== newRel) {
-    f.file = newRel;
-    if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
-    // 扩展名变化（如 png→webp）后旧文件无人引用：清 raw 映射并排队删磁盘旧覆盖图，防导出带孤儿文件
-    if (curSpec.rawFileMap instanceof Map) curSpec.rawFileMap.delete(oldRel);
+    if (hasMultiVar) {
+      const skinSlot = ensureWritableFrameParams(act, safeIdx);
+      skinSlot.file = newRel;
+    } else {
+      f.file = newRel;
+      if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
+      if (curSpec.rawFileMap instanceof Map) curSpec.rawFileMap.delete(oldRel);
+    }
     const stillUsed = curSpec.actions.some(a => a.frames.some(fr => fr.file === oldRel))
       || curSpec.avatar === oldRel;
-    if (!stillUsed && (curSpec.builtin || curSpec.installed)) {
+    if (!hasMultiVar && !stillUsed && (curSpec.builtin || curSpec.installed)) {
       pendingDeleteAssets.add(resolveDiskRelPath(curSpec, curVariant, oldRel, prevRaw ? prevRaw.loadedUrl : ''));
     }
   }
-  const hasMultiVar = !!(curSpec && Array.isArray(curSpec.variants) && curSpec.variants.length > 1);
   if (!hasMultiVar) {
     f.noLegacyRef = true;
     delete f.refSize;
+    f.proxySize = RUNTIME_PROXY_SIZE;
   }
-  f.proxySize = RUNTIME_PROXY_SIZE;
   if (curSpec.blobMap instanceof Map) {
     curSpec.blobMap.set(newRel, url);
     curSpec.blobMap.set(newRel.toLowerCase(), url);
@@ -5229,26 +5527,7 @@ async function deleteCurrentFrame() {
 
   const delIdx = clamp(curFrameIdx, 0, act.frames.length - 1);
   const removed = act.frames.splice(delIdx, 1)[0];
-  if (act.skinOverrides && typeof act.skinOverrides === 'object') {
-    for (const ov of Object.values(act.skinOverrides)) {
-      if (!ov || typeof ov !== 'object') continue;
-      if (Array.isArray(ov.frames) && ov.frames.length > delIdx) {
-        if (delIdx === 0 && ov.frames[1] && typeof ov.frames[1] === 'object') {
-          if (Number.isFinite(ov.frames[1].ax)) ov.ax = ov.frames[1].ax;
-          if (Number.isFinite(ov.frames[1].ay)) ov.ay = ov.frames[1].ay;
-          if (Number.isFinite(ov.frames[1].s)) ov.s = ov.frames[1].s;
-        }
-        ov.frames.splice(delIdx, 1);
-        if (delIdx === 0 && ov.frames.length) ov.frames[0] = null;
-      }
-      if (ov.blink && Array.isArray(ov.blink.eyeFixedList) && ov.blink.eyeFixedList.length > delIdx) {
-        ov.blink.eyeFixedList.splice(delIdx, 1);
-      }
-      if (ov.microMotion && Array.isArray(ov.microMotion.list) && ov.microMotion.list.length > delIdx) {
-        ov.microMotion.list.splice(delIdx, 1);
-      }
-    }
-  }
+  syncSkinFramesDelete(act, delIdx);
   if (removed && removed.file) {
     editedAssets.delete(assetKey(curVariant, removed.file));
     rawSourceBackup.delete(assetKey(curVariant, removed.file));
@@ -6250,7 +6529,7 @@ $('btnExportZip').onclick = async () => {
       for (const act of curSpec.actions) {
         const media = await getActionMedia(curSpec, variantId, act, false);
         for (let i = 0; i < act.frames.length; i++) {
-          const rel = act.frames[i].file;
+          const rel = effectiveFrameFile(act, i, variantId);
           const mf = media[Math.min(i, media.length - 1)];
           const c = mf ? sourceToCanvas(mf.source) : null;
           if (!firstMediaCanvas && c) firstMediaCanvas = c;
@@ -6261,6 +6540,8 @@ $('btnExportZip').onclick = async () => {
           && act.skinOverrides[variantId].blink.closedFile;
         if (ovClosed) await pushAsset(variantId, ovClosed);
         if (act.projectile && act.projectile.file) await pushAsset(variantId, act.projectile.file);
+        const ovProj = effectiveProjectile(act, variantId);
+        if (ovProj && ovProj.file) await pushAsset(variantId, ovProj.file);
       }
     }
     if (curSpec.avatar) {
@@ -6660,19 +6941,20 @@ function refreshActionPropsMediaUI() {
     act.frames.forEach((fr, i) => {
       const row = document.createElement('div');
       row.className = 'ap-frame-row' + (i === curFrameIdx ? ' active' : '');
-      const urls = resolveAssetUrls(curSpec, curVariant, fr.file, {
+      const effFile = effectiveFrameFile(act, i);
+      const urls = resolveAssetUrls(curSpec, curVariant, effFile, {
         assetRoot: assetRootFor(curSpec), baseUrl: curSpec.baseUrl
       });
-      const edited = editedAssets.get(assetKey(curVariant, fr.file));
+      const edited = editedAssets.get(assetKey(curVariant, effFile));
       const thumbUrls = edited ? [edited.thumbUrl] : urls;
-      const fname = String(fr.file || '').split('/').pop() || fr.file;
+      const fname = String(effFile || '').split('/').pop() || effFile;
       row.innerHTML = `
         <img alt="">
-        <span class="fname" title="${escHtml(fr.file)}">#${i + 1} ${escHtml(fname)}</span>
+        <span class="fname" title="${escHtml(effFile)}">#${i + 1} ${escHtml(fname)}</span>
         <button data-ap-up="${i}" title="上移" ${i === 0 ? 'disabled' : ''}>↑</button>
         <button data-ap-dn="${i}" title="下移" ${i >= act.frames.length - 1 ? 'disabled' : ''}>↓</button>
         <button data-ap-del="${i}" class="danger" title="删除此帧" ${act.frames.length <= 1 ? 'disabled' : ''}>删</button>`;
-      bindThumbFallback(row.querySelector('img'), thumbUrls, curSpec, fr.file);
+      bindThumbFallback(row.querySelector('img'), thumbUrls, curSpec, effFile);
       row.addEventListener('click', ev => {
         if (ev.target.closest('button')) return;
         curFrameIdx = i;
@@ -6681,7 +6963,7 @@ function refreshActionPropsMediaUI() {
         if ($('apS')) $('apS').value = Number.isFinite(f.s) ? Number(f.s.toFixed(4)) : 1;
         if ($('apAx')) $('apAx').value = Number.isFinite(f.ax) ? Math.round(f.ax) : '';
         if ($('apAy')) $('apAy').value = Number.isFinite(f.ay) ? Math.round(f.ay) : '';
-        if ($('apCurFrameDur')) $('apCurFrameDur').value = Number.isFinite(fr.dur) ? fr.dur : '';
+        const _ed = effectiveFrameDur(act, i); if ($('apCurFrameDur')) $('apCurFrameDur').value = Number.isFinite(_ed) ? _ed : '';
         refreshActionPropsMediaUI();
         drawEditor();
         drawPreviews();
@@ -6689,6 +6971,7 @@ function refreshActionPropsMediaUI() {
       row.querySelector('[data-ap-up]').onclick = () => {
         if (i <= 0) return;
         [act.frames[i - 1], act.frames[i]] = [act.frames[i], act.frames[i - 1]];
+        syncSkinFramesSwap(act, i - 1, i);
         if (curFrameIdx === i) curFrameIdx = i - 1;
         else if (curFrameIdx === i - 1) curFrameIdx = i;
         act.userEdited = true;
@@ -6700,6 +6983,7 @@ function refreshActionPropsMediaUI() {
       row.querySelector('[data-ap-dn]').onclick = () => {
         if (i >= act.frames.length - 1) return;
         [act.frames[i], act.frames[i + 1]] = [act.frames[i + 1], act.frames[i]];
+        syncSkinFramesSwap(act, i, i + 1);
         if (curFrameIdx === i) curFrameIdx = i + 1;
         else if (curFrameIdx === i + 1) curFrameIdx = i;
         act.userEdited = true;
@@ -6711,6 +6995,7 @@ function refreshActionPropsMediaUI() {
       row.querySelector('[data-ap-del]').onclick = () => {
         if (act.frames.length <= 1) return;
         act.frames.splice(i, 1);
+        syncSkinFramesDelete(act, i);
         curFrameIdx = clamp(curFrameIdx, 0, act.frames.length - 1);
         act.userEdited = true;
         refreshFrameSelectorUI(act);
@@ -6725,7 +7010,8 @@ function refreshActionPropsMediaUI() {
   }
   const cVal = apClosedDraft !== null ? apClosedDraft : ((effectiveBlinkCfg(act).closedFile) || '');
   if ($('apClosedInfo')) $('apClosedInfo').textContent = cVal ? String(cVal).split('/').pop() : '无';
-  const pVal = apProjDraft !== null ? apProjDraft : ((act.projectile && act.projectile.file) || '');
+  const effP = effectiveProjectile(act);
+  const pVal = apProjDraft !== null ? apProjDraft : ((effP && effP.file) || '');
   if ($('apProjInfo')) $('apProjInfo').textContent = pVal ? String(pVal).split('/').pop() : '无';
   if ($('apProjLaunch')) $('apProjLaunch').max = String(Math.max(0, act.frames.length - 1));
 }
@@ -6735,14 +7021,16 @@ function openActionPropsModal() {
   if (!act) return;
   apProjDraft = null;
   apClosedDraft = null;
-  if ($('apTitle')) $('apTitle').textContent = `动作属性 · ${act.label} (${act.id})`;
+  if ($('apTitle')) $('apTitle').textContent = isMultiVariantSpec()
+    ? `动作属性 · ${act.label} (${act.id}) · 皮肤：${currentVariantLabel()}`
+    : `动作属性 · ${act.label} (${act.id})`;
   if ($('apId')) $('apId').value = act.id;
   if ($('apLabel')) $('apLabel').value = act.label || '';
   if ($('apCat')) $('apCat').value = act.category || 'idle';
   if ($('apPlayback')) $('apPlayback').value = act.playback || 'loop';
   if ($('apFrameDur')) $('apFrameDur').value = act.frameDur || 0.24;
-  const fr = act.frames[Math.min(curFrameIdx, act.frames.length - 1)] || {};
-  if ($('apCurFrameDur')) $('apCurFrameDur').value = Number.isFinite(fr.dur) ? fr.dur : '';
+  const effDurVal = effectiveFrameDur(act, curFrameIdx);
+  if ($('apCurFrameDur')) $('apCurFrameDur').value = Number.isFinite(effDurVal) ? effDurVal : '';
   const dw = Array.isArray(act.dwell) && act.dwell.length >= 2 ? act.dwell : [8, 18];
   if ($('apDwellMin')) $('apDwellMin').value = dw[0];
   if ($('apDwellMax')) $('apDwellMax').value = dw[1];
@@ -6754,8 +7042,9 @@ function openActionPropsModal() {
   if ($('apBlinkMode')) {
     $('apBlinkMode').value = bl.mode === 'frame' ? 'frame' : (bl.mode === 'off' || bl.mode === 'none' ? 'off' : 'auto');
   }
+  const effProjOpen = effectiveProjectile(act);
   if ($('apProjLaunch')) {
-    $('apProjLaunch').value = String((act.projectile && Number.isFinite(act.projectile.launchFrame)) ? act.projectile.launchFrame : Math.max(0, act.frames.length - 1));
+    $('apProjLaunch').value = String((effProjOpen && Number.isFinite(effProjOpen.launchFrame)) ? effProjOpen.launchFrame : Math.max(0, act.frames.length - 1));
   }
   const bGrid = $('apBindingsGrid');
   if (bGrid) {
@@ -6917,7 +7206,9 @@ function wireActionPropsAndJsonUI() {
       const act = curSpec && curSpec.actionMap.get(curActId);
       if (!file || !act) return;
       const ext = (file.name.match(/\.[^.]+$/) || ['.png'])[0].toLowerCase();
-      const rel = `actions/${act.id}_proj${ext}`;
+      const rel = isMultiVariantSpec()
+        ? `actions/${sanitizeId(act.id, 'act')}_${sanitizeId(curVariant, 'skin')}_proj${ext}`
+        : `actions/${sanitizeId(act.id, 'act')}_proj${ext}`;
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (!(curSpec.blobMap instanceof Map)) curSpec.blobMap = new Map();
       const url = URL.createObjectURL(file);
@@ -6948,12 +7239,14 @@ function wireActionPropsAndJsonUI() {
       const fd = parseFloat($('apFrameDur').value);
       act.frameDur = Number.isFinite(fd) ? clamp(fd, 0.02, 5) : 0.24;
       const cfdRaw = $('apCurFrameDur').value.trim();
-      const fr = act.frames[Math.min(curFrameIdx, act.frames.length - 1)];
-      if (fr) {
-        if (cfdRaw === '') delete fr.dur;
+      const durSlot = isMultiVariantSpec()
+        ? ensureWritableFrameParams(act, curFrameIdx)
+        : act.frames[Math.min(curFrameIdx, act.frames.length - 1)];
+      if (durSlot) {
+        if (cfdRaw === '') delete durSlot.dur;
         else {
           const cfd = parseFloat(cfdRaw);
-          if (Number.isFinite(cfd)) fr.dur = clamp(cfd, 0.02, 5);
+          if (Number.isFinite(cfd)) durSlot.dur = clamp(cfd, 0.02, 5);
         }
       }
       const dwMin = clamp(parseInt($('apDwellMin').value, 10) || 8, 1, 3600);
@@ -6985,18 +7278,20 @@ function wireActionPropsAndJsonUI() {
       prevBlink.userEdited = true;
       ov.blink = prevBlink;
 
-      const finalProj = apProjDraft !== null ? apProjDraft : (act.projectile && act.projectile.file) || '';
+      const baseProj = effectiveProjectile(act);
+      const finalProj = apProjDraft !== null ? apProjDraft : ((baseProj && baseProj.file) || '');
+      const projTarget = isMultiVariantSpec() ? ov : act;
       if (finalProj) {
         const lf = clamp(parseInt($('apProjLaunch').value, 10) || 0, 0, Math.max(0, act.frames.length - 1));
-        act.projectile = {
-          ...(act.projectile || {}),
+        projTarget.projectile = {
+          ...(baseProj || {}),
           file: finalProj,
           launchFrame: lf,
-          origin: (act.projectile && Array.isArray(act.projectile.origin) && act.projectile.origin.length >= 2)
-            ? act.projectile.origin : [0.3, 0.3]
+          origin: (baseProj && Array.isArray(baseProj.origin) && baseProj.origin.length >= 2)
+            ? baseProj.origin.slice(0, 2) : [0.3, 0.3]
         };
       } else {
-        act.projectile = null;
+        projTarget.projectile = null;
       }
 
       if (!curSpec.bindings || typeof curSpec.bindings !== 'object') curSpec.bindings = {};
@@ -7013,7 +7308,7 @@ function wireActionPropsAndJsonUI() {
         curSpec.bindings.default = curSpec.actions[0].id;
         curSpec.defaultAction = curSpec.actions[0].id;
       }
-      if (act.projectile || curSpec.bindings.remindThrow === act.id) {
+      if (effectiveProjectile(act) || curSpec.bindings.remindThrow === act.id) {
         act.playback = 'loop';
       }
       act.userEdited = true;
