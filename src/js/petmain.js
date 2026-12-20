@@ -1323,13 +1323,9 @@ function syncDragSpinPad(on) {
   const dy = Math.round((res.padTc - prevT) * s);
   const lay = layoutNow();
   if (S.dragGrab && S.dragging) {
-    if (S.dragFromPeek) {
-      S.dragGrab.fx = clamp((S.dragGrab.fx * prevLay.W + (res.padLc - prevL)) / Math.max(1, lay.W), 0, 1);
-      S.dragGrab.fy = clamp((S.dragGrab.fy * prevLay.H + (res.padTc - prevT)) / Math.max(1, lay.H), 0, 1);
-    } else {
-      S.dragGrab.fx = clamp((Number.isFinite(lay.grabX) ? lay.grabX : lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
-      S.dragGrab.fy = clamp((Number.isFinite(lay.grabY) ? lay.grabY : lay.H * 0.25) / Math.max(1, lay.H), 0, 1);
-    }
+    // 窗口四周外扩旋转留白时，按 padLc/padTc 精确平移既有抓取点比例，避免闪烁跳变
+    S.dragGrab.fx = clamp((S.dragGrab.fx * prevLay.W + (res.padLc - prevL)) / Math.max(1, lay.W), 0, 1);
+    S.dragGrab.fy = clamp((S.dragGrab.fy * prevLay.H + (res.padTc - prevT)) / Math.max(1, lay.H), 0, 1);
     if (Number.isFinite(S.dragGrab.startX)) S.dragGrab.startX -= dx;
     if (Number.isFinite(S.dragGrab.startY)) S.dragGrab.startY -= dy;
   }
@@ -1730,12 +1726,9 @@ function onPointerDown(e) {
     const startX = S.x, startY = S.y;
     const lay = layoutNow();
     const dpr = Math.max(1, S.coordScale || window.devicePixelRatio || 1);
-    const initFx = fromPeek
-      ? clamp((Number(e.clientX) * dpr) / Math.max(1, lay.W * dpr), 0, 1)
-      : clamp((Number.isFinite(lay.grabX) ? lay.grabX : lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
-    const initFy = fromPeek
-      ? clamp((Number(e.clientY) * dpr) / Math.max(1, lay.H * dpr), 0, 1)
-      : clamp((Number.isFinite(lay.grabY) ? lay.grabY : lay.H * 0.25) / Math.max(1, lay.H), 0, 1);
+    // 始终保留按下瞬间的真实相对抓取点，避免切换到拎起姿态时整只角色瞬间瞬移对齐固定 grabPoint
+    const initFx = clamp((Number(e.clientX) * dpr) / Math.max(1, lay.W * dpr), 0, 1);
+    const initFy = clamp((Number(e.clientY) * dpr) / Math.max(1, lay.H * dpr), 0, 1);
     // 立即建立临时 dragGrab，消除等待异步 cursorPos() 返回期间的快拖起手空窗
     S.dragGrab = {
       fx: initFx, fy: initFy,
@@ -1753,12 +1746,8 @@ function onPointerDown(e) {
       const s = mon.scale || S.coordScale || 1;
       S.coordScale = s;
       const layNow = layoutNow();
-      const fx = fromPeek
-        ? clamp((cur[0] - S.dragGrab.startX) / Math.max(1, layNow.W * s), 0, 1)
-        : clamp((Number.isFinite(layNow.grabX) ? layNow.grabX : layNow.W * 0.5) / Math.max(1, layNow.W), 0, 1);
-      const fy = fromPeek
-        ? clamp((cur[1] - S.dragGrab.startY) / Math.max(1, layNow.H * s), 0, 1)
-        : clamp((Number.isFinite(layNow.grabY) ? layNow.grabY : layNow.H * 0.25) / Math.max(1, layNow.H), 0, 1);
+      const fx = clamp((cur[0] - S.dragGrab.startX) / Math.max(1, layNow.W * s), 0, 1);
+      const fy = clamp((cur[1] - S.dragGrab.startY) / Math.max(1, layNow.H * s), 0, 1);
       S.dragGrab.fx = fx;
       S.dragGrab.fy = fy;
       S.dragGrab.startCurX = cur[0];
@@ -1866,6 +1855,8 @@ function pollDragCursor() {
       }
       if (!activateDragMotion(t)) return;
       S.dragSamples = [{ t, x: cur[0], y: cur[1] }];
+      // 若本帧刚触发 spinPad 异步扩窗，跳过紧随其后的二次 moveWindow，等扩窗落定避免 1-2 帧瞬移闪烁
+      if (engine._dragPadDeferred) return;
     } else {
       const last = S.dragSamples[S.dragSamples.length - 1];
       if (last) {

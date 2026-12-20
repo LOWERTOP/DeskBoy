@@ -459,7 +459,8 @@ export class Engine {
     this._origCanvas = null;
     this._onDragSpinPadSync = null;
     this._dragPadDeferred = false;
-    this.hip = clamp(anchorY / CH, 0.3, 0.9);
+    // 与 _mapHip 保持同一钳制区间 [0.05, 0.98]，避免脚底锚点低于画布 90% 时被强行抬高几像素
+    this.hip = clamp(anchorY / CH, 0.05, 0.98);
     this.sprites = new Map();
     this.closed = new Map();
     this.actionFrames = new Map();
