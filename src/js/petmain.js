@@ -1310,32 +1310,47 @@ function resolveRing() {
   });
 }
 
-// 同步拖拽旋转外扩画布并保持抓取点/锚点在桌面上绝对位置不动
-function syncDragSpinPad(on) {
-  const prevLay = layoutNow();
+// 同步拖拽旋转外扩画布：起手传入 cursor 时将扩窗与「抓取锚点对齐鼠标」合并为一次原子 SetWindowPos，
+// 既保证单摆旋转圆心 grabPoint 始终紧贴鼠标，又彻底消除扩窗先停在旧位置再跳到鼠标下的 1-2 帧闪烁。
+function syncDragSpinPad(on, opts = {}) {
   const prevL = engine.spinPadLc || 0;
   const prevT = engine.spinPadTc || 0;
-  // 延迟画布扩容重绘至原生 SetWindowPos 返回，避免先向右跳帧再向左回位的闪烁
+  const prevR = engine.spinPadRc || 0;
+  const prevB = engine.spinPadBc || 0;
   const res = engine.setDragSpinPad(on, { deferShift: true });
   if (!res || !res.changed) return false;
   const s = S.coordScale || 1;
   const dx = Math.round((res.padLc - prevL) * s);
   const dy = Math.round((res.padTc - prevT) * s);
   const lay = layoutNow();
+  let targetX = S.x - dx;
+  let targetY = S.y - dy;
   if (S.dragGrab && S.dragging) {
-    // 窗口四周外扩旋转留白时，按 padLc/padTc 精确平移既有抓取点比例，避免闪烁跳变
-    S.dragGrab.fx = clamp((S.dragGrab.fx * prevLay.W + (res.padLc - prevL)) / Math.max(1, lay.W), 0, 1);
-    S.dragGrab.fy = clamp((S.dragGrab.fy * prevLay.H + (res.padTc - prevT)) / Math.max(1, lay.H), 0, 1);
+    if (S.dragFromPeek) {
+      const prevLayW = Math.max(1, lay.W - (res.padLc - prevL) - (res.padRc - prevR));
+      const prevLayH = Math.max(1, lay.H - (res.padTc - prevT) - (res.padBc - prevB));
+      S.dragGrab.fx = clamp((S.dragGrab.fx * prevLayW + (res.padLc - prevL)) / Math.max(1, lay.W), 0, 1);
+      S.dragGrab.fy = clamp((S.dragGrab.fy * prevLayH + (res.padTc - prevT)) / Math.max(1, lay.H), 0, 1);
+    } else {
+      // 必须使用拎起动作的 grabX/grabY，与 engine.render() 中单摆旋转圆心 grabPointStage() 严格同源
+      S.dragGrab.fx = clamp((Number.isFinite(lay.grabX) ? lay.grabX : lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
+      S.dragGrab.fy = clamp((Number.isFinite(lay.grabY) ? lay.grabY : lay.H * 0.25) / Math.max(1, lay.H), 0, 1);
+    }
     if (Number.isFinite(S.dragGrab.startX)) S.dragGrab.startX -= dx;
     if (Number.isFinite(S.dragGrab.startY)) S.dragGrab.startY -= dy;
+    if (Array.isArray(opts.cursor) && opts.cursor.length >= 2) {
+      const rawX = opts.cursor[0] - S.dragGrab.fx * lay.W * s;
+      const rawY = opts.cursor[1] - S.dragGrab.fy * lay.H * s;
+      [targetX, targetY] = clampToVisibleMonitors(rawX, rawY, lay);
+    }
   }
-  S.x = S.x - dx;
-  S.y = S.y - dy;
+  S.x = Math.round(targetX);
+  S.y = Math.round(targetY);
   S.maskForce = true;
   pushWindowRect(S.x, S.y, lay.W, lay.H).then(() => {
-    engine.commitDragSpinPadCanvas();
+    engine.commitDragSpinPadCanvas(now());
   }).catch(() => {
-    engine.commitDragSpinPadCanvas();
+    engine.commitDragSpinPadCanvas(now());
   });
   return true;
 }
@@ -1657,7 +1672,7 @@ function pollSnapRect(nx, ny, lay, s) {
 
 // ---------- 拖拽 / 抛飞 ----------
 // 真正开始拖拽位移时才切入抓起动画与单摆物理：避免单击或长按呼出圆环时误闪出抓起姿态
-function activateDragMotion(t = now()) {
+function activateDragMotion(t = now(), cursor = null) {
   if (!S.dragging || !S.dragGrab || S.dragGrab.moved || S.ring || S.ringOpening) return false;
   S.dragGrab.moved = true;
   cancelHold();
@@ -1667,7 +1682,7 @@ function activateDragMotion(t = now()) {
   const dragAct = engine.resolveBinding('drag');
   // 切换拎起姿态关闭交叉淡入，消除待机与旋转挣扎姿态重影导致的左右闪烁
   if (!S.remind && dragAct) engine.setAction(dragAct, t, { dwell: 1e9, dur: 0 });
-  syncDragSpinPad(true);
+  syncDragSpinPad(true, cursor ? { cursor } : {});
   return true;
 }
 
@@ -1726,9 +1741,12 @@ function onPointerDown(e) {
     const startX = S.x, startY = S.y;
     const lay = layoutNow();
     const dpr = Math.max(1, S.coordScale || window.devicePixelRatio || 1);
-    // 始终保留按下瞬间的真实相对抓取点，避免切换到拎起姿态时整只角色瞬间瞬移对齐固定 grabPoint
-    const initFx = clamp((Number(e.clientX) * dpr) / Math.max(1, lay.W * dpr), 0, 1);
-    const initFy = clamp((Number(e.clientY) * dpr) / Math.max(1, lay.H * dpr), 0, 1);
+    const initFx = fromPeek
+      ? clamp((Number(e.clientX) * dpr) / Math.max(1, lay.W * dpr), 0, 1)
+      : clamp((Number.isFinite(lay.grabX) ? lay.grabX : lay.W * 0.5) / Math.max(1, lay.W), 0, 1);
+    const initFy = fromPeek
+      ? clamp((Number(e.clientY) * dpr) / Math.max(1, lay.H * dpr), 0, 1)
+      : clamp((Number.isFinite(lay.grabY) ? lay.grabY : lay.H * 0.25) / Math.max(1, lay.H), 0, 1);
     // 立即建立临时 dragGrab，消除等待异步 cursorPos() 返回期间的快拖起手空窗
     S.dragGrab = {
       fx: initFx, fy: initFy,
@@ -1746,8 +1764,12 @@ function onPointerDown(e) {
       const s = mon.scale || S.coordScale || 1;
       S.coordScale = s;
       const layNow = layoutNow();
-      const fx = clamp((cur[0] - S.dragGrab.startX) / Math.max(1, layNow.W * s), 0, 1);
-      const fy = clamp((cur[1] - S.dragGrab.startY) / Math.max(1, layNow.H * s), 0, 1);
+      const fx = fromPeek
+        ? clamp((cur[0] - S.dragGrab.startX) / Math.max(1, layNow.W * s), 0, 1)
+        : clamp((Number.isFinite(layNow.grabX) ? layNow.grabX : layNow.W * 0.5) / Math.max(1, layNow.W), 0, 1);
+      const fy = fromPeek
+        ? clamp((cur[1] - S.dragGrab.startY) / Math.max(1, layNow.H * s), 0, 1)
+        : clamp((Number.isFinite(layNow.grabY) ? layNow.grabY : layNow.H * 0.25) / Math.max(1, layNow.H), 0, 1);
       S.dragGrab.fx = fx;
       S.dragGrab.fy = fy;
       S.dragGrab.startCurX = cur[0];
@@ -1853,7 +1875,7 @@ function pollDragCursor() {
         S.dragSamples = [{ t, x: cur[0], y: cur[1] }];
         return;
       }
-      if (!activateDragMotion(t)) return;
+      if (!activateDragMotion(t, cur)) return;
       S.dragSamples = [{ t, x: cur[0], y: cur[1] }];
       // 若本帧刚触发 spinPad 异步扩窗，跳过紧随其后的二次 moveWindow，等扩窗落定避免 1-2 帧瞬移闪烁
       if (engine._dragPadDeferred) return;

@@ -1153,7 +1153,7 @@ export class Engine {
     return { padLc, padRc, padTc, padBc, changed: true };
   }
 
-  commitDragSpinPadCanvas() {
+  commitDragSpinPadCanvas(nowSec = performance.now() / 1000) {
     this._dragPadDeferred = false;
     const dpr = this.dpr || 1;
     const webDpr = this._webDpr || dpr;
@@ -1168,6 +1168,8 @@ export class Engine {
     this.canvas.style.height = (totalHc * cssK).toFixed(2) + 'px';
     this.ctx.imageSmoothingQuality = 'high';
     this._dirty = true;
+    // canvas.width/height 赋值会同步清空位图：立即重绘一帧，消除扩窗落定瞬间的 1 帧透明闪烁
+    this.render(nowSec);
   }
 
   layout() {
@@ -2299,18 +2301,47 @@ export class Engine {
     const es = this.effectScale();
     const k = es * 1.35;
     const origin = (cfg && cfg.origin) || [0.5, 0.14];
-    const [mx, my] = (cfg && cfg.origin)
+    let [mx, my] = (cfg && cfg.origin)
       ? this._mapNormPt(this.act, origin[0], origin[1])
       : origin;
+    // 防 rawOff/768px 代理偏移把头晕星星推离角色：约束在当前动作真实绘制头部范围内
+    const tr = this.poseTransform.get(this.act);
+    if (tr && Number.isFinite(tr.iw) && tr.iw > 0 && Number.isFinite(tr.ih) && tr.ih > 0
+      && Number.isFinite(tr.s) && tr.s > 0 && Number.isFinite(tr.dx) && Number.isFinite(tr.dy)) {
+      const cw = Math.max(1, this.CW);
+      const ch = Math.max(1, this.CH);
+      const sx0 = tr.dx / cw;
+      const sx1 = (tr.dx + tr.iw * tr.s) / cw;
+      const sy0 = tr.dy / ch;
+      const sy1 = (tr.dy + tr.ih * tr.s) / ch;
+      const sw = Math.max(0.05, sx1 - sx0);
+      const sh = Math.max(0.05, sy1 - sy0);
+      const outOfHead = !Number.isFinite(mx) || !Number.isFinite(my)
+        || mx < sx0 + 0.15 * sw || mx > sx1 - 0.15 * sw
+        || my < sy0 || my > sy0 + 0.35 * sh;
+      if (outOfHead) {
+        mx = sx0 + sw * 0.5;
+        my = sy0 + sh * 0.12;
+      }
+    }
     const cx = this.W * mx;
     const cy = Math.max(8 * k, this.headroom + this.petH * my);
     const orbit = Math.max(10 * (this.dpr || 1), 44 * es);
     const speed = 2.6;
+    const minY = -(this.spinPadT || 0) + 2;
+    const maxY = this.H + (this.spinPadB || 0) - 2;
     ctx.save();
+    // 与角色单摆共用同一旋转圆心 (gx, headroom + gy)，摆动/倒立旋转时星星紧随头顶
+    if (this.dragging && Math.abs(this.dragAngle || 0) > 0.001) {
+      const [gx, gy] = this.grabPointStage();
+      ctx.translate(gx, this.headroom + gy);
+      ctx.rotate(this.dragAngle);
+      ctx.translate(-gx, -(this.headroom + gy));
+    }
     for (let i = 0; i < 3; i++) {
       const a = now * speed + (i * Math.PI * 2) / 3;
       const x = cx + Math.cos(a) * orbit;
-      const y = clamp(cy + Math.sin(a) * orbit * 0.30, 2, this.H - 2);
+      const y = clamp(cy + Math.sin(a) * orbit * 0.30, minY, maxY);
       const twinkle = 0.7 + 0.3 * Math.sin(a * 2.3 + i);
       ctx.globalAlpha = clamp(intensity * twinkle, 0, 1);
       ctx.fillStyle = 'rgb(255,214,88)';
