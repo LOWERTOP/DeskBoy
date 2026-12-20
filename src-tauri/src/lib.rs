@@ -510,6 +510,23 @@ fn hide_panel_restore(app: &AppHandle) {
         .fetch_add(1, Ordering::SeqCst)
         + 1;
     if let Some(panel) = app.get_webview_window("panel") {
+        // 记忆标准设置窗口外框尺寸与位置：所有隐藏路径（X/Esc/关闭按钮）统一在此保存，
+        // 外框与 apply_rect_on_window 的外框口径一致，避免标题栏高度逐次吞掉高度
+        if panel.is_visible().unwrap_or(false)
+            && !panel.is_maximized().unwrap_or(false)
+            && !panel.is_minimized().unwrap_or(false)
+        {
+            let sf = panel.scale_factor().unwrap_or(1.0).max(0.5);
+            if let (Ok(sz), Ok(pos)) = (panel.outer_size(), panel.outer_position()) {
+                let st = app.state::<AppState>();
+                let mut txt = config::read(st.cfg_path());
+                txt = config::ini_set(&txt, "pet", "panel_w", &format!("{:.0}", (sz.width as f64 / sf).max(680.0)));
+                txt = config::ini_set(&txt, "pet", "panel_h", &format!("{:.0}", (sz.height as f64 / sf).max(520.0)));
+                txt = config::ini_set(&txt, "pet", "panel_x", &format!("{}", pos.x));
+                txt = config::ini_set(&txt, "pet", "panel_y", &format!("{}", pos.y));
+                let _ = config::write(st.cfg_path(), &txt);
+            }
+        }
         let _ = panel.hide();
         let h = app.clone();
         std::thread::spawn(move || {
@@ -1189,15 +1206,21 @@ async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) ->
     let margin = 4.0 * cs;
     let max_pw_log = ((ww - margin * 2.0) / cs).max(320.0);
     let max_ph_log = ((wh - margin * 2.0) / cs).max(360.0);
-    let pw_log = 664.0f64.min(max_pw_log);
-    let ph_log = 744.0f64.min(max_ph_log);
+    let cfg_text = config::read(state.cfg_path());
+    let saved_w = config::ini_get(&cfg_text, "pet", "panel_w").and_then(|s| s.parse::<f64>().ok());
+    let saved_h = config::ini_get(&cfg_text, "pet", "panel_h").and_then(|s| s.parse::<f64>().ok());
+    let saved_x = config::ini_get(&cfg_text, "pet", "panel_x").and_then(|s| s.parse::<f64>().ok());
+    let saved_y = config::ini_get(&cfg_text, "pet", "panel_y").and_then(|s| s.parse::<f64>().ok());
+    let pw_log = saved_w.unwrap_or(780.0).max(680.0).min(max_pw_log);
+    let ph_log = saved_h.unwrap_or(760.0).max(520.0).min(max_ph_log);
     let pw = pw_log * cs;
     let ph = ph_log * cs;
 
-    let mut px = wx + (ww - pw) * 0.5;
-    let mut py = wy + (wh - ph) * 0.5;
+    let mut px = saved_x.unwrap_or(wx + (ww - pw) * 0.5);
+    let mut py = saved_y.unwrap_or(wy + (wh - ph) * 0.5);
+    let has_saved_pos = saved_x.is_some() && saved_y.is_some();
 
-    if let Some(p) = pet.as_ref() {
+    if !has_saved_pos { if let Some(p) = pet.as_ref() {
         let div = if cfg!(windows) {
             1.0
         } else {
@@ -1227,12 +1250,22 @@ async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) ->
         }
     }
 
-    let min_x = wx + margin;
-    let max_x = (wx + ww - pw - margin).max(min_x);
-    let min_y = wy + margin;
-    let max_y = (wy + wh - ph - margin).max(min_y);
-    px = px.clamp(min_x, max_x);
-    py = py.clamp(min_y, max_y);
+    }
+    // 已保存位置若仍落在任一显示器工作区内则原样保留（多屏记忆），否则钳制到桌宠所在屏
+    let saved_on_screen = has_saved_pos && pet.as_ref().map(|p| {
+        collect_monitors(p).iter().any(|m| {
+            px >= m.work_x - pw * 0.5 && px <= m.work_x + m.work_w - pw * 0.5
+                && py >= m.work_y - ph * 0.5 && py <= m.work_y + m.work_h - ph * 0.5
+        })
+    }).unwrap_or(false);
+    if !saved_on_screen {
+        let min_x = wx + margin;
+        let max_x = (wx + ww - pw - margin).max(min_x);
+        let min_y = wy + margin;
+        let max_y = (wy + wh - ph - margin).max(min_y);
+        px = px.clamp(min_x, max_x);
+        py = py.clamp(min_y, max_y);
+    }
 
     state.panel_hide_gen.fetch_add(1, Ordering::SeqCst);
     let panel = if let Some(p) = app.get_webview_window("panel") {
@@ -1242,10 +1275,13 @@ async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) ->
         let build_once = || {
             WebviewWindowBuilder::new(&app, "panel", WebviewUrl::App(url.clone().into()))
                 .title("大壮 · 设置")
-                .transparent(true)
-                .decorations(false)
-                .shadow(false)
-                .resizable(false)
+                .transparent(false)
+                .decorations(true)
+                .shadow(true)
+                .resizable(true)
+                .maximizable(true)
+                .minimizable(true)
+                .min_inner_size(680.0, 520.0)
                 .skip_taskbar(false)
                 .always_on_top(false)
                 .focused(true)
@@ -1382,6 +1418,12 @@ fn register_hotkey_impl(app: &AppHandle, state: Option<&AppState>, accel: &str) 
 #[tauri::command]
 fn register_hotkey(app: AppHandle, state: State<AppState>, accel: String) -> bool {
     register_hotkey_impl(&app, Some(&state), &accel)
+}
+
+#[tauri::command]
+fn get_autostart(app: AppHandle) -> bool {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch().is_enabled().unwrap_or(false)
 }
 
 #[tauri::command]
@@ -3544,6 +3586,7 @@ pub fn run() {
             set_panel_prefill,
             take_panel_prefill,
             register_hotkey,
+            get_autostart,
             set_autostart,
             check_update,
             download_update,
@@ -3629,6 +3672,9 @@ pub fn run() {
                 if !manager.is_enabled().unwrap_or(false) {
                     let _ = manager.enable();
                 }
+                let actual = if manager.is_enabled().unwrap_or(false) { "1" } else { "0" };
+                let updated = config::ini_set(&text, "pet", "autostart", actual);
+                let _ = config::write(&path, &updated);
             }
             spawn_poller(handle.clone());
             spawn_follow(handle.clone());

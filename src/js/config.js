@@ -408,7 +408,7 @@ const BOOL_KEYS = new Set(['follow', 'pin', 'seq', 'clip', 'music', 'remember',
   'sock_black', 'autostart', 'right_click', 'key_log', 'pin_topmost', 'beta_update',
   'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_enabled', 'summon_menu']);
 const NUM_KEYS = new Set(['ver', 'x', 'y', 'scale', 'hip', 'music_peak',
-  'backlight', 'instances']);
+  'backlight', 'instances', 'panel_w', 'panel_h', 'panel_x', 'panel_y']);
 const LIST_KEYS = new Set(['loop', 'action_order']);
 
 export function parseIni(text) {
@@ -769,6 +769,9 @@ export function serializeConfig(cfg) {
   push('instances', Math.min(5, Math.max(0, Math.round(Number(p.instances) || 0))));
   push('proxy_mode', ['system', 'direct', 'custom'].includes(p.proxy_mode) ? p.proxy_mode : 'system');
   push('proxy_url', p.proxy_url || '');
+  for (const k of ['panel_w', 'panel_h', 'panel_x', 'panel_y']) {
+    if (Number.isFinite(Number(p[k])) && p[k] !== undefined && p[k] !== null && p[k] !== '') push(k, Math.round(Number(p[k])));
+  }
   lines.push('', '[stat]');
   lines.push(`date = ${cfg.stat.date || ''}`);
   lines.push(`touch = ${cfg.stat.touch | 0}`);
