@@ -2,7 +2,7 @@
 import { bridge } from '../bridge.js';
 import { setActiveCharState, actionLabelFor } from '../config.js';
 import { BINDING_SLOTS, isTriggerAction } from '../character.js';
-import { PS, HOVER_PREVIEW_DELAY, esc, openModalDialog, availKeys, actionBindingsMap, reload, toast, scheduleSave, saveNow, save, render, bindSwitches } from './store.js';
+import { PS, HOVER_PREVIEW_DELAY, esc, openModalDialog, availKeys, actionBindingsMap, reload, toast, scheduleSave, saveNow, save, render, bindSwitches , switchHtml } from './store.js';
 
 // ---------------- 动作 ----------------
 export function openActionEditorModal(existingAct) {

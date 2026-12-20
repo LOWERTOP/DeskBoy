@@ -3,7 +3,7 @@ import { bridge } from '../bridge.js';
 import { decodeBlobMedia } from '../anim_decoder.js';
 import { sourceToCanvas, computeOpaqueBounds, computeAutoFit, analyzeBackground, removeBackground, canvasToPngBytes } from '../matting.js';
 import { normDeg } from '../shared/math.js';
-import { CS, IMAGE_EXT_RE, assetKey, clamp, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, ensureWritableFrameParams, frameKey, frameMatteMap, hexToRgb, isMultiVariantSpec, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, rgbToHex, sanitizeId, sessionChars, setToast, setWritableGrabPoint, syncSkinFramesDelete, variantOverride } from './state.js';
+import { CS, IMAGE_EXT_RE, assetKey, clamp, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, ensureWritableFrameParams, frameKey, frameMatteMap, hexToRgb, isMultiVariantSpec, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, rgbToHex, sanitizeId, sessionChars, setToast, setWritableGrabPoint, syncSkinFramesDelete, variantOverride , $ } from './state.js';
 import { buildSpecFromVirtualFiles } from './importer.js';
 import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, applyMatteToFrame, blobUrlFromBytes, bumpMattePreview, canvasToRuntimeProxyBytes, ensureExpandedGifFrames, ensurePngExt, ensureWebpExt, getActionMedia, getMatteConfigForFrame, getRawActionMedia, loadMatteStateForCurrentFrame, normalizeToRuntimeProxy, syncMatteControlsUI, syncMatteStatusBadge } from './media.js';
 import { MAX_PREVIEW_ZOOM, canAutoSaveNow, fitZoomToView, flushPendingDirtyWork, isDirty, markDirtyAndScheduleAutoSave, performRedo, performUndo, recordHistory, saveAllChanges, setZoom, updateExportBox, updateSaveUI } from './history.js';
@@ -646,16 +646,16 @@ export async function renameCurrentFrameFile() {
   if (newName === oldName) return;
   const dir = String(oldRel).includes('/') ? String(oldRel).slice(0, String(oldRel).lastIndexOf('/') + 1) : '';
   let newRel = dir + newName;
-  const clash = curSpec.actions.some(a => a.frames.some(x => x.file.toLowerCase() === newRel.toLowerCase() && x.file !== oldRel));
+  const clash = CS.curSpec.actions.some(a => a.frames.some(x => x.file.toLowerCase() === newRel.toLowerCase() && x.file !== oldRel));
   if (clash) return setToast('已有同名图片文件，请换一个名字', true);
   // 取得图片字节写入新路径，避免只改引用导致文件丢失（原装素材不删原文件）
   let bytes = null;
   let generatedPng = false;
-  if (curSpec.rawFileMap instanceof Map && curSpec.rawFileMap.get(oldRel)) bytes = curSpec.rawFileMap.get(oldRel);
+  if (CS.curSpec.rawFileMap instanceof Map && CS.curSpec.rawFileMap.get(oldRel)) bytes = CS.curSpec.rawFileMap.get(oldRel);
   if (!bytes && pendingRawBlobs.has(oldRel)) bytes = pendingRawBlobs.get(oldRel);
   if (!bytes) {
-    const media = await getActionMedia(curSpec, curVariant, act);
-    const mf = media[Math.min(curFrameIdx, media.length - 1)];
+    const media = await getActionMedia(CS.curSpec, CS.curVariant, act);
+    const mf = media[Math.min(CS.curFrameIdx, media.length - 1)];
     if (mf) { bytes = await canvasToPngBytes(sourceToCanvas(mf.source)); generatedPng = true; }
   }
   if (!bytes) return setToast('无法读取当前图片，未改名', true);
@@ -664,16 +664,16 @@ export async function renameCurrentFrameFile() {
     newName = newName.slice(0, newName.length - ext.length) + '.png';
     newRel = dir + newName;
   }
-  const diskNew = resolveDiskRelPath(curSpec, curVariant, newRel);
-  if (!(curSpec.blobMap instanceof Map)) curSpec.blobMap = new Map();
+  const diskNew = resolveDiskRelPath(CS.curSpec, CS.curVariant, newRel);
+  if (!(CS.curSpec.blobMap instanceof Map)) CS.curSpec.blobMap = new Map();
   const url = URL.createObjectURL(new Blob([bytes]));
-  curSpec.blobMap.set(newRel, url); curSpec.blobMap.set(newRel.toLowerCase(), url);
-  if (diskNew !== newRel) { curSpec.blobMap.set(diskNew, url); curSpec.blobMap.set(diskNew.toLowerCase(), url); }
-  if (curSpec.rawFileMap instanceof Map) curSpec.rawFileMap.set(newRel, bytes);
-  if (curSpec.installed || curSpec.builtin) pendingRawBlobs.set(curSpec.builtin ? newRel : diskNew, bytes);
-  const edited = editedAssets.get(assetKey(curVariant, oldRel));
-  if (edited) { editedAssets.delete(assetKey(curVariant, oldRel)); editedAssets.set(assetKey(curVariant, newRel), edited); }
-  for (const a of curSpec.actions) {
+  CS.curSpec.blobMap.set(newRel, url); CS.curSpec.blobMap.set(newRel.toLowerCase(), url);
+  if (diskNew !== newRel) { CS.curSpec.blobMap.set(diskNew, url); CS.curSpec.blobMap.set(diskNew.toLowerCase(), url); }
+  if (CS.curSpec.rawFileMap instanceof Map) CS.curSpec.rawFileMap.set(newRel, bytes);
+  if (CS.curSpec.installed || CS.curSpec.builtin) pendingRawBlobs.set(CS.curSpec.builtin ? newRel : diskNew, bytes);
+  const edited = editedAssets.get(assetKey(CS.curVariant, oldRel));
+  if (edited) { editedAssets.delete(assetKey(CS.curVariant, oldRel)); editedAssets.set(assetKey(CS.curVariant, newRel), edited); }
+  for (const a of CS.curSpec.actions) {
     for (const x of a.frames) if (x.file === oldRel) x.file = newRel;
     if (a.blink && a.blink.closedFile === oldRel) a.blink.closedFile = newRel;
     if (a.projectile && a.projectile.file === oldRel) a.projectile.file = newRel;
@@ -687,7 +687,7 @@ export async function renameCurrentFrameFile() {
       }
     }
   }
-  if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
+  if (CS.curSpec.avatar === oldRel) CS.curSpec.avatar = newRel;
   act.userEdited = true;
   mediaCache.clear();
   renderActionList(); updateExportBox(); await drawEditor(); drawPreviews();
@@ -698,58 +698,58 @@ if ($('btnRenameFrameFile')) $('btnRenameFrameFile').onclick = () => renameCurre
 if ($('inFrameFile')) $('inFrameFile').addEventListener('keydown', e => { if (e.key === 'Enter') renameCurrentFrameFile(); });
 // 眨眼素材：默认素材 / 自定义闭眼图；预览默认开
 if ($('chkBlinkPreview')) $('chkBlinkPreview').addEventListener('change', () => {
-  blinkPreviewOn = $('chkBlinkPreview').checked;
-  previewBlinkCache = { key: '', canvas: null };
+  CS.blinkPreviewOn = $('chkBlinkPreview').checked;
+  CS.previewBlinkCache = { key: '', canvas: null };
   drawPreviews();
 });
 if ($('btnPickClosed')) $('btnPickClosed').onclick = () => $('inClosedImg').click();
 if ($('inClosedImg')) $('inClosedImg').onchange = async e => {
   const file = e.target.files && e.target.files[0];
   e.target.value = '';
-  const act = curSpec && curSpec.actionMap.get(curActId);
+  const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!file || !act) return;
   const ext = (file.name.match(/\.[^.]+$/) || ['.png'])[0].toLowerCase();
   const rel = `actions/${act.id}_closed${ext}`;
   const bytes = new Uint8Array(await file.arrayBuffer());
-  if (!(curSpec.blobMap instanceof Map)) curSpec.blobMap = new Map();
+  if (!(CS.curSpec.blobMap instanceof Map)) CS.curSpec.blobMap = new Map();
   const url = URL.createObjectURL(file);
-  curSpec.blobMap.set(rel, url); curSpec.blobMap.set(rel.toLowerCase(), url);
-  if (curSpec.rawFileMap instanceof Map) curSpec.rawFileMap.set(rel, bytes);
-  if (curSpec.installed || curSpec.builtin) pendingRawBlobs.set(rel, bytes);
+  CS.curSpec.blobMap.set(rel, url); CS.curSpec.blobMap.set(rel.toLowerCase(), url);
+  if (CS.curSpec.rawFileMap instanceof Map) CS.curSpec.rawFileMap.set(rel, bytes);
+  if (CS.curSpec.installed || CS.curSpec.builtin) pendingRawBlobs.set(rel, bytes);
   const ov = variantOverride(act, true);
   const prev = ov.blink && typeof ov.blink === 'object' ? ov.blink : {};
-  ov.blink = { ...prev, mode: 'frame', closedFile: rel, source: 'custom', preview: blinkPreviewOn, userEdited: true };
-  previewBlinkCache = { key: '', canvas: null };
+  ov.blink = { ...prev, mode: 'frame', closedFile: rel, source: 'custom', preview: CS.blinkPreviewOn, userEdited: true };
+  CS.previewBlinkCache = { key: '', canvas: null };
   syncMicroInputs(); updateExportBox(); drawPreviews();
   if ($('actionPropsModal') && !$('actionPropsModal').hidden) refreshActionPropsMediaUI();
   markDirtyAndScheduleAutoSave();
   setToast('已设置自定义眨眼素材');
 };
 if ($('btnDefaultClosed')) $('btnDefaultClosed').onclick = () => {
-  const act = curSpec && curSpec.actionMap.get(curActId);
+  const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
   const ov = variantOverride(act, true);
   const prev = ov.blink && typeof ov.blink === 'object' ? ov.blink : {};
-  ov.blink = { ...prev, mode: 'auto', source: 'default', preview: blinkPreviewOn, userEdited: true };
+  ov.blink = { ...prev, mode: 'auto', source: 'default', preview: CS.blinkPreviewOn, userEdited: true };
   delete ov.blink.closedFile;
-  previewBlinkCache = { key: '', canvas: null };
+  CS.previewBlinkCache = { key: '', canvas: null };
   syncMicroInputs(); updateExportBox(); drawPreviews();
   markDirtyAndScheduleAutoSave();
   setToast('已恢复默认眨眼素材');
 };
 // 预览视图缩放
 export function syncPreviewZoomUI() {
-  if ($('prevZoomLabel')) $('prevZoomLabel').textContent = previewFit ? '适应' : `${Math.round(previewZoom * 100)}%`;
-  if ($('btnPrevFit')) $('btnPrevFit').classList.toggle('active', previewFit);
+  if ($('prevZoomLabel')) $('prevZoomLabel').textContent = CS.previewFit ? '适应' : `${Math.round(CS.previewZoom * 100)}%`;
+  if ($('btnPrevFit')) $('btnPrevFit').classList.toggle('active', CS.previewFit);
 }
 export function capturePreviewZoomAnchor(clientX, clientY) {
   const seatC = $('seatCanvas');
-  if (!seatC || !lastPreviewGeom) return;
-  const g0 = lastPreviewGeom;
+  if (!seatC || !CS.lastPreviewGeom) return;
+  const g0 = CS.lastPreviewGeom;
   const r0 = seatC.getBoundingClientRect();
   if (r0.width <= 0 || r0.height <= 0) return;
   const dispK0 = r0.width / Math.max(1, g0.rawPW);
-  pendingPrevZoomAnchor = {
+  CS.pendingPrevZoomAnchor = {
     wx: ((clientX - r0.left) / Math.max(1e-6, dispK0) - g0.ox) / Math.max(1e-6, g0.scale),
     wy: ((clientY - r0.top) / Math.max(1e-6, dispK0) - g0.oy) / Math.max(1e-6, g0.scale),
     clientX,
@@ -757,20 +757,20 @@ export function capturePreviewZoomAnchor(clientX, clientY) {
   };
 }
 export function currentPreviewEffZoom() {
-  const cv = curSpec && curSpec.canvas;
-  return (previewFit && lastPreviewScale > 0 && cv) ? lastPreviewScale * cv.width / 380 : previewZoom;
+  const cv = CS.curSpec && CS.curSpec.canvas;
+  return (CS.previewFit && CS.lastPreviewScale > 0 && cv) ? CS.lastPreviewScale * cv.width / 380 : CS.previewZoom;
 }
 export function zoomPreviewByBtn(mult) {
   const eff = currentPreviewEffZoom();
-  previewFit = false;
-  previewZoom = clamp(eff * mult, 0.2, MAX_PREVIEW_ZOOM);
-  const ratio = previewZoom / Math.max(1e-6, eff);
-  seatCam.panX *= ratio;
-  seatCam.panY *= ratio;
+  CS.previewFit = false;
+  CS.previewZoom = clamp(eff * mult, 0.2, MAX_PREVIEW_ZOOM);
+  const ratio = CS.previewZoom / Math.max(1e-6, eff);
+  CS.seatCam.panX *= ratio;
+  CS.seatCam.panY *= ratio;
   syncPreviewZoomUI();
   drawPreviews();
 }
-if ($('btnPrevFit')) $('btnPrevFit').onclick = () => { pendingPrevZoomAnchor = null; previewFit = true; previewZoom = 1; seatCam.panX = 0; seatCam.panY = 0; syncPreviewZoomUI(); drawPreviews(); };
+if ($('btnPrevFit')) $('btnPrevFit').onclick = () => { CS.pendingPrevZoomAnchor = null; CS.previewFit = true; CS.previewZoom = 1; CS.seatCam.panX = 0; CS.seatCam.panY = 0; syncPreviewZoomUI(); drawPreviews(); };
 if ($('btnPrevIn')) $('btnPrevIn').onclick = () => zoomPreviewByBtn(1.25);
 if ($('btnPrevOut')) $('btnPrevOut').onclick = () => zoomPreviewByBtn(1 / 1.25);
 // 预览滚轮缩放：以鼠标位置为精确世界坐标中心（抗并发/动画帧竞争，且不因 padding 或负向居中偏移）
@@ -779,43 +779,43 @@ if ($('btnPrevOut')) $('btnPrevOut').onclick = () => zoomPreviewByBtn(1 / 1.25);
   const body = seatC && seatC.parentElement;
   if (seatC && body) {
     body.addEventListener('wheel', ev => {
-      if (!curSpec || previewTab !== 'seat') return;
+      if (!CS.curSpec || CS.previewTab !== 'seat') return;
       ev.preventDefault();
       const effZoom = currentPreviewEffZoom();
       const factor = ev.deltaY < 0 ? 1.12 : 1 / 1.12;
       const next = clamp(effZoom * factor, 0.2, MAX_PREVIEW_ZOOM);
-      if (Math.abs(next - effZoom) < 1e-6 && !previewFit) return;
+      if (Math.abs(next - effZoom) < 1e-6 && !CS.previewFit) return;
       const sr = seatC.getBoundingClientRect();
       const sx = ev.clientX - sr.left;
       const sy = ev.clientY - sr.top;
       const dx = sx - sr.width * 0.5;
       const dy = sy - sr.height * 0.5;
       const ratio = next / Math.max(1e-6, effZoom);
-      seatCam.panX = dx - (dx - seatCam.panX) * ratio;
-      seatCam.panY = dy - (dy - seatCam.panY) * ratio;
-      previewFit = false;
-      previewZoom = next;
+      CS.seatCam.panX = dx - (dx - CS.seatCam.panX) * ratio;
+      CS.seatCam.panY = dy - (dy - CS.seatCam.panY) * ratio;
+      CS.previewFit = false;
+      CS.previewZoom = next;
       syncPreviewZoomUI();
       drawSeatPreview();
     }, { passive: false });
     seatC.addEventListener('pointerdown', ev => {
       if (ev.button !== 0 && ev.button !== 1) return;
       ev.preventDefault();
-      seatPanDrag = { id: ev.pointerId, sx: ev.clientX, sy: ev.clientY, px: seatCam.panX, py: seatCam.panY };
+      CS.seatPanDrag = { id: ev.pointerId, sx: ev.clientX, sy: ev.clientY, px: CS.seatCam.panX, py: CS.seatCam.panY };
       seatC.classList.add('panning');
       seatC.setPointerCapture(ev.pointerId);
     });
     seatC.addEventListener('pointermove', ev => {
-      if (!seatPanDrag || ev.pointerId !== seatPanDrag.id) return;
-      seatCam.panX = seatPanDrag.px + (ev.clientX - seatPanDrag.sx);
-      seatCam.panY = seatPanDrag.py + (ev.clientY - seatPanDrag.sy);
+      if (!CS.seatPanDrag || ev.pointerId !== CS.seatPanDrag.id) return;
+      CS.seatCam.panX = CS.seatPanDrag.px + (ev.clientX - CS.seatPanDrag.sx);
+      CS.seatCam.panY = CS.seatPanDrag.py + (ev.clientY - CS.seatPanDrag.sy);
       drawSeatPreview();
     });
     if (typeof ResizeObserver === 'function') {
       const ro = new ResizeObserver(() => {
-        if (!curSpec) return;
+        if (!CS.curSpec) return;
         drawEditor();
-        if (previewTab === 'seat') drawSeatPreview();
+        if (CS.previewTab === 'seat') drawSeatPreview();
       });
       if ($('canvasWrap')) ro.observe($('canvasWrap'));
       ro.observe(body);
@@ -824,26 +824,26 @@ if ($('btnPrevOut')) $('btnPrevOut').onclick = () => zoomPreviewByBtn(1 / 1.25);
 }
 
 $('btnAutoFitOne').onclick = async () => {
-  const act = curSpec.actionMap.get(curActId);
+  const act = CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
-  const media = await getActionMedia(curSpec, curVariant, act);
-  const mf = media[Math.min(curFrameIdx, media.length - 1)];
+  const media = await getActionMedia(CS.curSpec, CS.curVariant, act);
+  const mf = media[Math.min(CS.curFrameIdx, media.length - 1)];
   if (!mf) return;
-  const fit = computeAutoFit(mf.source, curSpec.canvas);
-  const f = ensureWritableFrameParams(act, curFrameIdx);
+  const fit = computeAutoFit(mf.source, CS.curSpec.canvas);
+  const f = ensureWritableFrameParams(act, CS.curFrameIdx);
   f.ax = fit.ax; f.ay = fit.ay; f.s = fit.s;
-  await syncInputs(); refreshListRow(curActId); await drawEditor(); drawPreviews();
+  await syncInputs(); refreshListRow(CS.curActId); await drawEditor(); drawPreviews();
   markDirtyAndScheduleAutoSave();
   setToast(`已自动适配「${act.label}」：s=${fit.s.toFixed(2)}, 锚点=(${fit.ax}, ${fit.ay})`);
 };
 
 $('btnAutoFitAll').onclick = async () => {
-  for (const act of curSpec.actions) {
-    const media = await getActionMedia(curSpec, curVariant, act, false);
+  for (const act of CS.curSpec.actions) {
+    const media = await getActionMedia(CS.curSpec, CS.curVariant, act, false);
     for (let i = 0; i < act.frames.length; i++) {
       const mf = media[Math.min(i, media.length - 1)];
       if (!mf) continue;
-      const fit = computeAutoFit(mf.source, curSpec.canvas);
+      const fit = computeAutoFit(mf.source, CS.curSpec.canvas);
       const slot = ensureWritableFrameParams(act, i);
       slot.ax = fit.ax;
       slot.ay = fit.ay;
@@ -852,58 +852,58 @@ $('btnAutoFitAll').onclick = async () => {
   }
   renderActionList(); await syncInputs(); await drawEditor(); drawPreviews();
   markDirtyAndScheduleAutoSave();
-  setToast(`已为全部 ${curSpec.actions.length} 个动作自动匹配最佳大小与落脚点`);
+  setToast(`已为全部 ${CS.curSpec.actions.length} 个动作自动匹配最佳大小与落脚点`);
 };
 
 $('btnToggleMatte').onclick = async () => {
-  matteOpen = !matteOpen;
-  $('matteBar').hidden = !matteOpen;
-  $('btnToggleMatte').classList.toggle('active', matteOpen);
-  if (matteOpen) {
-    const act = curSpec.actionMap.get(curActId);
-    const rawList = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
-    const mf = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+  CS.matteOpen = !CS.matteOpen;
+  $('matteBar').hidden = !CS.matteOpen;
+  $('btnToggleMatte').classList.toggle('active', CS.matteOpen);
+  if (CS.matteOpen) {
+    const act = CS.curSpec.actionMap.get(CS.curActId);
+    const rawList = act ? await getRawActionMedia(CS.curSpec, CS.curVariant, act) : [];
+    const mf = rawList[Math.min(CS.curFrameIdx, rawList.length - 1)];
     loadMatteStateForCurrentFrame(mf ? mf.source : null, true);
-    if (matteState.previewActive) {
-      matteVersion++;
-      mattePreviewCache = { key: '', canvas: null };
+    if (CS.matteState.previewActive) {
+      CS.matteVersion++;
+      CS.mattePreviewCache = { key: '', canvas: null };
     }
     await drawEditor();
     drawPreviews();
   } else {
-    compareOriginal = false;
-    if (['eyedropper', 'hole', 'erase', 'restore'].includes(editMode)) setEditMode('anchor');
+    CS.compareOriginal = false;
+    if (['eyedropper', 'hole', 'erase', 'restore'].includes(CS.editMode)) setEditMode('anchor');
     syncMatteStatusBadge();
     await drawEditor();
     drawPreviews();
   }
 };
 
-$('matteMode').onchange = () => { matteState.mode = $('matteMode').value; bumpMattePreview(); };
-$('matteEdges').onchange = () => { matteState.includeEdges = $('matteEdges').checked; bumpMattePreview(); };
+$('matteMode').onchange = () => { CS.matteState.mode = $('matteMode').value; bumpMattePreview(); };
+$('matteEdges').onchange = () => { CS.matteState.includeEdges = $('matteEdges').checked; bumpMattePreview(); };
 $('matteColor').oninput = () => {
-  matteState.color = hexToRgb($('matteColor').value);
-  matteState.includeEdges = true;
+  CS.matteState.color = hexToRgb($('matteColor').value);
+  CS.matteState.includeEdges = true;
   bumpMattePreview();
 };
-$('modeEyedropper').onclick = () => setEditMode(editMode === 'eyedropper' ? 'anchor' : 'eyedropper');
-$('modeHole').onclick = () => setEditMode(editMode === 'hole' ? 'anchor' : 'hole');
-$('modeErase').onclick = () => setEditMode(editMode === 'erase' ? 'anchor' : 'erase');
-$('modeRestore').onclick = () => setEditMode(editMode === 'restore' ? 'anchor' : 'restore');
+$('modeEyedropper').onclick = () => setEditMode(CS.editMode === 'eyedropper' ? 'anchor' : 'eyedropper');
+$('modeHole').onclick = () => setEditMode(CS.editMode === 'hole' ? 'anchor' : 'hole');
+$('modeErase').onclick = () => setEditMode(CS.editMode === 'erase' ? 'anchor' : 'erase');
+$('modeRestore').onclick = () => setEditMode(CS.editMode === 'restore' ? 'anchor' : 'restore');
 $('matteBrush').oninput = () => {
-  brushSize = Number($('matteBrush').value) || 18;
-  $('matteBrushVal').textContent = `${brushSize}px`;
-  if (editMode === 'erase' || editMode === 'restore') drawEditor();
+  CS.brushSize = Number($('matteBrush').value) || 18;
+  $('matteBrushVal').textContent = `${CS.brushSize}px`;
+  if (CS.editMode === 'erase' || CS.editMode === 'restore') drawEditor();
 };
 
 $('btnSampleBg').onclick = async () => {
-  const act = curSpec.actionMap.get(curActId);
-  const rawList = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
-  const mf = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+  const act = CS.curSpec.actionMap.get(CS.curActId);
+  const rawList = act ? await getRawActionMedia(CS.curSpec, CS.curVariant, act) : [];
+  const mf = rawList[Math.min(CS.curFrameIdx, rawList.length - 1)];
   if (!mf) return;
   const bg = analyzeBackground(mf.source);
-  matteState.color = bg.color;
-  matteState.includeEdges = bg.hasOpaqueBg;
+  CS.matteState.color = bg.color;
+  CS.matteState.includeEdges = bg.hasOpaqueBg;
   bumpMattePreview();
   if (!bg.hasOpaqueBg) {
     setToast('四周已是透明底：已关闭「去除边缘底色」，仅保留点选镂空与边缘修整');
@@ -911,54 +911,54 @@ $('btnSampleBg').onclick = async () => {
     setToast(`已自动采样背景色 rgb(${bg.color.join(', ')})`);
   }
 };
-$('btnBgWhite').onclick = () => { matteState.color = [255, 255, 255]; matteState.includeEdges = true; bumpMattePreview(); };
-$('btnBgGreen').onclick = () => { matteState.color = [0, 255, 0]; matteState.includeEdges = true; bumpMattePreview(); };
+$('btnBgWhite').onclick = () => { CS.matteState.color = [255, 255, 255]; CS.matteState.includeEdges = true; bumpMattePreview(); };
+$('btnBgGreen').onclick = () => { CS.matteState.color = [0, 255, 0]; CS.matteState.includeEdges = true; bumpMattePreview(); };
 
 $('btnMatteUndo').onclick = () => {
-  const lastType = matteState.undoStack.pop();
+  const lastType = CS.matteState.undoStack.pop();
   if (!lastType) return;
-  if (lastType === 'seed') matteState.seeds.pop();
-  else if (lastType === 'stroke') matteState.strokes.pop();
+  if (lastType === 'seed') CS.matteState.seeds.pop();
+  else if (lastType === 'stroke') CS.matteState.strokes.pop();
   bumpMattePreview();
 };
 
 $('btnClearSeeds').onclick = () => {
-  matteState.seeds = [];
-  matteState.strokes = [];
-  matteState.undoStack = [];
+  CS.matteState.seeds = [];
+  CS.matteState.strokes = [];
+  CS.matteState.undoStack = [];
   bumpMattePreview();
 };
 
-$('matteTol').oninput = () => { matteState.tolerance = Number($('matteTol').value); bumpMattePreview(); };
-$('matteFeather').oninput = () => { matteState.feather = Number($('matteFeather').value); bumpMattePreview(); };
-$('matteErode').oninput = () => { matteState.erode = Number($('matteErode').value); bumpMattePreview(); };
-$('matteDefringe').oninput = () => { matteState.defringe = Number($('matteDefringe').value) / 100; bumpMattePreview(); };
+$('matteTol').oninput = () => { CS.matteState.tolerance = Number($('matteTol').value); bumpMattePreview(); };
+$('matteFeather').oninput = () => { CS.matteState.feather = Number($('matteFeather').value); bumpMattePreview(); };
+$('matteErode').oninput = () => { CS.matteState.erode = Number($('matteErode').value); bumpMattePreview(); };
+$('matteDefringe').oninput = () => { CS.matteState.defringe = Number($('matteDefringe').value) / 100; bumpMattePreview(); };
 
 $('matteBgPreview').onchange = () => {
-  matteBgStyle = $('matteBgPreview').value || 'checker';
+  CS.matteBgStyle = $('matteBgPreview').value || 'checker';
   applyCanvasBgClass();
 };
 
 $('btnMatteCompare').onclick = async () => {
-  compareOriginal = !compareOriginal;
+  CS.compareOriginal = !CS.compareOriginal;
   syncMatteStatusBadge();
   await drawEditor();
   drawPreviews();
 };
 
 $('btnMatteApplyOne').onclick = async () => {
-  const act = curSpec.actionMap.get(curActId);
+  const act = CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
   try {
-    const res = await applyMatteToFrame(act, curFrameIdx, {
-      matteOpts: matteState,
+    const res = await applyMatteToFrame(act, CS.curFrameIdx, {
+      matteOpts: CS.matteState,
       skipAutoFit: !$('matteAutoFit').checked
     });
     if (!res.ok) {
       return setToast('抠图结果全透明，已取消应用（请减小容差、关闭边缘去底或重新取色）', true);
     }
-    mattePreviewCache = { key: '', canvas: null };
-    if (['eyedropper', 'hole', 'erase', 'restore'].includes(editMode)) setEditMode('anchor');
+    CS.mattePreviewCache = { key: '', canvas: null };
+    if (['eyedropper', 'hole', 'erase', 'restore'].includes(CS.editMode)) setEditMode('anchor');
     renderActionList();
     syncMatteControlsUI();
     await syncInputs();
@@ -976,25 +976,25 @@ $('btnMatteApplyAll').onclick = async () => {
   let skipped = 0;
   const skipFit = !$('matteAutoFit').checked;
   const globalPreset = {
-    mode: matteState.mode,
-    tolerance: matteState.tolerance,
-    feather: matteState.feather,
-    erode: matteState.erode,
-    defringe: matteState.defringe
+    mode: CS.matteState.mode,
+    tolerance: CS.matteState.tolerance,
+    feather: CS.matteState.feather,
+    erode: CS.matteState.erode,
+    defringe: CS.matteState.defringe
   };
   try {
-    for (const act of curSpec.actions) {
-      let rawList = await getRawActionMedia(curSpec, curVariant, act);
+    for (const act of CS.curSpec.actions) {
+      let rawList = await getRawActionMedia(CS.curSpec, CS.curVariant, act);
       if (act.frames.length === 1 && rawList.length > 1) {
-        rawList = await ensureExpandedGifFrames(act, curVariant, rawList);
+        rawList = await ensureExpandedGifFrames(act, CS.curVariant, rawList);
       }
       for (let i = 0; i < act.frames.length; i++) {
         const mf = rawList[Math.min(i, rawList.length - 1)];
         if (!mf) continue;
-        const fk = frameKey(curVariant, act.id, i);
+        const fk = frameKey(CS.curVariant, act.id, i);
         let frameOpts;
-        if (act.id === curActId && i === curFrameIdx) {
-          frameOpts = { ...matteState };
+        if (act.id === CS.curActId && i === CS.curFrameIdx) {
+          frameOpts = { ...CS.matteState };
         } else if (frameMatteMap.has(fk)) {
           frameOpts = { ...frameMatteMap.get(fk), ...globalPreset };
         } else {
@@ -1012,8 +1012,8 @@ $('btnMatteApplyAll').onclick = async () => {
         else skipped++;
       }
     }
-    mattePreviewCache = { key: '', canvas: null };
-    if (['eyedropper', 'hole', 'erase', 'restore'].includes(editMode)) setEditMode('anchor');
+    CS.mattePreviewCache = { key: '', canvas: null };
+    if (['eyedropper', 'hole', 'erase', 'restore'].includes(CS.editMode)) setEditMode('anchor');
     renderActionList();
     syncMatteControlsUI();
     await syncInputs();
@@ -1031,41 +1031,41 @@ $('btnMatteApplyAll').onclick = async () => {
 };
 
 $('btnMatteRestore').onclick = async () => {
-  const act = curSpec.actionMap.get(curActId);
+  const act = CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
-  const f = effectiveFrameParams(act, curFrameIdx);
-  const ak = assetKey(curVariant, f.file);
+  const f = effectiveFrameParams(act, CS.curFrameIdx);
+  const ak = assetKey(CS.curVariant, f.file);
   const prev = editedAssets.get(ak);
   if (prev) {
     if (prev.thumbUrl) URL.revokeObjectURL(prev.thumbUrl);
-    if (curSpec.builtin || curSpec.installed) {
-      pendingDeleteAssets.add(prev.diskRelPath || resolveDiskRelPath(curSpec, curVariant, f.file));
+    if (CS.curSpec.builtin || CS.curSpec.installed) {
+      pendingDeleteAssets.add(prev.diskRelPath || resolveDiskRelPath(CS.curSpec, CS.curVariant, f.file));
     }
     editedAssets.delete(ak);
   }
   const backup = rawSourceBackup.get(ak);
   if (backup && backup.origRel && backup.origRel !== f.file && ensurePngExt(backup.origRel) === f.file) {
     const oldRel = f.file;
-    if (curSpec.builtin || curSpec.installed) {
-      pendingDeleteAssets.add(resolveDiskRelPath(curSpec, curVariant, oldRel));
+    if (CS.curSpec.builtin || CS.curSpec.installed) {
+      pendingDeleteAssets.add(resolveDiskRelPath(CS.curSpec, CS.curVariant, oldRel));
     }
     // f 可能是 effectiveFrameParams 返回的副本,必须改真实帧,
     // 否则清单仍指向已删除编辑图的 .png,保存后图片整张丢失
     if (isMultiVariantSpec()) {
-      ensureWritableFrameParams(act, curFrameIdx).file = backup.origRel;
+      ensureWritableFrameParams(act, CS.curFrameIdx).file = backup.origRel;
     } else {
-      const realFrame = act.frames[Math.min(curFrameIdx, act.frames.length - 1)];
+      const realFrame = act.frames[Math.min(CS.curFrameIdx, act.frames.length - 1)];
       if (realFrame) realFrame.file = backup.origRel;
-      if (curSpec.avatar === oldRel) curSpec.avatar = backup.origRel;
+      if (CS.curSpec.avatar === oldRel) CS.curSpec.avatar = backup.origRel;
     }
   }
-  frameMatteMap.delete(frameKey(curVariant, curActId, curFrameIdx));
-  compareOriginal = false;
-  curStroke = null;
-  mattePreviewCache = { key: '', canvas: null };
+  frameMatteMap.delete(frameKey(CS.curVariant, CS.curActId, CS.curFrameIdx));
+  CS.compareOriginal = false;
+  CS.curStroke = null;
+  CS.mattePreviewCache = { key: '', canvas: null };
 
-  const rawList = await getRawActionMedia(curSpec, curVariant, act);
-  const rawItem = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+  const rawList = await getRawActionMedia(CS.curSpec, CS.curVariant, act);
+  const rawItem = rawList[Math.min(CS.curFrameIdx, rawList.length - 1)];
   loadMatteStateForCurrentFrame(rawItem ? rawItem.source : null, false);
 
   renderActionList();
@@ -1077,20 +1077,20 @@ $('btnMatteRestore').onclick = async () => {
 };
 
 $('btnDownloadPng').onclick = async () => {
-  const act = curSpec.actionMap.get(curActId);
+  const act = CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
-  const wasCompare = compareOriginal;
-  compareOriginal = false;
-  const media = await getActionMedia(curSpec, curVariant, act, true);
-  compareOriginal = wasCompare;
-  const mf = media[Math.min(curFrameIdx, media.length - 1)];
+  const wasCompare = CS.compareOriginal;
+  CS.compareOriginal = false;
+  const media = await getActionMedia(CS.curSpec, CS.curVariant, act, true);
+  CS.compareOriginal = wasCompare;
+  const mf = media[Math.min(CS.curFrameIdx, media.length - 1)];
   if (!mf) return;
   try {
     const c = sourceToCanvas(mf.source);
     const bytes = await canvasToPngBytes(c);
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
-    a.download = `${act.id}_${curFrameIdx + 1}_matted.png`;
+    a.download = `${act.id}_${CS.curFrameIdx + 1}_matted.png`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
     setToast('已下载透明底 PNG');
@@ -1100,15 +1100,15 @@ $('btnDownloadPng').onclick = async () => {
 };
 
 $('frameSelect').onchange = async () => {
-  curFrameIdx = parseInt($('frameSelect').value, 10) || 0;
-  compareOriginal = false;
-  curStroke = null;
-  hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
-  mattePreviewCache = { key: '', canvas: null };
-  if (matteOpen) {
-    const act = curSpec.actionMap.get(curActId);
-    const rawList = act ? await getRawActionMedia(curSpec, curVariant, act) : [];
-    const mf = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+  CS.curFrameIdx = parseInt($('frameSelect').value, 10) || 0;
+  CS.compareOriginal = false;
+  CS.curStroke = null;
+  CS.hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+  CS.mattePreviewCache = { key: '', canvas: null };
+  if (CS.matteOpen) {
+    const act = CS.curSpec.actionMap.get(CS.curActId);
+    const rawList = act ? await getRawActionMedia(CS.curSpec, CS.curVariant, act) : [];
+    const mf = rawList[Math.min(CS.curFrameIdx, rawList.length - 1)];
     loadMatteStateForCurrentFrame(mf ? mf.source : null, true);
   }
   await syncInputs();
@@ -1117,9 +1117,9 @@ $('frameSelect').onchange = async () => {
 };
 
 $('btnSyncFrames').onclick = () => {
-  const act = curSpec.actionMap.get(curActId);
+  const act = CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
-  const f = effectiveFrameParams(act, curFrameIdx);
+  const f = effectiveFrameParams(act, CS.curFrameIdx);
   for (let i = 0; i < act.frames.length; i++) {
     const slot = ensureWritableFrameParams(act, i);
     slot.ax = f.ax; slot.ay = f.ay; slot.s = f.s;
@@ -1133,12 +1133,12 @@ export function allocUniqueActionFrameRel(actId, suffix = 'frame', ext = 'png') 
   let idx = 1;
   while (true) {
     const rel = `${stem}_${idx++}.${ext}`;
-    const clashAct = curSpec && curSpec.actions.some(a => a.frames.some(fr => fr.file === rel));
-    const clashBlob = curSpec && curSpec.blobMap instanceof Map
-      && (curSpec.blobMap.has(rel) || curSpec.blobMap.has(rel.toLowerCase()));
-    const diskRel = resolveDiskRelPath(curSpec, curVariant, rel);
+    const clashAct = CS.curSpec && CS.curSpec.actions.some(a => a.frames.some(fr => fr.file === rel));
+    const clashBlob = CS.curSpec && CS.curSpec.blobMap instanceof Map
+      && (CS.curSpec.blobMap.has(rel) || CS.curSpec.blobMap.has(rel.toLowerCase()));
+    const diskRel = resolveDiskRelPath(CS.curSpec, CS.curVariant, rel);
     if (!clashAct && !clashBlob
-      && !editedAssets.has(assetKey(curVariant, rel))
+      && !editedAssets.has(assetKey(CS.curVariant, rel))
       && !pendingRawBlobs.has(rel) && !pendingRawBlobs.has(diskRel)) {
       return rel;
     }
@@ -1146,8 +1146,8 @@ export function allocUniqueActionFrameRel(actId, suffix = 'frame', ext = 'png') 
 }
 
 export async function replaceCurrentImageFile(file) {
-  blinkPreviewOn = true; // 新图/换图预览眨眼默认开启
-  const act = curSpec && curSpec.actionMap.get(curActId);
+  CS.blinkPreviewOn = true; // 新图/换图预览眨眼默认开启
+  const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!act || !file) return;
   let decoded;
   try {
@@ -1159,11 +1159,11 @@ export async function replaceCurrentImageFile(file) {
     return setToast('未能识别该图片格式或内容为空', true);
   }
 
-  let rawList = await getRawActionMedia(curSpec, curVariant, act);
+  let rawList = await getRawActionMedia(CS.curSpec, CS.curVariant, act);
   if (act.frames.length === 1 && rawList.length > 1) {
-    rawList = await ensureExpandedGifFrames(act, curVariant, rawList);
+    rawList = await ensureExpandedGifFrames(act, CS.curVariant, rawList);
   }
-  const safeIdx = Math.min(curFrameIdx, Math.max(0, act.frames.length - 1));
+  const safeIdx = Math.min(CS.curFrameIdx, Math.max(0, act.frames.length - 1));
   const f = act.frames[safeIdx];
   if (!f) return;
 
@@ -1185,27 +1185,27 @@ export async function replaceCurrentImageFile(file) {
   const oldRel = effectiveFrameFile(act, safeIdx);
   const ensureProxyExt = proxy.ext === 'webp' ? ensureWebpExt : ensurePngExt;
   const newRel = ensureProxyExt(oldRel);
-  const diskNew = ensureProxyExt(resolveDiskRelPath(curSpec, curVariant, oldRel, prevRaw ? prevRaw.loadedUrl : ''));
+  const diskNew = ensureProxyExt(resolveDiskRelPath(CS.curSpec, CS.curVariant, oldRel, prevRaw ? prevRaw.loadedUrl : ''));
 
   const backupPayload = {
     origRel: newRel,
     diskRelPath: diskNew,
     frames: [{ source: canvas, w: canvas.width, h: canvas.height, dur: effectiveFrameDur(act, safeIdx) || act.frameDur || 0.24 }]
   };
-  rawSourceBackup.set(assetKey(curVariant, newRel), backupPayload);
-  if (oldRel !== newRel) rawSourceBackup.delete(assetKey(curVariant, oldRel));
+  rawSourceBackup.set(assetKey(CS.curVariant, newRel), backupPayload);
+  if (oldRel !== newRel) rawSourceBackup.delete(assetKey(CS.curVariant, oldRel));
 
-  frameMatteMap.delete(frameKey(curVariant, act.id, safeIdx));
-  previewBlinkCache = { key: '', canvas: null };
-  mattePreviewCache = { key: '', canvas: null };
-  hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
-  compareOriginal = false;
+  frameMatteMap.delete(frameKey(CS.curVariant, act.id, safeIdx));
+  CS.previewBlinkCache = { key: '', canvas: null };
+  CS.mattePreviewCache = { key: '', canvas: null };
+  CS.hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+  CS.compareOriginal = false;
 
-  const prevEdited = editedAssets.get(assetKey(curVariant, oldRel));
+  const prevEdited = editedAssets.get(assetKey(CS.curVariant, oldRel));
   if (prevEdited && prevEdited.thumbUrl) URL.revokeObjectURL(prevEdited.thumbUrl);
-  if (oldRel !== newRel) editedAssets.delete(assetKey(curVariant, oldRel));
+  if (oldRel !== newRel) editedAssets.delete(assetKey(CS.curVariant, oldRel));
 
-  editedAssets.set(assetKey(curVariant, newRel), {
+  editedAssets.set(assetKey(CS.curVariant, newRel), {
     relFile: newRel,
     diskRelPath: diskNew,
     origRel: newRel,
@@ -1223,13 +1223,13 @@ export async function replaceCurrentImageFile(file) {
       skinSlot.file = newRel;
     } else {
       f.file = newRel;
-      if (curSpec.avatar === oldRel) curSpec.avatar = newRel;
-      if (curSpec.rawFileMap instanceof Map) curSpec.rawFileMap.delete(oldRel);
+      if (CS.curSpec.avatar === oldRel) CS.curSpec.avatar = newRel;
+      if (CS.curSpec.rawFileMap instanceof Map) CS.curSpec.rawFileMap.delete(oldRel);
     }
-    const stillUsed = curSpec.actions.some(a => a.frames.some(fr => fr.file === oldRel))
-      || curSpec.avatar === oldRel;
-    if (!hasMultiVar && !stillUsed && (curSpec.builtin || curSpec.installed)) {
-      pendingDeleteAssets.add(resolveDiskRelPath(curSpec, curVariant, oldRel, prevRaw ? prevRaw.loadedUrl : ''));
+    const stillUsed = CS.curSpec.actions.some(a => a.frames.some(fr => fr.file === oldRel))
+      || CS.curSpec.avatar === oldRel;
+    if (!hasMultiVar && !stillUsed && (CS.curSpec.builtin || CS.curSpec.installed)) {
+      pendingDeleteAssets.add(resolveDiskRelPath(CS.curSpec, CS.curVariant, oldRel, prevRaw ? prevRaw.loadedUrl : ''));
     }
   }
   if (!hasMultiVar) {
@@ -1237,16 +1237,16 @@ export async function replaceCurrentImageFile(file) {
     delete f.refSize;
     f.proxySize = RUNTIME_PROXY_SIZE;
   }
-  if (curSpec.blobMap instanceof Map) {
-    curSpec.blobMap.set(newRel, url);
-    curSpec.blobMap.set(newRel.toLowerCase(), url);
+  if (CS.curSpec.blobMap instanceof Map) {
+    CS.curSpec.blobMap.set(newRel, url);
+    CS.curSpec.blobMap.set(newRel.toLowerCase(), url);
     if (diskNew !== newRel) {
-      curSpec.blobMap.set(diskNew, url);
-      curSpec.blobMap.set(diskNew.toLowerCase(), url);
+      CS.curSpec.blobMap.set(diskNew, url);
+      CS.curSpec.blobMap.set(diskNew.toLowerCase(), url);
     }
   }
-  if (curSpec.rawFileMap instanceof Map) {
-    curSpec.rawFileMap.set(newRel, pngBytes);
+  if (CS.curSpec.rawFileMap instanceof Map) {
+    CS.curSpec.rawFileMap.set(newRel, pngBytes);
   }
 
   act.userEdited = true;
@@ -1327,14 +1327,14 @@ export async function replaceCurrentImageFile(file) {
       }
     }
   } else if (!Number.isFinite(slot.ax) || !Number.isFinite(slot.ay) || !Number.isFinite(slot.s)) {
-    const fit = computeAutoFit(canvas, curSpec.canvas);
+    const fit = computeAutoFit(canvas, CS.curSpec.canvas);
     if (!Number.isFinite(slot.ax)) slot.ax = fit.ax;
     if (!Number.isFinite(slot.ay)) slot.ay = fit.ay;
     if (!Number.isFinite(slot.s)) slot.s = fit.s;
   }
 
   mediaCache.clear();
-  if (matteOpen) loadMatteStateForCurrentFrame(canvas, false);
+  if (CS.matteOpen) loadMatteStateForCurrentFrame(canvas, false);
   else syncMatteStatusBadge();
 
   refreshFrameSelectorUI(act, act.frames.length);
@@ -1353,21 +1353,21 @@ export async function replaceCurrentImageFile(file) {
 }
 
 export async function importFramesToCurrentAction(fileList) {
-  blinkPreviewOn = true; // 新图/换图预览眨眼默认开启
-  const act = curSpec && curSpec.actionMap.get(curActId);
+  CS.blinkPreviewOn = true; // 新图/换图预览眨眼默认开启
+  const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
   const files = Array.from(fileList || []).filter(f => IMAGE_EXT_RE.test(f.name));
   if (!files.length) return setToast('未选择 PNG / GIF / WebP / JPG 图片', true);
 
-  let rawList = await getRawActionMedia(curSpec, curVariant, act);
+  let rawList = await getRawActionMedia(CS.curSpec, CS.curVariant, act);
   if (act.frames.length === 1 && rawList.length > 1) {
-    rawList = await ensureExpandedGifFrames(act, curVariant, rawList);
+    rawList = await ensureExpandedGifFrames(act, CS.curVariant, rawList);
   }
-  const curParams = effectiveFrameParams(act, curFrameIdx);
-  const curRaw = rawList[Math.min(curFrameIdx, rawList.length - 1)];
+  const curParams = effectiveFrameParams(act, CS.curFrameIdx);
+  const curRaw = rawList[Math.min(CS.curFrameIdx, rawList.length - 1)];
   const refW = curRaw ? curRaw.w : 0;
   const refH = curRaw ? curRaw.h : 0;
-  if (!(curSpec.blobMap instanceof Map)) curSpec.blobMap = new Map();
+  if (!(CS.curSpec.blobMap instanceof Map)) CS.curSpec.blobMap = new Map();
 
   const firstNewIdx = act.frames.length;
   let added = 0;
@@ -1382,16 +1382,16 @@ export async function importFramesToCurrentAction(fileList) {
       const pngBytes = proxy.bytes;
       const url = blobUrlFromBytes(pngBytes, proxy.mime);
       const rel = allocUniqueActionFrameRel(act.id, 'imp', proxy.ext);
-      const diskRel = resolveDiskRelPath(curSpec, curVariant, rel);
+      const diskRel = resolveDiskRelPath(CS.curSpec, CS.curVariant, rel);
       const frameIdx = act.frames.length;
       const dur = mf.dur || act.frameDur || 0.24;
 
-      rawSourceBackup.set(assetKey(curVariant, rel), {
+      rawSourceBackup.set(assetKey(CS.curVariant, rel), {
         origRel: rel,
         diskRelPath: diskRel,
         frames: [{ source: canvas, w: canvas.width, h: canvas.height, dur }]
       });
-      editedAssets.set(assetKey(curVariant, rel), {
+      editedAssets.set(assetKey(CS.curVariant, rel), {
         relFile: rel,
         diskRelPath: diskRel,
         origRel: rel,
@@ -1401,13 +1401,13 @@ export async function importFramesToCurrentAction(fileList) {
         savedToDisk: false,
         savedDraft: false
       });
-      curSpec.blobMap.set(rel, url);
-      curSpec.blobMap.set(rel.toLowerCase(), url);
+      CS.curSpec.blobMap.set(rel, url);
+      CS.curSpec.blobMap.set(rel.toLowerCase(), url);
       if (diskRel !== rel) {
-        curSpec.blobMap.set(diskRel, url);
-        curSpec.blobMap.set(diskRel.toLowerCase(), url);
+        CS.curSpec.blobMap.set(diskRel, url);
+        CS.curSpec.blobMap.set(diskRel.toLowerCase(), url);
       }
-      if (curSpec.rawFileMap instanceof Map) curSpec.rawFileMap.set(rel, pngBytes);
+      if (CS.curSpec.rawFileMap instanceof Map) CS.curSpec.rawFileMap.set(rel, pngBytes);
 
       let ax = curParams.ax, ay = curParams.ay, s = curParams.s;
       if (refW > 0 && refH > 0 && (canvas.width !== refW || canvas.height !== refH)) {
@@ -1429,7 +1429,7 @@ export async function importFramesToCurrentAction(fileList) {
           ay = Math.round(refAy * (canvas.height / Math.max(1, refH)));
         }
       } else if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(s)) {
-        const fit = computeAutoFit(canvas, curSpec.canvas);
+        const fit = computeAutoFit(canvas, CS.curSpec.canvas);
         if (!Number.isFinite(ax)) ax = fit.ax;
         if (!Number.isFinite(ay)) ay = fit.ay;
         if (!Number.isFinite(s)) s = fit.s;
@@ -1443,14 +1443,14 @@ export async function importFramesToCurrentAction(fileList) {
   if (!added) return setToast('所选图片解码失败，未导入任何帧', true);
 
   act.userEdited = true;
-  curFrameIdx = firstNewIdx;
-  previewBlinkCache = { key: '', canvas: null };
-  mattePreviewCache = { key: '', canvas: null };
+  CS.curFrameIdx = firstNewIdx;
+  CS.previewBlinkCache = { key: '', canvas: null };
+  CS.mattePreviewCache = { key: '', canvas: null };
   mediaCache.clear();
   refreshFrameSelectorUI(act, act.frames.length);
-  if (matteOpen) {
-    const newRaw = await getRawActionMedia(curSpec, curVariant, act);
-    const mf = newRaw[Math.min(curFrameIdx, newRaw.length - 1)];
+  if (CS.matteOpen) {
+    const newRaw = await getRawActionMedia(CS.curSpec, CS.curVariant, act);
+    const mf = newRaw[Math.min(CS.curFrameIdx, newRaw.length - 1)];
     loadMatteStateForCurrentFrame(mf ? mf.source : null, false);
   } else {
     syncMatteStatusBadge();
@@ -1464,30 +1464,30 @@ export async function importFramesToCurrentAction(fileList) {
 }
 
 export async function deleteCurrentFrame() {
-  const act = curSpec && curSpec.actionMap.get(curActId);
+  const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
-  let rawList = await getRawActionMedia(curSpec, curVariant, act);
+  let rawList = await getRawActionMedia(CS.curSpec, CS.curVariant, act);
   if (act.frames.length === 1 && rawList.length > 1) {
-    rawList = await ensureExpandedGifFrames(act, curVariant, rawList);
+    rawList = await ensureExpandedGifFrames(act, CS.curVariant, rawList);
   }
   if (act.frames.length <= 1) return setToast('单帧动作不可删除最后一帧', true);
 
-  const delIdx = clamp(curFrameIdx, 0, act.frames.length - 1);
+  const delIdx = clamp(CS.curFrameIdx, 0, act.frames.length - 1);
   const removed = act.frames.splice(delIdx, 1)[0];
   syncSkinFramesDelete(act, delIdx);
   if (removed && removed.file) {
-    editedAssets.delete(assetKey(curVariant, removed.file));
-    rawSourceBackup.delete(assetKey(curVariant, removed.file));
+    editedAssets.delete(assetKey(CS.curVariant, removed.file));
+    rawSourceBackup.delete(assetKey(CS.curVariant, removed.file));
   }
-  curFrameIdx = clamp(delIdx, 0, act.frames.length - 1);
+  CS.curFrameIdx = clamp(delIdx, 0, act.frames.length - 1);
   act.userEdited = true;
-  previewBlinkCache = { key: '', canvas: null };
-  mattePreviewCache = { key: '', canvas: null };
+  CS.previewBlinkCache = { key: '', canvas: null };
+  CS.mattePreviewCache = { key: '', canvas: null };
   mediaCache.clear();
   refreshFrameSelectorUI(act, act.frames.length);
-  if (matteOpen) {
-    const newRaw = await getRawActionMedia(curSpec, curVariant, act);
-    const mf = newRaw[Math.min(curFrameIdx, newRaw.length - 1)];
+  if (CS.matteOpen) {
+    const newRaw = await getRawActionMedia(CS.curSpec, CS.curVariant, act);
+    const mf = newRaw[Math.min(CS.curFrameIdx, newRaw.length - 1)];
     loadMatteStateForCurrentFrame(mf ? mf.source : null, false);
   }
   renderActionList();
@@ -1499,27 +1499,27 @@ export async function deleteCurrentFrame() {
 }
 
 export async function exportCurrentImage() {
-  const act = curSpec && curSpec.actionMap.get(curActId);
+  const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
-  const wasCompare = compareOriginal;
-  compareOriginal = false;
-  const media = await getActionMedia(curSpec, curVariant, act, true);
-  compareOriginal = wasCompare;
-  const mf = media[Math.min(curFrameIdx, media.length - 1)];
+  const wasCompare = CS.compareOriginal;
+  CS.compareOriginal = false;
+  const media = await getActionMedia(CS.curSpec, CS.curVariant, act, true);
+  CS.compareOriginal = wasCompare;
+  const mf = media[Math.min(CS.curFrameIdx, media.length - 1)];
   if (!mf) return setToast('当前帧没有可导出的图片', true);
   try {
-    const rawList = (matteOpen && matteState.previewActive)
-      ? await getRawActionMedia(curSpec, curVariant, act).catch(() => [])
+    const rawList = (CS.matteOpen && CS.matteState.previewActive)
+      ? await getRawActionMedia(CS.curSpec, CS.curVariant, act).catch(() => [])
       : [];
-    const rawItem = rawList.length ? rawList[Math.min(curFrameIdx, rawList.length - 1)] : null;
-    const canvas = (matteOpen && matteState.previewActive && rawItem && rawItem.source)
-      ? removeBackground(rawItem.source, getMatteConfigForFrame(curVariant, act.id, curFrameIdx, rawItem.source))
-      : ((matteOpen && matteState.previewActive && mattePreviewCache.canvas)
-        ? mattePreviewCache.canvas
+    const rawItem = rawList.length ? rawList[Math.min(CS.curFrameIdx, rawList.length - 1)] : null;
+    const canvas = (CS.matteOpen && CS.matteState.previewActive && rawItem && rawItem.source)
+      ? removeBackground(rawItem.source, getMatteConfigForFrame(CS.curVariant, act.id, CS.curFrameIdx, rawItem.source))
+      : ((CS.matteOpen && CS.matteState.previewActive && CS.mattePreviewCache.canvas)
+        ? CS.mattePreviewCache.canvas
         : sourceToCanvas(mf.source));
     const proxy = await canvasToRuntimeProxyBytes(canvas);
     const isWebp = proxy.ext === 'webp';
-    const defName = `${sanitizeId(curSpec.id, 'char')}_${sanitizeId(act.id, 'act')}_f${curFrameIdx + 1}.${proxy.ext}`;
+    const defName = `${sanitizeId(CS.curSpec.id, 'char')}_${sanitizeId(act.id, 'act')}_f${CS.curFrameIdx + 1}.${proxy.ext}`;
     const res = await saveFileWithDialog({
       defaultName: defName,
       filterName: isWebp ? 'WebP 图片' : 'PNG 图片',
@@ -1559,14 +1559,14 @@ if ($('btnDelFrame')) $('btnDelFrame').onclick = deleteCurrentFrame;
 if ($('btnExportCurImg')) $('btnExportCurImg').onclick = exportCurrentImage;
 
 export function setActiveBoxAngle(degVal) {
-  const act = curSpec && curSpec.actionMap.get(curActId);
+  const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
   const deg = normDeg(degVal);
-  let target = selectedBox;
-  const fixed = effectiveEyeFixedList(act, curFrameIdx);
-  const mmEff = effectiveMicroMotionCfg(act, curFrameIdx);
+  let target = CS.selectedBox;
+  const fixed = effectiveEyeFixedList(act, CS.curFrameIdx);
+  const mmEff = effectiveMicroMotionCfg(act, CS.curFrameIdx);
   if (!target) {
-    if (editMode === 'eyes' && Array.isArray(fixed) && fixed.length) {
+    if (CS.editMode === 'eyes' && Array.isArray(fixed) && fixed.length) {
       target = { kind: 'eye', index: fixed.length - 1 };
     } else if (microRegionsOf(mmEff).length) {
       target = { kind: 'micro', index: 0 };
@@ -1575,17 +1575,17 @@ export function setActiveBoxAngle(degVal) {
   if (!target) return;
   act.userEdited = true;
   if (target.kind === 'micro') {
-    const slot = ensureEditableMicroCfg(act, curFrameIdx);
+    const slot = ensureEditableMicroCfg(act, CS.curFrameIdx);
     const reg = slot.regions[target.index || 0];
     if (reg) reg.angle = deg;
     syncMicroCompat(slot);
   } else if (target.kind === 'eye') {
-    const list = ensureEditableEyeList(act, curFrameIdx);
+    const list = ensureEditableEyeList(act, CS.curFrameIdx);
     if (!list || !list[target.index]) return;
     const b = list[target.index].slice(0, 4);
     if (Math.abs(deg) >= 0.1) b.push(deg);
     list[target.index] = b;
-    previewBlinkCache = { key: '', canvas: null };
+    CS.previewBlinkCache = { key: '', canvas: null };
   }
   syncBoxAngleUI();
   updateExportBox();
@@ -1595,26 +1595,26 @@ export function setActiveBoxAngle(degVal) {
 }
 
 export function deleteSelectedBox() {
-  const act = curSpec && curSpec.actionMap.get(curActId);
-  if (!act || !selectedBox) return false;
+  const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
+  if (!act || !CS.selectedBox) return false;
   act.userEdited = true;
-  if (selectedBox.kind === 'micro') {
-    const slot = ensureEditableMicroCfg(act, curFrameIdx);
-    slot.regions.splice(selectedBox.index || 0, 1);
+  if (CS.selectedBox.kind === 'micro') {
+    const slot = ensureEditableMicroCfg(act, CS.curFrameIdx);
+    slot.regions.splice(CS.selectedBox.index || 0, 1);
     if (!slot.regions.length) variantOverride(act, true).microMotion = { enabled: false };
     else { slot.enabled = slot.regions.some(r => r.enabled !== false); syncMicroCompat(slot); }
     setToast('已删除该微动选区');
-  } else if (selectedBox.kind === 'eye') {
-    const list = ensureEditableEyeList(act, curFrameIdx);
+  } else if (CS.selectedBox.kind === 'eye') {
+    const list = ensureEditableEyeList(act, CS.curFrameIdx);
     if (!Array.isArray(list)) return false;
-    list.splice(selectedBox.index, 1);
+    list.splice(CS.selectedBox.index, 1);
     if (!list.length) variantOverride(act, true).blink = { mode: 'off', userEdited: true };
-    previewBlinkCache = { key: '', canvas: null };
+    CS.previewBlinkCache = { key: '', canvas: null };
     setToast('已删除该眼睛选区');
   } else {
     return false;
   }
-  selectedBox = null;
+  CS.selectedBox = null;
   syncMicroInputs();
   updateExportBox();
   drawEditor();
@@ -1637,7 +1637,7 @@ if ($('btnUndo')) $('btnUndo').onclick = () => performUndo();
 if ($('btnRedo')) $('btnRedo').onclick = () => performRedo();
 if ($('btnResetBuiltin')) {
   $('btnResetBuiltin').onclick = () => {
-    if (!curSpec || !curSpec.builtin || !bridge.isDesktop()) return;
+    if (!CS.curSpec || !CS.curSpec.builtin || !bridge.isDesktop()) return;
     openConfirmDialog({
       title: '恢复原装大壮默认',
       html: '确定清除已保存的原装大壮自定义覆盖（锚点、抠图与新增动作）并恢复为安装包默认版本吗？',
@@ -1660,10 +1660,10 @@ for (const id of ['chkMicroOn', 'microMode', 'microAmp', 'microPeriod',
   $(id).addEventListener('change', () => applyMicroInputs());
 }
 $('btnClearMicro').onclick = () => {
-  const act = curSpec && curSpec.actionMap.get(curActId);
+  const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!act || !act.effects) return;
   variantOverride(act, true).microMotion = { enabled: false };
-  if (selectedBox && selectedBox.kind === 'micro') selectedBox = null;
+  if (CS.selectedBox && CS.selectedBox.kind === 'micro') CS.selectedBox = null;
   syncMicroInputs();
   updateExportBox();
   drawEditor();
@@ -1671,11 +1671,11 @@ $('btnClearMicro').onclick = () => {
   setToast('已清除微动区域');
 };
 $('btnClearEyes').onclick = () => {
-  const act = curSpec && curSpec.actionMap.get(curActId);
+  const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
   variantOverride(act, true).blink = { mode: 'off', userEdited: true };
-  if (selectedBox && selectedBox.kind === 'eye') selectedBox = null;
-  previewBlinkCache = { key: '', canvas: null };
+  if (CS.selectedBox && CS.selectedBox.kind === 'eye') CS.selectedBox = null;
+  CS.previewBlinkCache = { key: '', canvas: null };
   syncMicroInputs();
   updateExportBox();
   drawEditor();
@@ -1683,7 +1683,7 @@ $('btnClearEyes').onclick = () => {
   setToast('已清除眼睛范围，恢复自动找眼');
 };
 $('btnClearGrab').onclick = () => {
-  const act = curSpec.actionMap.get(curActId);
+  const act = CS.curSpec.actionMap.get(CS.curActId);
   if (act) {
     setWritableGrabPoint(act, null);
     setEditMode('anchor');
@@ -1694,8 +1694,8 @@ $('btnClearGrab').onclick = () => {
 };
 
 $('tabSeat').onclick = () => {
-  pendingPrevZoomAnchor = null;
-  previewTab = 'seat';
+  CS.pendingPrevZoomAnchor = null;
+  CS.previewTab = 'seat';
   $('tabSeat').classList.add('active');
   $('tabGrid').classList.remove('active');
   $('seatCanvas').style.display = 'block';
@@ -1704,8 +1704,8 @@ $('tabSeat').onclick = () => {
   drawPreviews();
 };
 $('tabGrid').onclick = () => {
-  pendingPrevZoomAnchor = null;
-  previewTab = 'grid';
+  CS.pendingPrevZoomAnchor = null;
+  CS.previewTab = 'grid';
   $('tabGrid').classList.add('active');
   $('tabSeat').classList.remove('active');
   $('seatCanvas').style.display = 'none';
@@ -1715,25 +1715,25 @@ $('tabGrid').onclick = () => {
 };
 
 $('btnGhost').onclick = () => {
-  ghostOn = !ghostOn;
-  $('btnGhost').classList.toggle('active', ghostOn);
+  CS.ghostOn = !CS.ghostOn;
+  $('btnGhost').classList.toggle('active', CS.ghostOn);
   drawSeatPreview();
 };
 $('btnAnim').onclick = () => {
-  animOn = !animOn;
-  $('btnAnim').classList.toggle('active', animOn);
+  CS.animOn = !CS.animOn;
+  $('btnAnim').classList.toggle('active', CS.animOn);
   drawSeatPreview();
 };
 $('btnCycle').onclick = () => {
-  if (cycleTimer) {
-    clearInterval(cycleTimer); cycleTimer = null;
+  if (CS.cycleTimer) {
+    clearInterval(CS.cycleTimer); CS.cycleTimer = null;
     $('btnCycle').classList.remove('active');
     return;
   }
   $('btnCycle').classList.add('active');
-  cycleTimer = setInterval(() => {
-    const idx = (curSpec.actions.findIndex(a => a.id === curActId) + 1) % curSpec.actions.length;
-    selectAction(curSpec.actions[idx].id);
+  CS.cycleTimer = setInterval(() => {
+    const idx = (CS.curSpec.actions.findIndex(a => a.id === CS.curActId) + 1) % CS.curSpec.actions.length;
+    selectAction(CS.curSpec.actions[idx].id);
   }, 950);
 };
 
@@ -1750,12 +1750,12 @@ $('charSelect').onchange = async () => {
 };
 
 $('varSelect').onchange = async () => {
-  curVariant = $('varSelect').value;
-  compareOriginal = false;
-  mattePreviewCache = { key: '', canvas: null };
-  hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+  CS.curVariant = $('varSelect').value;
+  CS.compareOriginal = false;
+  CS.mattePreviewCache = { key: '', canvas: null };
+  CS.hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
   renderActionList();
-  await selectAction(curActId, false);
+  await selectAction(CS.curActId, false);
 };
 
 
@@ -1791,8 +1791,8 @@ export async function boot() {
       if (e.key === 'Escape' && moreMenu.open) moreMenu.open = false;
     });
   }
-  if ($('gridCanvas')) $('gridCanvas').style.display = previewTab === 'grid' ? 'block' : 'none';
-  if ($('seatCanvas')) $('seatCanvas').style.display = previewTab === 'seat' ? 'block' : 'none';
+  if ($('gridCanvas')) $('gridCanvas').style.display = CS.previewTab === 'grid' ? 'block' : 'none';
+  if ($('seatCanvas')) $('seatCanvas').style.display = CS.previewTab === 'seat' ? 'block' : 'none';
   initSplitters();
   wireActionPropsAndJsonUI();
   await bridge.init();
@@ -1805,11 +1805,11 @@ export async function boot() {
   bridge.on('calibrator-open', async p => {
     await registry.refresh();
     const reqChar = p && p.charId;
-    if (!reqChar || (curSpec && curSpec.id === reqChar)) {
-      const target = reqChar ? registry.get(reqChar) : curSpec;
-      if (target && !isDirty() && target.rev !== curSpec.rev) {
+    if (!reqChar || (CS.curSpec && CS.curSpec.id === reqChar)) {
+      const target = reqChar ? registry.get(reqChar) : CS.curSpec;
+      if (target && !isDirty() && target.rev !== CS.curSpec.rev) {
         loadCharacterSpec(target, null, target.id, {
-          variant: curVariant, actId: curActId, frameIdx: curFrameIdx
+          variant: CS.curVariant, actId: CS.curActId, frameIdx: CS.curFrameIdx
         });
       } else {
         renderSourceSelectors();
@@ -1830,8 +1830,8 @@ export async function boot() {
   });
   bridge.on('calibrator-close-req', async p => {
     flushPendingDirtyWork();
-    if (saveInFlight && savePromise) {
-      try { await savePromise; } catch (_) {}
+    if (CS.saveInFlight && CS.savePromise) {
+      try { await CS.savePromise; } catch (_) {}
     }
     if (isDirty() && canAutoSaveNow()) {
       try { await saveAllChanges({ manual: false, silent: true }); } catch (_) {}
@@ -1850,15 +1850,15 @@ export async function boot() {
     if (document.hidden && isDirty() && canAutoSaveNow()) saveAllChanges({ manual: false, silent: true });
   });
 
-  clearInterval(animTimer);
-  animTimer = setInterval(() => {
-    if (previewTab === 'seat' && animOn && curSpec && !document.hidden) {
-      const act = curSpec.actionMap.get(curActId);
+  clearInterval(CS.animTimer);
+  CS.animTimer = setInterval(() => {
+    if (CS.previewTab === 'seat' && CS.animOn && CS.curSpec && !document.hidden) {
+      const act = CS.curSpec.actionMap.get(CS.curActId);
       const hasAnim = act && (
         act.frames.length > 1
         || (act.frames[0] && /\.(gif|webp)$/i.test(act.frames[0].file))
-        || (effectiveMicroMotionCfg(act, curFrameIdx)?.enabled && effectiveMicroMotionCfg(act, curFrameIdx)?.box)
-        || (effectiveBlinkCfg(act).mode === 'auto' && Array.isArray(effectiveEyeFixedList(act, curFrameIdx)) && effectiveEyeFixedList(act, curFrameIdx).length > 0)
+        || (effectiveMicroMotionCfg(act, CS.curFrameIdx)?.enabled && effectiveMicroMotionCfg(act, CS.curFrameIdx)?.box)
+        || (effectiveBlinkCfg(act).mode === 'auto' && Array.isArray(effectiveEyeFixedList(act, CS.curFrameIdx)) && effectiveEyeFixedList(act, CS.curFrameIdx).length > 0)
       );
       if (hasAnim) {
         drawSeatPreview();

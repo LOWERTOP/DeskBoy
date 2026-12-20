@@ -2,7 +2,7 @@
 import { bridge } from '../bridge.js';
 import { BUILTIN_DAZHUANG, BINDING_SLOTS, resolveAssetUrls } from '../character.js';
 import { computeAutoFit } from '../matting.js';
-import { CS, assetKey, clamp, currentVariantLabel, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, effectiveProjectile, ensureWritableFrameParams, escHtml, frameMatteMap, isMultiVariantSpec, pendingRawBlobs, registry, sanitizeId, sessionChars, setToast, syncSkinFramesDelete, syncSkinFramesSwap, variantOverride } from './state.js';
+import { CS, assetKey, clamp, currentVariantLabel, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, effectiveProjectile, ensureWritableFrameParams, escHtml, frameMatteMap, isMultiVariantSpec, pendingRawBlobs, registry, sanitizeId, sessionChars, setToast, syncSkinFramesDelete, syncSkinFramesSwap, variantOverride , $ } from './state.js';
 import { assetRootFor, getActionMedia, getRawActionMedia, loadMatteStateForCurrentFrame, syncMatteStatusBadge } from './media.js';
 import { fitZoomToView, markDirtyAndScheduleAutoSave, syncCanvasInputs, updateExportBox, updateSaveUI } from './history.js';
 import { effectiveBlinkCfg, syncMicroInputs } from './geometry.js';

@@ -1,6 +1,6 @@
 // 设置面板：系统设置、快捷键、多只大壮与自动更新
 import { bridge } from '../bridge.js';
-import { PS, esc, openModalDialog, setUpdateStatus, setUpdateBusy, handleDownloadDone, cancelHotkeyCapture, toast, scheduleSave, normalizeHotkey, save, bindSwitches } from './store.js';
+import { PS, esc, openModalDialog, setUpdateStatus, setUpdateBusy, handleDownloadDone, cancelHotkeyCapture, toast, scheduleSave, normalizeHotkey, save, bindSwitches , switchHtml } from './store.js';
 import { openHelpModal } from './page_help.js';
 import { renderRing } from './page_ring.js';
 

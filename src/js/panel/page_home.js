@@ -1,7 +1,8 @@
 // 设置面板：首页
 import { bridge } from '../bridge.js';
 import { actionLabelFor, fmtDuration } from '../config.js';
-import { PS, esc, toast, scheduleSave, save, bindSwitches, scaleRow, bindScaleRow } from './store.js';
+import { PS, esc, toast, scheduleSave, save, bindSwitches, scaleRow, bindScaleRow , switchHtml } from './store.js';
+import { openHelpModal } from './page_help.js';
 
 export function renderHome() {
   const mobile = bridge.isAndroid();

@@ -50,6 +50,8 @@ export const PAGE_RENDERERS = {};
 export function registerPageRenderers(renderers) {
   Object.assign(PAGE_RENDERERS, renderers);
 }
+let _openHelpModal = null;
+export function registerHelpOpener(fn) { _openHelpModal = fn; }
 
 export function openModalDialog(opts) {
   return _openModal({
@@ -368,7 +370,7 @@ export function switchPage(p) {
   } else if (p === 'help') {
     PS.page = 'setup';
     render();
-    openHelpModal();
+    if (_openHelpModal) _openHelpModal();
     return;
   } else {
     PS.page = p;
@@ -413,17 +415,14 @@ export async function render() {
   });
 
   const content = PS.rootEl.querySelector('#content');
-  const build = {
-    home: renderHome, actions: renderActions, calibrator: renderCalibrator, look: renderLook,
-    remind: renderRemind, ring: renderRing, setup: renderSetup, help: renderHelp
-  }[PS.page] || renderHome;
+  const build = PAGE_RENDERERS[PS.page] || PAGE_RENDERERS.home;
   const view = build();
   content.innerHTML = view.html();
   view.bind(content);
   bindImgFallbacks(PS.rootEl);
 }
 
-const switchHtml = (on, tag) =>
+export const switchHtml = (on, tag) =>
   `<button class="switch ${on ? 'on' : ''}" data-tag="${tag}"></button>`;
 
 export function bindSwitches(scope, onChange, excludeSelector = '') {
