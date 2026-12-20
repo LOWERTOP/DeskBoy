@@ -28,7 +28,7 @@ const MAX_FRAMES = 300;
 const MAX_DIM = 4096;
 const MAX_TOTAL_PIXELS = 48 * 1024 * 1024; // 全部帧像素总和
 const MAX_BLOB_BYTES = 64 * 1024 * 1024;
-const MAX_CANVAS_DIM = 2048; // 静图落 canvas 时的边长上限（等比缩小）
+const MAX_CANVAS_DIM = 1024; // 单帧/动图帧落 canvas 时的边长上限（等比缩小，防内存暴涨与巨图闪烁）
 
 function loadImageElement(url, timeoutMs = LOAD_TIMEOUT_MS) {
   return new Promise(resolve => {
@@ -92,9 +92,7 @@ export async function decodeBlobMedia(blob, fileName = '') {
                   overLimit = true;
                   break;
                 }
-                const k = count === 1
-                  ? Math.min(1, MAX_CANVAS_DIM / Math.max(1, fw), MAX_CANVAS_DIM / Math.max(1, fh))
-                  : 1;
+                const k = Math.min(1, MAX_CANVAS_DIM / Math.max(1, fw), MAX_CANVAS_DIM / Math.max(1, fh));
                 const dw = Math.max(1, Math.round(fw * k));
                 const dh = Math.max(1, Math.round(fh * k));
                 w = w || dw;

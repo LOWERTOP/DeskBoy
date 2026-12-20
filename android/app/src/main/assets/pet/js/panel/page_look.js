@@ -1,0 +1,248 @@
+// 设置面板：外观、角色与皮肤变体
+import { bridge } from '../bridge.js';
+import { getActiveCharState, setActiveCharState } from '../config.js';
+import { resolveAssetUrls, resolveAvatarUrls } from '../character.js';
+import { PS, esc, openModalDialog, syncActiveChar, reload, toast, saveNow, render, scaleRow, bindScaleRow } from './store.js';
+
+// ---------------- 外观 ----------------
+export function renderLook() {
+  const chars = PS.registry.list();
+  const isDazhuang = PS.activeChar.builtin && PS.activeChar.id === 'dazhuang';
+  const variants = PS.activeChar.variants && PS.activeChar.variants.length
+    ? PS.activeChar.variants : [{ id: 'default', name: '默认', dir: '' }];
+  return {
+    html() {
+      const p = PS.cfg.pet;
+      return `
+      <div class="section">
+        <div class="section-title">角色形象</div>
+        <div class="char-cards">
+          ${chars.map(c => {
+            const cState = getActiveCharState(PS.cfg, c);
+            const avList = resolveAvatarUrls(c, cState.variant);
+            const av = avList[0] || '';
+            return `
+            <div class="char-card ${c.id === PS.activeChar.id ? 'active' : ''}" data-char="${esc(c.id)}">
+              <img src="${esc(av)}" data-fallbacks="${esc(JSON.stringify(avList))}" alt="">
+              <div class="cname">${esc(c.name)}</div>
+              <div class="cmeta">${c.actions.length} 动作${c.builtin ? '' : ' · 自定义'}</div>
+            </div>`;
+          }).join('')}
+        </div>
+        ${bridge.isDesktop() ? `
+        <div class="btn-row" style="margin-top:10px">
+          <button class="btn primary" id="btn-imp-dir">导入文件夹</button>
+          <button class="btn" id="btn-imp-zip">导入 ZIP</button>
+          <button class="btn" id="btn-new-char">新建角色</button>
+          <button class="btn ghost" id="btn-cal">角色助手</button>
+          <button class="btn ghost" id="btn-char-dir">打开目录</button>
+          ${!PS.activeChar.builtin ? '<button class="btn" id="btn-rename-char">重命名角色</button><button class="btn danger" id="btn-del-char">删除当前角色</button>' : ''}
+        </div>
+        <div class="hint">支持标准角色包（含 character.json）或纯 PNG / GIF / WebP 图片文件夹自动识别导入，重名将自动避让。</div>` : ''}
+        ${PS.registry.errors.length ? `<div class="hint" style="color:#c93b3b">部分角色加载失败：${PS.registry.errors.map(e => `${esc(e.id)}(${esc(e.error)})`).join('；')}</div>` : ''}
+      </div>
+      ${variants.length > 1 || isDazhuang ? `
+      <div class="section">
+        <div class="section-title">${isDazhuang ? '皮肤' : '形象变体'}</div>
+        <div class="skin-cards">
+          ${variants.map(v => {
+            const defAct = (PS.activeChar.actionMap && PS.activeChar.defaultAction && PS.activeChar.actionMap.get(PS.activeChar.defaultAction))
+              || (PS.activeChar.actions && PS.activeChar.actions[0]);
+            const defFrameFile = (defAct && defAct.frames && defAct.frames[0] && defAct.frames[0].file) || '';
+            const thumbList = [];
+            const pushUniq = arr => {
+              for (const u of arr) if (u && !thumbList.includes(u)) thumbList.push(u);
+            };
+            if (isDazhuang) {
+              pushUniq(resolveAssetUrls(PS.activeChar, v.id, 'e444b9ae.webp'));
+            } else if (v.avatar) {
+              pushUniq(resolveAssetUrls(PS.activeChar, v.id, v.avatar));
+            }
+            if (defFrameFile) {
+              pushUniq(resolveAssetUrls(PS.activeChar, v.id, defFrameFile));
+            }
+            pushUniq(resolveAvatarUrls(PS.activeChar, v.id));
+            if (defFrameFile) {
+              pushUniq(resolveAssetUrls(PS.activeChar, PS.charState.variant, defFrameFile));
+            }
+            const thumb = thumbList[0] || '';
+            return `
+            <div class="skin-card ${PS.charState.variant === v.id ? 'active' : ''}" data-skin="${esc(v.id)}">
+              <img src="${esc(thumb)}" data-fallbacks="${esc(JSON.stringify(thumbList))}" alt="">
+              ${esc(v.name)}
+            </div>`;
+          }).join('')}
+        </div>
+      </div>` : ''}
+      <div class="section">
+        <div class="section-title">大小</div>
+        ${bridge.isAndroid() ? '<div class="hint">安卓端的缩放统一在「首页 → 移动端」里调整。</div>'
+          : scaleRow('look-scale') + '<div class="hint">也可以在桌宠上按住 Ctrl 滚动鼠标滚轮缩放（每个角色独立记忆大小）。</div>'}
+      </div>`;
+    },
+    bind(scope) {
+      scope.querySelectorAll('[data-char]').forEach(el => {
+        el.addEventListener('click', () => {
+          const id = el.dataset.char;
+          if (PS.cfg.pet.character === id) return;
+          PS.cfg.pet.character = id;
+          syncActiveChar();
+          saveNow();
+          render();
+        });
+      });
+
+      const switchToImported = async entry => {
+        if (!entry || !entry.id) return;
+        await PS.registry.refresh();
+        PS.cfg.pet.character = entry.id;
+        syncActiveChar();
+        saveNow();
+        await render();
+        if (entry.notice) {
+          toast(`已导入「${PS.activeChar.name}」· ${entry.notice}`, 4200);
+        } else {
+          toast(`已导入角色「${PS.activeChar.name}」`);
+        }
+      };
+
+      const impDir = scope.querySelector('#btn-imp-dir');
+      if (impDir) impDir.addEventListener('click', async () => {
+        try {
+          const entry = await bridge.importCharacterFolder();
+          if (entry) await switchToImported(entry);
+        } catch (err) { toast('导入失败：' + err); }
+      });
+
+      const impZip = scope.querySelector('#btn-imp-zip');
+      if (impZip) impZip.addEventListener('click', async () => {
+        try {
+          const entry = await bridge.importCharacterZip();
+          if (entry) await switchToImported(entry);
+        } catch (err) { toast('导入失败：' + err); }
+      });
+
+      const newCharBtn = scope.querySelector('#btn-new-char');
+      if (newCharBtn) newCharBtn.addEventListener('click', () => {
+        openModalDialog({
+          title: '新建自定义角色',
+          bodyHtml: `
+            <div class="form-field">
+              <label for="new-char-name">角色名称</label>
+              <input class="input left" id="new-char-name" placeholder="例如：橘猫摩摩" autofocus>
+            </div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-top:2px;cursor:pointer">
+              <input type="checkbox" id="nc-open-cal" checked>
+              <span>创建后立即打开角色助手（自由缩放 / 锚点 / 智能抠图）</span>
+            </label>
+            <div class="hint">点击「选择图片并创建」后，请选择至少一张待机图片（支持 PNG / GIF / WebP / JPG，可多选）。</div>`,
+          footHtml: `
+            <button type="button" class="btn ghost" id="nc-cancel">取消</button>
+            <button type="button" class="btn primary" id="nc-ok">选择图片并创建</button>`,
+          onMount(dlg) {
+            dlg.querySelector('#nc-cancel').addEventListener('click', () => dlg.close('cancel'));
+            dlg.querySelector('#nc-ok').addEventListener('click', async () => {
+              const name = dlg.querySelector('#new-char-name').value.trim();
+              const openCal = dlg.querySelector('#nc-open-cal').checked;
+              if (!name) return toast('请输入角色名称');
+              try {
+                const entry = await bridge.createCharacter(name);
+                if (entry) {
+                  dlg.close('ok');
+                  await switchToImported(entry);
+                  if (openCal) bridge.openCalibrator(entry.id);
+                }
+              } catch (err) { toast('创建失败：' + err); }
+            });
+          }
+        });
+      });
+
+      const calBtn = scope.querySelector('#btn-cal');
+      if (calBtn) calBtn.addEventListener('click', () => bridge.openCalibrator(PS.activeChar.id));
+
+      const dirBtn = scope.querySelector('#btn-char-dir');
+      if (dirBtn) dirBtn.addEventListener('click', () => {
+        bridge.openCharactersDir().catch(err => toast('打开失败：' + err));
+      });
+
+      const renameBtn = scope.querySelector('#btn-rename-char');
+      if (renameBtn) renameBtn.addEventListener('click', () => {
+        openModalDialog({
+          title: '重命名角色',
+          bodyHtml: `
+            <div class="form-field">
+              <label for="rc-name">新的角色名称（ID：${esc(PS.activeChar.id)}）</label>
+              <input class="input left" id="rc-name" value="${esc(PS.activeChar.name)}" placeholder="请输入新的角色名称" autofocus>
+            </div>
+            <div class="hint">重命名不会丢失该角色的动作配置、统计与桌面位置记忆，且不能与内置「大壮」或已有角色重名。</div>`,
+          footHtml: `
+            <button type="button" class="btn ghost" id="rc-cancel">取消</button>
+            <button type="button" class="btn primary" id="rc-ok">保存名称</button>`,
+          onMount(dlg) {
+            const inp = dlg.querySelector('#rc-name');
+            inp.select();
+            const submit = async () => {
+              const nextName = inp.value.trim();
+              if (!nextName) return toast('请输入角色名称');
+              if (nextName === PS.activeChar.name) { dlg.close('cancel'); return; }
+              try {
+                await bridge.renameCharacter(PS.activeChar.id, nextName);
+                dlg.close('ok');
+                await reload();
+                await render();
+                toast(`已重命名为「${nextName}」`);
+              } catch (err) {
+                toast('重命名失败：' + err, 3200);
+              }
+            };
+            dlg.querySelector('#rc-cancel').addEventListener('click', () => dlg.close('cancel'));
+            dlg.querySelector('#rc-ok').addEventListener('click', submit);
+            inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+          }
+        });
+      });
+
+      const delBtn = scope.querySelector('#btn-del-char');
+      if (delBtn) delBtn.addEventListener('click', () => {
+        openModalDialog({
+          title: '删除角色',
+          bodyHtml: `<p style="margin:0;font-size:13px">确定删除自定义角色「<b>${esc(PS.activeChar.name)}</b>」吗？该角色目录与素材将被永久移除。</p>`,
+          footHtml: `
+            <button type="button" class="btn ghost" id="dc-cancel" autofocus>取消</button>
+            <button type="button" class="btn danger" id="dc-ok">确认删除</button>`,
+          onMount(dlg) {
+            dlg.querySelector('#dc-cancel').addEventListener('click', () => dlg.close('cancel'));
+            dlg.querySelector('#dc-ok').addEventListener('click', async () => {
+              try {
+                const delId = PS.activeChar.id;
+                await bridge.deleteCharacter(delId);
+                delete PS.cfg.chars[delId];
+                PS.cfg.pet.character = 'dazhuang';
+                dlg.close('ok');
+                await PS.registry.refresh();
+                syncActiveChar();
+                saveNow({ deleteCharId: delId });
+                await render();
+                toast('已删除角色');
+              } catch (err) { toast('删除失败：' + err); }
+            });
+          }
+        });
+      });
+
+      scope.querySelectorAll('[data-skin]').forEach(el => {
+        el.addEventListener('click', () => {
+          const v = el.dataset.skin;
+          if (PS.charState.variant === v) return;
+          PS.charState = setActiveCharState(PS.cfg, PS.activeChar, { variant: v });
+          PS.cfg.pet.skin = v;
+          saveNow();
+          render();
+        });
+      });
+      bindScaleRow(scope, 'look-scale');
+    }
+  };
+}
+

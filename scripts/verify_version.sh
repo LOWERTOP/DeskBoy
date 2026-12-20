@@ -22,6 +22,9 @@ case "$tag" in
   *-Dev.*)
     hyphen="$(echo "$tag" | sed 's/Dev\.0*\([0-9][0-9]*\)/Dev.\1/')"
     ;;
+  *-alpha*|*-beta*|*-rc*|*-pre*)
+    hyphen="$tag"
+    ;;
   *)
     dots="${core//[^.]/}"
     if [ "${#dots}" -ge 3 ]; then

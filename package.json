@@ -1,14 +1,16 @@
 {
   "name": "dazhuang",
   "private": true,
-  "version": "2.3.0-5-Dev.45",
+  "version": "3.0.0-0-Dev.1",
   "description": "大壮桌宠 · 全平台版（Windows / macOS / Android）",
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",
-    "icons": "tauri icon scripts/icon.png"
+    "icons": "tauri icon scripts/icon.png",
+    "test": "node scripts/test_seat_toggle.mjs && node scripts/test_refactor_suite.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0"
-  }
+  },
+  "type": "module"
 }

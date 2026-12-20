@@ -1,0 +1,388 @@
+// 渲染引擎微动模块（内置晃腿/敲手/害羞腮红 + 自定义区域微动缓存与共享变形）
+
+import {
+  MICRO_MOTION,
+  MICRO_MOTION_BY_SKIN,
+} from '../config.js';
+import { clamp, makeCanvas, rand } from '../shared/math.js';
+import { computeRotatedAABB, warpMicroRegionPixels } from '../shared/micro_motion.js';
+
+class MicroMotionMixin {
+  // ---------- 微动（16 档相位离屏缓存，避免每帧 GPU->CPU getImageData 回读） ----------
+  _legSwing(now, frame) {
+    const y0 = Math.min(this.petH, Math.round(this.hip * this.petH));
+    if (this.petH - y0 <= 4) return;
+    const frameIdx = frame ? frame.idx : 0;
+    const box = this.legBox(this.act, frameIdx, frame ? frame.canvas : null);
+    if (!box || box.heff <= 4 || box.x1 - box.x0 <= 2) return;
+    const bx0 = box.x0, bx1 = box.x1, heff = box.heff;
+    const bw = bx1 - bx0;
+    const normPh = (((now / LEG_PERIOD) % 1) + 1) % 1;
+    const step = Math.floor(normPh * 16) % 16;
+    const cacheKey = `${this.act}#${frameIdx}@${this.W}x${this.petH}@${this.hip.toFixed(4)}#${step}`;
+    const ctx = this.stageCtx;
+    const hit = this.legSwingCache.get(cacheKey);
+    if (hit) {
+      ctx.clearRect(bx0, y0, bw, heff);
+      ctx.drawImage(hit, bx0, y0);
+      return;
+    }
+
+    const ph = ((step + 0.5) / 16) * Math.PI * 2;
+    const half = 0.5 + 0.5 * Math.sin(ph);
+    const kL = 1 - LEG_SWING * half;
+    const kR = 1 - LEG_SWING * (1 - half);
+    const band = Math.max(2, this.W * 0.09);
+    const cx = this.W * (this.anchorX / this.CW);
+    const src = ctx.getImageData(bx0, y0, bw, heff).data;
+    const out = new Uint8ClampedArray(bw * heff * 4);
+    const tmp = new Float32Array(4), tmp2 = new Float32Array(4);
+    const sample = (cy, x, k, dst) => {
+      const sy = cy / k;
+      if (sy > heff - 1) { dst[0] = dst[1] = dst[2] = dst[3] = 0; return; }
+      const i0 = Math.floor(sy);
+      const fr = sy - i0;
+      const y0i = Math.min(i0, heff - 1);
+      const y1i = Math.min(i0 + 1, heff - 1);
+      const o0 = (y0i * bw + x) * 4, o1 = (y1i * bw + x) * 4;
+      const a0 = src[o0 + 3] / 255;
+      const a1 = src[o1 + 3] / 255;
+      const a = a0 + (a1 - a0) * fr;
+      if (a <= 1e-4) { dst[0] = dst[1] = dst[2] = dst[3] = 0; return; }
+      const w0 = (1 - fr) * a0;
+      const w1 = fr * a1;
+      dst[0] = src[o0] * w0 + src[o1] * w1;
+      dst[1] = src[o0 + 1] * w0 + src[o1 + 1] * w1;
+      dst[2] = src[o0 + 2] * w0 + src[o1 + 2] * w1;
+      dst[3] = a * 255;
+    };
+
+    const cxc = Math.round(cx - bx0);
+    const halfBand = Math.max(2, Math.round(band));
+    const xl = Math.max(0, cxc - halfBand);
+    const xr = Math.min(bw, cxc + halfBand);
+    if (xr > xl) {
+      for (let cy = 0; cy < heff; cy++) {
+        for (let x = 0; x < bw; x++) {
+          const idx = (cy * bw + x) * 4;
+          if (x < xl) {
+            sample(cy, x, kL, tmp);
+            out[idx] = tmp[0]; out[idx + 1] = tmp[1];
+            out[idx + 2] = tmp[2]; out[idx + 3] = tmp[3];
+          } else if (x >= xr) {
+            sample(cy, x, kR, tmp);
+            out[idx] = tmp[0]; out[idx + 1] = tmp[1];
+            out[idx + 2] = tmp[2]; out[idx + 3] = tmp[3];
+          } else {
+            const w = clamp((x - (cxc - halfBand)) / (halfBand * 2), 0, 1);
+            sample(cy, x, kL, tmp);
+            sample(cy, x, kR, tmp2);
+            out[idx] = tmp[0] * (1 - w) + tmp2[0] * w;
+            out[idx + 1] = tmp[1] * (1 - w) + tmp2[1] * w;
+            out[idx + 2] = tmp[2] * (1 - w) + tmp2[2] * w;
+            out[idx + 3] = tmp[3] * (1 - w) + tmp2[3] * w;
+          }
+        }
+      }
+    } else {
+      const k = (kL + kR) * 0.5;
+      for (let cy = 0; cy < heff; cy++) {
+        for (let x = 0; x < bw; x++) {
+          sample(cy, x, k, tmp);
+          const idx = (cy * bw + x) * 4;
+          out[idx] = tmp[0]; out[idx + 1] = tmp[1];
+          out[idx + 2] = tmp[2]; out[idx + 3] = tmp[3];
+        }
+      }
+    }
+    for (let i = 0; i < out.length; i += 4) {
+      const a = out[i + 3];
+      if (a > 0) {
+        out[i] = out[i] * 255 / a;
+        out[i + 1] = out[i + 1] * 255 / a;
+        out[i + 2] = out[i + 2] * 255 / a;
+      }
+    }
+    const tile = makeCanvas(bw, heff);
+    tile.getContext('2d').putImageData(new ImageData(out, bw, heff), 0, 0);
+    if (this.legSwingCache.size >= 64) this.legSwingCache.clear();
+    this.legSwingCache.set(cacheKey, tile);
+    ctx.clearRect(bx0, y0, bw, heff);
+    ctx.drawImage(tile, bx0, y0);
+  }
+
+  _handTap(now, cfg) {
+    if (now - this.handT0 >= HAND_TAP_DUR || now < this.handT0) return;
+    const p = (now - this.handT0) / HAND_TAP_DUR;
+    const amt = Math.sin(Math.PI * clamp(p, 0, 1));
+    const dy = Math.round(Math.max(1, 3 * this.effectScale()) * amt);
+    if (dy <= 0) return;
+    const boxL = (cfg && cfg.boxL) || DEFAULT_HAND_BOX_L;
+    const boxR = (cfg && cfg.boxR) || DEFAULT_HAND_BOX_R;
+    const box = this._mapNormBox(this.act, this.handSide > 0 ? boxR : boxL);
+    const x0 = Math.round(box[0] * this.W);
+    const x1 = Math.round(box[2] * this.W);
+    const y0 = Math.round(box[1] * this.petH);
+    const y1 = Math.min(Math.round(box[3] * this.petH), this.petH - dy);
+    if (x1 <= x0 || y1 <= y0 + dy) return;
+    const w = x1 - x0, h = y1 - y0;
+    const sx = this.scratchCtx;
+    sx.clearRect(0, 0, this.W, this.petH);
+    sx.drawImage(this.stage, 0, 0);
+    const ctx = this.stageCtx;
+    ctx.clearRect(x0, y0, w, h + dy);
+    ctx.drawImage(this.scratch, x0, y0, w, h, x0, y0 + dy, w, h);
+    ctx.drawImage(this.scratch, x0, y0, w, dy, x0, y0, w, dy);
+  }
+
+  _shyExtras(now, cfg, frame) {
+    if (now >= this.scratchNext && now >= this.scratchT0 + SCRATCH_DUR) {
+      this.scratchT0 = now;
+      this.scratchNext = now + SCRATCH_DUR + rand(SCRATCH_GAP[0], SCRATCH_GAP[1]);
+    }
+    const p = this.scratchT0 > 0 ? (now - this.scratchT0) / SCRATCH_DUR : 2;
+    if (p >= 0 && p <= 1) {
+      const env = Math.sin(Math.PI * p);
+      const amp = Math.max(1.5 * (this.dpr || 1), 3 * this.effectScale()) * env;
+      const ph = now * Math.PI * 2 * 5;
+      const dx = Math.round(amp * Math.sin(ph));
+      const dy = Math.round(amp * 0.8 * (Math.cos(ph) - 1));
+      if (dx || dy) {
+        const sbox = this._mapNormBox(this.act, (cfg && cfg.box) || DEFAULT_SHY_HAND_BOX);
+        const x0 = Math.max(0, Math.floor(sbox[0] * this.W));
+        const y0 = Math.max(0, Math.floor(sbox[1] * this.petH));
+        const x1 = Math.min(this.W, Math.floor(sbox[2] * this.W));
+        const y1 = Math.min(this.petH, Math.floor(sbox[3] * this.petH));
+        const w = x1 - x0, h = y1 - y0;
+        if (w >= 4 && h >= 4) {
+          const ctx = this.stageCtx;
+          const frameIdx = frame ? frame.idx : 0;
+          const useCache = !this.blinkT0 && !this.blend;
+          const cacheKey = `shy|${this.act}|${frameIdx}|${dx}|${dy}|${x0}|${y0}|${w}|${h}`;
+          if (useCache) {
+            const hit = this._lruGet(this.microCache, cacheKey);
+            if (hit && hit.tile) {
+              ctx.clearRect(x0, y0, w, h);
+              ctx.drawImage(hit.tile, x0, y0);
+              return;
+            }
+          }
+          const src = ctx.getImageData(x0, y0, w, h).data;
+          const out = new Uint8ClampedArray(src);
+          const wxArr = new Float32Array(w);
+          const wyArr = new Float32Array(h);
+          // 用完整 2π 汉宁窗让上下左右四条边界都平滑归零，消除右/下边缘接缝断层
+          for (let x = 0; x < w; x++) {
+            wxArr[x] = w > 1 ? (1 - Math.cos((x / (w - 1)) * Math.PI * 2)) * 0.5 : 0;
+          }
+          for (let y = 0; y < h; y++) {
+            wyArr[y] = h > 1 ? (1 - Math.cos((y / (h - 1)) * Math.PI * 2)) * 0.5 : 0;
+          }
+          for (let y = 0; y < h; y++) {
+            const wy = wyArr[y];
+            for (let x = 0; x < w; x++) {
+              const wgt = wy * wxArr[x];
+              const fx = clamp(x - dx * wgt, 0, w - 1);
+              const fy = clamp(y - dy * wgt, 0, h - 1);
+              const x0f = Math.floor(fx), y0f = Math.floor(fy);
+              const x1f = Math.min(w - 1, x0f + 1), y1f = Math.min(h - 1, y0f + 1);
+              const tx = fx - x0f, ty = fy - y0f;
+              const i00 = (y0f * w + x0f) * 4;
+              const i10 = (y0f * w + x1f) * 4;
+              const i01 = (y1f * w + x0f) * 4;
+              const i11 = (y1f * w + x1f) * 4;
+              const w00 = (1 - tx) * (1 - ty) * (src[i00 + 3] / 255);
+              const w10 = tx * (1 - ty) * (src[i10 + 3] / 255);
+              const w01 = (1 - tx) * ty * (src[i01 + 3] / 255);
+              const w11 = tx * ty * (src[i11 + 3] / 255);
+              const aSum = w00 + w10 + w01 + w11;
+              const di = (y * w + x) * 4;
+              if (aSum <= 1e-4) {
+                out[di] = out[di + 1] = out[di + 2] = out[di + 3] = 0;
+              } else {
+                out[di] = Math.round((src[i00] * w00 + src[i10] * w10 + src[i01] * w01 + src[i11] * w11) / aSum);
+                out[di + 1] = Math.round((src[i00 + 1] * w00 + src[i10 + 1] * w10 + src[i01 + 1] * w01 + src[i11 + 1] * w11) / aSum);
+                out[di + 2] = Math.round((src[i00 + 2] * w00 + src[i10 + 2] * w10 + src[i01 + 2] * w01 + src[i11 + 2] * w11) / aSum);
+                out[di + 3] = Math.round(clamp(aSum, 0, 1) * 255);
+              }
+            }
+          }
+          if (useCache) {
+            const tile = makeCanvas(w, h);
+            tile.getContext('2d').putImageData(new ImageData(out, w, h), 0, 0);
+            this._lruPut(this.microCache, cacheKey, { tile }, w * h * 4, 64, 16 * 1024 * 1024);
+            ctx.clearRect(x0, y0, w, h);
+            ctx.drawImage(tile, x0, y0);
+          } else {
+            ctx.putImageData(new ImageData(out, w, h), x0, y0);
+          }
+        }
+      }
+    }
+  }
+
+  _blush(now, cfg) {
+    const pulse = 0.55 + 0.45 * Math.sin(now * 1.9);
+    const ctx = this.stageCtx;
+    const tr = this.poseTransform.get(this.act);
+    const rk = tr ? (tr.rawCW * (tr.effS ?? tr.s) / this.CW) : 1;
+    const cheeks = (cfg && cfg.cheeks) || DEFAULT_SHY_CHEEK;
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-atop';
+    for (const [cxr, cyr, rr] of cheeks) {
+      const [mx, my] = this._mapNormPt(this.act, cxr, cyr);
+      const r = Math.max(3, rr * rk * this.W * (1 + 0.06 * pulse));
+      const x = mx * this.W, y = my * this.petH;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, `rgba(255,120,130,${0.30 * pulse * 0.6})`);
+      g.addColorStop(1, 'rgba(255,120,130,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+
+  // ---------- 自定义微动（区域 / 旋转 / 缩放 / 方向 / 幅度 / 周期） ----------
+  _effMicroCfg(meta, cfg, frameIdx = 0) {
+    const base = cfg || (meta && meta.effects && meta.effects.microMotion) || {};
+    const firstId = this.charSpec && this.charSpec.variants && this.charSpec.variants[0]
+      ? this.charSpec.variants[0].id : null;
+    const legacyVar = (meta && meta.legacyVariantId) || firstId;
+    const legacyShared = !!(meta && meta.legacyVariantId)
+      || (!!(meta && meta.userEdited)
+        && !Object.values((meta && meta.skinOverrides) || {}).some(o => o && o.userEdited));
+    const userEdited = legacyShared;
+    const ovMicro = meta && meta.skinOverrides && meta.skinOverrides[this.variantId]
+      ? meta.skinOverrides[this.variantId].microMotion : null;
+    let effCfg = base;
+    if (ovMicro && typeof ovMicro === 'object') {
+      // 逐帧清单存在时 null 槽位表示该帧明确无微动，不回落到顶层/共享配置
+      if (Array.isArray(ovMicro.list)) {
+        const slot = ovMicro.list[frameIdx];
+        return (slot && typeof slot === 'object') ? slot : null;
+      }
+      effCfg = ovMicro;
+    } else if (!userEdited || this.variantId !== legacyVar) {
+      const fk = Array.isArray(base.frameKeys) ? base.frameKeys[frameIdx] : this.act;
+      const bySkin = (this.charSpec && this.charSpec.builtin && this.charSpec.id === 'dazhuang'
+        && fk && MICRO_MOTION_BY_SKIN[fk]) ? MICRO_MOTION_BY_SKIN[fk][this.variantId] : null;
+      if (bySkin && (!userEdited || this.variantId !== legacyVar)) effCfg = bySkin;
+      else if (userEdited && this.variantId !== legacyVar
+        && this.charSpec && this.charSpec.builtin && this.charSpec.id === 'dazhuang') {
+        effCfg = (fk ? MICRO_MOTION[fk] : null) || null;
+      }
+      else if (Array.isArray(base.list) && base.list[frameIdx]) effCfg = base.list[frameIdx];
+    } else if (Array.isArray(base.list) && base.list[frameIdx]) {
+      effCfg = base.list[frameIdx];
+    }
+    if (effCfg === base && !Object.keys(base).length) return null;
+    return effCfg;
+  }
+
+  _microQuantizedStep(now, period) {
+    const p = Math.max(0.4, Number(period) > 0 ? Number(period) : 3);
+    const phase = ((now / p) % 1 + 1) % 1;
+    return Math.round(phase * 20) % 20;
+  }
+
+  _microMotion(now, cfg, frame) {
+    const frameIdx = frame ? frame.idx : 0;
+    const meta = this.getActionMeta(this.act);
+    const eff = this._effMicroCfg(meta, cfg, frameIdx);
+    const regions = eff && Array.isArray(eff.regions) && eff.regions.length ? eff.regions.slice(0, 8) : null;
+    if (!regions) { this._microMotionOne(now, cfg, frame); return; }
+    for (const r of regions) {
+      if (r && r.enabled !== false && Array.isArray(r.box)) this._microMotionOne(now, cfg, frame, r);
+    }
+  }
+
+  _microMotionOne(now, cfg, frame, region = null) {
+    const frameIdx = frame ? frame.idx : 0;
+    const meta = this.getActionMeta(this.act);
+    const baseCfg = this._effMicroCfg(meta, cfg, frameIdx);
+    const effCfg = region ? { ...(baseCfg || {}), ...region } : baseCfg;
+    if (!effCfg || effCfg.enabled === false) return;
+    const rawBox = Array.isArray(effCfg.box) && effCfg.box.length >= 4
+      ? effCfg.box : [0.30, 0.52, 0.70, 0.98];
+    const box = this._mapImageNormBox(this.act, frameIdx, rawBox);
+    const x0 = Math.floor(box[0] * this.W);
+    const y0 = Math.floor(box[1] * this.petH);
+    const x1 = Math.ceil(box[2] * this.W);
+    const y1 = Math.ceil(box[3] * this.petH);
+    const w = x1 - x0, h = y1 - y0;
+    if (w < 4 || h < 4) return;
+    if (x1 <= 0 || y1 <= 0 || x0 >= this.W || y0 >= this.petH) return;
+    const angleDeg = Number.isFinite(Number(effCfg.angle))
+      ? Number(effCfg.angle)
+      : (rawBox.length >= 5 && Number.isFinite(Number(rawBox[4])) ? Number(rawBox[4]) : 0);
+    const trM = (() => { const fr = this.actionFrames.get(this.act); return (fr && fr[frameIdx] && fr[frameIdx].transform) || this.poseTransform.get(this.act) || {}; })();
+    const adjAngle = (trM.flipX ? -angleDeg : angleDeg) + (Number(trM.rot) || 0) * (trM.flipX ? -1 : 1);
+    const rad = adjAngle * Math.PI / 180;
+    const hasRot = Math.abs(adjAngle) >= 0.25;
+    const cx = x0 + w * 0.5, cy = y0 + h * 0.5;
+    const mode = ['sway', 'nod', 'rotate', 'breath'].includes(effCfg.mode) ? effCfg.mode : 'sway';
+    const rawAmp = Number(effCfg.amp) > 0 ? Number(effCfg.amp) : 6;
+    const amp = Math.max(0.5 * (this.dpr || 1), rawAmp * this.effectScale());
+    const period = Math.max(0.4, Number(effCfg.period) > 0 ? Number(effCfg.period) : 3);
+    const qStep = this._microQuantizedStep(now, period);
+    const ph = (qStep / 20) * Math.PI * 2;
+    const s = Math.sin(ph);
+    const ctx = this.stageCtx;
+    // 上下点头自动判定固定端：选区在下半身（如坐姿小腿 y0+y1>1）固定膝盖上沿 (v=0) 防穿帮，上半身（如点头）固定颈部下沿 (1-v)
+    const nodTopHinge = (rawBox[1] + rawBox[3]) > 1.0;
+    const dx = mode === 'sway' ? Math.round(amp * s) : 0;
+    const dy = mode === 'nod' ? Math.round(amp * s) : 0;
+    const rotRad = mode === 'rotate' ? (rawAmp * s * Math.PI / 180) : 0;
+    const breathDelta = mode === 'breath' ? (0.03 * s * Math.min(4, rawAmp / 4)) : 0;
+    if (mode === 'sway' || mode === 'nod') {
+      if (!dx && !dy) return;
+    } else if (Math.abs(s) < 1e-4) {
+      return;
+    }
+
+    const cosA = hasRot ? Math.cos(rad) : 1;
+    const sinA = hasRot ? Math.sin(rad) : 0;
+    const { ax0, ay0, aw, ah } = computeRotatedAABB(cx, cy, w, h, cosA, sinA, this.W, this.petH);
+    if (aw < 4 || ah < 4) return;
+
+    const useCache = !this.blinkT0 && !this.blend;
+    const cacheKey = `mms|${this.act}|${frameIdx}|${mode}|${qStep}|${Math.round(rawAmp * 10)}|${Math.round(adjAngle * 2)}|${ax0}|${ay0}|${aw}|${ah}|${nodTopHinge ? 1 : 0}`;
+    if (useCache) {
+      const hit = this._lruGet(this.microCache, cacheKey);
+      if (hit && hit.tile) {
+        ctx.clearRect(ax0, ay0, aw, ah);
+        ctx.drawImage(hit.tile, ax0, ay0);
+        return;
+      }
+    }
+    const src = ctx.getImageData(ax0, ay0, aw, ah).data;
+    const out = warpMicroRegionPixels(src, {
+      ax0, ay0, aw, ah,
+      cx, cy, bw: w, bh: h,
+      cosA, sinA,
+      mode, dx, dy, rotRad, breathDelta,
+      nodTopHinge,
+    });
+    if (useCache) {
+      const tile = makeCanvas(aw, ah);
+      tile.getContext('2d').putImageData(new ImageData(out, aw, ah), 0, 0);
+      this._lruPut(this.microCache, cacheKey, { tile }, aw * ah * 4, 64, 16 * 1024 * 1024);
+      ctx.clearRect(ax0, ay0, aw, ah);
+      ctx.drawImage(tile, ax0, ay0);
+    } else {
+      ctx.putImageData(new ImageData(out, aw, ah), ax0, ay0);
+    }
+  }
+
+
+}
+
+export function attachMicroMotion(EngineClass) {
+  for (const name of Object.getOwnPropertyNames(MicroMotionMixin.prototype)) {
+    if (name === 'constructor') continue;
+    EngineClass.prototype[name] = MicroMotionMixin.prototype[name];
+  }
+}

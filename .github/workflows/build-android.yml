@@ -87,9 +87,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          # 本仓库所有版本（含 -dev 后缀）一律发正式发行版，不标 Pre-release
+          PRERELEASE="false"
+          if echo "$TAG" | grep -Eiq -- '-(alpha|beta|rc|pre|dev)'; then
+            PRERELEASE="true"
+          fi
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "DaZhuang $TAG" --notes "DaZhuang $TAG release" || true
+            if [ "$PRERELEASE" = "true" ]; then
+              gh release create "$TAG" --prerelease --title "DaZhuang $TAG" --notes "DaZhuang $TAG pre-release" || true
+            else
+              gh release create "$TAG" --title "DaZhuang $TAG" --notes "DaZhuang $TAG release" || true
+            fi
           fi
           gh release upload "$TAG" dist-assets/DaZhuang.apk --clobber
-          gh release edit "$TAG" --prerelease=false --draft=false --title "DaZhuang $TAG"
+          gh release edit "$TAG" --prerelease="$PRERELEASE" --draft=false --title "DaZhuang $TAG"
