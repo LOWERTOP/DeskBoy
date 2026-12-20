@@ -1010,8 +1010,11 @@ function buildExportManifest(variantIds = null) {
         if (f.flipX) fo.flipX = true;
         if (f.flipY) fo.flipY = true;
         if (f.noLegacyRef) fo.noLegacyRef = true;
-        if (Array.isArray(f.refSize) && f.refSize.length >= 2) {
+        if (!f.noLegacyRef && Array.isArray(f.refSize) && f.refSize.length >= 2) {
           fo.refSize = [Math.round(f.refSize[0]), Math.round(f.refSize[1])];
+        }
+        if (Number.isFinite(Number(f.proxySize)) && Number(f.proxySize) > 0) {
+          fo.proxySize = Math.round(Number(f.proxySize));
         }
         return fo;
       }),
@@ -1019,12 +1022,53 @@ function buildExportManifest(variantIds = null) {
       effects: a.effects
     };
     if (a.userEdited) obj.userEdited = true;
-    if (a.skinOverrides && Object.keys(a.skinOverrides).length) {
-      obj.skinOverrides = Array.isArray(variantIds) && variantIds.length
-        ? Object.fromEntries(Object.entries(a.skinOverrides).filter(([vid]) => variantIds.includes(vid)))
-        : a.skinOverrides;
-      if (!Object.keys(obj.skinOverrides).length) delete obj.skinOverrides;
+    const mergedOverrides = {};
+    if (a.skinOverrides && typeof a.skinOverrides === 'object') {
+      for (const [vid, ov] of Object.entries(a.skinOverrides)) {
+        if (!ov || (Array.isArray(variantIds) && variantIds.length && !variantIds.includes(vid))) continue;
+        mergedOverrides[vid] = JSON.parse(JSON.stringify(ov));
+      }
     }
+    // 导出内置大壮 ZIP 时会移除 builtin 并重命名 id，必须把内置皮肤表中的眨眼/微动基线物化到 skinOverrides，
+    // 否则重新导入后 isBuiltinDazhuang() 为 false，未手动覆盖过的变体都会丢失专属选区导致漂移。
+    if (isBuiltinDazhuang()) {
+      const fks = Array.isArray(a.blink && a.blink.frameKeys) && a.blink.frameKeys.length
+        ? a.blink.frameKeys
+        : [a.id];
+      for (const v of exportVariants) {
+        const vid = v.id;
+        const curOv = mergedOverrides[vid] ? mergedOverrides[vid] : {};
+        let touched = !!mergedOverrides[vid];
+        const hasEyeOv = curOv.blink && (curOv.blink.mode === 'off'
+          || Array.isArray(curOv.blink.eyeFixed) || Array.isArray(curOv.blink.eyeFixedList));
+        if (!hasEyeOv) {
+          if (fks.length > 1) {
+            const list = fks.map(fk => (fk && EYE_FIXED_BY_SKIN[fk] && EYE_FIXED_BY_SKIN[fk][vid]) || null);
+            if (list.some(Boolean)) {
+              curOv.blink = { ...(curOv.blink || {}), mode: 'auto', eyeFixedList: list.map(x => x ? x.map(r => r.slice()) : null) };
+              touched = true;
+            }
+          } else {
+            const fk0 = fks[0];
+            const eye0 = fk0 && EYE_FIXED_BY_SKIN[fk0] && EYE_FIXED_BY_SKIN[fk0][vid];
+            if (Array.isArray(eye0)) {
+              curOv.blink = { ...(curOv.blink || {}), mode: 'auto', eyeFixed: eye0.map(r => r.slice()) };
+              touched = true;
+            }
+          }
+        }
+        if (!curOv.microMotion) {
+          const fk0 = fks[0];
+          const mm0 = fk0 && MICRO_MOTION_BY_SKIN[fk0] && MICRO_MOTION_BY_SKIN[fk0][vid];
+          if (mm0) {
+            curOv.microMotion = JSON.parse(JSON.stringify(mm0));
+            touched = true;
+          }
+        }
+        if (touched) mergedOverrides[vid] = curOv;
+      }
+    }
+    if (Object.keys(mergedOverrides).length) obj.skinOverrides = mergedOverrides;
     if (a.grabPoint) obj.grabPoint = { x: Math.round(a.grabPoint.x), y: Math.round(a.grabPoint.y) };
     if (a.projectile) obj.projectile = a.projectile;
     return obj;
@@ -4393,6 +4437,7 @@ async function replaceCurrentImageFile(file) {
     f.noLegacyRef = true;
     delete f.refSize;
   }
+  f.proxySize = RUNTIME_PROXY_SIZE;
   if (curSpec.blobMap instanceof Map) {
     curSpec.blobMap.set(newRel, url);
     curSpec.blobMap.set(newRel.toLowerCase(), url);
@@ -4408,6 +4453,7 @@ async function replaceCurrentImageFile(file) {
   act.userEdited = true;
   const slot = ensureWritableFrameParams(act, safeIdx);
   slot.noLegacyRef = true;
+  slot.proxySize = RUNTIME_PROXY_SIZE;
   delete slot.refSize;
   if (prevW > 0 && prevH > 0 && (prevW !== canvas.width || prevH !== canvas.height)) {
     const prevS = Number.isFinite(prevParams.s) && prevParams.s > 0 ? prevParams.s : 1.0;
@@ -4589,9 +4635,9 @@ async function importFramesToCurrentAction(fileList) {
         if (!Number.isFinite(ay)) ay = fit.ay;
         if (!Number.isFinite(s)) s = fit.s;
       }
-      act.frames.push({ file: rel, ax, ay, s, dur, noLegacyRef: true });
+      act.frames.push({ file: rel, ax, ay, s, dur, noLegacyRef: true, proxySize: RUNTIME_PROXY_SIZE });
       const slot = ensureWritableFrameParams(act, frameIdx);
-      slot.ax = ax; slot.ay = ay; slot.s = s; slot.noLegacyRef = true;
+      slot.ax = ax; slot.ay = ay; slot.s = s; slot.noLegacyRef = true; slot.proxySize = RUNTIME_PROXY_SIZE;
       added++;
     }
   }
@@ -5635,7 +5681,10 @@ $('btnExportZip').onclick = async () => {
         } catch (_) {}
       }
       if (canvasFallback) {
-        markAdded(); entries.push({ path: zipPath, data: await canvasToPngBytes(canvasFallback) });
+        const bytes = /\.webp$/i.test(zipPath)
+          ? (await canvasToRuntimeProxyBytes(canvasFallback)).bytes
+          : await canvasToPngBytes(canvasFallback);
+        markAdded(); entries.push({ path: zipPath, data: bytes });
         return;
       }
       missingAssets.push(zipPath);
