@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.02');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.03');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -345,6 +345,109 @@ await test('运行时冒烟：pet/ 全部模块导入与关键常量（HOLD_RING
   const mainSrc = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
   assert.ok(mainSrc.includes('HOLD_RING_LEN') && mainSrc.split('\n').slice(0, 10).some(l => l.includes('HOLD_RING_LEN')),
     'pet/main.js 必须导入 HOLD_RING_LEN');
+});
+
+// 14. 回归测试（Bug 1）：768×768 代理图与用户显式体型缩放与角色助手 1:1 一致（不被 1.85x 静默压小）
+await test('回归测试：768 代理图大体型缩放（如 s=1.65）与多变体同名覆盖不被引擎静默压小', async () => {
+  const { Engine } = await import('../src/js/engine/engine.js');
+  // 桩 Image/fetch 使 Engine.load 可在 Node 中走完真实帧解析与缩放链路
+  const origImage = globalThis.Image;
+  const origCreateObj = globalThis.URL && globalThis.URL.createObjectURL;
+  class FakeImg {
+    constructor() { this.naturalWidth = 768; this.naturalHeight = 768; this.width = 768; this.height = 768; }
+    set src(v) { this._src = v; queueMicrotask(() => this.onload && this.onload()); }
+    get src() { return this._src || ''; }
+  }
+  globalThis.Image = FakeImg;
+  try {
+    const canvas = document.createElement('canvas');
+    const eng = new Engine(canvas);
+    let syncCalled = 0;
+    eng._onDragSpinPadSync = () => { syncCalled++; };
+    const spec = {
+      id: 'test_scale_char',
+      name: 'ScaleTest',
+      builtin: false,
+      rev: 1,
+      defaultScale: 0.35,
+      defaultAction: 'hang',
+      canvas: { width: 600, height: 712, anchorX: 284, anchorY: 496, headTopY: 125, feetY: 605 },
+      variants: [{ id: 'v1', name: 'V1', dir: '' }, { id: 'v2', name: 'V2', dir: '' }],
+      bindings: { default: 'hang', drag: 'hang' },
+      actions: [{
+        id: 'hang',
+        label: '挂起',
+        category: 'idle',
+        playback: 'loop',
+        frameDur: 0.24,
+        dwell: [4, 8],
+        userEdited: true,
+        frames: [{ file: 'hang.webp', ax: 384, ay: 384, s: 1.0 }],
+        skinOverrides: {
+          // 同名 webp 替换：未写 skinPose.file，但写了 noLegacyRef/proxySize/s=1.65
+          v1: { ax: 384, ay: 384, s: 1.65, noLegacyRef: true, proxySize: 768, userEdited: true }
+        },
+        blink: { mode: 'off' },
+        effects: {}
+      }]
+    };
+    await eng.load(spec, 'v1', { assetRoot: 'assets' });
+    const tr = eng.poseTransform.get('hang');
+    assert.ok(tr, 'poseTransform 应包含 hang 动作');
+    assert.ok(Math.abs(tr.s - 1.65) < 1e-6, `期望运行时体型 s=1.65 与预览一致，实际得到 ${tr.s}`);
+    assert.ok(Math.abs(tr.effS - 1.65) < 1e-6, `期望 effS=1.65（代理图不误判 isHiRes），实际得到 ${tr.effS}`);
+    assert.equal(typeof eng._onDragSpinPadSync, 'function', 'Engine.load 不得清空已注册的 _onDragSpinPadSync 回调');
+    eng.dragging = true;
+    eng.resize(true);
+    assert.equal(syncCalled, 1, '拖拽中 resize 应触发已保留的 _onDragSpinPadSync');
+  } finally {
+    globalThis.Image = origImage;
+    if (origCreateObj && globalThis.URL) globalThis.URL.createObjectURL = origCreateObj;
+  }
+});
+
+// 15. 回归测试（Bug 2）：拖拽补边 deferShift 立即清屏、序列号防竞态、松手先切动作再缩窗
+await test('回归测试：拖拽补边 deferShift 立即清空旧位图、序列号防过期提交且松手先切动作再缩窗', async () => {
+  const { Engine } = await import('../src/js/engine/engine.js');
+  const canvas = document.createElement('canvas');
+  let clearCount = 0;
+  const origGetCtx = canvas.getContext.bind(canvas);
+  canvas.getContext = (...args) => {
+    const ctx = origGetCtx(...args);
+    const origClear = ctx.clearRect.bind(ctx);
+    ctx.clearRect = (...cArgs) => { clearCount++; return origClear(...cArgs); };
+    return ctx;
+  };
+  const eng = new Engine(canvas);
+  eng.CW = 600; eng.CH = 712;
+  eng.resize();
+  clearCount = 0;
+  const r1 = eng.setDragSpinPad(true, { deferShift: true });
+  assert.equal(r1.changed, true);
+  assert.ok(r1.seq > 0, 'setDragSpinPad 应返回递增 seq');
+  assert.ok(clearCount >= 1, 'deferShift=true 时必须立即 clearRect 清空旧姿态像素');
+  assert.equal(eng._dragPadDeferred, true);
+  // 模拟快速松手产生新 seq 后，旧 seq 的异步 commit 被忽略
+  const r2 = eng.setDragSpinPad(false, { deferShift: true });
+  assert.equal(r2.changed, true);
+  assert.ok(r2.seq > r1.seq);
+  eng.commitDragSpinPadCanvas(1.0, r1.seq);
+  assert.equal(eng._dragPadDeferred, true, '过期 seq 的 commitDragSpinPadCanvas 必须被忽略');
+  eng.commitDragSpinPadCanvas(1.0, r2.seq);
+  assert.equal(eng._dragPadDeferred, false, '最新 seq 的 commitDragSpinPadCanvas 应正常解除延迟');
+
+  // 源码顺序守卫：onPointerUp / abortDrag / finishRingDrag 均须先切换动作再调用 syncDragSpinPad(false)
+  const physSrc = fs.readFileSync(path.join(root, 'src/js/pet/physics.js'), 'utf8');
+  const upBody = physSrc.slice(physSrc.indexOf('export function onPointerUp'), physSrc.indexOf('export function noteTap'));
+  assert.ok(upBody.indexOf('engine.setAction(') > 0 && upBody.indexOf('engine.setAction(') < upBody.indexOf('syncDragSpinPad(false)'),
+    'onPointerUp 必须先 engine.setAction 再 syncDragSpinPad(false)');
+  const abortBody = physSrc.slice(physSrc.indexOf('export function abortDrag'), physSrc.indexOf('export function startHold'));
+  assert.ok(abortBody.indexOf('engine.setAction(') > 0 && abortBody.indexOf('engine.setAction(') < abortBody.indexOf('syncDragSpinPad(false)'),
+    'abortDrag 必须先 engine.setAction 再 syncDragSpinPad(false)');
+  const ringSrc = fs.readFileSync(path.join(root, 'src/js/pet/ring.js'), 'utf8');
+  const ringEnd = ringSrc.slice(ringSrc.indexOf('export function finishRingDrag'));
+  assert.ok(ringEnd.indexOf('engine.setAction(') > 0 && ringEnd.indexOf('engine.setAction(') < ringEnd.indexOf('syncDragSpinPad(false)'),
+    'finishRingDrag 必须先 engine.setAction 再 syncDragSpinPad(false)');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);

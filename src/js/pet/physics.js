@@ -566,9 +566,6 @@ export function onPointerUp(e) {
   S.dragPolling = false;
   engine.dragging = false;
   engine.resetDragPendulum();
-  syncDragSpinPad(false);
-  S.maskForce = true;
-  bridge.setDragging(false);
   const snapped = !!(S.snap && wasMoved);
   if (snapped) {
     S.attached = S.snap.kind === 'taskbar' ? { kind: 'taskbar' } : { kind: 'window', id: (S.snap.rect && S.snap.rect.id) || 0 };
@@ -591,16 +588,23 @@ export function onPointerUp(e) {
   const speed = Math.hypot(vx, vy);
   const s = currentScale();
   const flyAct = engine.resolveBinding('throwFly');
-  if (wasMoved && flyAct && speed > THROW_MIN * s) {
+  const willThrow = !!(wasMoved && flyAct && speed > THROW_MIN * s);
+  // 先切回松手后的目标动作（零淡入），再收起旋转补边与缩窗，彻底杜绝松手瞬间旧抓取图右下角闪现/裁切
+  if (willThrow) {
+    engine.setAction(flyAct, now(), { dwell: 1e9, dur: 0 });
+  } else if (!S.remind && (wasMoved || (grab && grab.wasPhys))) {
+    engine.setAction(pickUserLoopAction(S.dragPrev), now(), { dwell: 2.5, dur: 0 });
+  }
+  syncDragSpinPad(false);
+  S.maskForce = true;
+  bridge.setDragging(false);
+  if (willThrow) {
     startThrow(vx, vy);
   } else {
     if (!wasMoved && grab && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
       moveWindow(grab.startX, grab.startY);
     }
     if (!wasMoved) noteTap();
-    if (!S.remind && (wasMoved || (grab && grab.wasPhys))) {
-      engine.setAction(pickUserLoopAction(S.dragPrev), now(), { dwell: 2.5 });
-    }
     S.followPausedUntil = now() + 0.35;
     S.cfg.pet.x = S.x;
     S.cfg.pet.y = S.y;
@@ -644,6 +648,9 @@ export function abortDrag() {
   S.dragPolling = false;
   engine.dragging = false;
   engine.resetDragPendulum();
+  if (!S.remind && (wasMoved || (grab && grab.wasPhys))) {
+    engine.setAction(pickUserLoopAction(S.dragPrev), now(), { dwell: 2.5, dur: 0 });
+  }
   syncDragSpinPad(false);
   S.maskForce = true;
   bridge.setDragging(false);
@@ -663,9 +670,6 @@ export function abortDrag() {
   }
   if (!wasMoved && grab && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
     moveWindow(grab.startX, grab.startY);
-  }
-  if (!S.remind && (wasMoved || (grab && grab.wasPhys))) {
-    engine.setAction(pickUserLoopAction(S.dragPrev), now(), { dwell: 2.5 });
   }
   S.followPausedUntil = now() + 0.35;
   S.cfg.pet.x = S.x;
