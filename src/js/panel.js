@@ -11,7 +11,7 @@ import {
 
 const PAGES = [
   ['home', '首页'], ['look', '外观'], ['actions', '动作'],
-  ['remind', '提醒'], ['setup', '设置']
+  ['calibrator', '角色助手'], ['remind', '提醒'], ['setup', '设置']
 ];
 let scrollToRingAfterRender = false;
 
@@ -229,6 +229,7 @@ export async function initPanel(container, opts = {}) {
   const text = env && env.config !== undefined ? env.config : await bridge.loadConfig();
   cfg = loadConfig(text, []);
   syncActiveChar();
+  await syncAutostartFromSystem();
   await render();
   applyDprZoom();
   bridge.on('panel-open', async p => {
@@ -308,6 +309,11 @@ export async function initPanel(container, opts = {}) {
   });
 }
 
+async function syncAutostartFromSystem() {
+  if (!bridge.isDesktop() || !cfg || !cfg.pet) return;
+  const actual = await bridge.getAutostart().catch(() => null);
+  if (actual !== null && actual !== undefined) cfg.pet.autostart = actual ? 1 : 0;
+}
 let reloadChain = Promise.resolve();
 function reload() {
   // 串行：panel-open 与 characters-changed 并发 reload 时，registry.refresh
@@ -319,6 +325,7 @@ function reload() {
       const text = await bridge.loadConfig();
       cfg = loadConfig(text, []);
       syncActiveChar();
+      await syncAutostartFromSystem();
     } catch (e) { /* 忽略读取失败 */ }
   };
   reloadChain = reloadChain.then(run, run);
@@ -508,6 +515,12 @@ function save(opts = {}) {
 function switchPage(p) {
   if (endHoverPreview) endHoverPreview();
   cancelHotkeyCapture();
+  if (p === 'calibrator') {
+    page = 'calibrator';
+    render();
+    if (bridge.isDesktop()) bridge.openCalibrator(activeChar.id);
+    return;
+  }
   if (p === 'ring') {
     page = 'setup';
     scrollToRingAfterRender = true;
@@ -559,7 +572,7 @@ async function render() {
 
   const content = rootEl.querySelector('#content');
   const build = {
-    home: renderHome, actions: renderActions, look: renderLook,
+    home: renderHome, actions: renderActions, calibrator: renderCalibrator, look: renderLook,
     remind: renderRemind, ring: renderRing, setup: renderSetup, help: renderHelp
   }[page] || renderHome;
   const view = build();
@@ -956,6 +969,25 @@ function openActionEditorModal(existingAct) {
       });
     }
   });
+}
+
+function renderCalibrator() {
+  return {
+    html() {
+      return `
+      <div class="section">
+        <div class="section-title">角色助手</div>
+        <div class="hint" style="margin-bottom:10px">在独立无限画布编辑器中调整锚点、抓点、眨眼/微动选区、替换按皮肤独立的素材并导出角色包。</div>
+        <div class="btn-row">
+          <button class="btn primary" id="btn-launch-calibrator">打开角色助手</button>
+        </div>
+      </div>`;
+    },
+    bind(scope) {
+      const btn = scope.querySelector('#btn-launch-calibrator');
+      if (btn) btn.addEventListener('click', () => bridge.openCalibrator(activeChar.id));
+    }
+  };
 }
 
 function renderActions() {

@@ -2,7 +2,7 @@
 import { bridge } from './bridge.js';
 import {
   DEFAULT_SKIN, POSE_LAYOUT, POSE_LAYOUT_BY_SKIN, STRUGGLE_GRAB_BY_SKIN,
-  EYE_FIXED, EYE_FIXED_BY_SKIN, MICRO_MOTION, MICRO_MOTION_BY_SKIN
+  EYE_FIXED, EYE_FIXED_BY_SKIN, MICRO_MOTION, MICRO_MOTION_BY_SKIN, loadConfig, getActiveCharState
 } from './config.js';
 import {
   BUILTIN_DAZHUANG, BINDING_SLOTS, CharacterRegistry,
@@ -37,6 +37,23 @@ let curFrameIdx = 0;
 let zoom = 1.5;
 let editorCam = { panX: 0, panY: 0, dpr: 1, vw: 0, vh: 0 };
 let seatCam = { panX: 0, panY: 0, dpr: 1, vw: 0, vh: 0 };
+let livePetScale = null;
+async function refreshLivePetScale() {
+  try {
+    const t = window.__TAURI__;
+    if (t && t.core && typeof t.core.invoke === 'function') {
+      const text = await t.core.invoke('load_config');
+      const cfg = loadConfig(typeof text === 'string' ? text : '', []);
+      const st = getActiveCharState(cfg, { id: cfg.pet.character || 'dazhuang' });
+      const raw = Number(st && st.scale !== undefined ? st.scale : cfg.pet.scale);
+      if (Number.isFinite(raw) && raw > 0.05 && raw <= 5) {
+        livePetScale = raw;
+        return;
+      }
+    }
+  } catch (_) {}
+}
+refreshLivePetScale();
 let spacePanKeyDown = false;
 let editorPanDrag = null;
 let seatPanDrag = null;
@@ -2518,8 +2535,10 @@ function renderActionList() {
         <div class="pose-coord">(${axStr}, ${ayStr}) · s=${sStr}</div>
       </div>
       ${total > 1 ? `<div class="pose-ord-btns">
+        <button type="button" data-move="top" title="置顶"${idx === 0 ? ' disabled' : ''}>⤒</button>
         <button type="button" data-move="-1" title="上移"${idx === 0 ? ' disabled' : ''}>↑</button>
         <button type="button" data-move="1" title="下移"${idx === total - 1 ? ' disabled' : ''}>↓</button>
+        <button type="button" data-move="bottom" title="置底"${idx === total - 1 ? ' disabled' : ''}>⤓</button>
       </div>` : ''}`;
     bindThumbFallback(item.querySelector('img'), thumbUrls, curSpec, f0.file);
     item.onclick = () => selectAction(act.id);
@@ -2530,8 +2549,10 @@ function renderActionList() {
     item.querySelectorAll('[data-move]').forEach(btn => {
       btn.onclick = ev => {
         ev.stopPropagation();
-        const dir = Number(btn.dataset.move) || 0;
-        reorderActionByIndex(idx, idx + dir);
+        const mv = btn.dataset.move;
+        if (mv === 'top') reorderActionByIndex(idx, 0);
+        else if (mv === 'bottom') reorderActionByIndex(idx, total - 1);
+        else reorderActionByIndex(idx, idx + (Number(mv) || 0));
       };
     });
     if (total > 1) {
@@ -3284,11 +3305,22 @@ function drawMicroOverlays(ctx, mf) {
     drawOBB(item.obb, item.color, item.label, true); // 直接选取：始终显示手柄
   }
   if (boxInteract && boxInteract.op === 'create') {
-    const x0 = Math.min(boxInteract.x0, boxInteract.x1);
-    const y0 = Math.min(boxInteract.y0, boxInteract.y1);
-    const x1 = Math.max(boxInteract.x0, boxInteract.x1);
-    const y1 = Math.max(boxInteract.y0, boxInteract.y1);
-    drawOBB({ cx: (x0 + x1) * 0.5, cy: (y0 + y1) * 0.5, w: x1 - x0, h: y1 - y0, deg: 0 }, '#ffffff', '拖动中', false);
+    const v = editorView;
+    const rotDeg = v ? (Number(v.rot) || 0) : 0;
+    if (rotDeg && Number.isFinite(boxInteract.cx0) && Number.isFinite(boxInteract.cx1)) {
+      const ccx = (boxInteract.cx0 + boxInteract.cx1) * 0.5;
+      const ccy = (boxInteract.cy0 + boxInteract.cy1) * 0.5;
+      const [icx, icy] = canvasToImgPt(ccx, ccy);
+      const cw = Math.abs(boxInteract.cx1 - boxInteract.cx0) / Math.max(1e-6, editorK());
+      const ch = Math.abs(boxInteract.cy1 - boxInteract.cy0) / Math.max(1e-6, editorK());
+      drawOBB({ cx: icx, cy: icy, w: cw, h: ch, deg: (v.flipX ^ v.flipY) ? rotDeg : -rotDeg }, '#ffffff', '拖动中', false);
+    } else {
+      const x0 = Math.min(boxInteract.x0, boxInteract.x1);
+      const y0 = Math.min(boxInteract.y0, boxInteract.y1);
+      const x1 = Math.max(boxInteract.x0, boxInteract.x1);
+      const y1 = Math.max(boxInteract.y0, boxInteract.y1);
+      drawOBB({ cx: (x0 + x1) * 0.5, cy: (y0 + y1) * 0.5, w: x1 - x0, h: y1 - y0, deg: 0 }, '#ffffff', '拖动中', false);
+    }
   }
 }
 
@@ -3566,7 +3598,7 @@ async function drawSeatPreview() {
   }
   if (!Number.isFinite(bx0)) { bx0 = 0; by0 = 0; bx1 = cv.width; by1 = cv.anchorY; }
   const winTaskbarLogicalH = 48;
-  const charScaleRef = Math.max(0.25, Number(curSpec.defaultScale) || 1.0);
+  const charScaleRef = Math.max(0.1, Number(livePetScale) || Number(curSpec.defaultScale) || 0.35);
   const taskbarWorldH = winTaskbarLogicalH / charScaleRef;
   const shelfMargin = Math.max(taskbarWorldH + 10, 58);
   const halfW = Math.max(140, cv.anchorX - bx0, bx1 - cv.anchorX);
@@ -4252,14 +4284,18 @@ async function applyPointClick(px, py, isDown, ev = null) {
       }
       selectedBox = null;
       syncMicroInputs();
-      boxInteract = { op: 'create', mode: editMode, x0: px, y0: py, x1: px, y1: py, mf };
+      const [cx0, cy0] = imgToCanvasPt(px, py);
+      boxInteract = { op: 'create', mode: editMode, x0: px, y0: py, x1: px, y1: py, cx0, cy0, cx1: cx0, cy1: cy0, mf };
       drawEditor();
       return;
     }
     if (!boxInteract) return;
     if (boxInteract.op === 'create') {
+      const [cx1, cy1] = imgToCanvasPt(px, py);
       boxInteract.x1 = px;
       boxInteract.y1 = py;
+      boxInteract.cx1 = cx1;
+      boxInteract.cy1 = cy1;
       drawEditor();
       return;
     }
@@ -4573,10 +4609,26 @@ async function finishBoxCreate(drag) {
   const media = await getActionMedia(curSpec, curVariant, act);
   const mf = media[Math.min(curFrameIdx, media.length - 1)];
   if (!mf) return;
-  const x0 = clamp(Math.min(drag.x0, drag.x1), -mf.w * 0.5, mf.w * 1.5);
-  const y0 = clamp(Math.min(drag.y0, drag.y1), -mf.h * 0.5, mf.h * 1.5);
-  const x1 = clamp(Math.max(drag.x0, drag.x1), -mf.w * 0.5, mf.w * 1.5);
-  const y1 = clamp(Math.max(drag.y0, drag.y1), -mf.h * 0.5, mf.h * 1.5);
+  const v = editorView;
+  const rotDeg = v ? (Number(v.rot) || 0) : 0;
+  let x0, y0, x1, y1, boxAngle = 0;
+  if (rotDeg && Number.isFinite(drag.cx0) && Number.isFinite(drag.cx1)) {
+    const ccx = (drag.cx0 + drag.cx1) * 0.5;
+    const ccy = (drag.cy0 + drag.cy1) * 0.5;
+    const [icx, icy] = canvasToImgPt(ccx, ccy);
+    const w = Math.abs(drag.cx1 - drag.cx0) / Math.max(1e-6, editorK());
+    const h = Math.abs(drag.cy1 - drag.cy0) / Math.max(1e-6, editorK());
+    x0 = clamp(icx - w * 0.5, -mf.w * 0.5, mf.w * 1.5);
+    x1 = clamp(icx + w * 0.5, -mf.w * 0.5, mf.w * 1.5);
+    y0 = clamp(icy - h * 0.5, -mf.h * 0.5, mf.h * 1.5);
+    y1 = clamp(icy + h * 0.5, -mf.h * 0.5, mf.h * 1.5);
+    boxAngle = Math.round(((v.flipX ^ v.flipY) ? rotDeg : -rotDeg) * 10) / 10;
+  } else {
+    x0 = clamp(Math.min(drag.x0, drag.x1), -mf.w * 0.5, mf.w * 1.5);
+    y0 = clamp(Math.min(drag.y0, drag.y1), -mf.h * 0.5, mf.h * 1.5);
+    x1 = clamp(Math.max(drag.x0, drag.x1), -mf.w * 0.5, mf.w * 1.5);
+    y1 = clamp(Math.max(drag.y0, drag.y1), -mf.h * 0.5, mf.h * 1.5);
+  }
   if (x1 - x0 < 4 || y1 - y0 < 4) {
     setToast('框太小了，请重新拖一个范围', true);
     drawEditor();
@@ -4589,7 +4641,7 @@ async function finishBoxCreate(drag) {
     if (slot.regions.length >= 8) { setToast('微动选区最多 8 个', true); drawEditor(); return; }
     const prevReg = slot.regions[slot.regions.length - 1] || {};
     slot.regions.push({ enabled: true, mode: prevReg.mode || slot.mode || 'sway',
-      amp: prevReg.amp || slot.amp || 6, period: prevReg.period || slot.period || 3, angle: 0,
+      amp: prevReg.amp || slot.amp || 6, period: prevReg.period || slot.period || 3, angle: boxAngle,
       box: [Math.round((x0 / mf.w) * 1000) / 1000, Math.round((y0 / mf.h) * 1000) / 1000,
         Math.round((x1 / mf.w) * 1000) / 1000, Math.round((y1 / mf.h) * 1000) / 1000] });
     slot.enabled = true;
@@ -4598,7 +4650,9 @@ async function finishBoxCreate(drag) {
     setToast(`已添加微动选区 ${slot.regions.length}，可继续拖框添加或拖动角点缩放/旋转`);
   } else {
     const list = ensureEditableEyeList(act, curFrameIdx);
-    const rect = [Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1)];
+    const rect = boxAngle
+      ? [Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1), boxAngle]
+      : [Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1)];
     if (list.length >= 2) list.shift();
     list.push(rect);
     previewBlinkCache = { key: '', canvas: null };

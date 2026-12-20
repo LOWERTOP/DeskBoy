@@ -448,6 +448,11 @@ export const bridge = {
     return false;
   },
 
+  async getAutostart() {
+    if (hasTauri) { try { return await TAURI.core.invoke('get_autostart'); } catch (e) { return null; } }
+    return null;
+  },
+
   async setAutostart(on) {
     if (hasTauri) return await TAURI.core.invoke('set_autostart', { on });
     return false;
