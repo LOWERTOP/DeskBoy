@@ -57,6 +57,7 @@ export class Engine {
     this._origCanvas = null;
     this._onDragSpinPadSync = null;
     this._dragPadDeferred = false;
+    this.alwaysSpinPad = false;
     this.charSpec = BUILTIN_DAZHUANG;
     this.charId = BUILTIN_DAZHUANG.id;
     this.variantId = DEFAULT_SKIN;
@@ -855,22 +856,27 @@ export class Engine {
     this.headroomC = headroomC;
     this.Hc = petHc + headroomC;
     this.ps = this.scale * dpr;
-    this.spinPadL = 0;
-    this.spinPadR = 0;
-    this.spinPadT = 0;
-    this.spinPadB = 0;
-    this.spinPadLc = 0;
-    this.spinPadRc = 0;
-    this.spinPadTc = 0;
-    this.spinPadBc = 0;
     this.W = W;
     this.petH = petH;
     this.headroom = headroom;
     this.H = petH + headroom;
-    this.canvas.width = W;
-    this.canvas.height = this.H;
-    this.canvas.style.width = (Wc * cssK).toFixed(2) + 'px';
-    this.canvas.style.height = (this.Hc * cssK).toFixed(2) + 'px';
+    const sp = this.alwaysSpinPad ? this._computeSpinPad() : { padLc: 0, padRc: 0, padTc: 0, padBc: 0 };
+    this.spinPadLc = sp.padLc;
+    this.spinPadRc = sp.padRc;
+    this.spinPadTc = sp.padTc;
+    this.spinPadBc = sp.padBc;
+    this.spinPadL = Math.round(sp.padLc * dpr);
+    this.spinPadR = Math.round(sp.padRc * dpr);
+    this.spinPadT = Math.round(sp.padTc * dpr);
+    this.spinPadB = Math.round(sp.padBc * dpr);
+    const totalW = W + this.spinPadL + this.spinPadR;
+    const totalH = this.H + this.spinPadT + this.spinPadB;
+    const totalWc = Wc + sp.padLc + sp.padRc;
+    const totalHc = this.Hc + sp.padTc + sp.padBc;
+    this.canvas.width = Math.max(1, totalW);
+    this.canvas.height = Math.max(1, totalH);
+    this.canvas.style.width = (totalWc * cssK).toFixed(2) + 'px';
+    this.canvas.style.height = (totalHc * cssK).toFixed(2) + 'px';
     this.stage = makeCanvas(W, petH);
     this.stageCtx = this.stage.getContext('2d', { willReadFrequently: true });
     this.stageCtx.imageSmoothingQuality = 'high';
@@ -915,7 +921,7 @@ export class Engine {
       this.fx = [];
       this.sweatDrops = [];
     }
-    if (this.dragging) {
+    if (this.dragging && !this.alwaysSpinPad) {
       if (this._onDragSpinPadSync) this._onDragSpinPadSync();
       else this.setDragSpinPad(true);
     }
@@ -1040,9 +1046,9 @@ export class Engine {
    * 拖拽旋转外扩画布：按抓取点到挣扎动作包围盒的最大旋转半径给四周补齐留白，
    * 支持 360° 倒立与连续无限旋转不裁脚/不裁头；只改主画布尺寸，不清空缓存。
    */
-  setDragSpinPad(on, opts = {}) {
+  _computeSpinPad() {
     let padLc = 0, padRc = 0, padTc = 0, padBc = 0;
-    if (on && this.Wc > 0 && this.petHc > 0) {
+    if (this.Wc > 0 && this.petHc > 0) {
       const m = this._clampedDragMetrics();
       const rawR = Math.ceil(Math.hypot(
         Math.max(Math.abs(m.gxc - m.sx0), Math.abs(m.sx1 - m.gxc)),
@@ -1054,6 +1060,14 @@ export class Engine {
       padTc = Math.max(0, Math.ceil(R - (this.headroomC + m.gyc)));
       padBc = Math.max(0, Math.ceil(R - (this.Hc - (this.headroomC + m.gyc))));
     }
+    return { padLc, padRc, padTc, padBc };
+  }
+
+  setDragSpinPad(on, opts = {}) {
+    const effectiveOn = !!(on || this.alwaysSpinPad);
+    const { padLc, padRc, padTc, padBc } = effectiveOn
+      ? this._computeSpinPad()
+      : { padLc: 0, padRc: 0, padTc: 0, padBc: 0 };
     const changed = padLc !== this.spinPadLc || padRc !== this.spinPadRc
       || padTc !== this.spinPadTc || padBc !== this.spinPadBc;
     if (!changed) return { padLc, padRc, padTc, padBc, changed: false, seq: this._dragPadSeq || 0 };
@@ -1666,8 +1680,8 @@ export class Engine {
     this._lastRenderTilt = tilt;
     this._stageMaskKey = (!directDragDrawn && !this.dragging && !this.phys && !this.blend
       && Math.abs(sway) <= 0.2 && Math.abs(tilt) <= 0.002
-      && this.squashK >= 0.995 && !this.portal && !padL && !padT && !this.spinPadR && !this.spinPadB)
-      ? `${this.charRev}|${this.act}#${frame.idx}@${this.W}x${this.H}@${mirror}`
+      && this.squashK >= 0.995 && !this.portal)
+      ? `${this.charRev}|${this.act}#${frame.idx}@${this.W}x${this.H}+${padL},${padT},${this.spinPadR},${this.spinPadB}@${mirror}`
       : '';
     ctx.save();
     ctx.translate(padL, padT);
