@@ -545,55 +545,54 @@ export class Engine {
       // 防止任意动作替换为 2K/4K 高清图或被侧卧宽图（640）拉大全局基准、把听歌音符/打字气泡推离角色
       rawCW = 472;
       rawCH = 525;
-    } else {
-      // 自定义角色（含旧版 600×600 画布附带基础动作的角色）：若任意动作缩放/旋转后超出画布，自动安全补边防止裁切
-      let minX = 0, minY = 0, maxX = CW, maxY = CH;
-      for (const item of resolvedItems) {
-        for (const rf of item.resolvedFrames) {
-          const { iw, ih, s, ax, ay, rot, flipX, flipY } = rf;
-          const rad = rot * Math.PI / 180;
-          const cosA = Math.cos(rad), sinA = Math.sin(rad);
-          const fx = (flipX ? -1 : 1) * s, fy = (flipY ? -1 : 1) * s;
-          for (const [cx0, cy0] of [[0, 0], [iw, 0], [0, ih], [iw, ih]]) {
-            const px = (cx0 - ax) * fx, py = (cy0 - ay) * fy;
-            const gx = anchorX + px * cosA - py * sinA;
-            const gy = anchorY + px * sinA + py * cosA;
-            if (gx < minX) minX = gx;
-            if (gy < minY) minY = gy;
-            if (gx > maxX) maxX = gx;
-            if (gy > maxY) maxY = gy;
-          }
+    }
+    // 所有角色（含原生大壮替换宽图/高图，以及自定义角色）：若任意动作缩放/旋转后超出画布，自动安全补边防止左右/上下裁切
+    let minX = 0, minY = 0, maxX = CW, maxY = CH;
+    for (const item of resolvedItems) {
+      for (const rf of item.resolvedFrames) {
+        const { iw, ih, s, ax, ay, rot, flipX, flipY } = rf;
+        const rad = rot * Math.PI / 180;
+        const cosA = Math.cos(rad), sinA = Math.sin(rad);
+        const fx = (flipX ? -1 : 1) * s, fy = (flipY ? -1 : 1) * s;
+        for (const [cx0, cy0] of [[0, 0], [iw, 0], [0, ih], [iw, ih]]) {
+          const px = (cx0 - ax) * fx, py = (cy0 - ay) * fy;
+          const gx = anchorX + px * cosA - py * sinA;
+          const gy = anchorY + px * sinA + py * cosA;
+          if (gx < minX) minX = gx;
+          if (gy < minY) minY = gy;
+          if (gx > maxX) maxX = gx;
+          if (gy > maxY) maxY = gy;
         }
       }
-      const MAX_EXTRA_PAD = 360;
-      const padL = Math.min(MAX_EXTRA_PAD, Math.ceil(Math.max(0, -minX)));
-      const padT = Math.min(MAX_EXTRA_PAD, Math.ceil(Math.max(0, -minY)));
-      const padR = Math.min(MAX_EXTRA_PAD, Math.ceil(Math.max(0, maxX - CW)));
-      const padB = Math.min(MAX_EXTRA_PAD, Math.ceil(Math.max(0, maxY - CH)));
-      if (padL || padT || padR || padB) {
-        const origCW = CW;
-        const origCH = CH;
-        const origAnchorY = anchorY;
-        CW += padL + padR;
-        CH += padT + padB;
-        anchorX += padL;
-        anchorY += padT;
-        headTopY += padT;
-        feetY += padT;
-        this.CW = CW;
-        this.CH = CH;
-        this.anchorX = anchorX;
-        this.anchorY = anchorY;
-        this.headTopY = headTopY;
-        this.feetY = feetY;
-        // 保存原始画布尺寸与补边偏移：外部配置的 hip 比例始终相对原始画布，避免自动补边导致任务栏/窗口吸附锚点偏移
-        this._origCanvas = { W: origCW, H: origCH, padL, padT, padR, padB };
-        this.hip = this._mapHip(origAnchorY / origCH);
-        for (const item of resolvedItems) {
-          for (const rf of item.resolvedFrames) {
-            rf.dx += padL;
-            rf.dy += padT;
-          }
+    }
+    const MAX_EXTRA_PAD = Math.max(640, Math.max(CW, CH));
+    const padL = Math.min(MAX_EXTRA_PAD, Math.ceil(Math.max(0, -minX)));
+    const padT = Math.min(MAX_EXTRA_PAD, Math.ceil(Math.max(0, -minY)));
+    const padR = Math.min(MAX_EXTRA_PAD, Math.ceil(Math.max(0, maxX - CW)));
+    const padB = Math.min(MAX_EXTRA_PAD, Math.ceil(Math.max(0, maxY - CH)));
+    if (padL || padT || padR || padB) {
+      const origCW = CW;
+      const origCH = CH;
+      const origAnchorY = anchorY;
+      CW += padL + padR;
+      CH += padT + padB;
+      anchorX += padL;
+      anchorY += padT;
+      headTopY += padT;
+      feetY += padT;
+      this.CW = CW;
+      this.CH = CH;
+      this.anchorX = anchorX;
+      this.anchorY = anchorY;
+      this.headTopY = headTopY;
+      this.feetY = feetY;
+      // 保存原始画布尺寸与补边偏移：外部配置的 hip 比例始终相对原始画布，避免自动补边导致任务栏/窗口吸附锚点偏移
+      this._origCanvas = { W: origCW, H: origCH, padL, padT, padR, padB };
+      this.hip = this._mapHip(origAnchorY / origCH);
+      for (const item of resolvedItems) {
+        for (const rf of item.resolvedFrames) {
+          rf.dx += padL;
+          rf.dy += padT;
         }
       }
     }

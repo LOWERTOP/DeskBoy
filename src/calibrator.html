@@ -158,9 +158,9 @@
   .pose-item.drag-over-top { border-top: 2px solid var(--accent); }
   .pose-item.drag-over-bot { border-bottom: 2px solid var(--accent); }
   .pose-ord-btns {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
+    display: grid;
+    grid-template-columns: repeat(2, auto);
+    gap: 2px;
     opacity: 0;
     transition: opacity 0.12s ease;
     flex-shrink: 0;

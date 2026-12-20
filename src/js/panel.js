@@ -518,7 +518,6 @@ function switchPage(p) {
   if (p === 'calibrator') {
     page = 'calibrator';
     render();
-    if (bridge.isDesktop()) bridge.openCalibrator(activeChar.id);
     return;
   }
   if (p === 'ring') {
