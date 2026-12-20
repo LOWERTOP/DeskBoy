@@ -2748,13 +2748,16 @@ function drawCrosshair(ctx, x, y, color, label) {
 function computeEditorView(mf, f, zoomVal, act = null) {
   const ax = Number.isFinite(f.ax) ? f.ax : mf.w * 0.5;
   const ay = Number.isFinite(f.ay) ? f.ay : mf.h * 0.85;
+  // 以图像中心为编辑视口原点（与落地锚点 ax/ay 解耦）：拖动落地锚点时图不动、锚点跟鼠标动
+  const pivX = mf.w * 0.5;
+  const pivY = mf.h * 0.5;
   const fs = Number.isFinite(f.s) && f.s > 0 ? f.s : 1;
   const rot = Number(f.rot) || 0;
   const rad = rot * Math.PI / 180;
   const cosA = Math.cos(rad), sinA = Math.sin(rad);
   const fx = f.flipX ? -1 : 1, fy = f.flipY ? -1 : 1;
   const toView = (x, y) => {
-    const px = (x - ax) * fx, py = (y - ay) * fy;
+    const px = (x - pivX) * fx, py = (y - pivY) * fy;
     return [px * cosA - py * sinA, px * sinA + py * cosA];
   };
   const imgPts = [[0,0],[mf.w,0],[0,mf.h],[mf.w,mf.h]].map(([x,y]) => toView(x, y));
@@ -2796,14 +2799,16 @@ function computeEditorView(mf, f, zoomVal, act = null) {
   const dpr = editorCam.dpr || 1;
   const ox = editorCam.vw * 0.5 + editorCam.panX;
   const oy = editorCam.vh * 0.5 + editorCam.panY;
-  return { k: rawK * dpr, rawK, dpr, ox, oy, ax, ay, minX, maxX, minY, maxY, rot, flipX: !!f.flipX, flipY: !!f.flipY, bw, bh, fs, hasExtraMargin };
+  return { k: rawK * dpr, rawK, dpr, ox, oy, ax, ay, pivX, pivY, minX, maxX, minY, maxY, rot, flipX: !!f.flipX, flipY: !!f.flipY, bw, bh, fs, hasExtraMargin };
 }
 function imgToCanvasPt(x, y) {
   const v = editorView;
   if (!v) return [x * zoom, y * zoom];
   const rad = v.rot * Math.PI / 180;
   const cosA = Math.cos(rad), sinA = Math.sin(rad);
-  const px = (x - v.ax) * (v.flipX ? -1 : 1), py = (y - v.ay) * (v.flipY ? -1 : 1);
+  const ox0 = Number.isFinite(v.pivX) ? v.pivX : v.ax;
+  const oy0 = Number.isFinite(v.pivY) ? v.pivY : v.ay;
+  const px = (x - ox0) * (v.flipX ? -1 : 1), py = (y - oy0) * (v.flipY ? -1 : 1);
   const vx = px * cosA - py * sinA, vy = px * sinA + py * cosA;
   return [(v.ox + vx * v.rawK) * v.dpr, (v.oy + vy * v.rawK) * v.dpr];
 }
@@ -2812,10 +2817,12 @@ function canvasToImgPt(cx, cy) {
   if (!v) return [cx / zoom, cy / zoom];
   const rad = v.rot * Math.PI / 180;
   const cosA = Math.cos(rad), sinA = Math.sin(rad);
+  const ox0 = Number.isFinite(v.pivX) ? v.pivX : v.ax;
+  const oy0 = Number.isFinite(v.pivY) ? v.pivY : v.ay;
   const qx = (cx / v.dpr - v.ox) / Math.max(1e-6, v.rawK);
   const qy = (cy / v.dpr - v.oy) / Math.max(1e-6, v.rawK);
   const px = qx * cosA + qy * sinA, py = -qx * sinA + qy * cosA;
-  return [v.ax + px * (v.flipX ? -1 : 1), v.ay + py * (v.flipY ? -1 : 1)];
+  return [ox0 + px * (v.flipX ? -1 : 1), oy0 + py * (v.flipY ? -1 : 1)];
 }
 function editorK() { return editorView ? editorView.k : zoom; }
 
@@ -2883,7 +2890,7 @@ async function drawEditor() {
   ctx.translate(v.ox * v.dpr, v.oy * v.dpr);
   if (v.rot) ctx.rotate(v.rot * Math.PI / 180);
   ctx.scale((v.flipX ? -1 : 1) * v.k, (v.flipY ? -1 : 1) * v.k);
-  ctx.translate(-v.ax, -v.ay);
+  ctx.translate(-v.pivX, -v.pivY);
   ctx.drawImage(mf.source, 0, 0, mf.w, mf.h);
   ctx.restore();
 
@@ -3558,7 +3565,10 @@ async function drawSeatPreview() {
     if (picked && picked.item) cur = { mf: picked.item, idx: picked.idx, f: effectiveFrameParams(act, picked.idx), tSec };
   }
   if (!Number.isFinite(bx0)) { bx0 = 0; by0 = 0; bx1 = cv.width; by1 = cv.anchorY; }
-  const shelfMargin = 46;
+  const winTaskbarLogicalH = 48;
+  const charScaleRef = Math.max(0.25, Number(curSpec.defaultScale) || 1.0);
+  const taskbarWorldH = winTaskbarLogicalH / charScaleRef;
+  const shelfMargin = Math.max(taskbarWorldH + 10, 58);
   const halfW = Math.max(140, cv.anchorX - bx0, bx1 - cv.anchorX);
   bx0 = cv.anchorX - halfW;
   bx1 = cv.anchorX + halfW;
@@ -3582,11 +3592,55 @@ async function drawSeatPreview() {
   const ax = ox + cv.anchorX * scale, ay = oy + cv.anchorY * scale;
   ctx.fillStyle = '#1b1e25';
   ctx.fillRect(0, 0, rawPW, rawPH);
-  const barH = Math.max(24, Math.min(34, rawPH - ay));
-  if (barH > 4) {
-    ctx.fillStyle = '#303643'; ctx.fillRect(10, ay, rawPW - 20, Math.min(28, barH));
-    ctx.fillStyle = '#94a3b8'; ctx.font = '11px sans-serif';
-    ctx.fillText('模拟窗口上边缘（落坐基准线）', 18, ay + 18);
+  // 模拟真实 Windows 11 任务栏（逻辑高度 48px），顶边严格贴合落坐基准线 ay，高度随角色比例与预览缩放联动
+  const taskbarH = taskbarWorldH * scale;
+  if (taskbarH > 1 && ay < rawPH) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(28, 32, 42, 0.92)';
+    ctx.fillRect(0, ay, rawPW, taskbarH);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.fillRect(0, ay, rawPW, Math.max(1, 1));
+    // 居中 Windows 11 简洁图标占位
+    const iconSz = clamp(taskbarH * 0.44, 4, 34);
+    const gap = iconSz * 0.45;
+    const count = 5;
+    const totalW = count * iconSz + (count - 1) * gap;
+    const startX = (rawPW - totalW) * 0.5;
+    const iconY = ay + (taskbarH - iconSz) * 0.5;
+    if (taskbarH >= 12) {
+      // 开始图标（四格）
+      const q = (iconSz - Math.max(1, iconSz * 0.12)) * 0.5;
+      const qg = Math.max(1, iconSz * 0.12);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(startX, iconY, q, q);
+      ctx.fillRect(startX + q + qg, iconY, q, q);
+      ctx.fillRect(startX, iconY + q + qg, q, q);
+      ctx.fillRect(startX + q + qg, iconY + q + qg, q, q);
+      // 其余应用占位图标
+      ctx.fillStyle = 'rgba(203, 213, 225, 0.28)';
+      const r = Math.max(1.5, iconSz * 0.2);
+      for (let i = 1; i < count; i++) {
+        const ix = startX + i * (iconSz + gap);
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(ix, iconY, iconSz, iconSz, r); else ctx.rect(ix, iconY, iconSz, iconSz);
+        ctx.fill();
+      }
+      // 左侧文字标签与右侧模拟时间
+      const fontSize = clamp(Math.round(taskbarH * 0.26), 9, 13);
+      ctx.font = `${fontSize}px sans-serif`;
+      ctx.textBaseline = 'middle';
+      if (startX > 90) {
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
+        ctx.textAlign = 'left';
+        ctx.fillText('模拟任务栏', 10, ay + taskbarH * 0.5);
+      }
+      if (rawPW - (startX + totalW) > 58) {
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.82)';
+        ctx.textAlign = 'right';
+        ctx.fillText('12:30', rawPW - 10, ay + taskbarH * 0.5);
+      }
+    }
+    ctx.restore();
   }
   if (ghost) {
     ctx.save(); ctx.globalAlpha=0.26;
@@ -7359,6 +7413,19 @@ async function boot() {
     try { initCollapsed = localStorage.getItem(OPTS_COLLAPSED_KEY) === '1'; } catch (_) {}
     applySubbarCollapsed(initCollapsed, false);
     btnToggleSubbar.onclick = () => applySubbarCollapsed(!subbar.classList.contains('opts-collapsed'), true);
+  }
+  // 「更多」菜单：点动作按钮后自动收起，点外部/Esc 关闭，避免浮层遮挡画布
+  const moreMenu = $('moreMenu');
+  if (moreMenu) {
+    moreMenu.addEventListener('click', e => {
+      if (e.target.closest('button')) moreMenu.open = false;
+    });
+    document.addEventListener('click', e => {
+      if (moreMenu.open && !moreMenu.contains(e.target)) moreMenu.open = false;
+    });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && moreMenu.open) moreMenu.open = false;
+    });
   }
   if ($('gridCanvas')) $('gridCanvas').style.display = previewTab === 'grid' ? 'block' : 'none';
   if ($('seatCanvas')) $('seatCanvas').style.display = previewTab === 'seat' ? 'block' : 'none';
