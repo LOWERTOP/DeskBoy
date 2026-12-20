@@ -4,7 +4,7 @@ import { computeOpaqueBounds, computeAutoFit } from '../matting.js';
 import { normalizeRefCanvas } from '../shared/math.js';
 import { unwrapTopFolder } from '../shared/zip.js';
 import { IMAGE_EXT_RE, allocateUniqueCharMeta, clamp, guessBindingSlot, sanitizeId, setToast, splitFrameStem } from './state.js';
-import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, blobUrlFromBytes, canvasToRuntimeProxyBytes, ensurePngExt, ensureWebpExt } from './media.js';
+import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, STATIC_COMPRESSIBLE_EXT_RE, blobUrlFromBytes, canvasToRuntimeProxyBytes, ensurePngExt, ensureWebpExt, transcodeBytesToWebp } from './media.js';
 
 export function sanitizeImportedManifest(manifest, blobMap) {
   let repaired = false;
@@ -277,9 +277,80 @@ export function remapMicroMotionWithMeta(mm, meta) {
   }
 }
 
+// 将导入包中未参与 768×768 动作帧归一化的静态图片（独立头像、投掷物及其他附带图片）统一压缩为 WebP
+export async function compressRemainingStaticAssetsToWebp(manifestJson, blobMap, rawFileMap, skipDiskPaths = new Set()) {
+  if (!(rawFileMap instanceof Map) || !rawFileMap.size) return { count: 0, fallbackPng: 0 };
+  const skipLower = new Set(Array.from(skipDiskPaths, s => String(s || '').toLowerCase()));
+  const convertedByDiskLower = new Map();
+  let count = 0;
+  let fallbackPng = 0;
+
+  for (const [dp, rawItem] of Array.from(rawFileMap.entries())) {
+    if (!dp || /\.gif$/i.test(dp) || !STATIC_COMPRESSIBLE_EXT_RE.test(dp)) continue;
+    if (skipLower.has(dp.toLowerCase())) continue;
+    const rawBytes = await readRawBytes(rawItem);
+    if (!rawBytes || !rawBytes.length) continue;
+    const res = await transcodeBytesToWebp(rawBytes, { maxSide: RUNTIME_PROXY_SIZE });
+    if (!res) continue;
+    if (res.ext !== 'webp') {
+      fallbackPng++;
+      continue;
+    }
+    const nextDisk = ensureWebpExt(dp);
+    if (!res.transcoded && nextDisk === dp) continue;
+    const nextUrl = blobUrlFromBytes(res.bytes, res.mime);
+    const oldUrl = blobMap.get(dp) || blobMap.get(dp.toLowerCase());
+    if (oldUrl && oldUrl !== nextUrl && oldUrl.startsWith('blob:')) {
+      try { URL.revokeObjectURL(oldUrl); } catch (_) {}
+    }
+    if (nextDisk !== dp) {
+      rawFileMap.delete(dp);
+      blobMap.delete(dp);
+      blobMap.delete(dp.toLowerCase());
+    }
+    rawFileMap.set(nextDisk, res.bytes);
+    blobMap.set(nextDisk, nextUrl);
+    blobMap.set(nextDisk.toLowerCase(), nextUrl);
+    convertedByDiskLower.set(dp.toLowerCase(), nextDisk);
+    count++;
+  }
+
+  if (convertedByDiskLower.size && manifestJson && typeof manifestJson === 'object') {
+    const remapExtraRel = (relFile) => {
+      if (!relFile) return relFile;
+      const direct = String(relFile).replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+      if (convertedByDiskLower.has(direct)) return ensureWebpExt(relFile);
+      for (const vp of resolveImportVariantPaths(manifestJson, relFile)) {
+        if (convertedByDiskLower.has(vp.diskPath.toLowerCase())) return ensureWebpExt(relFile);
+      }
+      return relFile;
+    };
+    if (manifestJson.avatar) manifestJson.avatar = remapExtraRel(manifestJson.avatar);
+    if (Array.isArray(manifestJson.variants)) {
+      for (const v of manifestJson.variants) {
+        if (v && v.avatar) v.avatar = remapExtraRel(v.avatar);
+      }
+    }
+    if (Array.isArray(manifestJson.actions)) {
+      for (const act of manifestJson.actions) {
+        if (!act) continue;
+        if (act.projectile && act.projectile.file) act.projectile.file = remapExtraRel(act.projectile.file);
+        if (act.skinOverrides && typeof act.skinOverrides === 'object') {
+          for (const ov of Object.values(act.skinOverrides)) {
+            if (ov && ov.projectile && ov.projectile.file) ov.projectile.file = remapExtraRel(ov.projectile.file);
+          }
+        }
+      }
+    }
+  }
+  return { count, fallbackPng };
+}
+
 export async function normalizeImportedPack(manifestJson, blobMap, rawFileMap) {
   if (isPackAlreadyProxyNormalized(manifestJson)) {
-    return { skipped: true, count: 0, fallbackPng: 0, notice: '' };
+    const extra = await compressRemainingStaticAssetsToWebp(manifestJson, blobMap, rawFileMap);
+    const notice = extra.count > 0 ? `已将包内其余 ${extra.count} 张静态素材压缩为 WebP` : '';
+    return { skipped: extra.count === 0, count: extra.count, fallbackPng: extra.fallbackPng, notice };
   }
   const actions = Array.isArray(manifestJson.actions) ? manifestJson.actions : [];
   if (!actions.length) return { skipped: true, count: 0, fallbackPng: 0, notice: '' };
@@ -720,12 +791,17 @@ export async function normalizeImportedPack(manifestJson, blobMap, rawFileMap) {
       }
     }
   }
-  const fmtTip = fallbackPng > 0 ? `（当前 WebView 不支持 WebP 编码，${fallbackPng} 张已回退 PNG）` : '';
+  const processedDiskPaths = new Set([...newPathByOldDisk.keys(), ...newPathByOldDisk.values()]);
+  const extra = await compressRemainingStaticAssetsToWebp(manifestJson, blobMap, rawFileMap, processedDiskPaths);
+  const totalCount = count + extra.count;
+  const totalFallback = fallbackPng + extra.fallbackPng;
+  const fmtTip = totalFallback > 0 ? `（当前 WebView 不支持 WebP 编码，${totalFallback} 张已回退 PNG）` : '';
+  const extraTip = extra.count > 0 ? `，另将 ${extra.count} 张附带图压缩为 WebP` : '';
   return {
     skipped: false,
-    count,
-    fallbackPng,
-    notice: `已自动归一化 ${count} 张素材至 768×768 代理（8px 安全留白）${fmtTip}`
+    count: totalCount,
+    fallbackPng: totalFallback,
+    notice: `已自动归一化 ${count} 张动作素材至 768×768 WebP 代理${extraTip}${fmtTip}`
   };
 }
 

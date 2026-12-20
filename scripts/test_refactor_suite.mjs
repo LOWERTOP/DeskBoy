@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.04');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.05');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -476,6 +476,74 @@ await test('回归测试：alwaysSpinPad 模式下抓起与松手零扩缩窗、
   const mainSrc = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
   assert.ok(mainSrc.includes('if (bridge.isDesktop()) engine.alwaysSpinPad = true;'),
     'pet/main.js 必须在桌面端启用 engine.alwaysSpinPad = true');
+});
+
+// 17. 回归测试（WebP 全链路压缩）：导入（含附带图/追加图）、抠图、GIF 拆帧与导出 ZIP 均统一输出 WebP 并同步改写 manifest
+await test('回归测试：WebP 编码质量与导入/抠图/导出 ZIP manifest 路径改写全链路', async () => {
+  const webpMod = await import('../src/js/calibrator/webp_utils.js');
+  assert.ok(webpMod.WEBP_ENCODE_QUALITY > 0.5 && webpMod.WEBP_ENCODE_QUALITY < 1.0,
+    `WEBP_ENCODE_QUALITY 应为高性价比有损压缩质量（如 0.88），实际 ${webpMod.WEBP_ENCODE_QUALITY}`);
+  assert.equal(webpMod.ensureWebpExt('actions/a.png'), 'actions/a.webp');
+  assert.equal(webpMod.ensureWebpExt('actions/a.JPEG'), 'actions/a.webp');
+  assert.equal(webpMod.ensureWebpExt('actions/a.bmp'), 'actions/a.webp');
+  assert.equal(webpMod.isWebpBytes(new Uint8Array([0x52,0x49,0x46,0x46,0,0,0,0,0x57,0x45,0x42,0x50])), true);
+  assert.equal(webpMod.isWebpBytes(new Uint8Array([0x89,0x50,0x4e,0x47,0,0,0,0,0,0,0,0])), false);
+
+  assert.equal(typeof webpMod.rewriteManifestExportPaths, 'function');
+  const manifest = {
+    avatar: 'avatar.png',
+    variants: [
+      { id: 'v1', dir: 'v1', avatar: 'v1_head.jpg' },
+      { id: 'v2', dir: 'v2', avatar: 'v2_head.png' }
+    ],
+    actions: [
+      {
+        id: 'idle',
+        frames: [{ file: 'actions/idle.png' }, { file: 'actions/dance.gif' }],
+        blink: { mode: 'frame', closedFile: 'actions/idle_closed.png' },
+        projectile: { file: 'items/star.png' },
+        skinOverrides: {
+          v2: {
+            file: 'actions/idle_v2.jpg',
+            blink: { closedFile: 'actions/idle_v2_closed.png' },
+            projectile: { file: 'items/star_v2.png' }
+          }
+        }
+      }
+    ]
+  };
+  const remap = new Map([
+    ['avatar.png', 'avatar.webp'],
+    ['v1/v1_head.jpg', 'v1/v1_head.webp'],
+    ['v2/v2_head.png', 'v2/v2_head.webp'],
+    ['v1/actions/idle.png', 'v1/actions/idle.webp'],
+    ['v1/actions/idle_closed.png', 'v1/actions/idle_closed.webp'],
+    ['v1/items/star.png', 'v1/items/star.webp'],
+    ['v2/actions/idle_v2.jpg', 'v2/actions/idle_v2.webp'],
+    ['v2/actions/idle_v2_closed.png', 'v2/actions/idle_v2_closed.webp'],
+    ['v2/items/star_v2.png', 'v2/items/star_v2.webp']
+  ]);
+  webpMod.rewriteManifestExportPaths(manifest, remap);
+  assert.equal(manifest.avatar, 'avatar.webp');
+  assert.equal(manifest.variants[0].avatar, 'v1_head.webp');
+  assert.equal(manifest.variants[1].avatar, 'v2_head.webp');
+  assert.equal(manifest.actions[0].frames[0].file, 'actions/idle.webp');
+  assert.equal(manifest.actions[0].frames[1].file, 'actions/dance.gif', 'GIF 动图不得改写为 .webp');
+  assert.equal(manifest.actions[0].blink.closedFile, 'actions/idle_closed.webp');
+  assert.equal(manifest.actions[0].projectile.file, 'items/star.webp');
+  assert.equal(manifest.actions[0].skinOverrides.v2.file, 'actions/idle_v2.webp');
+  assert.equal(manifest.actions[0].skinOverrides.v2.blink.closedFile, 'actions/idle_v2_closed.webp');
+  assert.equal(manifest.actions[0].skinOverrides.v2.projectile.file, 'items/star_v2.webp');
+
+  // 源码守卫：抠图、GIF 拆帧、追加图片、导入剩余静态图及导出 ZIP 均走 WebP 编码
+  const mediaSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/media.js'), 'utf8');
+  const matteBody = mediaSrc.slice(mediaSrc.indexOf('export async function applyMatteToFrame'));
+  assert.ok(matteBody.includes('canvasToRuntimeProxyBytes(matted)'), 'applyMatteToFrame 必须通过 canvasToRuntimeProxyBytes 编码 WebP');
+  const impSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/importer.js'), 'utf8');
+  assert.ok(impSrc.includes('compressRemainingStaticAssetsToWebp'), 'importer.js 必须压缩剩余静态素材（avatar/projectile 等）为 WebP');
+  const calMainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  const appendBody = calMainSrc.slice(calMainSrc.indexOf('export async function appendPickedImageFiles'), calMainSrc.indexOf('export async function getRawSampleForCurrentFrame'));
+  assert.ok(appendBody.includes('transcodeBytesToWebp'), 'appendPickedImageFiles 必须将追加静态图压缩为 WebP');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);

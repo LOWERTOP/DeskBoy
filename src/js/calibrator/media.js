@@ -1,3 +1,4 @@
+import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, WEBP_ENCODE_QUALITY, STATIC_COMPRESSIBLE_EXT_RE, ensurePngExt, ensureWebpExt, isWebpBytes } from './webp_utils.js';
 // 角色助手：媒体加载、不可变原图备份、抠图缓存与 GIF 多帧展开
 import { resolveAssetUrls, inferLegacyRefSize } from '../character.js';
 import { loadMediaFrames } from '../anim_decoder.js';
@@ -225,36 +226,22 @@ export async function getActionMedia(spec, variantId, act, allowLiveMatte = true
 // 其余变体回落到各自按皮肤表,不再继承首个变体的调整。
 
 // ---------------- 抠图交互、多帧 GIF 展开与批量应用 ----------------
-export const RUNTIME_PROXY_SIZE = 768;
-export const RUNTIME_SAFE_PAD = 8;
-
-export function ensurePngExt(relPath) {
-  return String(relPath).replace(/\.(jpe?g|gif|webp)$/i, '.png');
-}
-
-export function ensureWebpExt(relPath) {
-  return String(relPath).replace(/\.(jpe?g|gif|png|webp)$/i, '.webp');
-}
-
-export function isWebpBytes(bytes) {
-  if (!bytes || bytes.length < 12) return false;
-  return bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
-    && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
-}
+export { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, WEBP_ENCODE_QUALITY, STATIC_COMPRESSIBLE_EXT_RE, ensurePngExt, ensureWebpExt, isWebpBytes };
 
 
-export async function canvasToRuntimeProxyBytes(canvas) {
-  // 优先 toBlob('image/webp', 1.0)：直接校验 RIFF....WEBP 魔数，避免严格比较 blob.type 误判回退 PNG
+export async function canvasToRuntimeProxyBytes(canvas, quality = WEBP_ENCODE_QUALITY) {
+  const q = Number.isFinite(Number(quality)) ? clamp(Number(quality), 0.1, 1.0) : WEBP_ENCODE_QUALITY;
+  // 优先 toBlob('image/webp', q)：直接校验 RIFF....WEBP 魔数，避免严格比较 blob.type 误判回退 PNG
   try {
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', 1.0));
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', q));
     if (blob && blob.size >= 12) {
       const bytes = new Uint8Array(await blob.arrayBuffer());
       if (isWebpBytes(bytes)) return { bytes, mime: 'image/webp', ext: 'webp' };
     }
   } catch (_) {}
-  // 二次尝试 toDataURL('image/webp', 1.0)（兼容部分 WebView2/Chromium toBlob 返回空/PNG 的情况）
+  // 二次尝试 toDataURL('image/webp', q)（兼容部分 WebView2/Chromium toBlob 返回空/PNG 的情况）
   try {
-    const dataUrl = canvas.toDataURL('image/webp', 1.0);
+    const dataUrl = canvas.toDataURL('image/webp', q);
     if (typeof dataUrl === 'string' && /^data:image\/webp;base64,/i.test(dataUrl)) {
       const bin = atob(dataUrl.slice(dataUrl.indexOf(',') + 1));
       const bytes = new Uint8Array(bin.length);
@@ -268,6 +255,61 @@ export async function canvasToRuntimeProxyBytes(canvas) {
   }
   const pngBytes = await canvasToPngBytes(canvas);
   return { bytes: pngBytes, mime: 'image/png', ext: 'png' };
+}
+
+// 将静态图片字节（PNG/JPG/BMP 或超尺寸图）直接压缩为 WebP（保持原宽高比；已为合规 WebP 时跳过二次有损压缩）
+export async function transcodeBytesToWebp(rawBytesOrBlob, { maxSide = 0, quality = WEBP_ENCODE_QUALITY, forceReencode = false } = {}) {
+  if (!rawBytesOrBlob) return null;
+  let bytes = null;
+  if (rawBytesOrBlob instanceof Uint8Array) bytes = rawBytesOrBlob;
+  else if (rawBytesOrBlob instanceof ArrayBuffer) bytes = new Uint8Array(rawBytesOrBlob);
+  else if (rawBytesOrBlob instanceof Blob) bytes = new Uint8Array(await rawBytesOrBlob.arrayBuffer());
+  else return null;
+  if (!bytes.length) return null;
+
+  const alreadyWebp = isWebpBytes(bytes);
+  if (alreadyWebp && !maxSide && !forceReencode) {
+    return { bytes, mime: 'image/webp', ext: 'webp', transcoded: false };
+  }
+
+  const blobUrl = URL.createObjectURL(new Blob([bytes]));
+  let img = null;
+  try {
+    img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('image decode failed'));
+      el.src = blobUrl;
+    });
+  } catch (_) {
+    URL.revokeObjectURL(blobUrl);
+    return null;
+  }
+  const sw = img.naturalWidth || img.width || 0;
+  const sh = img.naturalHeight || img.height || 0;
+  if (sw <= 0 || sh <= 0) {
+    URL.revokeObjectURL(blobUrl);
+    return null;
+  }
+  if (alreadyWebp && !forceReencode && (!maxSide || Math.max(sw, sh) <= maxSide)) {
+    URL.revokeObjectURL(blobUrl);
+    return { bytes, mime: 'image/webp', ext: 'webp', transcoded: false };
+  }
+  const scale = (maxSide > 0 && Math.max(sw, sh) > maxSide) ? (maxSide / Math.max(sw, sh)) : 1;
+  const dw = Math.max(1, Math.round(sw * scale));
+  const dh = Math.max(1, Math.round(sh * scale));
+  const c = document.createElement('canvas');
+  c.width = dw;
+  c.height = dh;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, dw, dh);
+  URL.revokeObjectURL(blobUrl);
+  const proxy = await canvasToRuntimeProxyBytes(c, quality);
+  c.width = 0;
+  c.height = 0;
+  return { ...proxy, transcoded: proxy.ext === 'webp' };
 }
 
 export function blobUrlFromBytes(bytes, mime) {
@@ -319,8 +361,10 @@ export async function ensureExpandedGifFrames(act, variantId, rawList) {
   const newFrames = [];
   for (let i = 0; i < rawList.length; i++) {
     const mf = rawList[i];
-    const rel = `${stem}_f${i + 1}.png`;
-    const diskRel = `${diskStem}_f${i + 1}.png`;
+    const proxy = await canvasToRuntimeProxyBytes(sourceToCanvas(mf.source));
+    const ext = proxy.ext || 'png';
+    const rel = `${stem}_f${i + 1}.${ext}`;
+    const diskRel = `${diskStem}_f${i + 1}.${ext}`;
     const frameObj = {
       file: rel,
       ax: baseFrame.ax,
@@ -333,12 +377,11 @@ export async function ensureExpandedGifFrames(act, variantId, rawList) {
       diskRelPath: diskRel,
       frames: [{ source: mf.source, w: mf.w, h: mf.h, dur: frameObj.dur }]
     });
-    const pngBytes = await canvasToPngBytes(sourceToCanvas(mf.source));
-    const url = blobUrlFromBytes(pngBytes);
+    const url = blobUrlFromBytes(proxy.bytes, proxy.mime);
     CS.curSpec.blobMap.set(rel, url);
     CS.curSpec.blobMap.set(rel.toLowerCase(), url);
     // 原装角色也要落盘,否则清单引用展开帧而覆盖目录里没有,重载后丢失
-    if (CS.curSpec.installed || CS.curSpec.builtin) pendingRawBlobs.set(diskRel, pngBytes);
+    if (CS.curSpec.installed || CS.curSpec.builtin) pendingRawBlobs.set(diskRel, proxy.bytes);
     newFrames.push(frameObj);
   }
   act.frames = newFrames;
@@ -366,9 +409,19 @@ export async function applyMatteToFrame(act, fIdx, opts = {}) {
 
   const oldRel = effectiveFrameFile(act, safeIdx);
   const origRel = rawItem.origRel || oldRel;
-  const newRel = ensurePngExt(oldRel);
   const diskOld = rawItem.diskRelPath || resolveDiskRelPath(CS.curSpec, CS.curVariant, oldRel, rawItem.loadedUrl);
-  const diskNew = ensurePngExt(diskOld);
+
+  const frameOpts = opts.matteOpts || getMatteConfigForFrame(CS.curVariant, act.id, safeIdx, rawItem.source);
+  const matted = removeBackground(rawItem.source, frameOpts);
+  const bounds = computeOpaqueBounds(matted);
+  if (bounds.empty) {
+    return { ok: false, reason: 'empty' };
+  }
+
+  const proxy = await canvasToRuntimeProxyBytes(matted);
+  const ensureExt = proxy.ext === 'webp' ? ensureWebpExt : ensurePngExt;
+  const newRel = ensureExt(oldRel);
+  const diskNew = ensureExt(diskOld);
 
   const backupPayload = {
     origRel: rawItem.origRel || origRel,
@@ -379,15 +432,8 @@ export async function applyMatteToFrame(act, fIdx, opts = {}) {
   rawSourceBackup.set(assetKey(CS.curVariant, oldRel), backupPayload);
   rawSourceBackup.set(assetKey(CS.curVariant, newRel), { ...backupPayload, diskRelPath: diskNew });
 
-  const frameOpts = opts.matteOpts || getMatteConfigForFrame(CS.curVariant, act.id, safeIdx, rawItem.source);
-  const matted = removeBackground(rawItem.source, frameOpts);
-  const bounds = computeOpaqueBounds(matted);
-  if (bounds.empty) {
-    return { ok: false, reason: 'empty' };
-  }
-
-  const pngBytes = await canvasToPngBytes(matted);
-  const url = blobUrlFromBytes(pngBytes);
+  const pngBytes = proxy.bytes;
+  const url = blobUrlFromBytes(pngBytes, proxy.mime);
   const prevEdited = editedAssets.get(assetKey(CS.curVariant, oldRel));
   if (prevEdited && prevEdited.thumbUrl) URL.revokeObjectURL(prevEdited.thumbUrl);
   if (oldRel !== newRel) editedAssets.delete(assetKey(CS.curVariant, oldRel));

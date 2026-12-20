@@ -1,3 +1,5 @@
+import { rewriteManifestExportPaths } from './webp_utils.js';
+export { rewriteManifestExportPaths };
 // 角色助手：角色 CRUD、导出目录偏好（IndexedDB）与文件保存对话框
 import { bridge } from '../bridge.js';
 import { POSE_LAYOUT } from '../config.js';
@@ -6,7 +8,7 @@ import { sourceToCanvas, canvasToPngBytes, buildZipBlob } from '../matting.js';
 import { parseZipBlob } from '../shared/zip.js';
 import { CS, GITHUB_ASSETS_BASE, assetKey, collectUsedCharNames, editedAssets, effectiveFrameFile, effectiveGrabPoint, effectiveProjectile, ensureWritableFrameParams, escHtml, frameKey, frameMatteMap, getVariantObj, isReservedName, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, sessionChars, setToast, setWritableGrabPoint , $, readRawBytes } from './state.js';
 import { buildSpecFromVirtualFiles } from './importer.js';
-import { assetRootFor, canvasToRuntimeProxyBytes, getActionMedia } from './media.js';
+import { STATIC_COMPRESSIBLE_EXT_RE, assetRootFor, canvasToRuntimeProxyBytes, ensureWebpExt, getActionMedia, isWebpBytes, transcodeBytesToWebp } from './media.js';
 import { buildExportManifest, canAutoSaveNow, isDirty, markDirtyAndScheduleAutoSave, performRedo, performUndo, saveAllChanges, syncCanvasInputs, updateExportBox, updateSaveUI } from './history.js';
 import { loadCharacterSpec, scheduleDraw } from './renderer.js';
 import { canModifyCurCharMeta, refreshListRow, renderActionList, renderSourceSelectors, selectAction, syncInputs } from './actions_ui.js';
@@ -642,8 +644,10 @@ $('btnExportZip').onclick = async () => {
       ? CS.curSpec.variants.map(v => v.id)
       : [CS.curVariant];
     const manifest = buildExportManifest(variantIds);
-    const entries = [{ path: 'character.json', data: JSON.stringify(manifest, null, 2) }];
+    const entries = [];
     const added = new Set(['character.json']);
+    const diskPathRemap = new Map();
+    let webpCount = 0;
     const normDir = v => (v && v.dir ? v.dir.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : '');
     const otherDirs = CS.curSpec.variants
       .filter(v => !variantIds.includes(v.id))
@@ -662,19 +666,64 @@ $('btnExportZip').onclick = async () => {
       return null;
     };
 
+    const addExportEntry = async (origPath, bytes, canvasHint = null, extraSourcePaths = []) => {
+      const cleanPath = String(origPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!cleanPath) return false;
+      let finalPath = cleanPath;
+      let finalBytes = bytes;
+      const isStaticImg = !/\.gif$/i.test(cleanPath) && STATIC_COMPRESSIBLE_EXT_RE.test(cleanPath);
+      if (isStaticImg) {
+        if (/\.webp$/i.test(cleanPath) && isWebpBytes(finalBytes)) {
+          webpCount++;
+        } else if (canvasHint) {
+          const proxy = await canvasToRuntimeProxyBytes(canvasHint);
+          if (proxy && proxy.ext === 'webp') {
+            finalPath = ensureWebpExt(cleanPath);
+            finalBytes = proxy.bytes;
+            webpCount++;
+          } else if (!finalBytes && proxy && proxy.bytes) {
+            finalBytes = proxy.bytes;
+          }
+        } else if (finalBytes && finalBytes.length) {
+          const converted = await transcodeBytesToWebp(finalBytes);
+          if (converted && converted.ext === 'webp') {
+            finalPath = ensureWebpExt(cleanPath);
+            finalBytes = converted.bytes;
+            webpCount++;
+          }
+        }
+      }
+      if (!finalBytes || !finalBytes.length) return false;
+      const finalKey = finalPath.toLowerCase();
+      if (added.has(finalKey)) return true;
+      added.add(finalKey);
+      added.add(cleanPath.toLowerCase());
+      diskPathRemap.set(cleanPath.toLowerCase(), finalPath);
+      for (const sp of extraSourcePaths) {
+        const sc = String(sp || '').replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+        if (sc) {
+          added.add(sc);
+          diskPathRemap.set(sc, finalPath);
+        }
+      }
+      entries.push({ path: finalPath, data: finalBytes });
+      return true;
+    };
+
+    setToast('正在将素材压缩为 WebP 并打包 ZIP…');
+
     if (CS.curSpec.rawFileMap instanceof Map) {
       for (const [relPath, rawItem] of CS.curSpec.rawFileMap.entries()) {
         const cleanRel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
-        if (!cleanRel || added.has(cleanRel) || !belongsToExport(cleanRel)) continue;
+        if (!cleanRel || added.has(cleanRel.toLowerCase()) || !belongsToExport(cleanRel)) continue;
         const edited = findEdited(cleanRel);
         const zipPath = edited ? (edited.diskRelPath || cleanRel) : cleanRel;
-        if (added.has(zipPath) || !belongsToExport(zipPath)) continue;
-        added.add(zipPath);
+        if (added.has(zipPath.toLowerCase()) || !belongsToExport(zipPath)) continue;
         if (edited) {
-          entries.push({ path: zipPath, data: edited.pngBytes || (/\.webp$/i.test(zipPath) ? (await canvasToRuntimeProxyBytes(edited.canvas)).bytes : await canvasToPngBytes(edited.canvas)) });
+          await addExportEntry(zipPath, edited.pngBytes || null, edited.canvas, [cleanRel]);
         } else {
           const bytes = await readRawBytes(rawItem);
-          if (bytes && bytes.length) entries.push({ path: zipPath, data: bytes });
+          if (bytes && bytes.length) await addExportEntry(zipPath, bytes, null, [cleanRel]);
         }
       }
     }
@@ -685,17 +734,12 @@ $('btnExportZip').onclick = async () => {
       const diskRel = resolveDiskRelPath(CS.curSpec, variantId, rel);
       const edited = editedAssets.get(assetKey(variantId, rel)) || findEdited(diskRel);
       const zipPath = zipPathOverride || (edited ? (edited.diskRelPath || diskRel) : diskRel);
-      if (added.has(zipPath)) return;
-      // 成功加入 entries 后才标记，失败不堵死同路径后续重试
-      const markAdded = () => added.add(zipPath);
+      if (added.has(zipPath.toLowerCase())) return;
       if (edited) {
-        const bytes = edited.pngBytes || (/\.webp$/i.test(zipPath) ? (await canvasToRuntimeProxyBytes(edited.canvas)).bytes : await canvasToPngBytes(edited.canvas));
-        markAdded(); entries.push({ path: zipPath, data: bytes });
-        return;
+        if (await addExportEntry(zipPath, edited.pngBytes || null, edited.canvas, [diskRel])) return;
       }
       if (pendingRawBlobs.has(diskRel)) {
-        markAdded(); entries.push({ path: zipPath, data: pendingRawBlobs.get(diskRel) });
-        return;
+        if (await addExportEntry(zipPath, pendingRawBlobs.get(diskRel), null, [diskRel])) return;
       }
       const urls = resolveAssetUrls(CS.curSpec, variantId, rel, {
         assetRoot: assetRootFor(CS.curSpec), baseUrl: CS.curSpec.baseUrl
@@ -707,17 +751,12 @@ $('btnExportZip').onclick = async () => {
           if (resp.ok) {
             const buf = await resp.arrayBuffer();
             if (buf.byteLength > 64 * 1024 * 1024) continue;
-            markAdded(); entries.push({ path: zipPath, data: new Uint8Array(buf) });
-            return;
+            if (await addExportEntry(zipPath, new Uint8Array(buf), null, [diskRel])) return;
           }
         } catch (_) {}
       }
       if (canvasFallback) {
-        const bytes = /\.webp$/i.test(zipPath)
-          ? (await canvasToRuntimeProxyBytes(canvasFallback)).bytes
-          : await canvasToPngBytes(canvasFallback);
-        markAdded(); entries.push({ path: zipPath, data: bytes });
-        return;
+        if (await addExportEntry(zipPath, null, canvasFallback, [diskRel])) return;
       }
       missingAssets.push(zipPath);
     };
@@ -748,8 +787,7 @@ $('btnExportZip').onclick = async () => {
         try {
           const resp = await fetch(`${assetRootFor(CS.curSpec)}/avatar_shy.png`);
           if (resp.ok) {
-            added.add(avRel);
-            entries.push({ path: avRel, data: new Uint8Array(await resp.arrayBuffer()) });
+            await addExportEntry(avRel, new Uint8Array(await resp.arrayBuffer()));
           } else {
             await pushAsset(variantIds[0], avRel, firstMediaCanvas, avRel);
           }
@@ -760,6 +798,9 @@ $('btnExportZip').onclick = async () => {
         await pushAsset(variantIds[0], avRel, firstMediaCanvas, avRel);
       }
     }
+
+    rewriteManifestExportPaths(manifest, diskPathRemap);
+    entries.unshift({ path: 'character.json', data: JSON.stringify(manifest, null, 2) });
 
     const blob = buildZipBlob(entries);
     const defaultName = exportAllVariants
@@ -776,7 +817,8 @@ $('btnExportZip').onclick = async () => {
     const scopeLabel = exportAllVariants
       ? `全部 ${variantIds.length} 个变体`
       : `当前变体「${(getVariantObj(CS.curSpec, CS.curVariant) || {}).name || CS.curVariant}」`;
-    setToast(`已导出${scopeLabel}角色包（${entries.length} 个文件${missingAssets.length ? `，缺 ${missingAssets.length} 个素材` : ''}）：${res.path}`, missingAssets.length > 0);
+    const webpTip = webpCount > 0 ? `，含 ${webpCount} 张 WebP` : '';
+    setToast(`已导出${scopeLabel}角色包（${entries.length} 个文件${webpTip}${missingAssets.length ? `，缺 ${missingAssets.length} 个素材` : ''}）：${res.path}`, missingAssets.length > 0);
   } catch (err) {
     setToast('导出 ZIP 失败：' + err.message, true);
   } finally {
