@@ -7,9 +7,6 @@ const TAURI = window.__TAURI__;
 const platformDetect = () => {
   if (TAURI && TAURI.core && TAURI.core.invoke) return 'desktop';
   if (window.PetBridge && window.PetBridge.getEnv) return 'android';
-  // appassets 域名只出现在安卓 WebViewAssetLoader 页面：桥注入异常时也按安卓走，
-  // 避免保存误入非安卓 apply 路径等回执超时弹「保存未确认」
-  if (/appassets\.androidplatform\.net$/.test(location.hostname || '')) return 'android';
   return 'browser';
 };
 
@@ -142,15 +139,12 @@ export const bridge = {
       dispatch(event, payload);
       // 安卓的设置页与桌宠是两个独立 WebView，本地广播到不了桌宠，
       // 这里走原生转发（否则改服装、改开关会出现“点完不换装/不生效”）
-      const isPetPage = /\/pet\.html$/.test(location.pathname);
-      try {
-        if (hasAndroid && window.PetBridge && isPetPage && window.PetBridge.notifyPanel) {
-          // 桌宠 -> 设置页（applied 回执等），此前单向通道导致回执永远回不来
-          window.PetBridge.notifyPanel(event, JSON.stringify(payload || {}));
-        } else if (hasAndroid && window.PetBridge && !isPetPage && window.PetBridge.notifyPet) {
+      if (hasAndroid && window.PetBridge && window.PetBridge.notifyPet
+        && !/\/pet\.html$/.test(location.pathname)) {
+        try {
           window.PetBridge.notifyPet(event, JSON.stringify(payload || {}));
-        }
-      } catch (e) { /* 原生异常忽略 */ }
+        } catch (e) { /* 原生异常忽略 */ }
+      }
     }
   },
 
@@ -162,7 +156,7 @@ export const bridge = {
 
   async saveConfig(text) {
     if (hasTauri) return await TAURI.core.invoke('save_config', { text });
-    if (hasAndroid) return window.PetBridge.saveConfig(text) !== false;
+    if (hasAndroid) return window.PetBridge.saveConfig(text);
     localStorage.setItem('pet.ini', text);
   },
 
@@ -171,7 +165,7 @@ export const bridge = {
       return await TAURI.core.invoke('set_window_rect', { x, y, w, h });
     }
     if (hasAndroid && window.PetBridge.setWindowRect) {
-      window.PetBridge.setWindowRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+      window.PetBridge.setWindowRect(x | 0, y | 0, w | 0, h | 0);
     }
     return null;
   },
@@ -180,16 +174,6 @@ export const bridge = {
     if (hasAndroid && window.PetBridge && window.PetBridge.getRawTouch) {
       try {
         const s = window.PetBridge.getRawTouch();
-        return s ? JSON.parse(s) : null;
-      } catch (_) { return null; }
-    }
-    return null;
-  },
-
-  getTouchHistory() {
-    if (hasAndroid && window.PetBridge && window.PetBridge.getTouchHistory) {
-      try {
-        const s = window.PetBridge.getTouchHistory();
         return s ? JSON.parse(s) : null;
       } catch (_) { return null; }
     }
@@ -223,9 +207,6 @@ export const bridge = {
   },
 
   async openPath(path) {
-    if (hasAndroid && window.PetBridge && window.PetBridge.openPath) {
-      try { return !!window.PetBridge.openPath(String(path || '')); } catch (_) { return false; }
-    }
     if (!hasTauri) return false;
     try { await TAURI.core.invoke('open_path', { path }); return true; } catch (e) {
       try { console.warn('open_path failed', path, e); } catch (_) { /* 忽略 */ }
@@ -234,7 +215,6 @@ export const bridge = {
   },
 
   async pickPath(kind = 'file') {
-    if (hasAndroid) return null;
     if (!hasTauri) return null;
     try { return await TAURI.core.invoke('pick_path', { kind }); } catch (e) { return null; }
   },
@@ -366,13 +346,6 @@ export const bridge = {
 
   async setDragging(on) {
     if (hasTauri) return await TAURI.core.invoke('set_dragging', { on });
-  },
-
-  // 安卓：静态裁切矩形（相对画布左上角，逻辑 dp），窗口收缩到人物并集范围，透明留白不挡点击
-  setCropRect(x, y, w, h) {
-    if (hasAndroid && window.PetBridge && window.PetBridge.setCropRect) {
-      try { window.PetBridge.setCropRect(x | 0, y | 0, w | 0, h | 0); } catch (_) {}
-    }
   },
 
   // 拖拽结束后主动向原生要一次“可吸附位置”。

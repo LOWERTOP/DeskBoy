@@ -1,4 +1,4 @@
-// 设置面板：首页 / 外观 / 动作 / 提醒 / 设置（帮助在设置内以可滚动弹窗打开）
+// 设置面板：首页 / 外观 / 动作 / 提醒 / 设置 / 帮助
 import { bridge } from './bridge.js';
 import {
   loadConfig, serializeConfig, getActiveCharState, setActiveCharState,
@@ -67,8 +67,6 @@ let hotkeyHandler = null;
 let appliedWaiters = new Map(); // reqId -> resolve，applied 带请求 id 对应（M21）
 let saveReqSeq = 0;
 let panelInitialized = false;
-let persistedCharIds = new Set(); // pet.ini 里已有排序/循环的角色，清单顺序不覆盖其本地偏好
-let manifestOrderEchoUntil = 0; // 面板自己同步清单排序引发的 characters-changed 回声，跳过重渲染防滚动跳动
 const HOVER_PREVIEW_DELAY = 600;
 let endHoverPreview = null;
 
@@ -101,64 +99,6 @@ function syncActiveChar() {
     cfg.pet.action_order = charState.action_order.slice();
     cfg.pet.action = charState.action;
   }
-}
-
-// 清单里的 actionOrder/loop（角色助手导出字段）写入对应角色状态：
-// 导入时无条件采用包内顺序；本地 pet.ini 已有偏好的角色不被清单覆盖。
-function applyManifestOrder(spec, force = false) {
-  if (!cfg || !spec) return false;
-  const order0 = Array.isArray(spec.actionOrder) ? spec.actionOrder : [];
-  const loop0 = Array.isArray(spec.loop) ? spec.loop : [];
-  if (!order0.length && !loop0.length) return false;
-  if (!force && persistedCharIds.has(spec.id)) return false;
-  const allIds = spec.actions.map(a => a.id);
-  const allowed = new Set(allIds);
-  // 展开成全量顺序再写入，避免 getActiveCharState 把未列动作当新动作自动塞进循环
-  const order = [...order0.filter(k => allowed.has(k)),
-    ...allIds.filter(k => !order0.includes(k))];
-  const patch = { action_order: order };
-  const loop = loop0.filter(k => allowed.has(k));
-  if (loop.length) patch.loop = order.filter(k => loop.includes(k));
-  const st = setActiveCharState(cfg, spec, patch);
-  if (spec.id === activeChar.id) {
-    charState = st;
-    cfg.pet.loop = st.loop.slice();
-    cfg.pet.action_order = st.action_order.slice();
-  }
-  persistedCharIds.add(spec.id);
-  return true;
-}
-
-// 面板排序/勾选后同步回清单顺序（内存 + 自定义/已有覆盖的角色落盘 character.json），
-// 这样再导出角色包时顺序/循环随包走；内置无覆盖不为排序强行生成覆盖清单。
-let manifestSyncTimer = 0;
-function syncManifestOrder() {
-  if (!activeChar || !charState) return;
-  const order = charState.action_order.slice();
-  const loop = charState.loop.slice();
-  activeChar.actionOrder = order;
-  activeChar.loop = loop;
-  if (activeChar.raw && typeof activeChar.raw === 'object') {
-    activeChar.raw.actionOrder = order.slice();
-    activeChar.raw.loop = loop.slice();
-  }
-  if (!bridge.isDesktop()) return;
-  if (activeChar.builtin && !activeChar.hasOverride) return;
-  if (!activeChar.raw || typeof activeChar.raw !== 'object') return;
-  const spec = activeChar;
-  const manifest = JSON.parse(JSON.stringify(spec.raw));
-  manifest.actionOrder = order;
-  manifest.loop = loop;
-  clearTimeout(manifestSyncTimer);
-  manifestSyncTimer = setTimeout(async () => {
-    manifestOrderEchoUntil = Date.now() + 3000;
-    try {
-      await bridge.saveCharacterManifest(spec.id, manifest);
-    } catch (e) {
-      manifestOrderEchoUntil = 0;
-      toast('动作顺序已存本地，同步到角色清单失败：' + e, 2600);
-    }
-  }, 600);
 }
 
 function actionBindingsMap(spec) {
@@ -276,8 +216,7 @@ export async function initPanel(container, opts = {}) {
   if (!embedded) {
     try {
       const qPage = new URLSearchParams(location.search).get('page');
-      if (qPage === 'help') page = 'setup'; // 旧链接兼容：帮助已并入设置弹窗
-      else if (qPage && PAGES.some(x => x[0] === qPage)) page = qPage;
+      if (qPage && PAGES.some(x => x[0] === qPage)) page = qPage;
     } catch (_) { /* 忽略 */ }
   }
   const env = await bridge.init();
@@ -289,17 +228,13 @@ export async function initPanel(container, opts = {}) {
   await registry.refresh();
   const text = env && env.config !== undefined ? env.config : await bridge.loadConfig();
   cfg = loadConfig(text, []);
-  persistedCharIds = new Set(Object.entries(cfg.chars || {})
-    .filter(([, v]) => v && ((v.loop && v.loop.length) || (v.action_order && v.action_order.length)))
-    .map(([k]) => k));
   syncActiveChar();
-  applyManifestOrder(activeChar);
   await render();
   applyDprZoom();
   bridge.on('panel-open', async p => {
     if (embedded) rootEl.hidden = false;
     cancelHotkeyCapture();
-    page = ((p && p.page) === 'help' ? 'setup' : (p && p.page)) || 'home';
+    page = (p && p.page) || 'home';
     const pre = await bridge.takePanelPrefill().catch(() => null);
     if (pre) {
       remindPrefill = pre;
@@ -320,9 +255,8 @@ export async function initPanel(container, opts = {}) {
     if (embedded) rootEl.hidden = true;
   });
   bridge.on('characters-changed', async () => {
-    const echo = Date.now() < manifestOrderEchoUntil;
     await reload(); // reload 内等 saveChain 落盘
-    if (!echo) await render(); // 自己同步排序的回声只刷新数据，不重渲染打断滚动/拖拽
+    await render();
   });
   bridge.on('panel-cmd', p => {
     if (!p) return;
@@ -384,11 +318,7 @@ function reload() {
       await registry.refresh();
       const text = await bridge.loadConfig();
       cfg = loadConfig(text, []);
-      persistedCharIds = new Set(Object.entries(cfg.chars || {})
-        .filter(([, v]) => v && ((v.loop && v.loop.length) || (v.action_order && v.action_order.length)))
-        .map(([k]) => k));
       syncActiveChar();
-      applyManifestOrder(activeChar);
     } catch (e) { /* 忽略读取失败 */ }
   };
   reloadChain = reloadChain.then(run, run);
@@ -578,10 +508,14 @@ function save(opts = {}) {
 function switchPage(p) {
   if (endHoverPreview) endHoverPreview();
   cancelHotkeyCapture();
-  if (p === 'help') { page = 'setup'; render().then(() => openHelpDialog()); return; }
   if (p === 'ring') {
     page = 'setup';
     scrollToRingAfterRender = true;
+  } else if (p === 'help') {
+    page = 'setup';
+    render();
+    openHelpModal();
+    return;
   } else {
     page = p;
   }
@@ -626,7 +560,7 @@ async function render() {
   const content = rootEl.querySelector('#content');
   const build = {
     home: renderHome, actions: renderActions, look: renderLook,
-    remind: renderRemind, ring: renderRing, setup: renderSetup
+    remind: renderRemind, ring: renderRing, setup: renderSetup, help: renderHelp
   }[page] || renderHome;
   const view = build();
   content.innerHTML = view.html();
@@ -735,6 +669,8 @@ function renderHome() {
         scheduleSave();
       });
       bindScaleRow(scope, 'mob-scale');
+      const helpBtn = scope.querySelector('#btn-open-help');
+      if (helpBtn) helpBtn.addEventListener('click', () => openHelpModal());
       const seg = scope.querySelector('#inst-seg');
       if (seg) {
         seg.querySelectorAll('button').forEach(btn => {
@@ -1129,7 +1065,7 @@ function renderActions() {
           charState = setActiveCharState(cfg, activeChar, { loop: nextLoop, action_order: order });
           cfg.pet.loop = charState.loop.slice();
           cfg.pet.action_order = charState.action_order.slice();
-          saveNow().then(() => syncManifestOrder());
+          saveNow();
         });
       });
       const actList = scope.querySelector('#act-list');
@@ -1219,7 +1155,7 @@ function renderActions() {
         charState = setActiveCharState(cfg, activeChar, { action_order: order, loop });
         cfg.pet.action_order = charState.action_order.slice();
         cfg.pet.loop = charState.loop.slice();
-        save().then(() => syncManifestOrder());
+        save();
       };
       list.querySelectorAll('.list-item').forEach(item => {
         const grip = item.querySelector('.grip') || item;
@@ -1280,28 +1216,25 @@ function renderLook() {
         <div class="section-title">${isDazhuang ? '皮肤' : '形象变体'}</div>
         <div class="skin-cards">
           ${variants.map(v => {
-            // 变体卡片按变体目录取图：变体 thumb → 默认动作首帧（变体目录解析）
-            // → 首个动作首帧 → 根目录 avatar 兜底。旧逻辑非内置全用根 avatar，
-            // avatar 多为某一套服装图，致全部变体卡片都显示正装黑袜。
-            const defAct = activeChar.actionMap.get(activeChar.defaultAction) || activeChar.actions[0];
-            const thumbFiles = isDazhuang
-              ? ['e444b9ae.webp']
-              : [v.thumb, v.avatar,
-                 defAct && defAct.frames[0] && defAct.frames[0].file,
-                 activeChar.actions[0] && activeChar.actions[0].frames[0].file,
-                 activeChar.avatar].filter(Boolean);
+            const defAct = (activeChar.actionMap && activeChar.defaultAction && activeChar.actionMap.get(activeChar.defaultAction))
+              || (activeChar.actions && activeChar.actions[0]);
+            const defFrameFile = (defAct && defAct.frames && defAct.frames[0] && defAct.frames[0].file) || '';
             const thumbList = [];
-            for (const f of thumbFiles) {
-              for (const u of resolveAssetUrls(activeChar, v.id, f)) {
-                if (!thumbList.includes(u)) thumbList.push(u);
-              }
+            const pushUniq = arr => {
+              for (const u of arr) if (u && !thumbList.includes(u)) thumbList.push(u);
+            };
+            if (isDazhuang) {
+              pushUniq(resolveAssetUrls(activeChar, v.id, 'e444b9ae.webp'));
+            } else if (v.avatar) {
+              pushUniq(resolveAssetUrls(activeChar, v.id, v.avatar));
             }
-            const fallbackAv = resolveAvatarUrls(activeChar, v.id);
-            for (const u of fallbackAv) if (!thumbList.includes(u)) thumbList.push(u);
-            // 兜底：某套皮肤目录缺图时退回当前正在用的皮肤缩略图，绝不留空白卡片
-            const liveThumb = thumbFiles.length
-              ? (resolveAssetUrls(activeChar, charState.variant, thumbFiles[0])[0] || '') : '';
-            if (liveThumb && !thumbList.includes(liveThumb)) thumbList.push(liveThumb);
+            if (defFrameFile) {
+              pushUniq(resolveAssetUrls(activeChar, v.id, defFrameFile));
+            }
+            pushUniq(resolveAvatarUrls(activeChar, v.id));
+            if (defFrameFile) {
+              pushUniq(resolveAssetUrls(activeChar, charState.variant, defFrameFile));
+            }
             const thumb = thumbList[0] || '';
             return `
             <div class="skin-card ${charState.variant === v.id ? 'active' : ''}" data-skin="${esc(v.id)}">
@@ -1334,7 +1267,6 @@ function renderLook() {
         await registry.refresh();
         cfg.pet.character = entry.id;
         syncActiveChar();
-        applyManifestOrder(activeChar, true); // 包内 actionOrder/loop 导入时写入角色状态
         saveNow();
         await render();
         if (entry.notice) {
@@ -1786,9 +1718,9 @@ function renderSetup() {
         <div class="row"><div class="grow"><div class="label">配置文件</div>
           <div class="desc">所有设置、统计与提醒统一保存在单个 <code>pet.ini</code> 中，可直接拷贝迁移。</div></div>
         </div>
-        <div class="row"><div class="grow"><div class="label">帮助</div>
-          <div class="desc">导入导出、变体与锚点、排序删除、快捷键与排查说明</div></div>
-          <button class="btn" id="btn-help">打开帮助</button>
+        <div class="row"><div class="grow"><div class="label">使用帮助与说明</div>
+          <div class="desc">包含基础互动、动作编排、角色助手、导出/导入与平台说明的完整文档</div></div>
+          <button class="btn" id="btn-open-help">查看帮助</button>
         </div>
       </div>
       <div class="section setting-group">
@@ -1821,8 +1753,6 @@ function renderSetup() {
       </div>`;
     },
     bind(scope) {
-      const helpBtn = scope.querySelector('#btn-help');
-      if (helpBtn) helpBtn.addEventListener('click', () => openHelpDialog());
       const ringEl = scope.querySelector('#ring-section');
       if (ringEl) {
         ringView.bind(ringEl);
@@ -1848,6 +1778,8 @@ function renderSetup() {
         }
         scheduleSave();
       }, '#ring-section');
+      const helpBtn = scope.querySelector('#btn-open-help');
+      if (helpBtn) helpBtn.addEventListener('click', () => openHelpModal());
       const seg = scope.querySelector('#inst-seg');
       if (seg) {
         seg.querySelectorAll('button').forEach(btn => {
@@ -2077,95 +2009,79 @@ function renderSetup() {
   };
 }
 
-// ---------------- 帮助（设置内按钮打开的可滚动弹窗） ----------------
-// 旧帮助页用 .list-item .grow 排版，该样式是单行省略号（nowrap+ellipsis），
-// 长句既不换行也看不全；改为弹窗内普通段落：自动换行、整窗可滚动。
-function openHelpDialog() {
+// ---------------- 帮助 ----------------
+function buildHelpHtml() {
   const hideKey = (cfg && cfg.pet && cfg.pet.hide_key) || '未设置';
   const shotKey = (cfg && cfg.pet && cfg.pet.shot_key) || 'Ctrl+Alt+S';
   const shotOn = !!(cfg && cfg.pet && cfg.pet.shot_enabled);
   const ringOn = !!(cfg && cfg.pet && cfg.pet.ring_menu);
-  const sec = (title, items) => `
-    <h2 style="margin:14px 0 6px;font-size:14px">${title}</h2>
-    ${items.map(t => `<p style="margin:0 0 7px">${t}</p>`).join('')}`;
-  const body = `
-  <div style="max-height:min(72vh,680px);overflow-y:auto;overflow-x:hidden;
-       white-space:normal;overflow-wrap:anywhere;word-break:break-word;
-       font-size:13px;line-height:1.75;padding-right:6px">
-    ${sec('基础互动', [
-      '左键单击 / 拖拽：直接点击不会误切抓起动画；拖动移动时进入拎起摆动（支持 360° 旋转），松手可吸附窗口或快速甩出落地翻滚。',
-      '右键角色：快速打开设置面板（可在「设置」关闭右键打开，避免与系统操作冲突）。',
-      '鼠标悬停角色 2 秒：触发互动动作（默认害羞挠头）；双击角色可立即取消当前提醒与飞袜。',
-      'Ctrl + 滚轮：以当前位置为中心自由缩放桌宠体型大小，每个角色独立记忆大小。',
-      `显示 / 隐藏快捷键（当前：${esc(hideKey)}）与系统托盘：支持一键隐藏、托盘「叫回大壮」，以及同屏多只大壮（1~6 只）碰撞互动。`
-    ])}
-    ${sec('导入与导出（范围说明）', [
-      '导入：在「外观」可导入角色文件夹、.zip / .deskboy 角色包，或纯 PNG / GIF / WebP / JPG 图片文件夹（自动识别生成动作）；重名会自动避让，不覆盖已有角色。含 character.json 的标准包按清单还原动作、变体、绑定与锚点。',
-      '动作顺序与循环随包走：清单里的 actionOrder（动作排序）与 loop（日常循环勾选）在导入时写入该角色的状态；在面板里拖动排序或改勾选后，也会同步回自定义角色的 character.json，之后再导出仍带最新顺序。内置大壮未做过覆盖修改时，排序只存本地 pet.ini，不强行生成覆盖清单。',
-      '导出：在角色助手里导出 ZIP / JSON。导出 ZIP 时可选「全部变体」或仅当前变体：只导出当前变体时，包内只含该变体目录的素材与对应清单条目，其余变体的图片不会被带进去；要分享完整多套服装，请勾选全部变体。',
-      'JSON 导出只是 character.json 清单本身（动作、帧、锚点、绑定等），不含图片文件；换机或分享给别人请用 ZIP 角色包，单发 JSON 对方会缺图。',
-      '导入后图片不显示：先确认包内图片与 character.json 的相对路径一致（变体图片应在各自变体目录下）；旧包只有根目录 avatar 时外观卡片会退回用默认动作首帧按变体目录取图，仍缺图则退回 avatar 兜底，不会留空白卡。'
-    ])}
-    ${sec('形象变体与锚点', [
-      '变体（皮肤）是同一角色的多套外观：每个变体有自己的素材目录，动作帧文件名相同、目录不同，切换变体即整套换图。外观卡片缩略图优先用变体目录里的图（清单 variants[].thumb 或默认动作首帧），根目录 avatar 只作兜底。',
-      '锚点是每帧的着地点（ax / ay）与缩放（s）：决定这帧图片的哪个点落在桌面/窗口边缘上、显示多大。坐姿、躺姿等不同姿势锚点不同，切换动作不跳位靠的就是逐帧锚点对齐。',
-      '变体之间锚点相互隔离：在角色助手里改某个变体的锚点、微动、眨眼，只影响该变体（skinOverrides），不会串到其它服装；未单独调过的变体沿用动作共享基础值。',
-      '角色助手里可校准画布基准线、着地锚点、拎起抓点，以及可拖动旋转缩放的微动区域（左右摆 / 点头 / 旋转 / 呼吸）和眨眼眼框；原装大壮支持一键恢复默认，自定义角色支持增删动作与绑定交互事件（日常 / 拎起 / 抛飞 / 落地 / 打字 / 悬停 / 听歌 / 举牌 / 投掷）。',
-      '改完锚点若角色整体漂移：先看是不是只改了单个变体而当前显示的是另一套；再看该帧 s 是否被改得过小/过大。撤销用 Ctrl+Z、重做 Ctrl+Y。'
-    ])}
-    ${sec('动作排序、循环与删除', [
-      '「动作」页勾选的是日常循环列表，拖动把手调整播放顺序，「顺序 / 随机」决定轮播方式；鼠标在动作项停留 0.6 秒会持续预览该动作并暂停后台自动切换，移开恢复。至少保留一个循环动作，取消最后一个勾选会被拦下。',
-      '触发类动作（拎起、抛飞、落地、打字、听歌、举牌、投掷等）由事件触发，不进日常循环也照常工作；绑定关系在角色助手里改。',
-      '删除动作在「动作」页每行右侧，删除后绑定到它的触发事件一并解除；删除当前自定义角色在「外观」页，角色目录与素材会被永久移除，操作前请先导出 ZIP 备份。内置大壮不能删除，改坏了在角色助手恢复默认即可。',
-      '排序/勾选保存在 pet.ini 的对应角色段，同时同步进自定义角色清单；若导出后在另一台机器导入顺序不对，先确认导出的是最新包（旧包里的 actionOrder 是导出当时的顺序）。'
-    ])}
-    ${sec('pet.ini 与 dazhuang.log 分工', [
-      'pet.ini 是唯一配置文件：常规设置、陪伴统计、每个角色的大小/变体/动作排序与循环（[char:角色id] 段）、提醒事项都存在里面。备份或换机迁移，拷贝 pet.ini 加角色目录即可；手改前先退出桌宠，改完再启动，避免被运行中的程序回写覆盖。',
-      'dazhuang.log 是诊断日志（与程序同目录），只记录运行与排障信息，不保存设置：删掉它不影响任何配置。反馈问题时附上出问题时间段的日志最有用；不要把 pet.ini 当日志改，也不要指望改日志能修设置。',
-      '角色素材与清单在角色目录里（character.json + 图片），与 pet.ini 分开：删角色目录会丢素材，删 pet.ini 只会把设置恢复默认、角色还在。'
-    ])}
-    ${sec('高清素材规范化', [
-      '替换帧图时建议与原帧同姿势、同构图，透明底 PNG / WebP 最佳；分辨率可以更高（高清图会自动按参考尺寸规范化绘制，锚点、眨眼框按同一变换映射，不会因为图变大就整体变大或漂移）。',
-      '坐标系以清单为准：帧上写了 refSize，或 coordSpace 为 ref，表示锚点按参考尺寸标定；coordSpace 为 raw 表示锚点已是原图像素、不再规范化。手调 JSON 时二选一写清楚，不要靠猜。',
-      '高清图显示异常（巨大、偏移、被裁）：多半是新图构图/留白与原帧差别大，或锚点仍是旧图坐标。在角色助手里重新对齐锚点与 s，或把 coordSpace 改对；只把 s 调得很小去压大图不是正确做法，规范化后会双重缩小。',
-      '智能去底抠图与笔刷修边在角色助手里；替换当前帧、向当前动作导入多帧、导出当前帧 PNG 也在那里，全程支持撤销/重做。'
-    ])}
-    ${sec('提醒、圆环与桌面功能', [
-      '定时提醒：支持一次性或每日提醒，到点先举牌展示文字，超时触发扔袜子；双击角色可立即取消。',
-      `长按圆环菜单（当前：${ringOn ? '已开启' : '默认关闭'}）：在「设置 → 圆环快捷菜单」配置常用文件、文件夹或网址（最多 7 个），按住角色约 0.35 秒呼出，拖到扇区松手打开，拖到中心回到设置。`,
-      '窗口吸附与置顶：可开启跟随前台窗口顶边落座、任务栏防遮挡、全屏强制置顶、屏幕边缘贴边偷看、新建文件夹围观。',
-      '打字与声音响应：敲键盘弹出气泡互动、系统音量变化提示、扬声器播放音乐自动戴耳机（听歌检测仅 Windows）。'
-    ])}
-    ${sec('快捷键', [
-      `显示 / 隐藏桌宠：当前 ${esc(hideKey)}，在「设置 → 快捷键与截图」点「修改」后按新组合键（至少含一个修饰键）。`,
-      `全局截图：当前${shotOn ? '已开启' : '默认关闭'}，开启后按 ${esc(shotKey)} 框选截图，可标注、打马赛克、复制或保存；两个快捷键不能设成相同组合。`,
-      '角色助手内：Ctrl+Z 撤销、Ctrl+Y 重做；面板内 Esc 关闭弹窗/面板。快捷键注册失败通常是被系统或其它软件占用，换一组即可。'
-    ])}
-    ${sec('平台差异与在线更新', [
-      'Windows：完整支持跟随前台窗口、全屏置顶、键盘打字互动、扬声器听歌检测、音量提示、剪贴板快捷提醒、全局截图与召唤动画。',
-      'macOS：支持跟随前台窗口（需在系统设置授予辅助功能权限）与音量提示；受系统权限限制，不支持全局键盘监听与系统音频捕获。',
-      'Android：以悬浮窗模式运行，支持动作展示、拖拽、缩放、换肤与提醒，不支持跨应用窗口吸附与全局键盘监听。',
-      '在线更新：在「设置」页点「检查更新」（打开「检查测试版更新」可接收 Dev 测试版）；安装包下载后强制校验 SHA256，通过后自动启动安装。更新慢或失败先看「网络代理」设置是否与当前网络匹配。'
-    ])}
-    ${sec('常见排查', [
-      '桌宠不见了：先按显示/隐藏快捷键或托盘「叫回大壮」；贴边偷看开启时它可能半藏在屏幕边缘，点击或拖出即恢复。',
-      '设置改了不生效/被还原：确认不是同时开了两份程序；手改 pet.ini 前先退出桌宠。排序勾选类改动会立即保存，保存未确认的提示出现时先看桌宠窗口是否还在运行。',
-      '某个动作不播放：看它是否在日常循环勾选内（触发类动作要等对应事件）；动作被删或绑定被解除时在角色助手重新绑定。',
-      '变体卡片图片都一样：多半是旧包只有根目录 avatar、各变体目录缺默认动作帧图；补齐变体目录素材或在清单 variants 里给每个变体写 thumb 路径。',
-      '导入失败：确认 ZIP 内 character.json 在根目录（不要多套一层文件夹）、图片路径与清单一致；纯图片文件夹导入则确认图片格式为 PNG / GIF / WebP / JPG。',
-      '仍解决不了：记下发生时间与操作步骤，附 dazhuang.log 对应时段内容反馈；涉及角色包的问题请同时附导出 ZIP，方便复现。'
-    ])}
-  </div>`;
+  return `
+    <div class="help-section">
+      <h4>基础互动与快捷操作</h4>
+      <ul class="help-list">
+        <li><b>左键单击 / 拖拽</b>：单击不会误触抓起动画；拖动移动时进入拎起摆动（支持 360° 无限旋转），松手可自动吸附窗口顶边或任务栏，快速甩出触发抛飞与落地翻滚。</li>
+        <li><b>右键角色</b>：快速打开设置面板（可在「设置 → 基础行为」关闭右键打开，避免与系统操作冲突）。</li>
+        <li><b>悬停与双击</b>：鼠标悬停角色约 2 秒触发互动动作（默认害羞挠头）；双击角色立即取消当前提醒与飞袜。</li>
+        <li><b>Ctrl + 滚轮</b>：在桌宠上按住 Ctrl 滚动滚轮，以当前位置为中心自由缩放体型（每个角色独立记忆大小）。</li>
+        <li><b>显示 / 隐藏与多只大壮</b>：全局快捷键（当前：<code>${esc(hideKey)}</code>）一键显隐；系统托盘支持「叫回大壮」；「设置」可调整同屏 1~6 只大壮碰撞互动。</li>
+      </ul>
+    </div>
+    <div class="help-section">
+      <h4>外观、自定义角色与动作编排</h4>
+      <ul class="help-list">
+        <li><b>内置与自定义角色</b>：内置 9 套大壮皮肤；支持导入本地角色文件夹、<code>.zip</code> / <code>.deskboy</code> 角色包，或在角色助手点击「新增角色」创建空白角色（自动附带「清凉·光脚」三个基础动作）。</li>
+        <li><b>动作循环与排序</b>：在「动作」页勾选日常循环动作、拖动把手排序、切换顺序/随机播放；鼠标在动作项停留 0.6 秒会持续循环预览该动作并暂停后台自动切换，移开恢复。</li>
+        <li><b>定时提醒</b>：在「提醒」页添加一次性或每日提醒；到点先举牌展示文字，随后触发扔袜子互动动画。</li>
+      </ul>
+    </div>
+    <div class="help-section">
+      <h4>陪伴、圆环与桌面功能</h4>
+      <ul class="help-list">
+        <li><b>窗口吸附与置顶</b>：支持跟随前台窗口顶边落座、任务栏防遮挡、全屏应用内强制置顶，以及屏幕边缘贴边偷看与新建文件夹围观（支持 OneDrive 重定向桌面）。</li>
+        <li><b>打字与声音响应</b>：支持敲键盘弹出气泡互动、系统音量变化提示与扬声器播放声音自动戴耳机听歌。</li>
+        <li><b>圆环快捷菜单（当前：${ringOn ? '已开启' : '默认关闭'}）</b>：在「设置 → 圆环快捷菜单」配置最多 7 个快捷方式（文件/文件夹/网址），按住角色不动约 0.35 秒呼出径向菜单，拖到扇区或中心设置松手即可打开。</li>
+        <li><b>全局截图与召唤（截图当前：${shotOn ? '已开启' : '默认关闭'}）</b>：开启截图后按 <code>${esc(shotKey)}</code> 可框选、标注、复制与保存截图；开启「桌面右键召唤大壮」后（Windows 11 位于「显示更多选项」内）可触发纸飞机演出，绝不删除真实文件。</li>
+      </ul>
+    </div>
+    <div class="help-section">
+      <h4>角色助手（编辑、抠图与导出）</h4>
+      <ul class="help-list">
+        <li><b>动作管理</b>：左侧动作列表支持<b>拖动或 ↑/↓ 调整顺序</b>（同步写入导出 JSON 的 <code>actions</code> 与 <code>defaultLoop</code>）、右键删除动作、点击「+基础3动作」一键补充拖拽/飞行/翻滚，顶部「删除当前动作」紧邻「新建动作」。</li>
+        <li><b>高清图片归一化</b>：导入或替换的高分辨率透明底图片会自动按非透明像素裁剪并规范化至 1:1 固定尺寸（默认 512×512），同步重算锚点、抓点与选区框，减少内存占用并避免跨端导出后漂移或巨图闪烁。</li>
+        <li><b>选区与微动</b>：支持超出原图边界拖动、缩放与旋转微动/眨眼选区（画布自动扩边不裁切，虚线标出原图范围）；「落坐窗沿预览」播放动画时始终以落地锚点居中，滚轮以鼠标为中心缩放。</li>
+        <li><b>导出与跨端一致性</b>：多变体角色默认勾选「全变体」导出；<code>dazhuang.log</code> 仅记录调试日志，<code>pet.ini</code> 保存本机个性化状态，角色动作顺序、锚点、选区与素材全部随 ZIP / <code>character.json</code> 完整导出。</li>
+        <li><b>快捷与撤销</b>：支持 <code>Ctrl+Z</code> / <code>Ctrl+Y</code> 撤销与重做、方向键微调 1px（Shift ±5px）、<code>Ctrl+S</code> 保存，右侧工具栏可折叠选项栏以增大画布视野，JSON 文本弹窗支持右下角拖动调整大小。</li>
+      </ul>
+    </div>
+    <div class="help-section">
+      <h4>在线更新与网络代理</h4>
+      <ul class="help-list">
+        <li>在「设置 → 在线更新与网络」点击「检查更新」获取新版（开启「检查测试版更新」可接收 Dev 测试版）；下载后强制校验 SHA256，校验通过后自动启动安装。</li>
+        <li>支持「跟随系统代理 / 直连 / 自定义代理（http、socks5、socks5h）」。</li>
+      </ul>
+    </div>`;
+}
+
+function openHelpModal() {
   openModalDialog({
-    title: '帮助',
-    bodyHtml: body,
-    footHtml: '<button type="button" class="btn primary" id="help-ok" autofocus>知道了</button>',
+    title: '使用帮助与详细说明',
     className: 'help-dialog',
+    bodyHtml: buildHelpHtml(),
+    footHtml: '<button type="button" class="btn primary" id="help-ok">我知道了</button>',
     onMount(dlg) {
-      dlg.style.width = 'min(640px, calc(100vw - 32px))';
-      dlg.querySelector('#help-ok').addEventListener('click', () => dlg.close('ok'));
+      const ok = dlg.querySelector('#help-ok');
+      if (ok) ok.addEventListener('click', () => dlg.close('ok'));
     }
   });
+}
+
+function renderHelp() {
+  return {
+    html() {
+      return buildHelpHtml();
+    },
+    bind() {}
+  };
 }
 
 if (document.body.classList.contains('panel-page')) {

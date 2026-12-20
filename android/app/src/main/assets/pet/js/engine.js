@@ -210,8 +210,6 @@ export class Engine {
     this.spinPadRc = 0;
     this.spinPadTc = 0;
     this.spinPadBc = 0;
-    // 安卓悬浮窗不能像桌面透明窗那样随时放大画布：关闭拖拽旋转外扩，拖拽只移动窗口
-    this.dragSpinDisabled = false;
     // 待机脏重绘标志
     this._dirty = true;
     this._lastPeekTilt = 0;
@@ -450,8 +448,6 @@ export class Engine {
     this.skin = variantId;
     this.sockBlack = !!sockBlack;
     this.charRev = charSpec.rev || 0;
-    this._unionBoxRev = -1;
-    this._unionBox = null;
     this.CW = CW;
     this.CH = CH;
     this.anchorX = anchorX;
@@ -1042,9 +1038,6 @@ export class Engine {
    */
   setDragSpinPad(on) {
     let padLc = 0, padRc = 0, padTc = 0, padBc = 0;
-    if (this.dragSpinDisabled) {
-      return { padLc: 0, padRc: 0, padTc: 0, padBc: 0, changed: false };
-    }
     if (on && this.Wc > 0 && this.petHc > 0) {
       const m = this._clampedDragMetrics();
       const rawR = Math.ceil(Math.hypot(
@@ -1262,8 +1255,8 @@ export class Engine {
   pickNext() {
     const avail = this.actionOrder.filter(k => this.hasAction(k));
     const enabled = this.loopOrder.filter(k => this.hasAction(k));
-    const poolAll = enabled.length ? enabled : (this.loopOrder.length ? [] : avail);
-    if (!poolAll.length) return null;
+    const poolAll = enabled.length ? enabled : avail;
+    if (!poolAll.length) return this.act;
     if (poolAll.length === 1) return poolAll[0];
     if (this.seqMode) {
       const i = poolAll.indexOf(this.act);
@@ -2039,8 +2032,6 @@ export class Engine {
     let directDragDrawn = false;
 
     if (this.dragging) {
-      // 拖拽阻尼单摆：以抓取锚点 (gx, gy) 为固定圆心，支持 360° 倒立与连续无限旋转。
-      // 安卓同样保留拎起摇晃（dragSpinDisabled 只禁止扩画布，不再关闭摆动）
       // 拖拽阻尼单摆：以鼠标抓取锚点 (gx, gy) 为固定圆心，支持 360° 倒立与连续无限旋转
       if (now - (this.dragLastPushT || 0) > 0.045) {
         const stopAx = -this.dragVelX / 0.06;
@@ -2582,46 +2573,6 @@ export class Engine {
     const launchIdx = Math.min(frames.length - 1, meta.projectile.launchFrame || 0);
     const startIdx = frames.length >= 2 ? Math.max(0, launchIdx - 1) : launchIdx;
     return frameIdx >= startIdx && frameIdx <= launchIdx;
-  }
-
-  /** 所有动作帧不透明像素的并集包围盒（相对画布 CW×CH 的 0~1 比例）。
-   *  用于安卓静态窗口裁切：换动作/换帧窗口尺寸不变，避免画面弹跳 */
-  unionContentBox() {
-    if (this._unionBoxRev === this.charRev && this._unionBox !== undefined) return this._unionBox;
-    const cols = 64, rows = 76;
-    if (!this._unionSmall) {
-      this._unionSmall = makeCanvas(cols, rows);
-      this._unionSmallCtx = this._unionSmall.getContext('2d', { willReadFrequently: true });
-    }
-    const sx = this._unionSmallCtx;
-    let minC = cols, minR = rows, maxC = -1, maxR = -1;
-    for (const frames of this.actionFrames.values()) {
-      for (const f of frames) {
-        if (!f || !f.canvas) continue;
-        sx.clearRect(0, 0, cols, rows);
-        sx.drawImage(f.canvas, 0, 0, this.CW, this.CH, 0, 0, cols, rows);
-        const d = sx.getImageData(0, 0, cols, rows).data;
-        for (let r = 0; r < rows; r++) {
-          const base = r * cols;
-          for (let c = 0; c < cols; c++) {
-            if (d[(base + c) * 4 + 3] > 24) {
-              if (c < minC) minC = c;
-              if (c > maxC) maxC = c;
-              if (r < minR) minR = r;
-              if (r > maxR) maxR = r;
-            }
-          }
-        }
-      }
-    }
-    this._unionBoxRev = this.charRev;
-    this._unionBox = maxC >= 0 ? {
-      x: minC / cols,
-      y: minR / rows,
-      w: (maxC + 1 - minC) / cols,
-      h: (maxR + 1 - minR) / rows
-    } : null;
-    return this._unionBox;
   }
 
   hitMask(cols = 144, rows = 216) {
