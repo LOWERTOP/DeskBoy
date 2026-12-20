@@ -1,7 +1,9 @@
 // 设置面板入口装配器（同时支持 PC 独立窗口 panel.html 与 Android 嵌入式 pet.html）
 import { bridge } from '../bridge.js';
+import { loadConfig } from '../config.js';
 import {
-  PS, registerPageRenderers, reload, render, switchPage,
+  PS, PAGES, registerPageRenderers, registerHelpOpener, reload, render, switchPage,
+  syncActiveChar, syncAutostartFromSystem, saveNow,
   setUpdateStatus, setUpdateBusy, handleDownloadDone, cancelHotkeyCapture,
 } from './store.js';
 import { renderHome } from './page_home.js';
@@ -10,8 +12,9 @@ import { renderLook } from './page_look.js';
 import { renderRemind } from './page_remind.js';
 import { renderRing } from './page_ring.js';
 import { renderSetup } from './page_setup.js';
-import { renderHelp } from './page_help.js';
+import { renderHelp, openHelpModal } from './page_help.js';
 
+registerHelpOpener(openHelpModal);
 registerPageRenderers({
   home: renderHome,
   actions: renderActions,

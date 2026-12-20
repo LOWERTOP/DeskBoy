@@ -1,6 +1,6 @@
 // 设置面板：圆环快捷菜单配置
 import { bridge } from '../bridge.js';
-import { PS, esc, askText, toast, scheduleSave, saveNow, render, bindSwitches } from './store.js';
+import { PS, esc, askText, toast, scheduleSave, saveNow, render, bindSwitches , switchHtml } from './store.js';
 
 // ---------------- 圆环快捷菜单 ----------------
 export function renderRing() {

@@ -3,7 +3,7 @@ import { bridge } from '../bridge.js';
 import { EYE_FIXED_BY_SKIN, MICRO_MOTION_BY_SKIN } from '../config.js';
 import { normalizeManifest, resolveAssetUrls } from '../character.js';
 import { canvasToPngBytes } from '../matting.js';
-import { CS, MAX_HISTORY, allocateUniqueCharMeta, assetKey, clamp, editedAssets, effectiveFrameParams, frameMatteMap, isBuiltinDazhuang, isReservedId, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, sessionChars, setToast } from './state.js';
+import { CS, MAX_HISTORY, allocateUniqueCharMeta, assetKey, clamp, editedAssets, effectiveFrameParams, frameMatteMap, isBuiltinDazhuang, isReservedId, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, sessionChars, setToast , $ } from './state.js';
 import { applyMatteToFrame, assetRootFor, blobUrlFromBytes, canvasToRuntimeProxyBytes, getActionMedia, syncMatteControlsUI } from './media.js';
 import { computeEditorView, drawEditor, drawPreviews } from './renderer.js';
 import { renderActionList, renderSourceSelectors, selectAction, syncInputs } from './actions_ui.js';

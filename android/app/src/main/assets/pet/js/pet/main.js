@@ -2,7 +2,7 @@
 import { bridge } from '../bridge.js';
 import { loadConfig, serializeConfig, getActiveCharState, setActiveCharState, todayStr, DEFAULT_SKIN } from '../config.js';
 import { BUILTIN_DAZHUANG, isTriggerAction } from '../character.js';
-import { canvas, engine, registry, INST, LABEL, IS_MAIN, HOVER_DELAY, HOVER_KEEP, CLIP_EXPIRE, MUSIC_START, MUSIC_STOP, NOTE_GAP, AUDIO_LOST, S, wall, now, clamp, enqueuePanelCmd, pushWindowRect, log , CLAMP_FRAC, HOLD_DUR, RING_DELAY, sleep, isRectBusy } from './state.js';
+import { canvas, engine, registry, INST, LABEL, IS_MAIN, HOVER_DELAY, HOVER_KEEP, CLIP_EXPIRE, MUSIC_START, MUSIC_STOP, NOTE_GAP, AUDIO_LOST, S, wall, now, clamp, enqueuePanelCmd, pushWindowRect, log , CLAMP_FRAC, HOLD_DUR, HOLD_RING_LEN, RING_DELAY, sleep, isRectBusy } from './state.js';
 import { fallbackMonitor, updateLayoutMeta, monitorAt, currentScale, hasMonitorOverlap, headLine, footLine, petReachable, defaultSeat, mySlot, recallPet, seatBottomY, applyResizeKeepAnchor, rollDailyStatsIfNeeded } from './geometry.js';
 import { setHidden, reportInstState, recordInstState, dockPetForPanel, layoutNow, moveWindow, onSeat, applySeat, onHover } from './seat.js';
 import { openRing, closeRing, updateRingCursor, syncDragSpinPad, finishRingDrag } from './ring.js';

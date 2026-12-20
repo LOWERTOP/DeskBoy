@@ -4,7 +4,7 @@ import { loadMediaFrames } from '../anim_decoder.js';
 import { sourceToCanvas } from '../matting.js';
 import { synthClosed } from '../eyes.js';
 import { applyMicroRegionToCanvas } from '../shared/micro_motion.js';
-import { CS, clamp, drawInfiniteChecker, editedAssets, effectiveFrameParams, effectiveGrabPoint, frameMatteMap, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, sessionChars, syncViewportCanvasSize } from './state.js';
+import { CS, clamp, drawInfiniteChecker, editedAssets, effectiveFrameParams, effectiveGrabPoint, frameMatteMap, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, sessionChars, syncViewportCanvasSize , $ } from './state.js';
 import { assetRootFor, getActionMedia } from './media.js';
 import { buildExportManifest, resetHistory, syncCanvasInputs, updateSaveUI } from './history.js';
 import { drawMicroOverlays, effectiveBlinkCfg, effectiveEyeFixedList, effectiveMicroMotionCfg, listVisibleBoxes, microRegionsOf } from './geometry.js';

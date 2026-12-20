@@ -4,7 +4,7 @@ import { POSE_LAYOUT } from '../config.js';
 import { BUILTIN_DAZHUANG, normalizeManifest, resolveAssetUrls } from '../character.js';
 import { sourceToCanvas, canvasToPngBytes, buildZipBlob } from '../matting.js';
 import { parseZipBlob } from '../shared/zip.js';
-import { CS, GITHUB_ASSETS_BASE, assetKey, collectUsedCharNames, editedAssets, effectiveFrameFile, effectiveGrabPoint, effectiveProjectile, ensureWritableFrameParams, escHtml, frameKey, frameMatteMap, getVariantObj, isReservedName, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, sessionChars, setToast, setWritableGrabPoint } from './state.js';
+import { CS, GITHUB_ASSETS_BASE, assetKey, collectUsedCharNames, editedAssets, effectiveFrameFile, effectiveGrabPoint, effectiveProjectile, ensureWritableFrameParams, escHtml, frameKey, frameMatteMap, getVariantObj, isReservedName, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, sessionChars, setToast, setWritableGrabPoint , $, readRawBytes } from './state.js';
 import { buildSpecFromVirtualFiles } from './importer.js';
 import { assetRootFor, canvasToRuntimeProxyBytes, getActionMedia } from './media.js';
 import { buildExportManifest, canAutoSaveNow, isDirty, markDirtyAndScheduleAutoSave, performRedo, performUndo, saveAllChanges, syncCanvasInputs, updateExportBox, updateSaveUI } from './history.js';

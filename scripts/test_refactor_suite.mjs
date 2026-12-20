@@ -178,9 +178,10 @@ await test('config.js INI 解析/序列化与角色配置隔离单测', async ()
 
 // 6. character.js 内置角色版本号与 Manifest 规范化测试
 await test('character.js 内置角色版本号与 Manifest 规范化单测', async () => {
-  if (typeof globalThis.window === 'undefined') globalThis.window = { addEventListener() {}, location: { search: '' } };
+  if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
+  globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.01');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.02');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -227,6 +228,123 @@ await test('CI 预发布工作流自动识别 pre-release 标签（无硬编码 
   const winYml = fs.readFileSync(path.join(root, '.github/workflows/build-windows.yml'), 'utf8');
   assert.ok(!winYml.includes('--prerelease=false'), 'build-windows.yml 仍包含硬编码 --prerelease=false');
   assert.ok(winYml.includes('PRERELEASE="true"'), 'build-windows.yml 缺少 pre-release 自动判定');
+});
+
+
+// 11. 真实运行时渲染冒烟测试：Engine 全部微动与特效分支零 ReferenceError
+await test('运行时冒烟：Engine 渲染管线（晃腿/微动/犯困Z/气泡/音符/特效/举牌/OSD）零异常', async () => {
+  const mkCtx = () => ({
+    save() {}, restore() {}, clearRect() {}, fillRect() {}, strokeRect() {},
+    beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, arc() {}, arcTo() {}, ellipse() {},
+    quadraticCurveTo() {}, bezierCurveTo() {}, fill() {}, stroke() {}, clip() {},
+    translate() {}, rotate() {}, scale() {}, setTransform() {}, drawImage() {},
+    fillText() {}, strokeText() {}, measureText: t => ({ width: String(t || '').length * 8 }),
+    createRadialGradient: () => ({ addColorStop() {} }),
+    createLinearGradient: () => ({ addColorStop() {} }),
+    getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(Math.max(1, w) * Math.max(1, h) * 4) }),
+    putImageData() {},
+    set lineCap(_) {}, set lineJoin(_) {}, set lineWidth(_) {}, set fillStyle(_) {},
+    set strokeStyle(_) {}, set font(_) {}, set textAlign(_) {}, set textBaseline(_) {},
+    set globalAlpha(_) {}, set globalCompositeOperation(_) {}, set shadowColor(_) {},
+    set shadowBlur(_) {}, set shadowOffsetY(_) {}, set imageSmoothingEnabled(_) {},
+    set imageSmoothingQuality(_) {},
+  });
+  const mkCanvas = (w = 220, h = 460) => ({
+    width: w, height: h, style: {},
+    getContext: () => mkCtx(),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: w, height: h }),
+  });
+  globalThis.ImageData = class ImageData {
+    constructor(data, w, h) { this.data = data; this.width = w; this.height = h; }
+  };
+  globalThis.document = {
+    createElement: tag => (tag === 'canvas' ? mkCanvas(220, 460) : {
+      style: {}, classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
+      setAttribute() {}, appendChild() {}, remove() {}, querySelector: () => null,
+      querySelectorAll: () => [], addEventListener() {}, removeEventListener() {},
+    }),
+    getElementById: id => (id === 'pet' ? mkCanvas(220, 460) : null),
+    body: { classList: { contains: () => false }, appendChild() {} },
+    querySelectorAll: () => [],
+    addEventListener() {}, removeEventListener() {},
+  };
+  Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
+  globalThis.window = {
+    devicePixelRatio: 1, innerWidth: 1280, innerHeight: 720,
+    location: { search: '' },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    addEventListener() {}, removeEventListener() {},
+  };
+  const { Engine } = await import('../src/js/engine.js');
+  const eng = new Engine(mkCanvas(220, 460));
+  const fakeImg = mkCanvas(600, 712);
+  eng.W = 220; eng.H = 460; eng.petH = 260; eng.dpr = 1;
+  eng.stage = mkCanvas(220, 260);
+  eng.stageCtx = eng.stage.getContext('2d');
+  eng.sprites.set('glance', fakeImg);
+  eng.actionFrames.set('glance', [{ src: fakeImg, dur: 0.1, idx: 0 }]);
+  eng.act = 'glance';
+  const t = performance.now() / 1000;
+  eng._legSwing(t, { src: fakeImg, idx: 0 });
+  eng._handTap(t, {});
+  eng._shyExtras(t, {}, { src: fakeImg, idx: 0 });
+  eng._blush(t, {});
+  eng._microMotion(t, { box: [0.3, 0.5, 0.7, 0.9], mode: 'sway', amp: 4, period: 2 }, { src: fakeImg, idx: 0 });
+  const ctx = eng.stageCtx;
+  eng._drawZzz(ctx, t, {});
+  eng._drawDizzy(ctx, t, 1, {});
+  eng._drawSweat(ctx, t, {});
+  eng.addBubble('a', t);
+  eng._drawBubbles(ctx, t);
+  eng.addNote(t);
+  eng._drawNotes(ctx, t);
+  eng.addFx('heart', 100, 100, t);
+  eng._drawFx(ctx, t);
+  eng.setBoard('测试提醒', 5);
+  eng._drawBoard(ctx, t);
+  eng.setOSD('vol', '50%', 0.5, 2);
+  eng._drawOSD(ctx, t);
+  eng.setPortal('in', 0.45);
+  eng._drawPortal(ctx, t);
+});
+
+// 12. 真实运行时渲染冒烟测试：设置面板全部 8 个页面零异常渲染
+await test('运行时冒烟：设置面板 store + 全部 8 个页面渲染无异常且 HTML 非空', async () => {
+  const { PS, registerPageRenderers, registerHelpOpener, syncActiveChar } = await import('../src/js/panel/store.js');
+  const { loadConfig } = await import('../src/js/config.js');
+  const { renderHome } = await import('../src/js/panel/page_home.js');
+  const { renderActions, renderCalibrator } = await import('../src/js/panel/page_actions.js');
+  const { renderLook } = await import('../src/js/panel/page_look.js');
+  const { renderRemind } = await import('../src/js/panel/page_remind.js');
+  const { renderRing } = await import('../src/js/panel/page_ring.js');
+  const { renderSetup } = await import('../src/js/panel/page_setup.js');
+  const { renderHelp, openHelpModal } = await import('../src/js/panel/page_help.js');
+
+  registerHelpOpener(openHelpModal);
+  const pages = {
+    home: renderHome, actions: renderActions, calibrator: renderCalibrator,
+    look: renderLook, remind: renderRemind, ring: renderRing, setup: renderSetup, help: renderHelp,
+  };
+  registerPageRenderers(pages);
+  PS.cfg = loadConfig('', []);
+  syncActiveChar();
+  for (const [name, fn] of Object.entries(pages)) {
+    PS.page = name;
+    const view = fn();
+    const html = view.html();
+    assert.equal(typeof html, 'string', `页面 ${name} html() 未返回字符串`);
+    assert.ok(html.trim().length > 20, `页面 ${name} 渲染为空白`);
+  }
+});
+
+// 13. 真实运行时冒烟测试：pet/main.js 依赖图与 HOLD_RING_LEN 完整导入校验
+await test('运行时冒烟：pet/ 全部模块导入与关键常量（HOLD_RING_LEN 等）校验', async () => {
+  const stateMod = await import('../src/js/pet/state.js');
+  assert.equal(typeof stateMod.HOLD_RING_LEN, 'number');
+  assert.ok(stateMod.HOLD_RING_LEN > 0);
+  const mainSrc = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
+  assert.ok(mainSrc.includes('HOLD_RING_LEN') && mainSrc.split('\n').slice(0, 10).some(l => l.includes('HOLD_RING_LEN')),
+    'pet/main.js 必须导入 HOLD_RING_LEN');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);

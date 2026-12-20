@@ -3,7 +3,7 @@ import { resolveAssetUrls, inferLegacyRefSize } from '../character.js';
 import { loadMediaFrames } from '../anim_decoder.js';
 import { sourceToCanvas, computeOpaqueBounds, computeAutoFit, analyzeBackground, removeBackground, removeBackgroundPreview, canvasToPngBytes } from '../matting.js';
 import { normalizeRefCanvas } from '../shared/math.js';
-import { CS, assetKey, clamp, editedAssets, effectiveFrameFile, effectiveFrameParams, ensureWritableFrameParams, frameKey, frameMatteMap, isMultiVariantSpec, mediaCache, pendingRawBlobs, rawSourceBackup, resolveDiskRelPath, rgbToHex, setToast } from './state.js';
+import { CS, assetKey, clamp, editedAssets, effectiveFrameFile, effectiveFrameParams, ensureWritableFrameParams, frameKey, frameMatteMap, isMultiVariantSpec, mediaCache, pendingRawBlobs, rawSourceBackup, resolveDiskRelPath, rgbToHex, setToast , $ } from './state.js';
 import { buildExportManifest, updateSaveUI } from './history.js';
 import { drawEditor, drawPreviews } from './renderer.js';
 

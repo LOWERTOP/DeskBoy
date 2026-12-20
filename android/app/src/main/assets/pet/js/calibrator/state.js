@@ -496,3 +496,12 @@ export function setWritableGrabPoint(act, pt) {
 }
 
 
+
+export async function readRawBytes(rawEntry) {
+  if (!rawEntry) return null;
+  if (rawEntry instanceof Uint8Array) return rawEntry;
+  if (typeof rawEntry === 'object' && typeof rawEntry.arrayBuffer === 'function') {
+    return new Uint8Array(await rawEntry.arrayBuffer());
+  }
+  return null;
+}
