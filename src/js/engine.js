@@ -512,7 +512,8 @@ export class Engine {
         const dh = ih * s;
         const dx = Math.round(anchorX - ax * s);
         const dy = Math.round(anchorY - ay * s);
-        const isHiRes = s < 0.75;
+        // 仅当原图本身大于 640px 且被缩小绘制时才按高清图归一化处理，防止普通 512px 动作调小体型被误判
+        const isHiRes = s < 0.75 && Math.max(iw, ih) > 640;
         const effW = isHiRes ? dw : iw;
         const effH = isHiRes ? dh : ih;
         const effS = isHiRes ? 1.0 : s;
@@ -607,8 +608,15 @@ export class Engine {
         let closedCanvas = null;
         if (idx === 0 && closedImg) {
           const cw = sourceWidth(closedImg), ch = sourceHeight(closedImg);
-          const closedRf = (cw > 0 && ch > 0 && (Math.abs(cw - iw) > 2 || Math.abs(ch - ih) > 2))
-            ? { ...rf, iw: cw, ih: ch, s: rf.s * Math.min(iw / cw, ih / ch), ax: rf.ax * (cw / iw), ay: rf.ay * (ch / ih) }
+          const closedRf = (cw > 0 && ch > 0 && iw > 0 && ih > 0 && (Math.abs(cw - iw) > 2 || Math.abs(ch - ih) > 2))
+            ? {
+                ...rf,
+                iw: cw,
+                ih: ch,
+                s: Math.max(0.01, rf.s * Math.min(iw / cw, ih / ch)),
+                ax: clamp(rf.ax * (cw / iw), 0, cw),
+                ay: clamp(rf.ay * (ch / ih), 0, ch)
+              }
             : rf;
           closedCanvas = makeCanvas(CW, CH);
           const ccx = closedCanvas.getContext('2d');
@@ -785,19 +793,33 @@ export class Engine {
   _mapImageNormBox(key, frameIdx, [x0, y0, x1, y1]) {
     const frames = this.actionFrames.get(key);
     const tr = (frames && frames[frameIdx] && frames[frameIdx].transform) || this.poseTransform.get(key);
-    if (!tr || !tr.iw || !tr.ih) return [x0, y0, x1, y1];
+    const cw = Math.max(1, Number(this.CW) || 1);
+    const ch = Math.max(1, Number(this.CH) || 1);
+    const bx0 = Number.isFinite(Number(x0)) ? clamp(Number(x0), 0, 1) : 0;
+    const by0 = Number.isFinite(Number(y0)) ? clamp(Number(y0), 0, 1) : 0;
+    const bx1 = Number.isFinite(Number(x1)) ? clamp(Number(x1), 0, 1) : 1;
+    const by1 = Number.isFinite(Number(y1)) ? clamp(Number(y1), 0, 1) : 1;
+    if (!tr || !Number.isFinite(tr.iw) || tr.iw <= 0 || !Number.isFinite(tr.ih) || tr.ih <= 0
+      || !Number.isFinite(tr.s) || tr.s <= 0) {
+      return [Math.min(bx0, bx1), Math.min(by0, by1), Math.max(bx0, bx1), Math.max(by0, by1)];
+    }
     const ax = Number.isFinite(tr.ax) ? tr.ax : tr.iw * 0.5;
     const ay = Number.isFinite(tr.ay) ? tr.ay : tr.ih * 0.85;
     const rad = (Number(tr.rot) || 0) * Math.PI / 180;
     const cosA = Math.cos(rad), sinA = Math.sin(rad);
-    const pts = [[x0,y0],[x1,y0],[x0,y1],[x1,y1]].map(([nx,ny]) => {
-      let px = (clamp(nx,0,1) * tr.iw - ax) * (tr.flipX ? -1 : 1);
-      let py = (clamp(ny,0,1) * tr.ih - ay) * (tr.flipY ? -1 : 1);
+    const pts = [[bx0,by0],[bx1,by0],[bx0,by1],[bx1,by1]].map(([nx,ny]) => {
+      const px = (nx * tr.iw - ax) * (tr.flipX ? -1 : 1);
+      const py = (ny * tr.ih - ay) * (tr.flipY ? -1 : 1);
       const rx = px * cosA - py * sinA, ry = px * sinA + py * cosA;
-      return [(this.anchorX + rx * tr.s) / this.CW, (this.anchorY + ry * tr.s) / this.CH];
+      return [(this.anchorX + rx * tr.s) / cw, (this.anchorY + ry * tr.s) / ch];
     });
-    const xs = pts.map(p=>p[0]), ys = pts.map(p=>p[1]);
-    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+    return [
+      clamp(Math.min(...xs), 0, 1),
+      clamp(Math.min(...ys), 0, 1),
+      clamp(Math.max(...xs), 0, 1),
+      clamp(Math.max(...ys), 0, 1)
+    ];
   }
 
   resetDragPendulum() {

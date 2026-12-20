@@ -576,7 +576,9 @@ function normalizeRefCanvas(src, refSize) {
   const cx = c.getContext('2d', { willReadFrequently: true });
   cx.imageSmoothingEnabled = true;
   cx.imageSmoothingQuality = 'high';
-  cx.drawImage(src, 0, 0, iw, ih, Math.round((rw - dw) / 2), Math.round((rh - dh) / 2), dw, dh);
+  const dx = Math.round((rw - dw) / 2), dy = Math.round((rh - dh) / 2);
+  cx.drawImage(src, 0, 0, iw, ih, dx, dy, dw, dh);
+  c._norm = { dx, dy, dw, dh, rw, rh };
   return c;
 }
 
@@ -621,8 +623,8 @@ async function getRawActionMedia(spec, variantId, act) {
       const rawW = mf.source.naturalWidth || mf.source.width || 1;
       const rawH = mf.source.naturalHeight || mf.source.height || 1;
       const effFrame = effectiveFrameParams(act, i);
-      const effRef = inferLegacyRefSize(f.file, rawW, rawH, f, effFrame);
       const anyNoLegacy = !!(f.noLegacyRef || (effFrame && effFrame.noLegacyRef));
+      const effRef = anyNoLegacy ? null : inferLegacyRefSize(f.file, rawW, rawH, f, effFrame);
       if (effRef && !f.refSize && !anyNoLegacy) {
         f.refSize = effRef;
         if (!userTouchedSinceLoad) {
@@ -4373,7 +4375,8 @@ async function replaceCurrentImageFile(file) {
     if (prevBounds && !prevBounds.empty && newBounds && !newBounds.empty
       && prevBounds.w > 0 && prevBounds.h > 0 && newBounds.w > 0 && newBounds.h > 0) {
       // 保持替换前后在标准画布上的实际视觉大小，并按主体包围盒相对位置继承锚点
-      scaleK = Math.min(prevBounds.w / newBounds.w, prevBounds.h / newBounds.h);
+      const rawScaleK = Math.min(prevBounds.w / newBounds.w, prevBounds.h / newBounds.h);
+      scaleK = Number.isFinite(rawScaleK) && rawScaleK > 0 ? rawScaleK : 1;
       mapX = x => newBounds.minX + ((x - prevBounds.minX) / prevBounds.w) * newBounds.w;
       mapY = y => newBounds.minY + ((y - prevBounds.minY) / prevBounds.h) * newBounds.h;
     } else {
@@ -4401,10 +4404,36 @@ async function replaceCurrentImageFile(file) {
         eyeList[ei] = nextBox;
       }
     }
+    // 同步重投影微动选区归一化框，避免替换/透明边裁剪归一化后选区漂移到空白区域
+    const mmEff = effectiveMicroMotionCfg(act, safeIdx);
+    const remapNormBox = box => {
+      if (!Array.isArray(box) || box.length < 4) return box;
+      const nx0 = clamp(mapX(clamp(Number(box[0]) || 0, 0, 1) * prevW) / Math.max(1, canvas.width), 0, 1);
+      const ny0 = clamp(mapY(clamp(Number(box[1]) || 0, 0, 1) * prevH) / Math.max(1, canvas.height), 0, 1);
+      const nx1 = clamp(mapX(clamp(Number(box[2]) || 0, 0, 1) * prevW) / Math.max(1, canvas.width), 0, 1);
+      const ny1 = clamp(mapY(clamp(Number(box[3]) || 0, 0, 1) * prevH) / Math.max(1, canvas.height), 0, 1);
+      const r = v => Math.round(v * 1000) / 1000;
+      const out = [r(Math.min(nx0, nx1)), r(Math.min(ny0, ny1)), r(Math.max(nx0, nx1)), r(Math.max(ny0, ny1))];
+      if (out[2] - out[0] < 0.01) out[2] = clamp(r(out[0] + 0.01), 0, 1);
+      if (out[3] - out[1] < 0.01) out[3] = clamp(r(out[1] + 0.01), 0, 1);
+      return out;
+    };
+    if (mmEff && typeof mmEff === 'object' && mmEff.enabled !== false) {
+      const mmRegs = microRegionsOf(mmEff);
+      if (mmRegs.length) {
+        const mmSlot = ensureEditableMicroCfg(act, safeIdx);
+        const mappedRegs = mmRegs.map(r => ({ ...r, box: remapNormBox(r.box) }));
+        mmSlot.regions = mappedRegs;
+        syncMicroCompat(mmSlot);
+      }
+    }
     if (safeIdx === 0) {
       const gp = effectiveGrabPoint(act);
       if (gp && Number.isFinite(gp.x) && Number.isFinite(gp.y)) {
-        setWritableGrabPoint(act, { x: Math.round(mapX(gp.x)), y: Math.round(mapY(gp.y)) });
+        setWritableGrabPoint(act, {
+          x: Math.round(clamp(mapX(gp.x), 0, canvas.width)),
+          y: Math.round(clamp(mapY(gp.y), 0, canvas.height))
+        });
       }
     }
   } else if (!Number.isFinite(slot.ax) || !Number.isFinite(slot.ay) || !Number.isFinite(slot.s)) {
