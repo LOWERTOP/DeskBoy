@@ -15,7 +15,7 @@ export function renderLook() {
       const p = PS.cfg.pet;
       return `
       <div class="section">
-        <div class="section-title">角色形象</div>
+        <div class="section-title">角色</div>
         <div class="char-cards">
           ${chars.map(c => {
             const cState = getActiveCharState(PS.cfg, c);
@@ -40,6 +40,11 @@ export function renderLook() {
         </div>
         <div class="hint">支持标准角色包（含 character.json）或纯 PNG / GIF / WebP 图片文件夹自动识别导入，重名将自动避让。</div>` : ''}
         ${PS.registry.errors.length ? `<div class="hint" style="color:#c93b3b">部分角色加载失败：${PS.registry.errors.map(e => `${esc(e.id)}(${esc(e.error)})`).join('；')}</div>` : ''}
+      </div>
+      <div class="section">
+        <div class="section-title">大小</div>
+        ${bridge.isAndroid() ? '<div class="hint">安卓端的缩放统一在「首页 → 移动端」里调整。</div>'
+          : scaleRow('look-scale') + '<div class="hint">也可以在桌宠上按住 Ctrl 滚动鼠标滚轮缩放（每个角色独立记忆大小）。</div>'}
       </div>
       ${variants.length > 1 || isDazhuang ? `
       <div class="section">
@@ -74,11 +79,7 @@ export function renderLook() {
           }).join('')}
         </div>
       </div>` : ''}
-      <div class="section">
-        <div class="section-title">大小</div>
-        ${bridge.isAndroid() ? '<div class="hint">安卓端的缩放统一在「首页 → 移动端」里调整。</div>'
-          : scaleRow('look-scale') + '<div class="hint">也可以在桌宠上按住 Ctrl 滚动鼠标滚轮缩放（每个角色独立记忆大小）。</div>'}
-      </div>`;
+      `;
     },
     bind(scope) {
       scope.querySelectorAll('[data-char]').forEach(el => {

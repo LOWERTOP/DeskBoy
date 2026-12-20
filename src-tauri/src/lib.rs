@@ -485,7 +485,7 @@ fn apply_switches(state: &AppState, text: &str) {
     state
         .shot_enabled
         .store(ini_bool(text, "shot_enabled", false), Ordering::Relaxed);
-    let pin = ini_bool(text, "pin_topmost", false);
+    let pin = ini_bool(text, "pin_topmost", true);
     state.pin_topmost.store(pin, Ordering::Relaxed);
     state
         .follow_on
