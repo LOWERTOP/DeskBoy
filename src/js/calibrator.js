@@ -963,7 +963,7 @@ async function normalizeImportedPack(manifestJson, blobMap, rawFileMap) {
       }
     }
   }
-  const fmtTip = fallbackPng > 0 ? `（${fallbackPng} 张回退 PNG）` : '';
+  const fmtTip = fallbackPng > 0 ? `（当前 WebView 不支持 WebP 编码，${fallbackPng} 张已回退 PNG）` : '';
   return {
     skipped: false,
     count,
@@ -1765,7 +1765,7 @@ async function saveAllChanges({ manual = false, silent = false } = {}) {
                 const ed = findAnyEditedForRel(cleanRel);
                 const diskRel = ed ? (ed.diskRelPath || cleanRel) : cleanRel;
                 if (uploadedRels.has(diskRel)) continue;
-                const edBytes = ed ? (ed.pngBytes || await canvasToPngBytes(ed.canvas)) : null;
+                const edBytes = ed ? (ed.pngBytes || (/\.webp$/i.test(diskRel) ? (await canvasToRuntimeProxyBytes(ed.canvas)).bytes : await canvasToPngBytes(ed.canvas))) : null;
                 const bytes = edBytes || await readRawBytes(rawItem);
                 if (bytes && bytes.length) {
                   await bridge.saveCharacterAsset(curSpec.id, diskRel, bytes, false);
@@ -1781,7 +1781,7 @@ async function saveAllChanges({ manual = false, silent = false } = {}) {
               const diskRel = ed ? (ed.diskRelPath || resolveDiskRelPath(curSpec, curVariant, rel)) : resolveDiskRelPath(curSpec, curVariant, rel);
               if (uploadedRels.has(diskRel)) return;
               if (ed) {
-                const bytes = ed.pngBytes || await canvasToPngBytes(ed.canvas);
+                const bytes = ed.pngBytes || (/\.webp$/i.test(diskRel) ? (await canvasToRuntimeProxyBytes(ed.canvas)).bytes : await canvasToPngBytes(ed.canvas));
                 await bridge.saveCharacterAsset(curSpec.id, diskRel, bytes, false);
                 uploadedRels.add(diskRel);
                 ed.savedToDisk = true;
@@ -1844,8 +1844,8 @@ async function saveAllChanges({ manual = false, silent = false } = {}) {
             }
             for (const item of editedAssets.values()) {
               if (item && !item.savedToDisk) {
-                const pngBytes = item.pngBytes || await canvasToPngBytes(item.canvas);
                 const dRel = item.diskRelPath || item.relFile;
+                const pngBytes = item.pngBytes || (/\.webp$/i.test(dRel) ? (await canvasToRuntimeProxyBytes(item.canvas)).bytes : await canvasToPngBytes(item.canvas));
                 await bridge.saveCharacterAsset(curSpec.id, dRel, pngBytes, false);
                 item.savedToDisk = true;
                 pendingDeleteAssets.delete(dRel);
@@ -3684,14 +3684,31 @@ function isWebpBytes(bytes) {
     && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50;
 }
 
+let _webpFallbackWarned = false;
+
 async function canvasToRuntimeProxyBytes(canvas) {
+  // 优先 toBlob('image/webp', 1.0)：直接校验 RIFF....WEBP 魔数，避免严格比较 blob.type 误判回退 PNG
   try {
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', 1.0));
-    if (blob && blob.type === 'image/webp') {
+    if (blob && blob.size >= 12) {
       const bytes = new Uint8Array(await blob.arrayBuffer());
       if (isWebpBytes(bytes)) return { bytes, mime: 'image/webp', ext: 'webp' };
     }
   } catch (_) {}
+  // 二次尝试 toDataURL('image/webp', 1.0)（兼容部分 WebView2/Chromium toBlob 返回空/PNG 的情况）
+  try {
+    const dataUrl = canvas.toDataURL('image/webp', 1.0);
+    if (typeof dataUrl === 'string' && /^data:image\/webp;base64,/i.test(dataUrl)) {
+      const bin = atob(dataUrl.slice(dataUrl.indexOf(',') + 1));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      if (isWebpBytes(bytes)) return { bytes, mime: 'image/webp', ext: 'webp' };
+    }
+  } catch (_) {}
+  if (!_webpFallbackWarned) {
+    _webpFallbackWarned = true;
+    try { console.warn('[DeskBoy] 当前运行环境不支持 WebP 编码，已回退为 PNG'); } catch (_) {}
+  }
   const pngBytes = await canvasToPngBytes(canvas);
   return { bytes: pngBytes, mime: 'image/png', ext: 'png' };
 }
@@ -5274,14 +5291,15 @@ async function exportCurrentImage() {
       : ((matteOpen && matteState.previewActive && mattePreviewCache.canvas)
         ? mattePreviewCache.canvas
         : sourceToCanvas(mf.source));
-    const pngBytes = await canvasToPngBytes(canvas);
-    const defName = `${sanitizeId(curSpec.id, 'char')}_${sanitizeId(act.id, 'act')}_f${curFrameIdx + 1}.png`;
+    const proxy = await canvasToRuntimeProxyBytes(canvas);
+    const isWebp = proxy.ext === 'webp';
+    const defName = `${sanitizeId(curSpec.id, 'char')}_${sanitizeId(act.id, 'act')}_f${curFrameIdx + 1}.${proxy.ext}`;
     const res = await saveFileWithDialog({
       defaultName: defName,
-      filterName: 'PNG 图片',
-      filterExts: ['png'],
-      mimeType: 'image/png',
-      bytesOrBlob: pngBytes
+      filterName: isWebp ? 'WebP 图片' : 'PNG 图片',
+      filterExts: [proxy.ext],
+      mimeType: proxy.mime,
+      bytesOrBlob: proxy.bytes
     });
     if (res && res.saved) {
       setToast(`已导出当前图片：${res.path}`);
@@ -6176,7 +6194,7 @@ $('btnExportZip').onclick = async () => {
         if (added.has(zipPath) || !belongsToExport(zipPath)) continue;
         added.add(zipPath);
         if (edited) {
-          entries.push({ path: zipPath, data: edited.pngBytes || await canvasToPngBytes(edited.canvas) });
+          entries.push({ path: zipPath, data: edited.pngBytes || (/\.webp$/i.test(zipPath) ? (await canvasToRuntimeProxyBytes(edited.canvas)).bytes : await canvasToPngBytes(edited.canvas)) });
         } else {
           const bytes = await readRawBytes(rawItem);
           if (bytes && bytes.length) entries.push({ path: zipPath, data: bytes });
@@ -6194,7 +6212,7 @@ $('btnExportZip').onclick = async () => {
       // 成功加入 entries 后才标记，失败不堵死同路径后续重试
       const markAdded = () => added.add(zipPath);
       if (edited) {
-        const bytes = edited.pngBytes || await canvasToPngBytes(edited.canvas);
+        const bytes = edited.pngBytes || (/\.webp$/i.test(zipPath) ? (await canvasToRuntimeProxyBytes(edited.canvas)).bytes : await canvasToPngBytes(edited.canvas));
         markAdded(); entries.push({ path: zipPath, data: bytes });
         return;
       }
