@@ -288,17 +288,21 @@
   .slider-val { min-width: 36px; text-align: right; color: var(--text); font-family: Consolas, monospace; font-size: 11.5px; }
   .canvas-wrap {
     flex: 1;
-    overflow: auto;
-    display: flex;
+    overflow: hidden;
     position: relative;
+    min-width: 0;
+    min-height: 0;
+    background: #171a21;
   }
-  /* 用内层 margin:auto 替代 flex align/justify center：放大超屏时自动退回原点，
-     避免负向居中溢出导致顶部/左侧内容无法滚动到达 */
+  /* 无限画布视口：固定尺寸贴满容器，缩放/平移/编辑均不再引发滚动条或视口晃动 */
   .canvas-stage {
-    margin: auto;
-    padding: 20px;
-    flex-shrink: 0;
-    display: inline-flex;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    margin: 0;
+    overflow: hidden;
   }
   .canvas-wrap.dragover { outline: 2px dashed var(--accent); outline-offset: -8px; background: rgba(56,189,248,0.06); }
   .checker {
@@ -317,11 +321,13 @@
   .bg-magenta { background: #ff00ff; }
   #editCanvas {
     display: block;
-    flex-shrink: 0;
+    width: 100%;
+    height: 100%;
     cursor: crosshair;
-    box-shadow: 0 12px 36px rgba(0,0,0,0.55);
-    border: 1px solid var(--border);
+    touch-action: none;
   }
+  #editCanvas.pan-ready { cursor: grab; }
+  #editCanvas.panning { cursor: grabbing !important; }
   #editCanvas.eyedropper { cursor: copy; }
   #editCanvas.hole { cursor: cell; }
   .statusbar {
@@ -358,21 +364,29 @@
   .preview-body {
     flex: 1;
     min-height: 0;
-    overflow: auto;
-    padding: 10px;
+    overflow: hidden;
+    position: relative;
+    padding: 0;
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
-    justify-content: flex-start;
-    gap: 8px;
+    background: #1b1e25;
   }
-  /* 使用 margin: auto 居中，避免放大超屏时 flex align-items:center 产生无法滚动到达的负向溢出 */
-  #seatCanvas, #gridCanvas {
+  #seatCanvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: #1b1e25;
+    cursor: grab;
+    touch-action: none;
+  }
+  #seatCanvas.panning { cursor: grabbing; }
+  #gridCanvas {
     margin: auto;
     border: 1px solid var(--border);
     border-radius: 6px;
     background: #1b1e25;
-    max-width: 100%;
+    max-width: calc(100% - 16px);
+    max-height: calc(100% - 16px);
     height: auto;
     flex-shrink: 0;
   }
@@ -862,7 +876,7 @@
     </div>
     <div class="statusbar">
       <span id="hoverInfo">鼠标坐标: -</span>
-      <span>直接点选锚点/抓点/微动框/眼睛框即可拖动 · 滚轮缩放 · Ctrl+Z/Y 后退前进 · 拖动选区控制点可缩放/旋转 · 方向键 ±1px (Shift ±5px) · 拖入图片</span>
+      <span>点选锚点/抓点/微动框/眼睛框拖动 · 空格+拖动或中键拖动平移画布 · 滚轮缩放 · Ctrl+Z/Y 后退前进 · 方向键 ±1px (Shift ±5px) · 拖入图片</span>
     </div>
   </section>
 

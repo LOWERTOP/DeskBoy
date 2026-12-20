@@ -293,19 +293,23 @@ export class Engine {
         const f = act.frames[fi];
         const skinPose = fi === 0 ? ovAct
           : (ovAct && Array.isArray(ovAct.frames) ? ovAct.frames[fi] : null);
-        const urls = resolveAssetUrls(charSpec, variantId, f.file, urlOpts);
-        const media = await loadMediaFrames(urls, f.file, { staticOnly });
-        if (!media || !media.frames.length) { missingFrames.push(`${act.id}:${f.file}`); continue; }
+        const effFile = (skinPose && typeof skinPose.file === 'string' && skinPose.file.trim())
+          ? skinPose.file.trim() : f.file;
+        const effDur = (skinPose && Number.isFinite(Number(skinPose.dur)) && Number(skinPose.dur) > 0)
+          ? Number(skinPose.dur) : f.dur;
+        const urls = resolveAssetUrls(charSpec, variantId, effFile, urlOpts);
+        const media = await loadMediaFrames(urls, effFile, { staticOnly });
+        if (!media || !media.frames.length) { missingFrames.push(`${act.id}:${effFile}`); continue; }
         for (const mf of media.frames) {
           const rawW = sourceWidth(mf.source);
           const rawH = sourceHeight(mf.source);
-          const effRef = inferLegacyRefSize(f.file, rawW, rawH, f, skinPose);
+          const effRef = inferLegacyRefSize(effFile, rawW, rawH, f, skinPose);
           const source = normalizeRefCanvas(mf.source, effRef);
           const [ax, ay] = (Number.isFinite(f.ax) && Number.isFinite(f.ay))
             ? normPt(source, f.ax, f.ay) : [f.ax, f.ay];
           frameEntries.push({
             source,
-            dur: mf.dur ?? f.dur ?? act.frameDur ?? 0.24,
+            dur: mf.dur ?? effDur ?? act.frameDur ?? 0.24,
             ax,
             ay,
             s: f.s,
@@ -319,9 +323,13 @@ export class Engine {
       if (!frameEntries.length) return null;
 
       let closedImg = null;
-      if (act.blink && act.blink.mode === 'frame' && act.blink.closedFile) {
-        const cUrls = resolveAssetUrls(charSpec, variantId, act.blink.closedFile, urlOpts);
-        const cMedia = await loadMediaFrames(cUrls, act.blink.closedFile, { staticOnly });
+      const effBlinkMode = (ovAct && ovAct.blink && ovAct.blink.mode)
+        ? ovAct.blink.mode : (act.blink && act.blink.mode);
+      const effClosedFile = (ovAct && ovAct.blink && typeof ovAct.blink.closedFile === 'string' && ovAct.blink.closedFile.trim())
+        ? ovAct.blink.closedFile.trim() : (act.blink && act.blink.closedFile);
+      if (effBlinkMode === 'frame' && effClosedFile) {
+        const cUrls = resolveAssetUrls(charSpec, variantId, effClosedFile, urlOpts);
+        const cMedia = await loadMediaFrames(cUrls, effClosedFile, { staticOnly });
         if (cMedia && cMedia.frames.length) closedImg = cMedia.frames[0].source;
       }
       return { act, frameEntries, closedImg };
@@ -1236,6 +1244,15 @@ export class Engine {
     return this.charSpec && this.charSpec.actionMap ? this.charSpec.actionMap.get(key) : null;
   }
 
+  getEffectiveProjectile(act) {
+    if (!act) return null;
+    const ov = act.skinOverrides && act.skinOverrides[this.variantId];
+    if (ov && Object.prototype.hasOwnProperty.call(ov, 'projectile')) {
+      return ov.projectile || null;
+    }
+    return act.projectile || null;
+  }
+
   currentFrame(now) {
     const frames = this.actionFrames.get(this.act) || this.actionFrames.values().next().value;
     if (!frames || !frames.length) return null;
@@ -1300,7 +1317,7 @@ export class Engine {
     // 投掷动作停留保底：至少播完一整轮并留出飞袜过场，否则短 dwell
     // （如切回时给的 2.5s）会在抛掷帧/飞行途中被自动切换打断，表现为扔不出袜子。
     // 1e9 量级的事件锁定 dwell 不受影响。
-    if (meta && meta.projectile && dwell < 3600) {
+    if (meta && this.getEffectiveProjectile(meta) && dwell < 3600) {
       const fr = this.actionFrames.get(key) || [];
       const cycle = fr.reduce((a, f) => a + Math.max(0.05, f.dur || meta.frameDur || 0.45), 0);
       // 对齐到整轮边界+飞行余量：末轮不播半截就被切走
@@ -2686,10 +2703,11 @@ export class Engine {
   }
 
   isThrowMirrorFrame(meta, frameIdx) {
-    if (!this.throwMirror || !meta || !meta.projectile) return false;
+    const effProj = this.getEffectiveProjectile(meta);
+    if (!this.throwMirror || !meta || !effProj) return false;
     const frames = this.actionFrames.get(this.act) || [];
     if (!frames.length) return false;
-    const launchIdx = Math.min(frames.length - 1, meta.projectile.launchFrame || 0);
+    const launchIdx = Math.min(frames.length - 1, effProj.launchFrame || 0);
     const startIdx = frames.length >= 2 ? Math.max(0, launchIdx - 1) : launchIdx;
     return frameIdx >= startIdx && frameIdx <= launchIdx;
   }
