@@ -175,7 +175,7 @@
   - **`DaZhuang_*.msi`** — Windows MSI 安装包
 - **Android 悬浮窗版**：
   - **`DaZhuang.apk`** — 悬浮窗运行，支持动作、拖拽、缩放、9 套换肤、代理设置与定时提醒
-- **应用内获取测试版**：打开「设置 → 检查测试版更新」后点击「检查更新」，即可自动检测本仓库最新测试版并经 SHA256 校验后启动安装（支持国内 GitHub CDN 回退与自定义代理）。
+- **应用内获取测试版**：打开「设置 → 检查测试版更新」后点击「检查更新」，即可自动检测本仓库最新测试版并经 SHA256 校验后启动安装（支持 GitHub CDN 回退与自定义代理）。
 
 ### 官方正式版与 macOS 通用包
 - 本仓库 `*-Dev*` 测试标签默认跳过 macOS CI 构建；**macOS 通用二进制（`DaZhuang_*.dmg`）与官方稳定正式版**请前往源仓库 [**dazhuang-pet/dazhuang Releases**](https://github.com/dazhuang-pet/dazhuang/releases/latest) 获取。

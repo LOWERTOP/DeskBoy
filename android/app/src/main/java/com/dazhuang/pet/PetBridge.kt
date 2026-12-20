@@ -45,7 +45,7 @@ class PetBridge(
         // ================================================================
         const val BETA_REPO_API =
             "https://api.github.com/repos/LOWERTOP/DeskBoy/releases?per_page=10"
-        // 中国内地 GitHub 加速 CDN 前缀（直连失败时自动切换，顺序即优先级）
+        // GitHub 加速 CDN 前缀（直连失败时自动切换，顺序即优先级）
         val BETA_CDN_PREFIXES = listOf("https://gh-proxy.com/", "https://ghfast.top/")
 
         // checkUpdate 已选定的更新（版本/地址/校验）：downloadUpdate 直接用它，
@@ -369,7 +369,7 @@ class PetBridge(
                 val sha = optCleanString(info, "sha256")
                 if (apkUrl.isBlank()) throw Exception("更新清单缺少下载地址")
 
-                // 直连失败自动切中国内地 CDN 加速地址重试
+                // 直连失败自动切 CDN 加速地址重试
                 var picked: HttpURLConnection? = null
                 var lastErr: Exception? = null
                 for (u in betaCandidates(apkUrl)) {

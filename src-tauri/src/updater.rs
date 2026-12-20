@@ -272,7 +272,7 @@ pub fn download(app: &AppHandle, info: &UpdateInfo) -> Result<PathBuf, String> {
         return Err("更新正在下载中，请勿重复点击".into());
     }
     let _guard = DownloadGuard;
-    // 测试版资产在 GitHub 上：直连失败（网络问题/非 2xx）自动切中国内地
+    // 测试版资产在 GitHub 上：直连失败（网络问题/非 2xx）自动切
     // CDN 加速地址重试；正式通道地址不在 github.com 下，只尝试直连一次。
     let mut last_err = String::new();
     for cand_url in download_url_candidates(&info.url) {
@@ -648,7 +648,7 @@ pub fn install(app: &AppHandle, path: &str) -> Result<(), String> {
 // ============================================================================
 const BETA_REPO_API: &str =
     "https://api.github.com/repos/LOWERTOP/DeskBoy/releases?per_page=10";
-// 中国内地 GitHub 加速 CDN 前缀（直连失败时自动切换，顺序即优先级）
+// GitHub 加速 CDN 前缀（直连失败时自动切换，顺序即优先级）
 const BETA_CDN_PREFIXES: [&str; 2] = ["https://gh-proxy.com/", "https://ghfast.top/"];
 static LAST_GOOD_CDN: OnceLock<Mutex<Option<&'static str>>> = OnceLock::new();
 
