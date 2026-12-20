@@ -2535,8 +2535,8 @@ function renderActionList() {
         <div class="pose-coord">(${axStr}, ${ayStr}) · s=${sStr}</div>
       </div>
       ${total > 1 ? `<div class="pose-ord-btns">
-        <button type="button" data-move="top" title="置顶"${idx === 0 ? ' disabled' : ''}>⤒</button>
         <button type="button" data-move="-1" title="上移"${idx === 0 ? ' disabled' : ''}>↑</button>
+        <button type="button" data-move="top" title="置顶"${idx === 0 ? ' disabled' : ''}>⤒</button>
         <button type="button" data-move="1" title="下移"${idx === total - 1 ? ' disabled' : ''}>↓</button>
         <button type="button" data-move="bottom" title="置底"${idx === total - 1 ? ' disabled' : ''}>⤓</button>
       </div>` : ''}`;
