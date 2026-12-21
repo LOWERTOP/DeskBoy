@@ -661,7 +661,18 @@ fn save_config(app: AppHandle, state: State<AppState>, text: String) -> Result<(
     let _ = &app;
     // 保存失败回传前端，不再静默吞掉（只读/杀软拦截时用户能看到提示）；
     // 先写盘完成再递增 config_gen，避免 quit 线程抢在写盘完成前 exit(0)。
-    let res = config::write(state.cfg_path(), &text);
+    // 桌宠定时落盘（如陪伴统计/位置保存）不持有面板窗口几何字段：
+    // 若 incoming text 缺失 panel_w/h/x/y，保留磁盘现有值，防止跨屏记忆的设置窗口位置被抹掉
+    let mut final_text = text;
+    let existing = config::read(state.cfg_path());
+    for key in ["panel_w", "panel_h", "panel_x", "panel_y"] {
+        if config::ini_get(&final_text, "pet", key).is_none() {
+            if let Some(val) = config::ini_get(&existing, "pet", key) {
+                final_text = config::ini_set(&final_text, "pet", key, &val);
+            }
+        }
+    }
+    let res = config::write(state.cfg_path(), &final_text);
     state.config_gen.fetch_add(1, Ordering::SeqCst);
     res
 }
@@ -1211,14 +1222,28 @@ async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) ->
     let saved_h = config::ini_get(&cfg_text, "pet", "panel_h").and_then(|s| s.parse::<f64>().ok());
     let saved_x = config::ini_get(&cfg_text, "pet", "panel_x").and_then(|s| s.parse::<f64>().ok());
     let saved_y = config::ini_get(&cfg_text, "pet", "panel_y").and_then(|s| s.parse::<f64>().ok());
+    let has_saved_pos = saved_x.is_some() && saved_y.is_some();
+    let target_mon_scale = if has_saved_pos {
+        let sx = saved_x.unwrap();
+        let sy = saved_y.unwrap();
+        pet.as_ref()
+            .and_then(|p| {
+                collect_monitors(p)
+                    .into_iter()
+                    .find(|m| sx >= m.x && sx < m.x + m.w && sy >= m.y && sy < m.y + m.h)
+                    .map(|m| m.scale)
+            })
+            .unwrap_or(cs)
+    } else {
+        cs
+    };
     let pw_log = saved_w.unwrap_or(780.0).max(680.0).min(max_pw_log);
     let ph_log = saved_h.unwrap_or(760.0).max(520.0).min(max_ph_log);
-    let pw = pw_log * cs;
-    let ph = ph_log * cs;
+    let pw = pw_log * target_mon_scale;
+    let ph = ph_log * target_mon_scale;
 
     let mut px = saved_x.unwrap_or(wx + (ww - pw) * 0.5);
     let mut py = saved_y.unwrap_or(wy + (wh - ph) * 0.5);
-    let has_saved_pos = saved_x.is_some() && saved_y.is_some();
 
     if !has_saved_pos { if let Some(p) = pet.as_ref() {
         let div = if cfg!(windows) {

@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.22');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.23');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -1498,6 +1498,29 @@ await test('回归测试：设置界面角色与皮肤支持手动拖动排序�
   assert.ok(lookSrc.includes('PS.cfg.pet.char_order = order;') && lookSrc.includes('variant_order: order'), 'page_look.js 未持久化角色或皮肤排序');
   assert.ok(cssSrc.includes('.skin-card.dragging') && cssSrc.includes('.char-card.dragging'), 'panel.css 缺少卡片拖动样式');
   assert.ok(mainSrc.includes("charPatch.variant_order = patch.pet.variant_order"), 'pet/main.js 未透传 variant_order');
+});
+
+await test('回归测试：store 透传角色/皮肤排序、切换角色后不上传空命中掩膜、Rust 保留跨屏面板位置', () => {
+  const storeSrc = fs.readFileSync(path.join(root, 'src/js/panel/store.js'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
+  const engSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
+  const rsSrc = fs.readFileSync(path.join(root, 'src-tauri/src/lib.rs'), 'utf8');
+
+  assert.ok(storeSrc.includes("'char_order'"), 'store.js keep 列表缺少 char_order');
+  assert.ok(storeSrc.includes('pet.variant_order = charSnap.variant_order.slice();'), 'store.js 未在桌面端 patch 透传 variant_order');
+  assert.ok(storeSrc.includes('variant_order: charSnap.variant_order,'), 'store.js 未在安卓端保存 variant_order');
+
+  assert.ok(mainSrc.includes('if (!engine._dragPadDeferred && !engine._reloadResizeDeferred && engine._stageRendered)'),
+    'pet/main.js 在延迟提交/未渲染期间不应将 rendered 置为 true');
+  assert.ok(mainSrc.includes('!S.reloading') && mainSrc.includes('&& engine._stageRendered && maskDue && rendered'),
+    'pet/main.js 上传命中掩膜前必须确认不在重载/延迟提交且已渲染');
+  assert.ok(engSrc.includes('if (!this._stageRendered)'),
+    'Engine.hitMask() 在未渲染完成时不应覆盖或缓存空掩膜');
+
+  assert.ok(rsSrc.includes('for key in ["panel_w", "panel_h", "panel_x", "panel_y"]'),
+    'lib.rs save_config 必须保留磁盘已有的 panel_w/h/x/y 防止被桌宠定时落盘抹掉');
+  assert.ok(rsSrc.includes('let target_mon_scale = if has_saved_pos'),
+    'lib.rs open_panel 必须按已保存位置所在显示器的缩放计算窗口尺寸');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);
