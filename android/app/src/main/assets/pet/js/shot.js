@@ -5,7 +5,10 @@ import {
   selectionHandles,
   hitSelectionHandle,
   selectionCursor,
-  applySelectionDrag
+  applySelectionDrag,
+  shapeBounds,
+  findTopHitShapeIndex,
+  computeToolbarPosition
 } from './shared/shot_selection.js';
 
 const view = document.getElementById('view');
@@ -22,6 +25,10 @@ let sel = null;           // 框选区域（物理像素）
 let selDrag = null;
 let shape = null;         // 正在绘制的标注
 let shapes = [];          // 已完成标注
+let undoStack = [];       // 撤销历史（支持新增与橡皮擦删除恢复）
+let erasing = false;      // 橡皮擦按住划过逐个删除
+let eraserHoverIdx = -1;  // 橡皮擦悬停高亮的标记索引
+let sizeDragging = false; // 是否正在拖动粗细滑块
 let loadingShot = false;
 let reloadQueued = false;
 let ioBusy = false;
@@ -69,21 +76,33 @@ function activeMonCssRect() {
   };
 }
 
-function positionUI() {
+function selCssRect() {
+  const r = normSel();
+  if (!r || !shot) return null;
+  const vr = view.getBoundingClientRect();
+  const sx = (vr.width || 1) / Math.max(1, shot.w);
+  const sy = (vr.height || 1) / Math.max(1, shot.h);
+  const left = vr.left + r.x0 * sx;
+  const top = vr.top + r.y0 * sy;
+  const right = vr.left + r.x1 * sx;
+  const bottom = vr.top + r.y1 * sy;
+  return { left, top, right, bottom, width: right - left, height: bottom - top };
+}
+
+function positionUI(avoidPt = null) {
   const mon = activeMonCssRect();
   const cx = Math.round(mon.left + mon.width * 0.5);
   const bar = document.getElementById('bar');
   const tip = document.getElementById('tip');
   const toastEl = document.getElementById('toast');
   if (bar) {
-    bar.style.left = cx + 'px';
-    bar.style.top = Math.round(mon.top + 12) + 'px';
-    const bw = bar.offsetWidth || 0;
-    if (bw > 0) {
-      const minC = mon.left + bw * 0.5 + 8;
-      const maxC = mon.left + mon.width - bw * 0.5 - 8;
-      if (maxC >= minC) bar.style.left = Math.round(Math.max(minC, Math.min(maxC, cx))) + 'px';
-    }
+    const bw = bar.offsetWidth || 540;
+    const bh = bar.offsetHeight || 42;
+    const pos = computeToolbarPosition(selCssRect(), { width: bw, height: bh }, mon, avoidPt, 10);
+    bar.style.left = pos.left + 'px';
+    bar.style.top = pos.top + 'px';
+    const pop = document.getElementById('sizePop');
+    if (pop) pop.classList.toggle('below', pos.top < mon.top + 84);
   }
   if (tip) {
     tip.style.left = cx + 'px';
@@ -94,6 +113,75 @@ function positionUI() {
     toastEl.style.left = cx + 'px';
     toastEl.style.top = Math.round(mon.top + 64) + 'px';
   }
+}
+
+function setBarPassThrough(active) {
+  const bar = document.getElementById('bar');
+  if (bar) bar.classList.toggle('dragging-pass', !!active);
+}
+
+function measureTextWidth(s, fs) {
+  ctx.save();
+  ctx.font = `600 ${fs}px ${FONT}`;
+  const w = ctx.measureText(s.text || '').width;
+  ctx.restore();
+  return w;
+}
+
+function commitShape(s) {
+  shapes.push(s);
+  undoStack.push({ op: 'add', shape: s });
+}
+
+function eraseAt(px, py) {
+  const idx = findTopHitShapeIndex(shapes, px, py, dpr, measureTextWidth);
+  if (idx < 0) return false;
+  const [removed] = shapes.splice(idx, 1);
+  undoStack.push({ op: 'erase', shape: removed, index: idx });
+  eraserHoverIdx = findTopHitShapeIndex(shapes, px, py, dpr, measureTextWidth);
+  scheduleRedraw();
+  return true;
+}
+
+function performUndo() {
+  if (undoStack.length) {
+    const rec = undoStack.pop();
+    if (rec.op === 'add') {
+      const idx = shapes.lastIndexOf(rec.shape);
+      if (idx >= 0) shapes.splice(idx, 1);
+      else if (shapes.length) shapes.pop();
+    } else if (rec.op === 'erase') {
+      const at = Math.max(0, Math.min(rec.index, shapes.length));
+      shapes.splice(at, 0, rec.shape);
+    }
+  } else if (shapes.length) {
+    shapes.pop();
+  }
+  eraserHoverIdx = -1;
+  redraw();
+}
+
+function updateSizePreview(showPop = false) {
+  const dot = document.getElementById('sizeDot');
+  const val = document.getElementById('sizeVal');
+  const pop = document.getElementById('sizePop');
+  const popDot = document.getElementById('sizePopDot');
+  const popVal = document.getElementById('sizePopVal');
+  const inlineDia = Math.max(4, Math.min(16, Math.round(size * 0.7 + 2)));
+  const realDia = Math.max(2, Math.min(24, Math.round(size)));
+  if (dot) {
+    dot.style.width = inlineDia + 'px';
+    dot.style.height = inlineDia + 'px';
+    dot.style.background = color;
+  }
+  if (val) val.textContent = `${realDia}px`;
+  if (popDot) {
+    popDot.style.width = realDia + 'px';
+    popDot.style.height = realDia + 'px';
+    popDot.style.background = color;
+  }
+  if (popVal) popVal.textContent = `${realDia}px`;
+  if (pop) pop.hidden = !showPop;
 }
 
 async function loadShot() {
@@ -119,9 +207,13 @@ async function loadShot() {
       if (data.seq) lastShotSeq = data.seq;
       if (activeTextCancel) activeTextCancel();
       shapes = [];
+      undoStack = [];
       sel = null;
       selDrag = null;
       shape = null;
+      erasing = false;
+      eraserHoverIdx = -1;
+      setBarPassThrough(false);
       shot = {
         w: data.w, h: data.h, x: data.x || 0, y: data.y || 0,
         monX: Number.isFinite(data.monX) ? data.monX : (data.x || 0),
@@ -289,7 +381,21 @@ function redraw() {
   if (!base) return;
   ctx.clearRect(0, 0, view.width, view.height);
   ctx.drawImage(base, 0, 0);
-  for (const s of shapes) drawShape(ctx, s);
+  for (let i = 0; i < shapes.length; i++) {
+    drawShape(ctx, shapes[i]);
+    if (tool === 'eraser' && i === eraserHoverIdx) {
+      const b = shapeBounds(shapes[i], dpr, measureTextWidth);
+      if (b) {
+        const sc = uiScale();
+        ctx.save();
+        ctx.strokeStyle = '#f87171';
+        ctx.lineWidth = Math.max(2, 2 * sc);
+        ctx.setLineDash([5 * sc, 3 * sc]);
+        ctx.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+        ctx.restore();
+      }
+    }
+  }
   if (shape) drawShape(ctx, shape, 0, 0, true);
   // 选区以外压暗
   ctx.save();
@@ -351,7 +457,7 @@ function normSel() {
 
 function compose() {
   if (shape) {
-    shapes.push(shape);
+    commitShape(shape);
     shape = null;
   }
   const r = normSel() || { x0: 0, y0: 0, x1: shot.w, y1: shot.h };
@@ -427,21 +533,35 @@ view.addEventListener('pointerdown', async ev => {
     const orig = normSel();
     selDrag = { mode: hit, orig, startX: p[0], startY: p[1] };
     view.style.cursor = selectionCursor(hit);
+    setBarPassThrough(true);
+    positionUI({ x: ev.clientX, y: ev.clientY });
   } else if (tool === 'select') {
     selDrag = { mode: 'new', x0: p[0], y0: p[1] };
     sel = { x0: p[0], y0: p[1], x1: p[0], y1: p[1] };
     view.style.cursor = 'crosshair';
+    setBarPassThrough(true);
+  } else if (tool === 'eraser') {
+    erasing = true;
+    setBarPassThrough(true);
+    eraseAt(p[0], p[1]);
+    positionUI({ x: ev.clientX, y: ev.clientY });
   } else if (tool === 'text') {
+    positionUI({ x: ev.clientX, y: ev.clientY });
     const curDpr = dpr;
     const text = await askTextInline();
     if (text) {
-      shapes.push({ type: 'text', x0: p[0], y0: p[1], text, color, size, dpr: curDpr });
+      commitShape({ type: 'text', x0: p[0], y0: p[1], text, color, size, dpr: curDpr });
       redraw();
     }
+    positionUI();
   } else if (tool === 'pen') {
     shape = { type: 'pen', points: [p], color, size, dpr };
+    setBarPassThrough(true);
+    positionUI({ x: ev.clientX, y: ev.clientY });
   } else {
     shape = { type: tool, x0: p[0], y0: p[1], x1: p[0], y1: p[1], color, size, dpr };
+    setBarPassThrough(true);
+    positionUI({ x: ev.clientX, y: ev.clientY });
   }
   redraw();
 });
@@ -449,16 +569,28 @@ view.addEventListener('pointerdown', async ev => {
 view.addEventListener('pointermove', ev => {
   if (!base) return;
   const p = clampPt(toImg(ev));
-  if (!selDrag && !shape) {
+  if (!selDrag && !shape && !erasing) {
     const hit = hitSelectionHandle(p[0], p[1], sel, hitRadius());
-    view.style.cursor = (hit && (tool === 'select' || hit !== 'move'))
-      ? selectionCursor(hit)
-      : 'crosshair';
+    if (hit && (tool === 'select' || hit !== 'move')) {
+      view.style.cursor = selectionCursor(hit);
+      if (eraserHoverIdx !== -1) { eraserHoverIdx = -1; scheduleRedraw(); }
+    } else if (tool === 'eraser') {
+      const idx = findTopHitShapeIndex(shapes, p[0], p[1], dpr, measureTextWidth);
+      view.style.cursor = idx >= 0 ? 'pointer' : 'cell';
+      if (idx !== eraserHoverIdx) { eraserHoverIdx = idx; scheduleRedraw(); }
+    } else {
+      view.style.cursor = 'crosshair';
+      if (eraserHoverIdx !== -1) { eraserHoverIdx = -1; scheduleRedraw(); }
+    }
     return;
   }
   if (selDrag) {
     sel = applySelectionDrag(selDrag, p[0], p[1], shot.w, shot.h);
+    positionUI({ x: ev.clientX, y: ev.clientY });
     scheduleRedraw();
+  } else if (erasing) {
+    eraseAt(p[0], p[1]);
+    positionUI({ x: ev.clientX, y: ev.clientY });
   } else if (shape) {
     if (shape.type === 'pen') {
       // 点数上限 + 最小间距，防全量重绘 O(n²) 卡顿（M13）
@@ -468,19 +600,28 @@ view.addEventListener('pointermove', ev => {
         shape.points.push(p);
       }
     } else { shape.x1 = p[0]; shape.y1 = p[1]; }
+    positionUI({ x: ev.clientX, y: ev.clientY });
     scheduleRedraw();
   }
 });
 
 function finishPointer() {
+  setBarPassThrough(false);
   if (selDrag) {
     selDrag = null;
     sel = normSel();
+    positionUI();
+    redraw();
+  }
+  if (erasing) {
+    erasing = false;
+    positionUI();
     redraw();
   }
   if (shape) {
-    shapes.push(shape);
+    commitShape(shape);
     shape = null;
+    positionUI();
     redraw();
   }
 }
@@ -490,14 +631,33 @@ view.addEventListener('pointercancel', finishPointer);
 document.querySelectorAll('#tools button').forEach(btn => {
   btn.addEventListener('click', () => {
     tool = btn.dataset.tool;
+    eraserHoverIdx = -1;
     document.querySelectorAll('#tools button').forEach(b => b.classList.toggle('active', b === btn));
-    if (tool !== 'select') view.style.cursor = 'crosshair';
+    if (tool === 'eraser') view.style.cursor = 'cell';
+    else if (tool !== 'select') view.style.cursor = 'crosshair';
     redraw();
   });
 });
-document.getElementById('color').addEventListener('input', e => { color = e.target.value; });
-document.getElementById('size').addEventListener('input', e => { size = Number(e.target.value) || 4; });
-document.getElementById('undo').addEventListener('click', () => { shapes.pop(); redraw(); });
+document.getElementById('color').addEventListener('input', e => {
+  color = e.target.value;
+  updateSizePreview(sizeDragging);
+});
+const sizeInput = document.getElementById('size');
+if (sizeInput) {
+  sizeInput.addEventListener('input', e => {
+    size = Number(e.target.value) || 4;
+    updateSizePreview(true);
+  });
+  sizeInput.addEventListener('pointerenter', () => updateSizePreview(true));
+  sizeInput.addEventListener('pointerdown', () => { sizeDragging = true; updateSizePreview(true); });
+  sizeInput.addEventListener('pointerleave', () => { if (!sizeDragging) updateSizePreview(false); });
+  sizeInput.addEventListener('blur', () => { sizeDragging = false; updateSizePreview(false); });
+  window.addEventListener('pointerup', () => {
+    if (sizeDragging) { sizeDragging = false; updateSizePreview(false); }
+  });
+}
+updateSizePreview(false);
+document.getElementById('undo').addEventListener('click', performUndo);
 document.getElementById('cancel').addEventListener('click', () => bridge.closeShot());
 
 document.getElementById('save').addEventListener('click', async () => {
@@ -556,8 +716,7 @@ window.addEventListener('keydown', ev => {
     document.getElementById('save').click();
   } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
     ev.preventDefault();
-    shapes.pop();
-    redraw();
+    performUndo();
   } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'c') {
     ev.preventDefault();
     document.getElementById('copy').click();

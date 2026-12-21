@@ -1,4 +1,4 @@
-// 截图选区几何与拖拽调整（8 方向缩放手柄 + 边框拖拽 + 选区内部平移）
+// 截图选区几何与拖拽调整、橡皮擦标记命中检测、工具栏微信式吸附与躲避鼠标定位
 
 export function normalizeSelection(sel, minSize = 4) {
   if (!sel) return null;
@@ -98,4 +98,172 @@ export function applySelectionDrag(drag, px, py, maxW, maxH) {
   if (drag.mode.includes('n')) y0 = cy;
   if (drag.mode.includes('s')) y1 = cy;
   return { x0, y0, x1, y1 };
+}
+
+function pointToSegmentDist(px, py, x0, y0, x1, y1) {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1e-6) return Math.hypot(px - x0, py - y0);
+  const t = Math.max(0, Math.min(1, ((px - x0) * dx + (py - y0) * dy) / lenSq));
+  return Math.hypot(px - (x0 + t * dx), py - (y0 + t * dy));
+}
+
+export function shapeBounds(s, fallbackDpr = 1, measureTextFn = null) {
+  const k = s.dpr || fallbackDpr || 1;
+  const pad = Math.max(4, (s.size || 4) * k * 0.5);
+  if (s.type === 'rect' || s.type === 'mosaic') {
+    return {
+      x0: Math.min(s.x0, s.x1) - pad,
+      y0: Math.min(s.y0, s.y1) - pad,
+      x1: Math.max(s.x0, s.x1) + pad,
+      y1: Math.max(s.y0, s.y1) + pad
+    };
+  }
+  if (s.type === 'arrow') {
+    const head = Math.max(10, (s.size || 4) * 4) * k;
+    return {
+      x0: Math.min(s.x0, s.x1) - head * 0.5,
+      y0: Math.min(s.y0, s.y1) - head * 0.5,
+      x1: Math.max(s.x0, s.x1) + head * 0.5,
+      y1: Math.max(s.y0, s.y1) + head * 0.5
+    };
+  }
+  if (s.type === 'pen' && Array.isArray(s.points) && s.points.length) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const pt of s.points) {
+      if (pt[0] < x0) x0 = pt[0];
+      if (pt[1] < y0) y0 = pt[1];
+      if (pt[0] > x1) x1 = pt[0];
+      if (pt[1] > y1) y1 = pt[1];
+    }
+    return { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad };
+  }
+  if (s.type === 'text') {
+    const fs = Math.round(Math.max(14, (s.size || 4) * 5) * k);
+    const w = typeof measureTextFn === 'function'
+      ? Math.max(fs, measureTextFn(s, fs))
+      : Math.max(fs, String(s.text || '').length * fs * 0.72);
+    return { x0: s.x0 - 4 * k, y0: s.y0 - 4 * k, x1: s.x0 + w + 4 * k, y1: s.y0 + fs * 1.25 + 4 * k };
+  }
+  return null;
+}
+
+export function hitTestShape(px, py, s, fallbackDpr = 1, measureTextFn = null) {
+  if (!s) return false;
+  const k = s.dpr || fallbackDpr || 1;
+  const tol = Math.max(8 * k, (s.size || 4) * k * 0.65 + 6 * k);
+  if (s.type === 'rect') {
+    const x0 = Math.min(s.x0, s.x1), x1 = Math.max(s.x0, s.x1);
+    const y0 = Math.min(s.y0, s.y1), y1 = Math.max(s.y0, s.y1);
+    if (px < x0 - tol || px > x1 + tol || py < y0 - tol || py > y1 + tol) return false;
+    return Math.abs(px - x0) <= tol || Math.abs(px - x1) <= tol
+      || Math.abs(py - y0) <= tol || Math.abs(py - y1) <= tol;
+  }
+  if (s.type === 'mosaic') {
+    const x0 = Math.min(s.x0, s.x1), x1 = Math.max(s.x0, s.x1);
+    const y0 = Math.min(s.y0, s.y1), y1 = Math.max(s.y0, s.y1);
+    return px >= x0 - tol * 0.5 && px <= x1 + tol * 0.5 && py >= y0 - tol * 0.5 && py <= y1 + tol * 0.5;
+  }
+  if (s.type === 'arrow') {
+    const head = Math.max(10, (s.size || 4) * 4) * k;
+    if (pointToSegmentDist(px, py, s.x0, s.y0, s.x1, s.y1) <= Math.max(tol, head * 0.35)) return true;
+    return Math.hypot(px - s.x1, py - s.y1) <= head * 0.75;
+  }
+  if (s.type === 'pen' && Array.isArray(s.points) && s.points.length) {
+    if (s.points.length === 1) {
+      return Math.hypot(px - s.points[0][0], py - s.points[0][1]) <= tol;
+    }
+    for (let i = 1; i < s.points.length; i++) {
+      if (pointToSegmentDist(px, py, s.points[i - 1][0], s.points[i - 1][1], s.points[i][0], s.points[i][1]) <= tol) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (s.type === 'text') {
+    const b = shapeBounds(s, fallbackDpr, measureTextFn);
+    if (!b) return false;
+    return px >= b.x0 && px <= b.x1 && py >= b.y0 && py <= b.y1;
+  }
+  return false;
+}
+
+export function findTopHitShapeIndex(shapes, px, py, fallbackDpr = 1, measureTextFn = null) {
+  if (!Array.isArray(shapes) || !shapes.length) return -1;
+  for (let i = shapes.length - 1; i >= 0; i--) {
+    if (hitTestShape(px, py, shapes[i], fallbackDpr, measureTextFn)) return i;
+  }
+  return -1;
+}
+
+/**
+ * 微信截图式工具栏定位：
+ * - 无选区时居中置顶于当前屏幕；
+ * - 有选区时优先吸附在选框外部下方靠右，空间不足切外部上方，再不足切选框内部底部/顶部；
+ * - 当 avoidPt（绘制/调整时的鼠标 CSS 坐标）逼近当前槽位时，自动切换到不遮挡鼠标的备选槽位。
+ */
+export function computeToolbarPosition(selRectCss, barSize, monRectCss, avoidPt = null, gap = 10) {
+  const margin = 8;
+  const bw = Math.max(1, Number(barSize && barSize.width) || 460);
+  const bh = Math.max(1, Number(barSize && barSize.height) || 44);
+  const minX = monRectCss.left + margin;
+  const maxX = Math.max(minX, monRectCss.left + monRectCss.width - bw - margin);
+  const minY = monRectCss.top + margin;
+  const maxY = Math.max(minY, monRectCss.top + monRectCss.height - bh - margin);
+  const clampX = x => Math.round(Math.max(minX, Math.min(maxX, x)));
+  const clampY = y => Math.round(Math.max(minY, Math.min(maxY, y)));
+
+  if (!selRectCss) {
+    return {
+      left: clampX(monRectCss.left + (monRectCss.width - bw) * 0.5),
+      top: clampY(monRectCss.top + 12),
+      slot: 'default-top'
+    };
+  }
+
+  const rightX = clampX(selRectCss.right - bw);
+  const leftX = clampX(selRectCss.left);
+  const bottomOutY = selRectCss.bottom + gap;
+  const topOutY = selRectCss.top - bh - gap;
+  const bottomInY = clampY(selRectCss.bottom - bh - gap);
+  const topInY = clampY(selRectCss.top + gap);
+
+  const candidates = [];
+  if (bottomOutY <= maxY) candidates.push({ left: rightX, top: Math.round(bottomOutY), slot: 'outside-bottom' });
+  if (topOutY >= minY) candidates.push({ left: rightX, top: Math.round(topOutY), slot: 'outside-top' });
+  candidates.push({ left: rightX, top: bottomInY, slot: 'inside-bottom' });
+  candidates.push({ left: rightX, top: topInY, slot: 'inside-top' });
+  if (leftX !== rightX) {
+    if (bottomOutY <= maxY) candidates.push({ left: leftX, top: Math.round(bottomOutY), slot: 'outside-bottom-left' });
+    if (topOutY >= minY) candidates.push({ left: leftX, top: Math.round(topOutY), slot: 'outside-top-left' });
+    candidates.push({ left: leftX, top: bottomInY, slot: 'inside-bottom-left' });
+    candidates.push({ left: leftX, top: topInY, slot: 'inside-top-left' });
+  }
+
+  if (!avoidPt || !Number.isFinite(avoidPt.x) || !Number.isFinite(avoidPt.y)) {
+    return candidates[0];
+  }
+
+  const pad = 26;
+  const isNear = c => (
+    avoidPt.x >= c.left - pad && avoidPt.x <= c.left + bw + pad
+    && avoidPt.y >= c.top - pad && avoidPt.y <= c.top + bh + pad
+  );
+
+  // 如果首选位置不遮挡鼠标，直接用首选；否则挑第一个不遮挡鼠标的备选位
+  for (const c of candidates) {
+    if (!isNear(c)) return c;
+  }
+  // 全部都较近时（极端小屏/大框），选择中心点离鼠标最远的槽位
+  let best = candidates[0];
+  let bestDist = -1;
+  for (const c of candidates) {
+    const d = Math.hypot((c.left + bw * 0.5) - avoidPt.x, (c.top + bh * 0.5) - avoidPt.y);
+    if (d > bestDist) {
+      bestDist = d;
+      best = c;
+    }
+  }
+  return best;
 }
