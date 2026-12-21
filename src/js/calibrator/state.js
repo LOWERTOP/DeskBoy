@@ -288,13 +288,36 @@ export function resolveDiskRelPath(spec, variantId, relFile, loadedUrl = '') {
   const v = getVariantObj(spec, variantId);
   const vDir = v && v.dir ? v.dir.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : '';
   if (!vDir || clean.startsWith(vDir + '/')) return clean;
-  if (spec && spec.builtin) return `${vDir}/${clean}`;
   if (loadedUrl && loadedUrl.includes(`/${vDir}/`)) {
     const fname = clean.split('/').pop();
     if (loadedUrl.includes(`/${vDir}/${clean}`)) return `${vDir}/${clean}`;
     return `${vDir}/${fname}`;
   }
+  if (spec && (spec.builtin || (Array.isArray(spec.variants) && spec.variants.length > 1))) {
+    return `${vDir}/${clean}`;
+  }
   return clean;
+}
+
+export function buildUniqueVariantId(rawName, existingVariants = []) {
+  const used = new Set(
+    (Array.isArray(existingVariants) ? existingVariants : [])
+      .map(v => String(v && v.id || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const baseRaw = String(rawName || '').trim().toLowerCase()
+    .replace(/[\s.·•]+/g, '_')
+    .replace(/[^a-z0-9_-]/g, '')
+    .replace(/^[_-]+|[_-]+$/g, '');
+  const base = (baseRaw && baseRaw !== 'default' && baseRaw !== 'assets' && baseRaw !== 'variants')
+    ? baseRaw.slice(0, 36)
+    : 'variant';
+  let cand = base === 'variant' ? `variant_${Math.max(2, used.size + 1)}` : base;
+  let seq = 2;
+  while (used.has(cand.toLowerCase())) {
+    cand = `${base}_${seq++}`;
+  }
+  return cand;
 }
 
 export const RESERVED_IDS = new Set(['dazhuang', 'dazhuang_online', 'builtin', 'default', 'assets']);

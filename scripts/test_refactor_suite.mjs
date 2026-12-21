@@ -1523,5 +1523,63 @@ await test('回归测试：store 透传角色/皮肤排序、切换角色后不�
     'lib.rs open_panel 必须按已保存位置所在显示器的缩放计算窗口尺寸');
 });
 
+test('Dev.24: 角色助手新增/删除变体按钮位置、多变体目录隔离与设置页联动回退', async () => {
+  const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
+  const varIdx = html.indexOf('id="varSelect"');
+  const newIdx = html.indexOf('id="btnNewVariant"');
+  const delIdx = html.indexOf('id="btnDeleteVariant"');
+  const urlIdx = html.indexOf('<span>在线 URL</span>');
+  assert.ok(varIdx > 0 && newIdx > varIdx && delIdx > newIdx && urlIdx > delIdx,
+    '新增变体 / 删除变体 按钮必须位于 变体 下拉框之后、在线 URL 之前');
+  assert.ok(html.includes('id="btnNewVariant" class="primary"'), '新增变体按钮必须使用 .primary 样式');
+  assert.ok(html.includes('id="btnDeleteVariant" class="danger"'), '删除变体按钮必须使用 .danger 样式');
+  assert.ok(html.includes('id="newVariantModal"'), '缺少 newVariantModal 对话框');
+
+  const actionsSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/actions_ui.js'), 'utf8');
+  assert.ok(actionsSrc.includes("if ($('btnNewVariant')) $('btnNewVariant').style.display = canModify ? 'inline-block' : 'none';"),
+    'actions_ui.js 必须在可修改自定义角色时才显示新增变体');
+  assert.ok(actionsSrc.includes("canModify && vars.length > 1"),
+    'actions_ui.js 必须在保留至少 2 套变体时才显示删除变体');
+
+  const stateSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/state.js'), 'utf8');
+  assert.ok(stateSrc.includes('export function buildUniqueVariantId('), 'state.js 缺少 buildUniqueVariantId');
+  assert.ok(stateSrc.includes("spec.builtin || (Array.isArray(spec.variants) && spec.variants.length > 1)"),
+    'resolveDiskRelPath 必须把多变体角色的新变体资源写入独立 vDir，避免覆盖默认变体根目录素材');
+
+  const ioSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/io.js'), 'utf8');
+  assert.ok(ioSrc.includes('export function openNewVariantDialog()'), 'io.js 缺少 openNewVariantDialog');
+  assert.ok(ioSrc.includes('export function deleteCurrentVariant()'), 'io.js 缺少 deleteCurrentVariant');
+  assert.ok(ioSrc.includes('delete act.skinOverrides[delId];'), '删除变体必须清理所有动作的 skinOverrides[delId]');
+  assert.ok(ioSrc.includes("const prefix = `${delId}::`;"), '删除变体必须清理该变体的缓存键');
+  assert.ok(ioSrc.includes('pendingDeleteAssets.add(item.diskRelPath);'), '删除非共享目录变体时应记录待清理磁盘素材');
+
+  // 联动验证：getActiveCharState 在新增/删除变体时自动同步 variant_order 与当前激活变体回退
+  const cfgMod = await import('../src/js/config.js');
+  const spec = {
+    id: 'kangkang',
+    name: '康康',
+    variants: [
+      { id: 'default', name: '默认', dir: '' },
+      { id: 'summer', name: '夏日', dir: 'variants/summer' },
+    ],
+    actions: [{ id: 'idle', label: '待机', category: 'loop', frames: [{ file: 'idle.webp' }] }],
+  };
+  const cfg = { pet: { character: 'kangkang', skin: 'summer' }, chars: { kangkang: { variant: 'summer', variant_order: ['summer', 'default'] } } };
+  const s1 = cfgMod.getActiveCharState(cfg, spec);
+  assert.equal(s1.variant, 'summer');
+  assert.deepEqual(s1.variant_order, ['summer', 'default']);
+
+  // 新增第 3 套变体后，应自动追加到 variant_order 末尾
+  spec.variants.push({ id: 'winter', name: '冬装', dir: 'variants/winter' });
+  const s2 = cfgMod.getActiveCharState(cfg, spec);
+  assert.deepEqual(s2.variant_order, ['summer', 'default', 'winter']);
+
+  // 删除当前正在使用的 summer 变体后，应自动回退到 default 并从 variant_order 剔除
+  spec.variants = spec.variants.filter(v => v.id !== 'summer');
+  const s3 = cfgMod.getActiveCharState(cfg, spec);
+  assert.equal(s3.variant, 'default');
+  assert.deepEqual(s3.variant_order, ['default', 'winter']);
+});
+
 console.log(`\n共通过 ${passed} 项验证。`);
 if (process.exitCode) process.exit(process.exitCode);
