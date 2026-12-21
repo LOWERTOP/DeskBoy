@@ -1670,12 +1670,9 @@ async fn pick_action_files(
                 Some(fps) => {
                     let mut out = Vec::new();
                     for fp in fps {
-                        out.push(
-                            fp.into_path()
-                                .map_err(|e| e.to_string())?
-                                .to_string_lossy()
-                                .to_string(),
-                        );
+                        let pb = fp.into_path().map_err(|e| e.to_string())?;
+                        characters::allow_picked_action_path(&pb);
+                        out.push(pb.to_string_lossy().to_string());
                     }
                     Ok(out)
                 }
@@ -1683,11 +1680,11 @@ async fn pick_action_files(
             }
         } else {
             match builder.blocking_pick_file() {
-                Some(fp) => Ok(vec![fp
-                    .into_path()
-                    .map_err(|e| e.to_string())?
-                    .to_string_lossy()
-                    .to_string()]),
+                Some(fp) => {
+                    let pb = fp.into_path().map_err(|e| e.to_string())?;
+                    characters::allow_picked_action_path(&pb);
+                    Ok(vec![pb.to_string_lossy().to_string()])
+                }
                 None => Ok(Vec::new()),
             }
         }
@@ -2459,12 +2456,64 @@ fn serve_shot_protocol(
 }
 
 // ---------- 圆环快捷菜单 ----------
+fn validate_open_target(raw: &str) -> Result<(), String> {
+    if raw.is_empty() {
+        return Err("路径为空".to_string());
+    }
+    if raw.chars().any(|c| c == '\0' || c == '\r' || c == '\n') {
+        return Err("路径包含非法字符".to_string());
+    }
+    let lower = raw.to_ascii_lowercase();
+    let is_windows_drive = raw.len() >= 3
+        && raw.as_bytes()[0].is_ascii_alphabetic()
+        && raw.as_bytes()[1] == b':'
+        && matches!(raw.as_bytes()[2], b'\\' | b'/');
+    if !is_windows_drive {
+        if let Some(colon) = raw.find(':') {
+            let scheme = &lower[..colon];
+            let valid_scheme_chars = !scheme.is_empty()
+                && scheme.as_bytes()[0].is_ascii_alphabetic()
+                && scheme
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+            if valid_scheme_chars {
+                if !matches!(scheme, "http" | "https") {
+                    return Err("仅支持打开 http/https 网址或本地文件".to_string());
+                }
+                let rest = if scheme == "http" {
+                    &raw[4..]
+                } else {
+                    &raw[5..]
+                };
+                let after_slashes = rest
+                    .strip_prefix("://")
+                    .ok_or_else(|| "网址格式无效".to_string())?;
+                let host = after_slashes
+                    .split(['/', '?', '#'])
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if host.is_empty() {
+                    return Err("网址缺少有效域名".to_string());
+                }
+                return Ok(());
+            }
+        }
+    }
+    // 本地路径：拒绝 UNC 网络共享路径，避免触发 SMB 凭据泄露
+    if raw.starts_with(r"\\") || raw.starts_with("//") {
+        return Err("不支持直接打开网络共享路径".to_string());
+    }
+    if !Path::new(raw).exists() {
+        return Err("目标文件或文件夹不存在".to_string());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn open_path(path: String) -> Result<(), String> {
     let p = path.trim();
-    if p.is_empty() {
-        return Err("路径为空".to_string());
-    }
+    validate_open_target(p)?;
     #[cfg(windows)]
     {
         // 先走 ShellExecute：网址、文件、文件夹都交给系统关联程序，

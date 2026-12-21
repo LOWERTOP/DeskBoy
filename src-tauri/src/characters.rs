@@ -285,25 +285,40 @@ fn has_allowed_ext(path: &Path, allow: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
+fn allowed_cors_origin(req: &tauri::http::Request<Vec<u8>>) -> Option<&'static str> {
+    let origin = req.headers().get("origin")?.to_str().ok()?;
+    match origin {
+        "http://tauri.localhost" => Some("http://tauri.localhost"),
+        "https://tauri.localhost" => Some("https://tauri.localhost"),
+        "tauri://localhost" => Some("tauri://localhost"),
+        "http://localhost:1420" => Some("http://localhost:1420"),
+        _ => None,
+    }
+}
+
 fn protocol_response(
     status: u16,
     content_type: &str,
     body: Vec<u8>,
     cache_immutable: bool,
+    cors_origin: Option<&'static str>,
 ) -> tauri::http::Response<Vec<u8>> {
     let cc = if status == 200 && cache_immutable {
         "public, max-age=31536000, immutable"
     } else {
         "no-cache"
     };
-    tauri::http::Response::builder()
+    let mut b = tauri::http::Response::builder()
         .status(status)
         .header("Content-Type", content_type)
-        .header("Access-Control-Allow-Origin", "*")
         .header("Access-Control-Allow-Methods", "GET, OPTIONS")
-        .header("Access-Control-Allow-Headers", "*")
-        .header("Cache-Control", cc)
-        .body(body)
+        .header("Access-Control-Allow-Headers", "Content-Type")
+        .header("Vary", "Origin")
+        .header("Cache-Control", cc);
+    if let Some(origin) = cors_origin {
+        b = b.header("Access-Control-Allow-Origin", origin);
+    }
+    b.body(body)
         .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
 }
 
@@ -311,8 +326,9 @@ pub fn serve_protocol(
     root: &Path,
     req: tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<Vec<u8>> {
+    let cors_origin = allowed_cors_origin(&req);
     if req.method() == tauri::http::Method::OPTIONS {
-        return protocol_response(204, "text/plain", Vec::new(), false);
+        return protocol_response(204, "text/plain", Vec::new(), false, cors_origin);
     }
     let has_rev_query = req
         .uri()
@@ -325,7 +341,7 @@ pub fn serve_protocol(
     let rel_raw = percent_decode(parts.next().unwrap_or(""));
 
     if !is_valid_id(&char_id) || rel_raw.is_empty() {
-        return protocol_response(400, "text/plain; charset=utf-8", b"bad character path".to_vec(), false);
+        return protocol_response(400, "text/plain; charset=utf-8", b"bad character path".to_vec(), false, cors_origin);
     }
 
     let mut clean_rel = PathBuf::new();
@@ -334,27 +350,27 @@ pub fn serve_protocol(
             continue;
         }
         if seg == ".." || seg.contains(':') {
-            return protocol_response(403, "text/plain; charset=utf-8", b"forbidden".to_vec(), false);
+            return protocol_response(403, "text/plain; charset=utf-8", b"forbidden".to_vec(), false, cors_origin);
         }
         clean_rel.push(seg);
     }
 
     let Ok(base) = root.join(&char_id).canonicalize() else {
-        return protocol_response(404, "text/plain; charset=utf-8", b"character not found".to_vec(), false);
+        return protocol_response(404, "text/plain; charset=utf-8", b"character not found".to_vec(), false, cors_origin);
     };
     let Ok(target) = base.join(&clean_rel).canonicalize() else {
-        return protocol_response(404, "text/plain; charset=utf-8", b"asset not found".to_vec(), false);
+        return protocol_response(404, "text/plain; charset=utf-8", b"asset not found".to_vec(), false, cors_origin);
     };
     if !target.starts_with(&base) || !target.is_file() {
-        return protocol_response(403, "text/plain; charset=utf-8", b"forbidden".to_vec(), false);
+        return protocol_response(403, "text/plain; charset=utf-8", b"forbidden".to_vec(), false, cors_origin);
     }
     if !has_allowed_ext(&target, ALLOWED_EXTS) {
-        return protocol_response(403, "text/plain; charset=utf-8", b"unsupported file type".to_vec(), false);
+        return protocol_response(403, "text/plain; charset=utf-8", b"unsupported file type".to_vec(), false, cors_origin);
     }
 
     match fs::read(&target) {
-        Ok(bytes) => protocol_response(200, content_type_for(&target), bytes, has_rev_query),
-        Err(_) => protocol_response(404, "text/plain; charset=utf-8", b"read failed".to_vec(), false),
+        Ok(bytes) => protocol_response(200, content_type_for(&target), bytes, has_rev_query, cors_origin),
+        Err(_) => protocol_response(404, "text/plain; charset=utf-8", b"read failed".to_vec(), false, cors_origin),
     }
 }
 
@@ -1353,9 +1369,33 @@ pub fn import_from_zip(root: &Path, zip_path: &Path) -> Result<CharacterEntry, S
     res
 }
 
+fn picked_action_paths() -> &'static Mutex<HashSet<PathBuf>> {
+    static SET: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub fn allow_picked_action_path(path: &Path) {
+    if let Ok(can) = path.canonicalize() {
+        if let Ok(mut set) = picked_action_paths().lock() {
+            set.insert(can);
+        }
+    }
+}
+
+fn is_allowed_picked_action_path(path: &Path) -> bool {
+    let Ok(can) = path.canonicalize() else {
+        return false;
+    };
+    picked_action_paths()
+        .lock()
+        .map(|set| set.contains(&can))
+        .unwrap_or(false)
+}
+
 fn copy_asset_into_actions(char_dir: &Path, src: &Path, hint: &str) -> Result<String, String> {
-    if !src.is_file() {
-        return Err(format!("图片文件不存在: {}", src.display()));
+    let meta = fs::symlink_metadata(src).map_err(|_| format!("图片文件不存在: {}", src.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("图片文件无效或不支持符号链接".to_string());
     }
     if !has_allowed_ext(src, IMAGE_EXTS) {
         return Err("仅支持 PNG / GIF / WebP / JPG 图片".to_string());
@@ -1368,6 +1408,9 @@ fn copy_asset_into_actions(char_dir: &Path, src: &Path, hint: &str) -> Result<St
         if let Ok(rel) = src_can.strip_prefix(&base_can) {
             return Ok(rel.to_string_lossy().replace('\\', "/"));
         }
+    }
+    if !is_allowed_picked_action_path(src) {
+        return Err("仅允许复制通过文件选择器选中的图片".to_string());
     }
 
     let ext = src
