@@ -8,7 +8,7 @@ import { sourceToCanvas, canvasToPngBytes, buildZipBlob } from '../matting.js';
 import { parseZipBlob } from '../shared/zip.js';
 import { CS, GITHUB_ASSETS_BASE, assetKey, collectUsedCharNames, editedAssets, effectiveFrameFile, effectiveGrabPoint, effectiveProjectile, ensureWritableFrameParams, escHtml, frameKey, frameMatteMap, getVariantObj, isReservedName, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, sessionChars, setToast, setWritableGrabPoint , $, readRawBytes } from './state.js';
 import { buildSpecFromVirtualFiles } from './importer.js';
-import { STATIC_COMPRESSIBLE_EXT_RE, assetRootFor, canvasToRuntimeProxyBytes, ensureWebpExt, getActionMedia, isWebpBytes, transcodeBytesToWebp } from './media.js';
+import { STATIC_COMPRESSIBLE_EXT_RE, assetRootFor, canvasToRuntimeProxyBytes, ensureWebpExt, getActionMedia, isWebpBytes, isAnimatedWebpBytes, transcodeBytesToWebp } from './media.js';
 import { buildExportManifest, canAutoSaveNow, isDirty, markDirtyAndScheduleAutoSave, performRedo, performUndo, saveAllChanges, syncCanvasInputs, updateExportBox, updateSaveUI } from './history.js';
 import { loadCharacterSpec, scheduleDraw } from './renderer.js';
 import { canModifyCurCharMeta, refreshListRow, renderActionList, renderSourceSelectors, selectAction, syncInputs } from './actions_ui.js';
@@ -671,7 +671,8 @@ $('btnExportZip').onclick = async () => {
       if (!cleanPath) return false;
       let finalPath = cleanPath;
       let finalBytes = bytes;
-      const isStaticImg = !/\.gif$/i.test(cleanPath) && STATIC_COMPRESSIBLE_EXT_RE.test(cleanPath);
+      const isAnimWebp = isAnimatedWebpBytes(finalBytes);
+      const isStaticImg = !/\.gif$/i.test(cleanPath) && !isAnimWebp && STATIC_COMPRESSIBLE_EXT_RE.test(cleanPath);
       if (isStaticImg) {
         if (/\.webp$/i.test(cleanPath) && isWebpBytes(finalBytes)) {
           webpCount++;

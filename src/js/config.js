@@ -31,13 +31,74 @@ export const POSE_LAYOUT_BY_SKIN = {
 };
 export const HIP_RATIO = POSE_CANVAS.anchorY / POSE_CANVAS.H;
 export const DEFAULT_SCALE = 0.3;
-export const SCALE_MIN = 0.04;
+export const SCALE_MIN = 0.005;
 export const SCALE_MAX = 4.0;
-// 桌宠单边逻辑渲染尺寸范围 [120px, 768px]：
-// - 下限 120px 避免过小导致本体宽低于可达性门槛、多屏反复拉回或异常吸附；
-// - 上限 768px 与运行时代理画布一致，避免 2K/4K 素材把桌宠撑得过大
-export const PET_MIN_RENDER_PX = 120;
-export const PET_MAX_RENDER_PX = 768;
+// 统一绝对显示大小（数值 5 ~ 150，默认 20，无百分号）：
+// - 以 Win10 标准任务栏高度（40 逻辑像素）为基准：10 = 1 倍任务栏（40px），即每 1 单位 = 4 逻辑像素；
+// - 以角色默认动作的实际有效（非透明）像素高度为尺子，彻底与素材分辨率（500px/768px/2K/4K）和透明留白解耦；
+// - 有效宽度安全上限 768px，防止超宽横躺角色被拉出过宽窗口。
+export const SIZE_MIN = 5;
+export const SIZE_MAX = 150;
+export const DEFAULT_SIZE = 20;
+export const SIZE_PX_PER_UNIT = 4;
+export const PET_MAX_EFFECTIVE_WIDTH_PX = 768;
+export const PET_MIN_RENDER_PX = SIZE_MIN * SIZE_PX_PER_UNIT;
+export const PET_MAX_RENDER_PX = PET_MAX_EFFECTIVE_WIDTH_PX;
+
+export function resolveCharEffectiveMetrics(charSpec, runtimeMetrics = null) {
+  if (runtimeMetrics && Number.isFinite(Number(runtimeMetrics.effH)) && Number(runtimeMetrics.effH) > 0) {
+    const effH = Math.max(1, Number(runtimeMetrics.effH));
+    const effW = (Number.isFinite(Number(runtimeMetrics.effW)) && Number(runtimeMetrics.effW) > 0)
+      ? Number(runtimeMetrics.effW)
+      : effH;
+    return { effH, effW };
+  }
+  const canvas = (charSpec && charSpec.canvas) || POSE_CANVAS;
+  const cw = Number(canvas.width ?? canvas.W) || POSE_CANVAS.W;
+  const ch = Number(canvas.height ?? canvas.H) || POSE_CANVAS.H;
+  if (Number.isFinite(Number(canvas.effectiveH)) && Number(canvas.effectiveH) > 0) {
+    const effH = Math.max(1, Number(canvas.effectiveH));
+    const effW = (Number.isFinite(Number(canvas.effectiveW)) && Number(canvas.effectiveW) > 0)
+      ? Number(canvas.effectiveW)
+      : cw;
+    return { effH, effW };
+  }
+  const headTopY = Number(canvas.headTopY);
+  const feetY = Number(canvas.feetY);
+  if (Number.isFinite(headTopY) && Number.isFinite(feetY) && feetY > headTopY + 10) {
+    return { effH: Math.max(1, feetY - headTopY), effW: Math.max(1, cw) };
+  }
+  // 默认动作未声明头脚高度时，按标准有效躯干占比 0.76 估算（加载引擎后会以实测非透明包围盒为准）
+  return { effH: Math.max(1, Math.round(ch * 0.76)), effW: Math.max(1, cw) };
+}
+
+export function sizeToScale(size, metrics = null) {
+  const sz = Math.max(SIZE_MIN, Math.min(SIZE_MAX, Number.isFinite(Number(size)) ? Number(size) : DEFAULT_SIZE));
+  const m = (metrics && Number.isFinite(Number(metrics.effH)) && Number(metrics.effH) > 0)
+    ? metrics
+    : resolveCharEffectiveMetrics(metrics);
+  const targetH = sz * SIZE_PX_PER_UNIT;
+  let sc = targetH / Math.max(1, m.effH);
+  if (Number.isFinite(m.effW) && m.effW > 0 && m.effW * sc > PET_MAX_EFFECTIVE_WIDTH_PX) {
+    sc = Math.min(sc, PET_MAX_EFFECTIVE_WIDTH_PX / m.effW);
+  }
+  return Math.max(SCALE_MIN, Math.min(SCALE_MAX, sc));
+}
+
+export function scaleToSize(scale, metrics = null) {
+  const m = (metrics && Number.isFinite(Number(metrics.effH)) && Number(metrics.effH) > 0)
+    ? metrics
+    : resolveCharEffectiveMetrics(metrics);
+  const sc = Number.isFinite(Number(scale)) && Number(scale) > 0 ? Number(scale) : DEFAULT_SCALE;
+  const raw = (sc * Math.max(1, m.effH)) / SIZE_PX_PER_UNIT;
+  return Math.round(Math.max(SIZE_MIN, Math.min(SIZE_MAX, raw)));
+}
+
+export function effectiveScaleBoundsForMetrics(metrics = null) {
+  const minSc = sizeToScale(SIZE_MIN, metrics);
+  const maxSc = Math.max(minSc, sizeToScale(SIZE_MAX, metrics));
+  return { minSc, maxSc };
+}
 
 export function effectiveMinScaleForCanvas(canvas, minPx = PET_MIN_RENDER_PX) {
   const cw = Number(canvas && (canvas.width ?? canvas.W)) || POSE_CANVAS.W;
@@ -387,7 +448,7 @@ export const DEFAULT_LOOP = ACTIONS.map(a => a[0]).filter(k => !NO_LOOP.includes
 
 export const DEFAULTS = {
   pet: {
-    ver: 8, x: -1, y: -1, scale: DEFAULT_SCALE, hip: HIP_RATIO,
+    ver: 8, x: -1, y: -1, size: DEFAULT_SIZE, scale: DEFAULT_SCALE, hip: HIP_RATIO,
     character: 'dazhuang',
     follow: 0, pin: 0, seq: 0, key_log: 1, pin_topmost: 1,
     loop: DEFAULT_LOOP.slice(),
@@ -512,6 +573,12 @@ export function loadConfig(text, availableKeys) {
   if (Math.abs((cfg.pet.hip || 0) - 0.625) < 0.002 || Math.abs((cfg.pet.hip || 0) - 0.7126) < 0.002) {
     cfg.pet.hip = HIP_RATIO;
   }
+  const petSizeRaw = parseFloat(pet.size);
+  cfg.pet.size = Number.isFinite(petSizeRaw)
+    ? Math.round(Math.max(SIZE_MIN, Math.min(SIZE_MAX, petSizeRaw)))
+    : (Number.isFinite(parseFloat(pet.scale))
+      ? scaleToSize(parseFloat(pet.scale), { effH: 480, effW: POSE_CANVAS.W })
+      : DEFAULT_SIZE);
   cfg.pet.hip = Math.min(0.9, Math.max(0.3, cfg.pet.hip || HIP_RATIO));
   // 跟随窗口+固定到窗体合并为吸附窗口(follow)：旧配置 follow=1且pin=1 表示固定不动，迁移为吸附关
   if (cfg.pet.follow && cfg.pet.pin) cfg.pet.follow = 0;
@@ -582,11 +649,13 @@ export function loadConfig(text, availableKeys) {
     const cid = name.slice(5).trim();
     if (!cid) continue;
     const s = ini.sections[name] || {};
+    const cSize = parseFloat(s.size);
     const cScale = parseFloat(s.scale);
     const cHip = parseFloat(s.hip);
     cfg.chars[cid] = {
       variant: s.variant || s.skin || '',
       sock_black: s.sock_black !== undefined ? (boolOf(s.sock_black, true) ? 1 : 0) : 1,
+      size: Number.isFinite(cSize) ? Math.round(Math.min(SIZE_MAX, Math.max(SIZE_MIN, cSize))) : undefined,
       scale: Number.isFinite(cScale) ? Math.min(SCALE_MAX, Math.max(SCALE_MIN, cScale)) : undefined,
       hip: Number.isFinite(cHip) ? Math.min(0.9, Math.max(0.3, cHip)) : undefined,
       action: s.action || '',
@@ -624,6 +693,7 @@ export function loadConfig(text, availableKeys) {
     cfg.chars.dazhuang = {
       variant: cfg.pet.skin || DEFAULT_SKIN,
       sock_black: cfg.pet.sock_black ? 1 : 0,
+      size: cfg.pet.size,
       scale: cfg.pet.scale,
       hip: cfg.pet.hip,
       action: cfg.pet.action || 'glance',
@@ -719,24 +789,39 @@ export function getActiveCharState(cfg, charSpec) {
   const defHip = (charSpec && charSpec.canvas && charSpec.canvas.height)
     ? (charSpec.canvas.anchorY / charSpec.canvas.height)
     : HIP_RATIO;
-  const scale = Number.isFinite(cur.scale)
-    ? Math.min(SCALE_MAX, Math.max(SCALE_MIN, cur.scale))
-    : Math.min(SCALE_MAX, Math.max(SCALE_MIN, (charSpec && charSpec.defaultScale) || DEFAULT_SCALE));
+  const metrics = resolveCharEffectiveMetrics(charSpec);
+  const size = Number.isFinite(Number(cur.size))
+    ? Math.round(Math.min(SIZE_MAX, Math.max(SIZE_MIN, Number(cur.size))))
+    : (Number.isFinite(Number(cur.scale))
+      ? scaleToSize(Number(cur.scale), metrics)
+      : DEFAULT_SIZE);
+  const scale = Number.isFinite(Number(cur.scale))
+    ? Math.min(SCALE_MAX, Math.max(SCALE_MIN, Number(cur.scale)))
+    : sizeToScale(size, metrics);
   const hip = Number.isFinite(cur.hip) ? Math.min(0.9, Math.max(0.3, cur.hip)) : Math.min(0.9, Math.max(0.3, defHip));
   const sock_black = cur.sock_black !== undefined ? (cur.sock_black ? 1 : 0) : 1;
   const order_synced_at = Math.max(localOrderAt, manifestOrderAt);
-  const out = { variant, sock_black, scale, hip, action, loop, action_order: order, order_synced_at };
+  const out = { variant, sock_black, size, scale, hip, action, loop, action_order: order, order_synced_at };
   cfg.chars[id] = out;
   return out;
 }
 
 export function setActiveCharState(cfg, charSpec, patch = {}) {
   const cur = getActiveCharState(cfg, charSpec);
-  Object.assign(cur, patch);
+  const nextPatch = { ...patch };
+  const metrics = resolveCharEffectiveMetrics(charSpec);
+  if ('size' in nextPatch && Number.isFinite(Number(nextPatch.size))) {
+    nextPatch.size = Math.round(Math.min(SIZE_MAX, Math.max(SIZE_MIN, Number(nextPatch.size))));
+    if (!('scale' in nextPatch)) nextPatch.scale = sizeToScale(nextPatch.size, metrics);
+  } else if ('scale' in nextPatch && Number.isFinite(Number(nextPatch.scale)) && !('size' in nextPatch)) {
+    nextPatch.size = scaleToSize(Number(nextPatch.scale), metrics);
+  }
+  Object.assign(cur, nextPatch);
   const synced = getActiveCharState(cfg, charSpec);
   if (charSpec && charSpec.id === 'dazhuang') {
     cfg.pet.skin = synced.variant;
     cfg.pet.sock_black = synced.sock_black;
+    cfg.pet.size = synced.size;
     cfg.pet.scale = synced.scale;
     cfg.pet.hip = synced.hip;
     cfg.pet.action = synced.action;
@@ -757,6 +842,7 @@ export function serializeConfig(cfg) {
   push('character', p.character || 'dazhuang');
   push('x', p.x);
   push('y', p.y);
+  push('size', Math.round(Math.min(SIZE_MAX, Math.max(SIZE_MIN, Number.isFinite(Number(p.size)) ? Number(p.size) : DEFAULT_SIZE))));
   push('scale', Number(p.scale).toFixed(3));
   push('hip', Number(p.hip).toFixed(4));
   push('follow', p.follow ? '1' : '0');
@@ -803,6 +889,7 @@ export function serializeConfig(cfg) {
     lines.push('', `[char:${iniSingleLine(cid)}]`);
     if (cs.variant) lines.push(`variant = ${iniSingleLine(cs.variant)}`);
     if (cs.sock_black !== undefined) lines.push(`sock_black = ${cs.sock_black ? '1' : '0'}`);
+    if (Number.isFinite(cs.size)) lines.push(`size = ${Math.round(Math.min(SIZE_MAX, Math.max(SIZE_MIN, Number(cs.size))))}`);
     if (Number.isFinite(cs.scale)) lines.push(`scale = ${Number(cs.scale).toFixed(3)}`);
     if (Number.isFinite(cs.hip)) lines.push(`hip = ${Number(cs.hip).toFixed(4)}`);
     if (cs.action) lines.push(`action = ${iniSingleLine(cs.action)}`);

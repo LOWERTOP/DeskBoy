@@ -2909,9 +2909,6 @@
         "userEdited": true
       },
       "effects": {
-        "hugSway": {
-          "enabled": true
-        },
         "legSwing": false,
         "microMotion": {
           "amp": 3,
@@ -3496,9 +3493,6 @@
         "userEdited": true
       },
       "effects": {
-        "hugSway": {
-          "enabled": true
-        },
         "legSwing": false,
         "microMotion": {
           "amp": 3.5,
@@ -3725,9 +3719,6 @@
         "userEdited": true
       },
       "effects": {
-        "hugSway": {
-          "enabled": true
-        },
         "legSwing": false,
         "microMotion": {
           "amp": 3.5,
@@ -3977,9 +3968,6 @@
         "userEdited": true
       },
       "effects": {
-        "hugSway": {
-          "enabled": true
-        },
         "legSwing": false,
         "microMotion": {
           "amp": 3.5,
@@ -4227,9 +4215,6 @@
         "userEdited": true
       },
       "effects": {
-        "hugSway": {
-          "enabled": true
-        },
         "legSwing": false,
         "microMotion": {
           "amp": 4,

@@ -1,6 +1,6 @@
 // 桌宠主生命周期装配器（启动、配置应用、事件总线、面板命令与主渲染循环）
 import { bridge } from '../bridge.js';
-import { loadConfig, serializeConfig, getActiveCharState, setActiveCharState, todayStr, DEFAULT_SKIN, SCALE_MIN, SCALE_MAX, PET_MIN_RENDER_PX, PET_MAX_RENDER_PX, effectiveMinScaleForCanvas, effectiveMaxScaleForCanvas } from '../config.js';
+import { loadConfig, serializeConfig, getActiveCharState, setActiveCharState, todayStr, DEFAULT_SKIN, SCALE_MIN, SCALE_MAX, SIZE_MIN, SIZE_MAX, DEFAULT_SIZE, effectiveScaleBoundsForMetrics, resolveCharEffectiveMetrics } from '../config.js';
 import { BUILTIN_DAZHUANG, isTriggerAction } from '../character.js';
 import { canvas, engine, registry, INST, LABEL, IS_MAIN, HOVER_DELAY, HOVER_KEEP, CLIP_EXPIRE, MUSIC_START, MUSIC_STOP, NOTE_GAP, AUDIO_LOST, S, wall, now, clamp, enqueuePanelCmd, pushWindowRect, log , CLAMP_FRAC, HOLD_DUR, HOLD_RING_LEN, RING_DELAY, sleep, isRectBusy } from './state.js';
 import { fallbackMonitor, updateLayoutMeta, monitorAt, currentScale, hasMonitorOverlap, headLine, footLine, petReachable, defaultSeat, mySlot, recallPet, seatBottomY, applyResizeKeepAnchor, rollDailyStatsIfNeeded } from './geometry.js';
@@ -27,6 +27,7 @@ export async function boot() {
   S.cfg = loadConfig(text, S.charSpec.actions.map(a => a.id));
   S.cfg.pet.character = S.charSpec.id;
   const initCs = getActiveCharState(S.cfg, S.charSpec);
+  S.cfg.pet.size = initCs.size;
   S.cfg.pet.scale = initCs.scale;
   S.cfg.pet.hip = initCs.hip;
   S.cfg.pet.skin = initCs.variant;
@@ -41,10 +42,10 @@ export async function boot() {
     const sh = (window.screen && window.screen.height) || 640;
     const cw = S.charSpec.canvas.width || engine.CW;
     const ch = S.charSpec.canvas.height || engine.CH;
-    const minSc = effectiveMinScaleForCanvas(S.charSpec.canvas, PET_MIN_RENDER_PX);
-    engine.minScale = minSc;
-    engine._androidMaxScale = Math.max(minSc, Math.min((sw * 0.92) / cw, (sh * 0.86) / ch));
-    engine.maxScale = Math.max(minSc, Math.min(engine._androidMaxScale, effectiveMaxScaleForCanvas(S.charSpec.canvas, PET_MAX_RENDER_PX)));
+    const bounds = effectiveScaleBoundsForMetrics(resolveCharEffectiveMetrics(S.charSpec));
+    engine.minScale = bounds.minSc;
+    engine._androidMaxScale = Math.max(bounds.minSc, Math.min((sw * 0.92) / cw, (sh * 0.86) / ch));
+    engine.maxScale = Math.max(bounds.minSc, Math.min(engine._androidMaxScale, bounds.maxSc));
     if (S.cfg.pet.scale > engine.maxScale) S.cfg.pet.scale = engine.maxScale;
   }
   // 额外的大壮：启动前先定好随机皮肤/大小/动作，再只解码一次，避免 boot 期间双次解码全套帧素材
@@ -230,6 +231,7 @@ export async function applyConfig(cfg, initial) {
   S.charSpec = charSpec;
   pet.character = charSpec.id;
   const cs = getActiveCharState(cfg, charSpec);
+  pet.size = cs.size;
   pet.scale = cs.scale;
   pet.hip = cs.hip;
   pet.skin = cs.variant;
@@ -251,8 +253,14 @@ export async function applyConfig(cfg, initial) {
   // 切换角色/皮肤时不提前把新角色的 hip/scale 套到旧角色画布上，避免异步加载期间瞬间放大/缩小/错位
   if (!needReload) {
     engine.setHip(cs.hip);
-    if (firstLoad || Math.abs(engine.scale - cs.scale) > 1e-4) {
-      engine.setScale(cs.scale);
+    const curSize = engine.getDisplaySize();
+    if (firstLoad || curSize !== cs.size || Math.abs(engine.scale - cs.scale) > 1e-4) {
+      if (Number.isFinite(cs.size)) {
+        engine.setSize(cs.size);
+        pet.scale = Math.round(engine.scale * 1000) / 1000;
+      } else {
+        engine.setScale(cs.scale);
+      }
     }
   }
 
@@ -263,10 +271,15 @@ export async function applyConfig(cfg, initial) {
     const prev = engine.act;
     try {
       const applied = await engine.reloadCharacter(charSpec, cs.variant, {
+        targetSize: cs.size,
         targetScale: cs.scale,
         targetHip: cs.hip,
         deferResize: !firstLoad
       });
+      if (applied !== false) {
+        pet.scale = Math.round(engine.scale * 1000) / 1000;
+        setActiveCharState(cfg, charSpec, { size: cs.size, scale: pet.scale });
+      }
       if (applied !== false) {
         clearFatal();
         if (engine.hasAction(prev) && (isInUserLoop(prev) || S.dragging || S.phys || S.remind || S.hoverPreview)) {
@@ -728,9 +741,15 @@ export async function onPanelCmd(p) {
     case 'scale': {
       const oldLay = layoutNow();
       const oldScale = currentScale();
-      const sc = S.cfg.pet.scale;
-      setActiveCharState(S.cfg, S.charSpec, { scale: sc });
-      engine.setScale(sc);
+      if (Number.isFinite(S.cfg.pet.size)) {
+        engine.setSize(S.cfg.pet.size);
+        S.cfg.pet.scale = Math.round(engine.scale * 1000) / 1000;
+        setActiveCharState(S.cfg, S.charSpec, { size: S.cfg.pet.size, scale: S.cfg.pet.scale });
+      } else {
+        const sc = S.cfg.pet.scale;
+        setActiveCharState(S.cfg, S.charSpec, { scale: sc });
+        engine.setScale(sc);
+      }
       applyResizeKeepAnchor(oldLay, oldScale);
       break;
     }
@@ -745,7 +764,7 @@ export async function onPanelCmd(p) {
 
         if (patch.pet) {
           for (const k of Object.keys(patch.pet)) {
-            if (charChanged && ['scale', 'hip', 'loop', 'action_order', 'skin', 'sock_black', 'action'].includes(k)) {
+            if (charChanged && ['size', 'scale', 'hip', 'loop', 'action_order', 'skin', 'sock_black', 'action'].includes(k)) {
               continue;
             }
             if (k in S.cfg.pet) S.cfg.pet[k] = patch.pet[k];
@@ -755,7 +774,8 @@ export async function onPanelCmd(p) {
         S.cfg.pet.character = nextSpec.id;
         if (!charChanged && patch.pet) {
           const charPatch = {};
-          if ('scale' in patch.pet) charPatch.scale = patch.pet.scale;
+          if ('size' in patch.pet) charPatch.size = patch.pet.size;
+          if ('scale' in patch.pet && !('size' in patch.pet)) charPatch.scale = patch.pet.scale;
           if ('hip' in patch.pet) charPatch.hip = patch.pet.hip;
           if ('loop' in patch.pet) charPatch.loop = patch.pet.loop;
           if ('action_order' in patch.pet) charPatch.action_order = patch.pet.action_order;
@@ -822,14 +842,16 @@ export async function onPanelCmd(p) {
 }
 
 export function changeScale(dir) {
-  const minSc = Math.max(SCALE_MIN, engine.minScale || SCALE_MIN);
-  const s = clamp(S.cfg.pet.scale * (dir > 0 ? 1 + 0.08 : 1 - 0.08), minSc, Math.max(minSc, Math.min(SCALE_MAX, engine.maxScale || SCALE_MAX)));
+  const curSize = Number.isFinite(S.cfg.pet.size) ? S.cfg.pet.size : (engine.getDisplaySize ? engine.getDisplaySize() : DEFAULT_SIZE);
+  const step = Math.max(1, Math.round(curSize * 0.08));
+  const nextSize = Math.round(clamp(curSize + (dir > 0 ? step : -step), SIZE_MIN, SIZE_MAX));
   const oldLay = layoutNow();
   const oldScale = currentScale();
-  const nextScale = Math.round(s * 1000) / 1000;
+  engine.setSize(nextSize);
+  const nextScale = Math.round(engine.scale * 1000) / 1000;
+  S.cfg.pet.size = nextSize;
   S.cfg.pet.scale = nextScale;
-  setActiveCharState(S.cfg, S.charSpec, { scale: nextScale });
-  engine.setScale(nextScale);
+  setActiveCharState(S.cfg, S.charSpec, { size: nextSize, scale: nextScale });
   applyResizeKeepAnchor(oldLay, oldScale);
   S.dirty = true;
 }

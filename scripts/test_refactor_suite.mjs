@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.10');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.11');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -694,41 +694,63 @@ await test('回归测试：多眼分组异步眨眼、单眼侧脸兼容与微�
   assert.ok(!microOneBody.includes('dx = Math.round('), '_microMotionOne 不得对 dx 做 Math.round 整数截断');
 });
 
-// 19. 回归测试（桌宠大小 768px 单边上限 + 4% 下限 + 对数滑杆与精确数值输入）
-await test('回归测试：2K/高分角色单边 768px 封顶、4% 下限与设置面板对数缩放滑杆', async () => {
+// 19. 回归测试（统一绝对大小 5-150，默认 20，锚定默认动作实际有效像素高度）
+await test('回归测试：统一绝对大小 5-150（默认 20，10=1×Win10任务栏40px）跨分辨率一致', async () => {
   const cfgMod = await import('../src/js/config.js');
   const { Engine } = await import('../src/js/engine/engine.js');
-  assert.equal(cfgMod.SCALE_MIN, 0.04, 'SCALE_MIN 应下调至 0.04（4%）');
-  assert.equal(cfgMod.PET_MAX_RENDER_PX, 768, 'PET_MAX_RENDER_PX 应为 768px');
-  // 2K 角色（2048×2048）最大缩放应自动封顶为 768/2048 = 0.375
-  assert.equal(cfgMod.effectiveMaxScaleForCanvas({ width: 2048, height: 2048 }), 768 / 2048);
-  // 768 代理角色最大缩放为 1.0（100% 即 768px）
-  assert.equal(cfgMod.effectiveMaxScaleForCanvas({ width: 768, height: 768 }), 1.0);
-  // 原装大壮（460×560）最大缩放为 768/560 ≈ 1.371
-  assert.ok(Math.abs(cfgMod.effectiveMaxScaleForCanvas({ width: 460, height: 560 }) - 768 / 560) < 1e-6);
+  assert.equal(cfgMod.SCALE_MIN, 0.005, 'SCALE_MIN 应下调至 0.005 以支持高分角色小数值');
+  assert.equal(cfgMod.SIZE_MIN, 5, 'SIZE_MIN 应为 5');
+  assert.equal(cfgMod.SIZE_MAX, 150, 'SIZE_MAX 应为 150');
+  assert.equal(cfgMod.DEFAULT_SIZE, 20, 'DEFAULT_SIZE 应为 20（80px）');
+  assert.equal(cfgMod.SIZE_PX_PER_UNIT, 4, 'SIZE_PX_PER_UNIT 应为 4（10 = 40px Win10 任务栏高度）');
+  assert.equal(cfgMod.PET_MAX_EFFECTIVE_WIDTH_PX, 768, 'PET_MAX_EFFECTIVE_WIDTH_PX 应为 768px');
 
-  assert.equal(cfgMod.PET_MIN_RENDER_PX, 120, 'PET_MIN_RENDER_PX 应为 120px');
-  assert.equal(cfgMod.effectiveMinScaleForCanvas({ width: 2048, height: 2048 }), 120 / 2048);
-  assert.ok(Math.abs(cfgMod.effectiveMinScaleForCanvas({ width: 600, height: 712 }) - 120 / 712) < 1e-6);
+  // 跨分辨率一致性：不同有效高度的角色在 size=20 时，实际有效显示高度均为 20 * 4 = 80px
+  for (const effH of [320, 480, 1024, 2048]) {
+    const m = { effH, effW: effH * 0.8 };
+    const s20 = cfgMod.sizeToScale(20, m);
+    assert.ok(Math.abs(s20 * effH - 80) < 1e-6, `effH=${effH} 在 size=20 时有效高度应为 80px`);
+    assert.equal(cfgMod.scaleToSize(s20, m), 20, `effH=${effH} scaleToSize 往返应为 20`);
+    const s10 = cfgMod.sizeToScale(10, m);
+    assert.ok(Math.abs(s10 * effH - 40) < 1e-6, `effH=${effH} 在 size=10 时有效高度应为 40px（1×任务栏）`);
+    const s5 = cfgMod.sizeToScale(5, m);
+    assert.ok(Math.abs(s5 * effH - 20) < 1e-6, `effH=${effH} 在 size=5 时有效高度应为 20px`);
+    const s150 = cfgMod.sizeToScale(150, m);
+    assert.ok(Math.abs(s150 * effH - 600) < 1e-6, `effH=${effH} 在 size=150 时有效高度应为 600px`);
+  }
+
+  // 超宽角色宽度封顶：1600×200 在 size=150 时理论宽 4800px，应被 768px 宽上限约束
+  const wideM = { effW: 1600, effH: 200 };
+  const wideBounds = cfgMod.effectiveScaleBoundsForMetrics(wideM);
+  assert.ok(Math.abs(wideBounds.maxSc * wideM.effW - 768) < 1e-6, '超宽角色最大缩放应受 768px 有效宽度封顶');
 
   const c = globalThis.document.createElement('canvas');
   c.width = 256; c.height = 256;
   const eng = new Engine(c);
-  eng.minScale = cfgMod.effectiveMinScaleForCanvas({ width: 2048, height: 2048 });
-  eng.maxScale = cfgMod.effectiveMaxScaleForCanvas({ width: 2048, height: 2048 });
-  eng.setScale(0.01);
-  assert.equal(eng.scale, 120 / 2048, '2K 角色缩小不得低于 120px 单边下限');
-  eng.setScale(2.0);
-  assert.equal(eng.scale, 768 / 2048, '2K 角色放大不得超过 768px 单边上限');
+  eng.CW = 2048; eng.CH = 2048;
+  eng.defaultEffectiveW = 1200;
+  eng.defaultEffectiveH = 1600;
+  const b2k = cfgMod.effectiveScaleBoundsForMetrics(eng.getEffectiveMetrics());
+  eng.minScale = b2k.minSc;
+  eng.maxScale = b2k.maxSc;
+  eng.setSize(1);
+  assert.equal(eng.getDisplaySize(), 5, '低于 SIZE_MIN 应钳制到 5');
+  eng.setSize(20);
+  assert.equal(eng.getDisplaySize(), 20, 'setSize(20) 应准确得到 20');
+  assert.ok(Math.abs(eng.scale * 1600 - 80) < 1e-6, '2K 角色 size=20 时有效高度应为 80px');
+  eng.setSize(999);
+  assert.equal(eng.getDisplaySize(), 150, '超过 SIZE_MAX 应钳制到 150');
 
-  // 源码守卫：pet/main.js 与 pet/seat.js 无硬编码 0.15，panel/store.js 含对数滑杆与数字输入框
+  // 源码守卫：pet/main.js 与 pet/seat.js 无硬编码 0.15，panel/store.js 使用 5~150 无百分号输入
   const petMain = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
   assert.ok(!petMain.includes(', 0.15, 4'), 'pet/main.js 不得残留硬编码 0.15 下限');
   const petSeat = fs.readFileSync(path.join(root, 'src/js/pet/seat.js'), 'utf8');
   assert.ok(!petSeat.includes(', 0.15, 4'), 'pet/seat.js 不得残留硬编码 0.15 下限');
   const storeSrc = fs.readFileSync(path.join(root, 'src/js/panel/store.js'), 'utf8');
-  assert.ok(storeSrc.includes('scaleToSliderPos') && storeSrc.includes('type="number"'),
-    'panel/store.js 必须使用对数滑杆并提供百分比数值输入框');
+  assert.ok(storeSrc.includes('min="${SIZE_MIN}" max="${SIZE_MAX}"') && storeSrc.includes('type="number"'),
+    'panel/store.js 必须使用 SIZE_MIN~SIZE_MAX 绝对数值滑杆与输入框');
+  assert.ok(!storeSrc.includes('<span class="scale-unit">%</span>'),
+    'panel/store.js 大小输入控件不得再带百分号单位');
 });
 
 // 20. 回归测试（最小尺寸 120px 保底、多屏接缝防误吸与 Android 测试版独立包名隔离）
@@ -834,6 +856,72 @@ await test('回归测试：切换角色延迟提交画布防移位闪动/防翻�
   const reactSrc = fs.readFileSync(path.join(root, 'src/js/pet/reactions.js'), 'utf8');
   assert.ok(reactSrc.includes('if (!typingAct || !engine.hasAction(typingAct)) return;'),
     'pet/reactions.js 必须在无 typing 动作时直接返回，不得调用 addBubble');
+});
+
+// 22. 回归测试（多帧 WebP 动图导入 + 设置页取消自动回顶 + 取消委屈动作单独晃动）
+await test('回归测试：多帧 WebP 识别与保帧导入、设置页保持滚动位置、取消委屈动作 hugSway 晃动', async () => {
+  const { isAnimatedWebpBytes, isGifBytes, isAnimatedImageBytes } = await import('../src/js/calibrator/webp_utils.js');
+  const ascii = (s) => Uint8Array.from([...s].map((ch) => ch.charCodeAt(0)));
+  const concat = (...arrs) => {
+    const out = new Uint8Array(arrs.reduce((n, a) => n + a.length, 0));
+    let o = 0;
+    for (const a of arrs) { out.set(a, o); o += a.length; }
+    return out;
+  };
+  const u32le = (n) => new Uint8Array([n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >>> 24) & 255]);
+
+  // 1) 静态 WebP（VP8 / VP8X 无动画标志）不应误判为动图
+  const staticVp8 = concat(ascii('RIFF'), u32le(20), ascii('WEBP'), ascii('VP8 '), u32le(8), new Uint8Array(8));
+  const staticVp8x = concat(ascii('RIFF'), u32le(22), ascii('WEBP'), ascii('VP8X'), u32le(10), new Uint8Array([0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+  assert.equal(isAnimatedWebpBytes(staticVp8), false, '静态 VP8 WebP 应返回 false');
+  assert.equal(isAnimatedWebpBytes(staticVp8x), false, '仅含透明通道的静态 VP8X WebP 应返回 false');
+
+  // 2) 多帧动态 WebP（VP8X bit1=0x02 或含 ANIM/ANMF 块）应准确识别
+  const animVp8x = concat(ascii('RIFF'), u32le(22), ascii('WEBP'), ascii('VP8X'), u32le(10), new Uint8Array([0x12, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+  const animChunk = concat(ascii('RIFF'), u32le(26), ascii('WEBP'), ascii('ANIM'), u32le(6), new Uint8Array(6), ascii('ANMF'), u32le(0));
+  assert.equal(isAnimatedWebpBytes(animVp8x), true, '带动画标志位 0x02 的 VP8X WebP 应识别为动图');
+  assert.equal(isAnimatedWebpBytes(animChunk), true, '含 ANIM/ANMF 块的 WebP 应识别为动图');
+  assert.equal(isAnimatedImageBytes(animVp8x), true, 'isAnimatedImageBytes 应识别多帧 WebP');
+  assert.equal(isGifBytes(ascii('GIF89a......')), true, 'isGifBytes 应识别 GIF89a');
+
+  // 多帧 WebP 导入链路源码守卫
+  const decSrc = fs.readFileSync(path.join(root, 'src/js/anim_decoder.js'), 'utf8');
+  assert.ok(decSrc.includes('sniffAnimatedMime') && decSrc.includes('decoder.completed'),
+    'anim_decoder.js 必须通过字节嗅探 MIME 并等待 decoder.completed 后读取完整帧数');
+  const mediaSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/media.js'), 'utf8');
+  assert.ok(mediaSrc.includes('isAnimatedWebpBytes(bytes)'),
+    'calibrator/media.js transcodeBytesToWebp 必须原样保留多帧 WebP 字节');
+  const impSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/importer.js'), 'utf8');
+  assert.ok(impSrc.includes('isAnimatedWebpBytes'),
+    'calibrator/importer.js 导入时不得将多帧 WebP 当作单帧压缩');
+  const ioSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/io.js'), 'utf8');
+  assert.ok(ioSrc.includes('isAnimatedWebpBytes'),
+    'calibrator/io.js 导出时不得将多帧 WebP 拍平成单帧');
+  const calMainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  assert.ok(calMainSrc.includes('decoded.frames.length > 1') && calMainSrc.includes('act.frames.splice(safeIdx + 1, 0'),
+    'calibrator/main.js 单帧替换导入多帧 WebP/GIF 时必须展开插入全部后续帧');
+
+  // 3) 设置页取消自动回顶守卫
+  const storeSrc = fs.readFileSync(path.join(root, 'src/js/panel/store.js'), 'utf8');
+  assert.ok(storeSrc.includes('scrollByPage') && storeSrc.includes('restoreScroll'),
+    'panel/store.js renderPanel 必须记录并恢复各页滚动位置');
+  assert.ok(!storeSrc.includes('scrollToRingAfterRender'),
+    'panel/store.js 不得残留 scrollToRingAfterRender 自动滚动跳转');
+  const setupSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_setup.js'), 'utf8');
+  assert.ok(!setupSrc.includes('scrollIntoView'), 'page_setup.js 不得调用 scrollIntoView 自动跳转滚动位置');
+  const remindSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_remind.js'), 'utf8');
+  assert.ok(!remindSrc.includes('scrollIntoView'), 'page_remind.js 不得调用 scrollIntoView 自动跳转滚动位置');
+
+  // 4) 取消个别动作单独晃动（hugSway）守卫
+  const charSrc = fs.readFileSync(path.join(root, 'src/js/character.js'), 'utf8');
+  assert.ok(!charSrc.includes('effects.hugSway'), 'character.js 不得为委屈动作注入 hugSway 晃动');
+  const charJson = JSON.parse(fs.readFileSync(path.join(root, 'src/assets/character.json'), 'utf8'));
+  for (const act of charJson.actions) {
+    assert.ok(!act.effects?.hugSway, `内置角色动作 ${act.id} 不得保留 hugSway 晃动效果`);
+  }
+  const engSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
+  assert.ok(!engSrc.includes('eff.hugSway?.enabled') && engSrc.includes('const sway = 0;'),
+    'engine.js 不得执行 hugSway 整体晃动');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);
