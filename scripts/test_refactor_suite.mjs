@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.14');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.15');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -223,11 +223,11 @@ await test('src/ 与 android/app/src/main/assets/pet/ 镜像完全一致', () =>
   assert.equal(res.status, 0, `Android 镜像存在差异:\n${res.stdout}`);
 });
 
-// 10. Pre-release CI 规则校验
-await test('CI 预发布工作流自动识别 pre-release 标签（无硬编码 --prerelease=false）', () => {
+// 10. Release CI 规则校验（通过 PRERELEASE 变量控制发布状态，不硬编码 --prerelease=false）
+await test('CI 发布工作流通过 PRERELEASE 变量控制发布状态', () => {
   const winYml = fs.readFileSync(path.join(root, '.github/workflows/build-windows.yml'), 'utf8');
   assert.ok(!winYml.includes('--prerelease=false'), 'build-windows.yml 仍包含硬编码 --prerelease=false');
-  assert.ok(winYml.includes('PRERELEASE="true"'), 'build-windows.yml 缺少 pre-release 自动判定');
+  assert.ok(winYml.includes('--prerelease="$PRERELEASE"'), 'build-windows.yml 缺少 --prerelease="$PRERELEASE"');
 });
 
 
@@ -1078,6 +1078,52 @@ await test('回归测试：角色助手桌面端导入复用设置页原生导�
   const shotSrc = fs.readFileSync(path.join(root, 'src/js/shot.js'), 'utf8');
   assert.ok(shotSrc.includes("hit && (tool === 'select' || hit !== 'move')"),
     '截图选区四角/四边在任意标注工具下必须始终处于可调整状态');
+});
+
+
+await test('回归测试：截图橡皮擦逐个删除命中、画笔大小预览与微信式工具栏吸附躲避', async () => {
+  const {
+    findTopHitShapeIndex,
+    computeToolbarPosition
+  } = await import('../src/js/shared/shot_selection.js');
+
+  const items = [
+    { type: 'rect', x0: 100, y0: 100, x1: 240, y1: 200, size: 4, dpr: 1 },
+    { type: 'arrow', x0: 120, y0: 120, x1: 260, y1: 120, size: 4, dpr: 1 },
+    { type: 'pen', points: [[300, 300], [340, 320], [380, 310]], size: 6, dpr: 1 },
+    { type: 'text', x0: 420, y0: 140, text: '标注', size: 4, dpr: 1 },
+    { type: 'mosaic', x0: 500, y0: 200, x1: 580, y1: 260, size: 4, dpr: 1 }
+  ];
+  assert.strictEqual(findTopHitShapeIndex(items, 100, 150, 1), 0, '橡皮擦应命中矩形边框');
+  assert.strictEqual(findTopHitShapeIndex(items, 190, 120, 1), 1, '橡皮擦应命中箭头线段');
+  assert.strictEqual(findTopHitShapeIndex(items, 340, 320, 1), 2, '橡皮擦应命中画笔折线');
+  assert.strictEqual(findTopHitShapeIndex(items, 435, 152, 1), 3, '橡皮擦应命中文字标注');
+  assert.strictEqual(findTopHitShapeIndex(items, 540, 230, 1), 4, '橡皮擦应命中马赛克区域');
+  assert.strictEqual(findTopHitShapeIndex(items, 20, 20, 1), -1, '空白处不应误删');
+
+  const mon = { left: 0, top: 0, width: 1280, height: 720 };
+  const barSize = { width: 560, height: 42 };
+  const midSel = { left: 200, top: 150, right: 860, bottom: 520, width: 660, height: 370 };
+  // 默认吸附在选框外部下方
+  const posBottom = computeToolbarPosition(midSel, barSize, mon, null, 10);
+  assert.strictEqual(posBottom.slot, 'outside-bottom');
+  assert.strictEqual(posBottom.top, 530);
+
+  // 鼠标靠近底部工具栏时自动切到选框外部上方躲避
+  const posDodged = computeToolbarPosition(midSel, barSize, mon, { x: posBottom.left + 80, y: posBottom.top + 10 }, 10);
+  assert.strictEqual(posDodged.slot, 'outside-top');
+  assert.strictEqual(posDodged.top, 98);
+
+  // 全屏选框上下外部放不下时，吸附在选框内部底部，鼠标靠近时切内部顶部
+  const fullSel = { left: 0, top: 0, right: 1280, bottom: 720, width: 1280, height: 720 };
+  const posInBottom = computeToolbarPosition(fullSel, barSize, mon, null, 10);
+  assert.strictEqual(posInBottom.slot, 'inside-bottom');
+  const posInTop = computeToolbarPosition(fullSel, barSize, mon, { x: posInBottom.left + 50, y: posInBottom.top + 10 }, 10);
+  assert.strictEqual(posInTop.slot, 'inside-top');
+
+  const shotHtml = fs.readFileSync(path.join(root, 'src/shot.html'), 'utf8');
+  assert.ok(shotHtml.includes('data-tool="eraser"') && shotHtml.includes('id="sizePop"'),
+    'shot.html 必须包含橡皮擦按钮与画笔大小预览气泡');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);
