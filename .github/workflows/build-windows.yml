@@ -77,16 +77,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          # 默认正式版（含 Dev 后缀与邮件补丁版）；仅特别说明时，
+          # 用 release-prerelease 工作流手动把该 Release 改为预发布。
           PRERELEASE="false"
-          if echo "$TAG" | grep -Eiq -- '-(alpha|beta|rc|pre|dev)'; then
-            PRERELEASE="true"
-          fi
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            if [ "$PRERELEASE" = "true" ]; then
-              gh release create "$TAG" --prerelease --title "DaZhuang $TAG" --notes "DaZhuang $TAG pre-release" || true
-            else
-              gh release create "$TAG" --title "DaZhuang $TAG" --notes "DaZhuang $TAG release" || true
-            fi
+            gh release create "$TAG" --title "DaZhuang $TAG" --notes "DaZhuang $TAG release" || true
           fi
           gh release upload "$TAG" dist-assets/* --clobber
           gh release edit "$TAG" --prerelease="$PRERELEASE" --draft=false --title "DaZhuang $TAG"
