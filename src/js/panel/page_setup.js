@@ -77,7 +77,9 @@ export function renderSetup() {
         </div>
         <div id="up-actions" style="display:flex;gap:8px;margin-top:8px">${PS.updateInfo ? `<button class="btn primary" id="up-dl" ${PS.updateBusy ? 'disabled' : ''}>下载并安装</button><button class="btn ghost" id="up-note">更新说明</button>` : ''}</div>
         <div class="row"><div class="grow"><div class="label">检查测试版更新</div>
-          <div class="desc">开启后检查开发测试仓库最新测试版；关闭则仅检查正式版</div></div>${switchHtml(!!p.beta_update, 'beta_update')}</div>
+          <div class="desc">${bridge.isAndroid()
+            ? '开启后检查测试版仓库（独立包名「大壮 Beta」，可与正式版共存，避免签名冲突）；关闭则检查正式版'
+            : '开启后检查开发测试仓库最新测试版；关闭则仅检查正式版（跨通道覆盖切换若触发安全提示或 macOS 权限失效，重新确认授权即可）'}</div></div>${switchHtml(!!p.beta_update, 'beta_update')}</div>
         <div class="row"><div class="grow"><div class="label">网络代理</div>
           <div class="desc">控制检查更新与下载时是否跟随系统代理或指定代理</div></div>
           <select class="select proxy-select" id="proxy-mode">
@@ -240,7 +242,11 @@ export function renderSetup() {
           PS.updateProgressVisible = false;
           const b0 = document.getElementById('up-progress');
           if (b0) b0.style.display = 'none';
-          setUpdateStatus(`发现新版本 v${info.version}`);
+          const curIsDev = /-Dev/i.test(String(PS.version || ''));
+          const crossHint = (bridge.isAndroid() && curIsDev !== !!PS.cfg.pet.beta_update)
+            ? '（跨通道安装包将作为独立应用共存安装，如需同步角色请先导出备份）'
+            : '';
+          setUpdateStatus(`发现新版本 v${info.version}${crossHint}`);
           const act = document.getElementById('up-actions');
           if (!act) return; // 已切页：状态已记 updateState，回设置页可见
           act.innerHTML = `

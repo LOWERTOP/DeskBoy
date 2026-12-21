@@ -65,7 +65,8 @@ export function hasMonitorOverlap(x, y, logLay) {
     const ix = Math.min(x + mw, m.work_x + m.work_w) - Math.max(x, m.work_x);
     const iy = Math.min(y + mh, m.work_y + m.work_h) - Math.max(y, m.work_y);
     const refArea = Math.min(mw * mh, m.work_w * m.work_h);
-    if (ix > 16 && iy > 16 && ix * iy >= refArea * 0.20) return true;
+    const minEdge = Math.min(16, mw * 0.5, mh * 0.5);
+    if (ix > minEdge && iy > minEdge && ix * iy >= refArea * 0.20) return true;
   }
   return false;
 }
@@ -109,9 +110,10 @@ export function visibleNeed(lay, frac, s) {
   const sc = Number.isFinite(s) ? s : (S.coordScale || 1);
   const bw = Math.max(1, (lay.baseW || lay.W) * (BODY_X1 - BODY_X0) * sc);
   const bh = Math.max(1, (footLine(lay, sc) - headLine(lay, sc)));
+  // 需求露出像素不得超过本体自身宽高，否则小尺寸下 petReachable 恒为 false 导致多屏反复拉回主屏
   return {
-    w: Math.max(20 * sc, bw * frac),
-    h: Math.max(20 * sc, bh * frac)
+    w: Math.min(bw, Math.max(20 * sc, bw * frac)),
+    h: Math.min(bh, Math.max(20 * sc, bh * frac))
   };
 }
 

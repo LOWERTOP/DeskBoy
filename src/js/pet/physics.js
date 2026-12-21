@@ -9,6 +9,26 @@ import { openReminderWithClip, endRemind, updateThrowMirror } from './reactions.
 import { clearPhysicsState, isInUserLoop, pickUserLoopAction, wakeTick, persist } from './main.js';
 
 // ---------- 吸附屏幕边缘偷看 ----------
+// 多屏拼接时，相邻两块屏幕之间的公共接缝不是真正的屏幕外边，贴边偷看应避开接缝，
+// 否则拖到双屏交界处会被异常吸进另一块屏幕里。
+export function isSharedMonitorEdge(mon, side, hx, hy, mons = S.monitors) {
+  if (!mon || !Array.isArray(mons) || mons.length <= 1) return false;
+  const tol = 24;
+  for (const other of mons) {
+    if (!other || (other.x === mon.x && other.y === mon.y && other.w === mon.w && other.h === mon.h)) continue;
+    if (side === 'left') {
+      if (Math.abs((other.x + other.w) - mon.x) <= tol && hy >= other.y - tol && hy <= other.y + other.h + tol) return true;
+    } else if (side === 'right') {
+      if (Math.abs(other.x - (mon.x + mon.w)) <= tol && hy >= other.y - tol && hy <= other.y + other.h + tol) return true;
+    } else if (side === 'top') {
+      if (Math.abs((other.y + other.h) - mon.y) <= tol && hx >= other.x - tol && hx <= other.x + other.w + tol) return true;
+    } else if (side === 'bottom') {
+      if (Math.abs(other.y - (mon.y + mon.h)) <= tol && hx >= other.x - tol && hx <= other.x + other.w + tol) return true;
+    }
+  }
+  return false;
+}
+
 export function nearestEdge() {
   const lay = layoutNow();
   const s = S.coordScale || 1;
@@ -19,12 +39,14 @@ export function nearestEdge() {
   const mon = monitorAt(S.x + (padL + baseW * 0.5) * s, S.y + seatAnchorY(lay, s));
   const hx = S.x + (padL + pm.cx) * s;
   const hy = S.y + (padT + pm.cy) * s;
-  const cands = [
+  const all = [
     ['left', Math.abs(hx - mon.x)],
     ['right', Math.abs(mon.x + mon.w - hx)],
     ['top', Math.abs(hy - mon.y)],
     ['bottom', Math.abs(mon.y + mon.h - hy)]
-  ].sort((a, b) => a[1] - b[1]);
+  ];
+  const outer = all.filter(([side]) => !isSharedMonitorEdge(mon, side, hx, hy));
+  const cands = (outer.length ? outer : all).sort((a, b) => a[1] - b[1]);
   return { side: cands[0][0], dist: cands[0][1], mon };
 }
 
@@ -93,10 +115,9 @@ export function maybeSnapEdge(force) {
   if (!S.cfg || !S.cfg.pet.snap_edge || S.show) return;
   const e = nearestEdge();
   const s = S.coordScale || 1;
-  // 阈值须随人物缩放走：只按 DPI 的 180px 在大缩放下够不到——
-  // 坐在任务栏上时眼睛到屏幕底的距离随人物变大，底边偷看永不触发
+  // 阈值随人物缩放走：大尺寸保底够得到，小尺寸下限降至 84px 避免远距离误吸屏幕边
   const lay = layoutNow();
-  if (force || e.dist <= Math.max(180 * s, (lay.baseH || lay.H) * s * 0.45)) enterPeek(e.side);
+  if (force || e.dist <= Math.max(84 * s, (lay.baseH || lay.H) * s * 0.45)) enterPeek(e.side);
   else if (S.peek) exitPeek(false);
 }
 
@@ -287,9 +308,12 @@ export function snapDrag(nx, ny, lay, s) {
     return [clamp(nx, minX, maxX), Math.round(workBottom - anchorOff), true];
   }
   const r = S.snapRect;
-  // 探测结果会过期：窗口已移动/关闭时还按旧矩形吸，就是吸到空气上
+  // 探测结果会过期：窗口已移动/关闭或跨屏切换后仍残留另一块屏的矩形时，不得误吸
   const fresh = r && (now() - (S.snapRectAt || 0) <= 0.4);
-  if (fresh && !r.is_taskbar && Math.abs(anchorY - r.y) <= SNAP_PX * ms &&
+  const rectOverlapsMon = !r || (
+    r.x + r.w > mon.x && r.x < mon.x + mon.w && r.y + r.h > mon.y && r.y < mon.y + mon.h
+  );
+  if (fresh && rectOverlapsMon && !r.is_taskbar && Math.abs(anchorY - r.y) <= SNAP_PX * ms &&
       nx + (padL + baseW) * ms > r.x && nx + padL * ms < r.x + r.w &&
       r.y - anchorOff + headLine(lay, ms) >= mon.work_y - 8 * ms) {
     S.snap = { kind: 'window', rect: r };

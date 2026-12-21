@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.08');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.09');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -707,12 +707,17 @@ await test('回归测试：2K/高分角色单边 768px 封顶、4% 下限与设�
   // 原装大壮（460×560）最大缩放为 768/560 ≈ 1.371
   assert.ok(Math.abs(cfgMod.effectiveMaxScaleForCanvas({ width: 460, height: 560 }) - 768 / 560) < 1e-6);
 
+  assert.equal(cfgMod.PET_MIN_RENDER_PX, 120, 'PET_MIN_RENDER_PX 应为 120px');
+  assert.equal(cfgMod.effectiveMinScaleForCanvas({ width: 2048, height: 2048 }), 120 / 2048);
+  assert.ok(Math.abs(cfgMod.effectiveMinScaleForCanvas({ width: 600, height: 712 }) - 120 / 712) < 1e-6);
+
   const c = globalThis.document.createElement('canvas');
   c.width = 256; c.height = 256;
   const eng = new Engine(c);
+  eng.minScale = cfgMod.effectiveMinScaleForCanvas({ width: 2048, height: 2048 });
   eng.maxScale = cfgMod.effectiveMaxScaleForCanvas({ width: 2048, height: 2048 });
-  eng.setScale(0.04);
-  assert.equal(eng.scale, 0.04, '应允许缩至 4%');
+  eng.setScale(0.01);
+  assert.equal(eng.scale, 120 / 2048, '2K 角色缩小不得低于 120px 单边下限');
   eng.setScale(2.0);
   assert.equal(eng.scale, 768 / 2048, '2K 角色放大不得超过 768px 单边上限');
 
@@ -724,6 +729,52 @@ await test('回归测试：2K/高分角色单边 768px 封顶、4% 下限与设�
   const storeSrc = fs.readFileSync(path.join(root, 'src/js/panel/store.js'), 'utf8');
   assert.ok(storeSrc.includes('scaleToSliderPos') && storeSrc.includes('type="number"'),
     'panel/store.js 必须使用对数滑杆并提供百分比数值输入框');
+});
+
+// 20. 回归测试（最小尺寸 120px 保底、多屏接缝防误吸与 Android 测试版独立包名隔离）
+await test('回归测试：120px 最小尺寸保底、多屏接缝防异常吸附与 Android 测试版独立包名', async () => {
+  const geoSrc = fs.readFileSync(path.join(root, 'src/js/pet/geometry.js'), 'utf8');
+  const physSrc = fs.readFileSync(path.join(root, 'src/js/pet/physics.js'), 'utf8');
+
+  // 1) visibleNeed 不得超过本体自身宽高，杜绝小尺寸下 petReachable 恒为 false 死循环拉回
+  assert.ok(geoSrc.includes('Math.min(bw, Math.max(20 * sc, bw * frac))'), 'visibleNeed.w 必须受本体宽 bw 上限约束');
+  assert.ok(geoSrc.includes('Math.min(bh, Math.max(20 * sc, bh * frac))'), 'visibleNeed.h 必须受本体高 bh 上限约束');
+  const mNeed = geoSrc.match(/export function visibleNeed\(lay, frac, s\) \{[\s\S]*?\n\}/);
+  assert.ok(mNeed, '应存在 visibleNeed 函数');
+  const evalVisibleNeed = new Function('S', 'BODY_X0', 'BODY_X1', 'headLine', 'footLine',
+    mNeed[0].replace(/^export /, '') + '\nreturn visibleNeed;')(
+    { coordScale: 1 }, 0.16, 0.84, (l, s) => l.headTopY * s, (l, s) => l.feetY * s
+  );
+  const tinyLay = { W: 24, H: 90, baseW: 24, baseH: 90, headTopY: 60, feetY: 88 };
+  const need = evalVisibleNeed(tinyLay, 0.75, 1);
+  assert.ok(need.w <= 24 * 0.68 + 1e-6 && need.h <= 28 + 1e-6, 'visibleNeed 不得超过本体自身宽高');
+
+  // 2) 多屏接缝判定与跨屏过期 snapRect 防护
+  const mShared = physSrc.match(/export function isSharedMonitorEdge\([\s\S]*?\n\}/);
+  assert.ok(mShared, 'physics.js 应导出 isSharedMonitorEdge');
+  const evalShared = new Function('S', mShared[0].replace(/^export /, '') + '\nreturn isSharedMonitorEdge;')({ monitors: [] });
+  const mons = [
+    { x: 0, y: 0, w: 1920, h: 1080, work_x: 0, work_y: 0, work_w: 1920, work_h: 1040, scale: 1 },
+    { x: 1920, y: 0, w: 2560, h: 1440, work_x: 1920, work_y: 0, work_w: 2560, work_h: 1400, scale: 1.5 }
+  ];
+  assert.equal(evalShared(mons[0], 'right', 1910, 500, mons), true, '左屏右边应识别为双屏内部接缝');
+  assert.equal(evalShared(mons[1], 'left', 1930, 500, mons), true, '右屏左边应识别为双屏内部接缝');
+  assert.equal(evalShared(mons[0], 'left', 10, 500, mons), false, '左屏最左侧为真正屏幕外边');
+  assert.equal(evalShared(mons[1], 'right', 4470, 500, mons), false, '右屏最右侧为真正屏幕外边');
+  assert.ok(physSrc.includes('!isSharedMonitorEdge(mon, side, hx, hy)'), 'nearestEdge 必须过滤多屏内部接缝');
+  assert.ok(physSrc.includes('rectOverlapsMon'), 'snapDrag 必须校验 snapRect 与当前显示器重叠');
+  assert.ok(physSrc.includes('Math.max(84 * s, (lay.baseH || lay.H) * s * 0.45)'), 'maybeSnapEdge 阈值下限应随小尺寸收敛');
+
+  // 3) Android 测试版包名隔离与 FileProvider 占位符守卫
+  const gradle = fs.readFileSync(path.join(root, 'android/app/build.gradle.kts'), 'utf8');
+  assert.ok(gradle.includes('applicationId = "com.dazhuang.pet.beta"'), 'Android 测试版必须使用独立包名 com.dazhuang.pet.beta');
+  assert.ok(gradle.includes('namespace = "com.dazhuang.pet"'), 'Android namespace 应保持 com.dazhuang.pet 以兼容 Kotlin 包结构');
+  const manifest = fs.readFileSync(path.join(root, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
+  assert.ok(manifest.includes('${applicationId}.fileprovider'), 'AndroidManifest FileProvider 必须使用 ${applicationId} 占位符');
+  const stringsXml = fs.readFileSync(path.join(root, 'android/app/src/main/res/values/strings.xml'), 'utf8');
+  assert.ok(stringsXml.includes('大壮 Beta'), 'Android 测试版应用名应区分显示为 大壮 Beta');
+  const setupSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_setup.js'), 'utf8');
+  assert.ok(setupSrc.includes('大壮 Beta') && setupSrc.includes('跨通道安装包将作为独立应用共存安装'), '设置页应明确提示跨通道更新与共存机制');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);

@@ -1,6 +1,6 @@
 // 桌宠主生命周期装配器（启动、配置应用、事件总线、面板命令与主渲染循环）
 import { bridge } from '../bridge.js';
-import { loadConfig, serializeConfig, getActiveCharState, setActiveCharState, todayStr, DEFAULT_SKIN, SCALE_MIN, SCALE_MAX, PET_MAX_RENDER_PX, effectiveMaxScaleForCanvas } from '../config.js';
+import { loadConfig, serializeConfig, getActiveCharState, setActiveCharState, todayStr, DEFAULT_SKIN, SCALE_MIN, SCALE_MAX, PET_MIN_RENDER_PX, PET_MAX_RENDER_PX, effectiveMinScaleForCanvas, effectiveMaxScaleForCanvas } from '../config.js';
 import { BUILTIN_DAZHUANG, isTriggerAction } from '../character.js';
 import { canvas, engine, registry, INST, LABEL, IS_MAIN, HOVER_DELAY, HOVER_KEEP, CLIP_EXPIRE, MUSIC_START, MUSIC_STOP, NOTE_GAP, AUDIO_LOST, S, wall, now, clamp, enqueuePanelCmd, pushWindowRect, log , CLAMP_FRAC, HOLD_DUR, HOLD_RING_LEN, RING_DELAY, sleep, isRectBusy } from './state.js';
 import { fallbackMonitor, updateLayoutMeta, monitorAt, currentScale, hasMonitorOverlap, headLine, footLine, petReachable, defaultSeat, mySlot, recallPet, seatBottomY, applyResizeKeepAnchor, rollDailyStatsIfNeeded } from './geometry.js';
@@ -41,8 +41,10 @@ export async function boot() {
     const sh = (window.screen && window.screen.height) || 640;
     const cw = S.charSpec.canvas.width || engine.CW;
     const ch = S.charSpec.canvas.height || engine.CH;
-    engine._androidMaxScale = Math.max(SCALE_MIN, Math.min((sw * 0.92) / cw, (sh * 0.86) / ch));
-    engine.maxScale = Math.max(SCALE_MIN, Math.min(engine._androidMaxScale, effectiveMaxScaleForCanvas(S.charSpec.canvas, PET_MAX_RENDER_PX)));
+    const minSc = effectiveMinScaleForCanvas(S.charSpec.canvas, PET_MIN_RENDER_PX);
+    engine.minScale = minSc;
+    engine._androidMaxScale = Math.max(minSc, Math.min((sw * 0.92) / cw, (sh * 0.86) / ch));
+    engine.maxScale = Math.max(minSc, Math.min(engine._androidMaxScale, effectiveMaxScaleForCanvas(S.charSpec.canvas, PET_MAX_RENDER_PX)));
     if (S.cfg.pet.scale > engine.maxScale) S.cfg.pet.scale = engine.maxScale;
   }
   // 额外的大壮：启动前先定好随机皮肤/大小/动作，再只解码一次，避免 boot 期间双次解码全套帧素材
@@ -59,7 +61,7 @@ export async function boot() {
       ? saved.action : loop[Math.floor(Math.random() * loop.length)];
     const k = 0.9 + Math.random() * 0.2;
     const nextScale = Number.isFinite(saved.scale)
-      ? clamp(saved.scale, SCALE_MIN, Math.min(SCALE_MAX, engine.maxScale || SCALE_MAX)) : Math.round(initCs.scale * k * 1000) / 1000;
+      ? clamp(saved.scale, Math.max(SCALE_MIN, engine.minScale || SCALE_MIN), Math.min(SCALE_MAX, engine.maxScale || SCALE_MAX)) : Math.round(initCs.scale * k * 1000) / 1000;
     S.cfg.pet.skin = nextVariant;
     S.cfg.pet.action = nextAction;
     S.cfg.pet.scale = nextScale;
@@ -802,7 +804,8 @@ export async function onPanelCmd(p) {
 }
 
 export function changeScale(dir) {
-  const s = clamp(S.cfg.pet.scale * (dir > 0 ? 1 + 0.08 : 1 - 0.08), SCALE_MIN, Math.min(SCALE_MAX, engine.maxScale || SCALE_MAX));
+  const minSc = Math.max(SCALE_MIN, engine.minScale || SCALE_MIN);
+  const s = clamp(S.cfg.pet.scale * (dir > 0 ? 1 + 0.08 : 1 - 0.08), minSc, Math.max(minSc, Math.min(SCALE_MAX, engine.maxScale || SCALE_MAX)));
   const oldLay = layoutNow();
   const oldScale = currentScale();
   const nextScale = Math.round(s * 1000) / 1000;

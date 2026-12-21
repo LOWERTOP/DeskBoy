@@ -3,7 +3,7 @@ import { bridge } from '../bridge.js';
 import {
   loadConfig, serializeConfig, getActiveCharState, setActiveCharState,
   actionLabelFor, fmtDuration, SKINS, SKIN_DIRS, DEFAULT_SKIN, todayStr,
-  SCALE_MIN, SCALE_MAX, PET_MAX_RENDER_PX, effectiveMaxScaleForCanvas
+  SCALE_MIN, SCALE_MAX, PET_MIN_RENDER_PX, PET_MAX_RENDER_PX, effectiveMinScaleForCanvas, effectiveMaxScaleForCanvas
 } from '../config.js';
 import {
   BUILTIN_DAZHUANG, BINDING_SLOTS, CharacterRegistry,
@@ -441,8 +441,9 @@ export function bindSwitches(scope, onChange, excludeSelector = '') {
 
 // ---------------- 首页 ----------------
 function activeScaleBounds() {
-  const minSc = SCALE_MIN;
-  const maxSc = Math.max(minSc, Math.min(SCALE_MAX, effectiveMaxScaleForCanvas(PS.activeChar && PS.activeChar.canvas, PET_MAX_RENDER_PX)));
+  const canvas = PS.activeChar && PS.activeChar.canvas;
+  const minSc = Math.max(SCALE_MIN, effectiveMinScaleForCanvas(canvas, PET_MIN_RENDER_PX));
+  const maxSc = Math.max(minSc, Math.min(SCALE_MAX, effectiveMaxScaleForCanvas(canvas, PET_MAX_RENDER_PX)));
   return { minSc, maxSc };
 }
 
@@ -472,7 +473,7 @@ export function scaleRow(id) {
       <div class="label">桌宠大小</div>
       <div class="slider-row">
         <input type="range" id="${id}" min="0" max="1000" step="1" value="${pos}">
-        <input type="number" id="${id}-num" min="${minPct}" max="${maxPct}" step="1" value="${curPct}" style="width:58px;text-align:right" title="直接输入缩放百分比（${minPct}% ~ ${maxPct}%，单边上限 ${PET_MAX_RENDER_PX}px）">
+        <input type="number" id="${id}-num" min="${minPct}" max="${maxPct}" step="1" value="${curPct}" style="width:58px;text-align:right" title="直接输入缩放百分比（${minPct}% ~ ${maxPct}%，单边范围 ${PET_MIN_RENDER_PX}px ~ ${PET_MAX_RENDER_PX}px）">
         <span class="chip" id="${id}-label">%</span>
       </div>
     </div></div>`;
