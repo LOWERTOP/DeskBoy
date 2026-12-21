@@ -5,17 +5,99 @@ import { resolveAssetUrls, resolveAvatarUrls } from '../character.js';
 import { PS, esc, openModalDialog, syncActiveChar, reload, toast, saveNow, render, scaleRow, bindScaleRow } from './store.js';
 
 // ---------------- 外观 ----------------
+function sortBySavedOrder(list, order, getId) {
+  if (!Array.isArray(order) || !order.length) return list.slice();
+  const idx = new Map();
+  order.forEach((id, i) => { if (!idx.has(id)) idx.set(id, i); });
+  return list.slice().sort((a, b) => {
+    const ia = idx.has(getId(a)) ? idx.get(getId(a)) : 1e9;
+    const ib = idx.has(getId(b)) ? idx.get(getId(b)) : 1e9;
+    return ia - ib;
+  });
+}
+
+function bindGridReorder(container, itemSelector, getId, onReorder) {
+  if (!container) return () => false;
+  let dragEl = null;
+  let dragging = false;
+  let startX = 0, startY = 0;
+  let startOrder = [];
+  let suppressClick = false;
+  const DRAG_THRESHOLD = 6;
+  const items = () => Array.from(container.querySelectorAll(itemSelector));
+  const onMove = ev => {
+    if (!dragEl) return;
+    if (!dragging) {
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < DRAG_THRESHOLD) return;
+      dragging = true;
+      suppressClick = true;
+      dragEl.classList.add('dragging');
+    }
+    ev.preventDefault();
+    const x = ev.clientX, y = ev.clientY;
+    for (const el of items()) {
+      if (el === dragEl) continue;
+      const r = el.getBoundingClientRect();
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+        const all = items();
+        const di = all.indexOf(dragEl);
+        const ti = all.indexOf(el);
+        if (di < ti) {
+          container.insertBefore(dragEl, el.nextSibling);
+        } else {
+          container.insertBefore(dragEl, el);
+        }
+        break;
+      }
+    }
+  };
+  const onUp = () => {
+    if (!dragEl) return;
+    const el = dragEl;
+    const wasDragging = dragging;
+    dragEl = null;
+    dragging = false;
+    el.classList.remove('dragging');
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onUp);
+    if (wasDragging) {
+      const nextOrder = items().map(getId);
+      const changed = nextOrder.length !== startOrder.length
+        || nextOrder.some((id, i) => id !== startOrder[i]);
+      if (changed) onReorder(nextOrder);
+      setTimeout(() => { suppressClick = false; }, 0);
+    }
+  };
+  container.querySelectorAll(itemSelector).forEach(item => {
+    item.addEventListener('dragstart', ev => ev.preventDefault());
+    item.addEventListener('pointerdown', ev => {
+      if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+      dragEl = item;
+      dragging = false;
+      startX = ev.clientX;
+      startY = ev.clientY;
+      startOrder = items().map(getId);
+      window.addEventListener('pointermove', onMove, { passive: false });
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    });
+  });
+  return () => suppressClick;
+}
+
 export function renderLook() {
-  const chars = PS.registry.list();
+  const chars = sortBySavedOrder(PS.registry.list(), PS.cfg && PS.cfg.pet && PS.cfg.pet.char_order, c => c.id);
   const isDazhuang = PS.activeChar.builtin && PS.activeChar.id === 'dazhuang';
-  const variants = PS.activeChar.variants && PS.activeChar.variants.length
+  const rawVariants = PS.activeChar.variants && PS.activeChar.variants.length
     ? PS.activeChar.variants : [{ id: 'default', name: '默认', dir: '' }];
+  const variants = sortBySavedOrder(rawVariants, PS.charState && PS.charState.variant_order, v => v.id);
   return {
     html() {
       const p = PS.cfg.pet;
       return `
       <div class="section">
-        <div class="section-title">角色</div>
+        <div class="section-title">角色${chars.length > 1 ? '<span class="drag-hint">（可拖动调整顺序）</span>' : ''}</div>
         <div class="char-cards">
           ${chars.map(c => {
             const cState = getActiveCharState(PS.cfg, c);
@@ -57,7 +139,7 @@ export function renderLook() {
       </div>
       ${variants.length > 1 || isDazhuang ? `
       <div class="section">
-        <div class="section-title">${isDazhuang ? '皮肤' : '形象变体'}</div>
+        <div class="section-title">${isDazhuang ? '皮肤' : '形象变体'}${variants.length > 1 ? '<span class="drag-hint">（可拖动调整顺序）</span>' : ''}</div>
         <div class="skin-cards">
           ${variants.map(v => {
             const defAct = (PS.activeChar.actionMap && PS.activeChar.defaultAction && PS.activeChar.actionMap.get(PS.activeChar.defaultAction))
@@ -91,8 +173,18 @@ export function renderLook() {
       `;
     },
     bind(scope) {
+      const isCharDragging = bindGridReorder(
+        scope.querySelector('.char-cards'),
+        '.char-card[data-char]',
+        el => el.dataset.char,
+        order => {
+          PS.cfg.pet.char_order = order;
+          saveNow();
+        }
+      );
       scope.querySelectorAll('[data-char]').forEach(el => {
         el.addEventListener('click', () => {
+          if (isCharDragging()) return;
           const id = el.dataset.char;
           if (PS.cfg.pet.character === id) return;
           // 先把当前角色未落盘的大小/配置防抖保存冲刷出去，避免切换角色时丢掉刚调好的大小
@@ -260,6 +352,9 @@ export function renderLook() {
                 const delId = PS.activeChar.id;
                 await bridge.deleteCharacter(delId);
                 delete PS.cfg.chars[delId];
+                if (Array.isArray(PS.cfg.pet.char_order)) {
+                  PS.cfg.pet.char_order = PS.cfg.pet.char_order.filter(cid => cid !== delId);
+                }
                 PS.cfg.pet.character = 'dazhuang';
                 dlg.close('ok');
                 await PS.registry.refresh();
@@ -273,8 +368,18 @@ export function renderLook() {
         });
       });
 
+      const isSkinDragging = bindGridReorder(
+        scope.querySelector('.skin-cards'),
+        '.skin-card[data-skin]',
+        el => el.dataset.skin,
+        order => {
+          PS.charState = setActiveCharState(PS.cfg, PS.activeChar, { variant_order: order });
+          saveNow();
+        }
+      );
       scope.querySelectorAll('[data-skin]').forEach(el => {
         el.addEventListener('click', () => {
+          if (isSkinDragging()) return;
           const v = el.dataset.skin;
           if (PS.charState.variant === v) return;
           PS.charState = setActiveCharState(PS.cfg, PS.activeChar, { variant: v });

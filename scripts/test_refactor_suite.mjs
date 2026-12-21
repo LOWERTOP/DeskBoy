@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.21');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.22');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -1448,6 +1448,56 @@ await test('回归测试：默认大小 30、手动调大小延迟提交画布�
     'pet/main.js 手动调整大小时必须先调整原生窗口并等待视口同步后再 commitReloadCanvas');
   assert.ok(lookSrc.includes('if (PS.saveTimer) saveNow();'),
     'page_look.js 切换角色前必须先冲刷当前角色未落盘的防抖大小保存');
+});
+
+await test('回归测试：跨尺寸角色切换先冲刷空帧并短暂隐藏原生窗，杜绝 DWM 左上/右下角瞬移', () => {
+  const engSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
+  assert.ok(
+    engSrc.includes("this.canvas.style.visibility = 'hidden';"),
+    'engine.resize(deferCanvas) 未隐藏 canvas.style.visibility'
+  );
+  assert.ok(
+    engSrc.includes("this.canvas.style.visibility = '';"),
+    'engine.commitReloadCanvas() 未恢复 canvas.style.visibility'
+  );
+  const idxFlush = mainSrc.indexOf('await waitCompositorFrames(2);');
+  const idxHide = mainSrc.indexOf('await bridge.showPet(false)');
+  const idxResize = mainSrc.indexOf('const rectP = applyResizeKeepAnchor(oldLay, oldScale);');
+  const idxWaitVp = mainSrc.indexOf('await waitViewportMatch(newLay.W * cssK, newLay.H * cssK, sizeChanged);');
+  assert.ok(idxFlush > 0 && idxHide > idxFlush && idxResize > idxHide && idxWaitVp > idxResize,
+    '切换角色顺序必须是：冲刷2个空帧 -> 隐藏原生窗 -> applyResizeKeepAnchor -> waitViewportMatch');
+  assert.ok(mainSrc.includes('await waitCompositorFrames(1);'),
+    'commitReloadCanvas 后显示窗口前未等待合成器提交新帧');
+});
+
+await test('回归测试：设置界面角色与皮肤支持手动拖动排序并持久化 char_order / variant_order', async () => {
+  const cfgMod = await import('../src/js/config.js');
+  const lookSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_look.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(root, 'src/css/panel.css'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
+
+  const cfg = cfgMod.loadConfig('', ['glance']);
+  cfg.pet.char_order = ['XiaoPang', 'character', 'dazhuang'];
+  const dzSpec = {
+    id: 'dazhuang',
+    variants: [{ id: 'std_black', name: '黑' }, { id: 'std_white', name: '白' }, { id: 'summer_black_inner', name: '夏' }],
+    actions: [{ id: 'glance' }]
+  };
+  cfgMod.setActiveCharState(cfg, dzSpec, { variant_order: ['summer_black_inner', 'std_white', 'std_black'] });
+  const ini = cfgMod.serializeConfig(cfg);
+  assert.ok(ini.includes('char_order = XiaoPang,character,dazhuang'), 'serializeConfig 未写入 char_order');
+  assert.ok(ini.includes('variant_order = summer_black_inner,std_white,std_black'), 'serializeConfig 未写入 variant_order');
+
+  const parsed = cfgMod.loadConfig(ini, ['glance']);
+  assert.deepEqual(parsed.pet.char_order, ['XiaoPang', 'character', 'dazhuang'], 'loadConfig 未还原 char_order');
+  const cs = cfgMod.getActiveCharState(parsed, dzSpec);
+  assert.deepEqual(cs.variant_order, ['summer_black_inner', 'std_white', 'std_black'], 'getActiveCharState 未还原 variant_order');
+
+  assert.ok(lookSrc.includes('bindGridReorder(') && lookSrc.includes('sortBySavedOrder('), 'page_look.js 缺少拖动排序与排序读取逻辑');
+  assert.ok(lookSrc.includes('PS.cfg.pet.char_order = order;') && lookSrc.includes('variant_order: order'), 'page_look.js 未持久化角色或皮肤排序');
+  assert.ok(cssSrc.includes('.skin-card.dragging') && cssSrc.includes('.char-card.dragging'), 'panel.css 缺少卡片拖动样式');
+  assert.ok(mainSrc.includes("charPatch.variant_order = patch.pet.variant_order"), 'pet/main.js 未透传 variant_order');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);

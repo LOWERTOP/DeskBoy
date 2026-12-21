@@ -971,7 +971,11 @@ export class Engine {
     const totalHc = this.Hc + sp.padTc + sp.padBc;
     if (deferCanvas || this._reloadResizeDeferred) {
       this._reloadResizeDeferred = true;
-      // 角色切换等待原生窗口同步改尺寸/位置后再提交画布，杜绝旧窗口尺寸下瞬间放大/缩小/移位闪动
+      // 角色切换等待原生窗口同步改尺寸/位置后再提交画布，杜绝旧窗口尺寸下瞬间放大/缩小/移位闪动；
+      // 同步隐藏 canvas 可见性，防止 WebView2 合成器在 SetWindowPos 前保留旧帧造成左上/右下瞬移
+      if (this.canvas && this.canvas.style) {
+        this.canvas.style.visibility = 'hidden';
+      }
       if (this.ctx && this.canvas && this.canvas.width > 0 && this.canvas.height > 0) {
         this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
       }
@@ -1256,6 +1260,9 @@ export class Engine {
     this.ctx.imageSmoothingQuality = 'high';
     this._dirty = true;
     this.render(nowSec);
+    if (this.canvas && this.canvas.style) {
+      this.canvas.style.visibility = '';
+    }
   }
 
   layout() {

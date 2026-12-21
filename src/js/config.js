@@ -450,6 +450,7 @@ export const DEFAULTS = {
   pet: {
     ver: 8, x: -1, y: -1, size: DEFAULT_SIZE, scale: DEFAULT_SCALE, hip: HIP_RATIO,
     character: 'dazhuang',
+    char_order: [],
     follow: 0, pin: 0, seq: 0, key_log: 1, pin_topmost: 1,
     loop: DEFAULT_LOOP.slice(),
     action_order: ACTIONS.map(a => a[0]),
@@ -489,7 +490,7 @@ const BOOL_KEYS = new Set(['follow', 'pin', 'seq', 'clip', 'music', 'remember',
   'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_enabled', 'summon_menu']);
 const NUM_KEYS = new Set(['ver', 'x', 'y', 'scale', 'hip', 'music_peak',
   'backlight', 'instances', 'panel_w', 'panel_h', 'panel_x', 'panel_y']);
-const LIST_KEYS = new Set(['loop', 'action_order']);
+const LIST_KEYS = new Set(['loop', 'action_order', 'char_order']);
 
 export function parseIni(text) {
   const sections = Object.create(null);
@@ -661,6 +662,7 @@ export function loadConfig(text, availableKeys) {
       action: s.action || '',
       loop: s.loop ? s.loop.split(',').map(x => x.trim()).filter(Boolean) : undefined,
       action_order: s.action_order ? s.action_order.split(',').map(x => x.trim()).filter(Boolean) : undefined,
+      variant_order: s.variant_order ? s.variant_order.split(',').map(x => x.trim()).filter(Boolean) : undefined,
       order_synced_at: Number(s.order_synced_at) || 0
     };
   }
@@ -801,7 +803,15 @@ export function getActiveCharState(cfg, charSpec) {
   const hip = Number.isFinite(cur.hip) ? Math.min(0.9, Math.max(0.3, cur.hip)) : Math.min(0.9, Math.max(0.3, defHip));
   const sock_black = cur.sock_black !== undefined ? (cur.sock_black ? 1 : 0) : 1;
   const order_synced_at = Math.max(localOrderAt, manifestOrderAt);
-  const out = { variant, sock_black, size, scale, hip, action, loop, action_order: order, order_synced_at };
+  const rawVarIds = variants.map(v => v.id);
+  const rawVarSet = new Set(rawVarIds);
+  let variant_order = Array.isArray(cur.variant_order)
+    ? cur.variant_order.filter((k, i, a) => rawVarSet.has(k) && a.indexOf(k) === i)
+    : [];
+  for (const vid of rawVarIds) {
+    if (!variant_order.includes(vid)) variant_order.push(vid);
+  }
+  const out = { variant, sock_black, size, scale, hip, action, loop, action_order: order, variant_order, order_synced_at };
   cfg.chars[id] = out;
   return out;
 }
@@ -840,6 +850,7 @@ export function serializeConfig(cfg) {
   const push = (k, v) => lines.push(`${k} = ${String(v == null ? '' : v).replace(/[\r\n]+/g, ' ')}`);
   push('ver', Math.max(8, p.ver || 8));
   push('character', p.character || 'dazhuang');
+  if (Array.isArray(p.char_order) && p.char_order.length) push('char_order', p.char_order.join(','));
   push('x', p.x);
   push('y', p.y);
   push('size', Math.round(Math.min(SIZE_MAX, Math.max(SIZE_MIN, Number.isFinite(Number(p.size)) ? Number(p.size) : DEFAULT_SIZE))));
@@ -895,6 +906,7 @@ export function serializeConfig(cfg) {
     if (cs.action) lines.push(`action = ${iniSingleLine(cs.action)}`);
     if (Array.isArray(cs.loop)) lines.push(`loop = ${cs.loop.map(iniSingleLine).join(',')}`);
     if (Array.isArray(cs.action_order)) lines.push(`action_order = ${cs.action_order.map(iniSingleLine).join(',')}`);
+    if (Array.isArray(cs.variant_order) && cs.variant_order.length) lines.push(`variant_order = ${cs.variant_order.map(iniSingleLine).join(',')}`);
     if (Number(cs.order_synced_at) > 0) lines.push(`order_synced_at = ${Math.round(Number(cs.order_synced_at))}`);
   }
   for (const r of cfg.reminders || []) {
