@@ -6,7 +6,7 @@
     <a href="https://github.com/LOWERTOP/DeskBoy/releases"><img src="https://img.shields.io/github/v/release/LOWERTOP/DeskBoy?include_prereleases&sort=date&label=Dev%20Release&color=7c3aed&style=flat-square" alt="Dev Release" /></a>
     <a href="https://github.com/dazhuang-pet/dazhuang"><img src="https://img.shields.io/badge/Upstream-dazhuang--pet%2Fdazhuang-2563eb?style=flat-square" alt="Upstream dazhuang-pet/dazhuang" /></a>
     <img src="https://img.shields.io/badge/Framework-Tauri%202%20%2B%20Rust-f59e0b?style=flat-square" alt="Tauri 2 + Rust" />
-    <img src="https://img.shields.io/badge/CI-Windows%20%7C%20(Android%20macOS%20%E8%A7%81%E6%AD%A3%E5%BC%8F%E7%89%88)-10b981?style=flat-square" alt="CI Platforms" />
+    <img src="https://img.shields.io/badge/CI-Windows%20%7C%20Android%20(macOS%20%E8%A7%81%E6%AD%A3%E5%BC%8F%E7%89%88)-10b981?style=flat-square" alt="CI Platforms" />
     <img src="https://img.shields.io/badge/Config-pet.ini-64748b?style=flat-square" alt="单文件配置 pet.ini" />
   </p>
   <p>
@@ -138,7 +138,7 @@
 
 ### 角色助手（Calibrator）与自定义角色
 - **原装热保存与自定义角色包**：支持直接编辑原装大壮（可一键还原默认）及导入导出本地目录、`.zip`、`.deskboy` 角色包，角色助手复用原生角色导入；变体设定相互隔离，支持「导出全部变体」ZIP 打包。
-- **可视化编辑全套能力**：可拖动旋转与缩放的 OBB 眨眼/微动选区、画布直接点选对象、以光标为中心滚轮缩放及全景滚动、`Ctrl+Z / Ctrl+Y` 全程撤销重做、EDT 智能去底抠图与笔刷修边、GIF/WebP 拆帧、当前帧替换/多帧导入/删除/导出 PNG；替换高清大图时自动等比继承原有视觉身高、落座锚点、抓点与特效基准。
+- **可视化编辑全套能力**：支持右上角深色/浅色主题切换、视图弹出菜单内随时切换编辑区画布底图（跟随主题/透明棋盘/纯色对比）、蓝色虚线「桌面界限示意」与锚点横向实线下方「任务栏位置示意」双标尺；内置可拖动旋转与缩放的 OBB 眨眼/微动选区、画布直接点选对象、以光标为中心滚轮缩放及全景滚动、`Ctrl+Z / Ctrl+Y` 全程撤销重做、EDT 智能去底抠图与笔刷修边、GIF/WebP 拆帧、当前帧替换/多帧导入/删除/导出 PNG；替换高清大图时自动等比继承原有视觉身高、落座锚点、抓点与特效基准。
 
 ### 素材、眨眼与显示尺寸
 - **统一显示尺寸标尺**：大小以 5 ~ 150 的绝对显示尺寸计（默认 20，每单位 4 逻辑像素），以角色实际有效像素高度为尺，与素材分辨率和透明留白解耦；有效宽度上限 768px，最小渲染高度保底。
@@ -180,7 +180,7 @@
   - **`DaZhuang-Setup.exe`** — NSIS 安装程序（向导自动匹配系统语言，推荐用于应用内覆盖更新）
   - **`DaZhuang_*.msi`** — Windows MSI 安装包
 - **Android 悬浮窗版**：
-  - **`DaZhuang.apk`** — 悬浮窗运行，支持动作、拖拽、缩放、9 套换肤、代理设置与定时提醒；测试版使用独立包名，可与正式版共存
+  - **`DaZhuang.apk`** — 悬浮窗运行，支持拖拽抛飞防卡死物理、设置页开启时保持桌宠实时可见、首页与外观统一尺寸联动、9 套换肤、自定义角色/皮肤 ZIP 导入导出、动作删除、代理设置与定时提醒；自动隐藏移动端不适用的圆环菜单与角色助手，测试版使用独立包名可与正式版共存
 - **应用内获取测试版**：打开「设置 → 检查测试版更新」后点击「检查更新」，即可自动检测本仓库最新测试版并经 SHA256 校验后启动安装（支持 GitHub CDN 回退与自定义代理）。
 
 ### 官方正式版与 macOS 通用包
@@ -196,7 +196,7 @@
 | 扬声器听歌峰值检测 | ✅ | ❌ | ❌ |
 | 系统音量变化提示 | ✅ | ✅ | ❌ |
 | 动作 / 360° 拖拽 / 缩放 / 9 套换肤 / 提醒 | ✅ | ✅ | ✅（悬浮窗） |
-| 圆环菜单 / 贴边偷看 / 多只大壮 / 截图 / 角色助手 | ✅ | ✅（部分视系统能力） | ⚠️ 自定义角色查看与换装 |
+| 圆环菜单 / 贴边偷看 / 多只大壮 / 截图 / 角色助手 | ✅ | ✅（部分视系统能力） | ⚠️ 支持角色/皮肤 ZIP 导入导出与动作删除（移动端隐藏圆环菜单与角色助手） |
 | 网络代理设置与在线更新 | ✅ | ✅ | ✅ |
 
 ---

@@ -285,7 +285,8 @@ export function renderCalibrator() {
 
 export function renderActions() {
   const bMap = actionBindingsMap(PS.activeChar);
-  const canEdit = bridge.isDesktop(); // 原装角色也可增删改动作（写入覆盖清单，可恢复默认）
+  const canEdit = bridge.isDesktop(); // 桌面端支持完整编辑与新建动作
+  const canDelete = bridge.isDesktop() || bridge.isAndroid(); // 桌面端与安卓端均支持删除动作
   return {
     html() {
       const order = PS.charState.action_order.length ? PS.charState.action_order : availKeys();
@@ -300,7 +301,7 @@ export function renderActions() {
           ${canEdit ? '<button class="btn primary" id="btn-add-action">+ 添加动作</button>' : ''}
           <button class="btn" id="btn-open-cal">打开角色助手</button>
         </div>` : ''}
-        ${PS.activeChar.builtin && bridge.isDesktop() ? '<div class="hint">原装角色动作修改写入本地覆盖清单，在角色助手可恢复原装默认。</div>' : ''}
+        ${PS.activeChar.builtin ? (bridge.isDesktop() ? '<div class="hint">原装角色动作修改写入本地覆盖清单，在角色助手可恢复原装默认。</div>' : '<div class="hint">删除原装角色动作仅写入本地覆盖，可在「外观」页点击「恢复原装默认」还原。</div>') : ''}
       </div>
       <div class="section list" id="act-list">
         ${order.map(k => {
@@ -321,7 +322,7 @@ export function renderActions() {
             <div class="action-btns">
               <button class="btn ghost sm" data-preview="${esc(k)}">预览</button>
               ${canEdit ? `<button class="btn ghost sm" data-edit-act="${esc(k)}">编辑</button>` : ''}
-              ${canEdit ? `<button class="btn danger sm" data-del-act="${esc(k)}">删</button>` : ''}
+              ${canDelete ? `<button class="btn danger sm" data-del-act="${esc(k)}">删</button>` : ''}
             </div>
           </div>`;
         }).join('')}

@@ -155,6 +155,7 @@ class PetOverlayService : Service() {
         }
         val loader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .addPathHandler("/petchar/", WebViewAssetLoader.InternalStoragePathHandler(this, CharacterStore.charactersDir(this)))
             .build()
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
@@ -254,11 +255,11 @@ class PetOverlayService : Service() {
                 PetBridge.emit(web, "panel-cmd", "{\"cmd\":\"set-hidden\",\"hidden\":false}")
             }
             ACTION_HIDE_PANEL -> ui {
-                // 设置页 Activity 打开时把悬浮窗临时藏起来，避免两层叠在一起
-                panelOverlayHidden = true
-                web.visibility = View.GONE
+                // 保持悬浮桌宠在设置页期间可见并可拖动，方便实时预览大小/角色/皮肤/动作效果
+                panelOverlayHidden = false
                 if (!petHidden) {
-                    params.flags = petFlags() or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                    web.visibility = if (!imeAutoHidden) View.VISIBLE else View.GONE
+                    params.flags = petFlags()
                     try { wm.updateViewLayout(web, params) } catch (_: Exception) {}
                 }
             }

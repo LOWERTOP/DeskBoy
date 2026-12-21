@@ -14,6 +14,41 @@ const platformDetect = () => {
 // 之前重构时被误删，导致 bindEvents 首次调用 bridge.on 就抛
 // ReferenceError: listeners is not defined，整个桌宠无法初始化。
 const listeners = new Map();
+const androidCallbacks = new Map();
+let androidCbSeq = 0;
+
+function runAndroidAsync(fn, timeoutMs = 120000) {
+  return new Promise((resolve, reject) => {
+    const id = 'cb_' + (++androidCbSeq) + '_' + Date.now();
+    const timer = setTimeout(() => {
+      if (androidCallbacks.delete(id)) reject(new Error('操作超时'));
+    }, timeoutMs);
+    androidCallbacks.set(id, {
+      resolve: val => { clearTimeout(timer); resolve(val); },
+      reject: err => { clearTimeout(timer); reject(err); }
+    });
+    try {
+      fn(id);
+    } catch (e) {
+      clearTimeout(timer);
+      androidCallbacks.delete(id);
+      reject(e);
+    }
+  });
+}
+
+window.__petAsyncResolve = (id, json) => {
+  const cb = androidCallbacks.get(id);
+  if (!cb) return;
+  androidCallbacks.delete(id);
+  try {
+    const parsed = json ? JSON.parse(json) : null;
+    if (parsed && parsed.__error) cb.reject(new Error(parsed.__error));
+    else cb.resolve(parsed);
+  } catch (e) {
+    cb.reject(e);
+  }
+};
 
 function dispatch(name, payload) {
   for (const cb of listeners.get(name) || []) {
@@ -488,6 +523,9 @@ export const bridge = {
 
   async listCharacters() {
     if (hasTauri) return await TAURI.core.invoke('list_characters');
+    if (hasAndroid && window.PetBridge && window.PetBridge.listCharacters) {
+      try { return JSON.parse(window.PetBridge.listCharacters()) || []; } catch (_) { return []; }
+    }
     return [];
   },
 
@@ -498,6 +536,16 @@ export const bridge = {
 
   async importCharacterZip() {
     if (hasTauri) return await TAURI.core.invoke('import_character_zip');
+    if (hasAndroid && window.PetBridge && window.PetBridge.importCharacterZip) {
+      return await runAndroidAsync(cbId => window.PetBridge.importCharacterZip(cbId));
+    }
+    return null;
+  },
+
+  async exportCharacterZip(charId) {
+    if (hasAndroid && window.PetBridge && window.PetBridge.exportCharacterZip) {
+      return await runAndroidAsync(cbId => window.PetBridge.exportCharacterZip(String(charId || 'dazhuang'), cbId));
+    }
     return null;
   },
 
@@ -522,11 +570,21 @@ export const bridge = {
 
   async deleteCharacterAction(charId, actionId) {
     if (hasTauri) return await TAURI.core.invoke('delete_character_action', { charId, actionId });
+    if (hasAndroid && window.PetBridge && window.PetBridge.deleteCharacterAction) {
+      const res = JSON.parse(window.PetBridge.deleteCharacterAction(String(charId || ''), String(actionId || '')) || '{}');
+      if (res && res.__error) throw new Error(res.__error);
+      return res;
+    }
     return null;
   },
 
   async saveCharacterManifest(charId, manifest) {
     if (hasTauri) return await TAURI.core.invoke('save_character_manifest', { charId, manifest });
+    if (hasAndroid && window.PetBridge && window.PetBridge.saveCharacterManifest) {
+      const res = JSON.parse(window.PetBridge.saveCharacterManifest(String(charId || ''), JSON.stringify(manifest || {})) || '{}');
+      if (res && res.__error) throw new Error(res.__error);
+      return res;
+    }
     return null;
   },
 
@@ -553,15 +611,30 @@ export const bridge = {
 
   async renameCharacter(charId, name) {
     if (hasTauri) return await TAURI.core.invoke('rename_character', { charId, name });
+    if (hasAndroid && window.PetBridge && window.PetBridge.renameCharacter) {
+      const res = JSON.parse(window.PetBridge.renameCharacter(String(charId || ''), String(name || '')) || '{}');
+      if (res && res.__error) throw new Error(res.__error);
+      return res;
+    }
     return null;
   },
 
   async deleteCharacter(charId) {
     if (hasTauri) return await TAURI.core.invoke('delete_character', { charId });
+    if (hasAndroid && window.PetBridge && window.PetBridge.deleteCharacter) {
+      const res = JSON.parse(window.PetBridge.deleteCharacter(String(charId || '')) || '{}');
+      if (res && res.__error) throw new Error(res.__error);
+      return res;
+    }
   },
 
   async resetBuiltinCharacter() {
     if (hasTauri) return await TAURI.core.invoke('reset_builtin_character');
+    if (hasAndroid && window.PetBridge && window.PetBridge.resetBuiltinCharacter) {
+      const res = JSON.parse(window.PetBridge.resetBuiltinCharacter() || '{}');
+      if (res && res.__error) throw new Error(res.__error);
+      return res;
+    }
   },
 
   async openCharactersDir() {

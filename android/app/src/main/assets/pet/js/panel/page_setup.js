@@ -7,7 +7,7 @@ import { renderRing } from './page_ring.js';
 // ---------------- 设置 ----------------
 export function renderSetup() {
   const mobile = bridge.isAndroid();
-  const ringView = renderRing();
+  const ringView = mobile ? null : renderRing();
   return {
     html() {
       const p = PS.cfg.pet;
@@ -52,7 +52,7 @@ export function renderSetup() {
           <button class="btn primary" id="shot-now" ${p.shot_enabled ? '' : 'disabled'}>立即截图</button>
         </div>
       </div>`}
-      ${ringView.html()}
+      ${ringView ? ringView.html() : ''}
       <div class="section setting-group">
         <div class="section-title">系统与配置</div>
         ${mobile ? '' : `<div class="row"><div class="grow"><div class="label">开机自启</div><div class="desc">登录系统后自动启动桌宠</div></div>${switchHtml(!!p.autostart, 'autostart')}</div>`}
@@ -97,7 +97,7 @@ export function renderSetup() {
     },
     bind(scope) {
       const ringEl = scope.querySelector('#ring-section');
-      if (ringEl) {
+      if (ringEl && ringView) {
         ringView.bind(ringEl);
       }
       bindSwitches(scope, (tag, val) => {

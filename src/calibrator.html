@@ -17,6 +17,96 @@
     --lime: #39ff14;
     --warn: #fbbf24;
   }
+  :root[data-theme="light"] {
+    --bg: #f1f5f9;
+    --panel: #ffffff;
+    --panel-2: #f8fafc;
+    --border: #cbd5e1;
+    --text: #0f172a;
+    --muted: #475569;
+    --accent: #0284c7;
+    --cyan: #0284c7;
+    --lime: #16a34a;
+    --warn: #d97706;
+  }
+  :root[data-theme="light"] .badge {
+    color: #0369a1;
+    background: rgba(2, 132, 199, 0.10);
+    border-color: rgba(2, 132, 199, 0.28);
+  }
+  :root[data-theme="light"] #imgSizeBadge {
+    color: #334155 !important;
+    background: #f1f5f9 !important;
+    border-color: #cbd5e1 !important;
+  }
+  :root[data-theme="light"] .source-bar { background: #f8fafc; }
+  :root[data-theme="light"] .aside-head { background: #f8fafc; }
+  :root[data-theme="light"] .editor-pane { background: #e2e8f0; }
+  :root[data-theme="light"] .canvas-wrap { background: #e8eef6; }
+  :root[data-theme="light"] .preview-body,
+  :root[data-theme="light"] #seatCanvas,
+  :root[data-theme="light"] #gridCanvas { background: #e8eef6; }
+  :root[data-theme="light"] .tb-group {
+    background: rgba(15, 23, 42, 0.03);
+    border-color: #cbd5e1;
+  }
+  :root[data-theme="light"] .subbar-row + .subbar-row { border-top-color: #e2e8f0; }
+  :root[data-theme="light"] .pose-item:hover { background: rgba(15, 23, 42, 0.04); }
+  :root[data-theme="light"] .pose-item.active { background: rgba(2, 132, 199, 0.12); }
+  :root[data-theme="light"] .pose-item img {
+    background-image:
+      linear-gradient(45deg, #e2e8f0 25%, transparent 25%),
+      linear-gradient(-45deg, #e2e8f0 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #e2e8f0 75%),
+      linear-gradient(-45deg, transparent 75%, #e2e8f0 75%);
+    background-color: #f8fafc;
+  }
+  :root[data-theme="light"] button.active {
+    background: rgba(2, 132, 199, 0.16);
+    border-color: var(--accent);
+    color: #0369a1;
+  }
+  :root[data-theme="light"] .tag { background: rgba(2, 132, 199, 0.12); color: #0369a1; }
+  :root[data-theme="light"] .tag.bind { background: rgba(22, 163, 74, 0.12); color: #15803d; }
+  :root[data-theme="light"] .tag.matte { background: rgba(217, 119, 6, 0.14); color: #b45309; }
+  :root[data-theme="light"] .matte-bar,
+  :root[data-theme="light"] .view-popover,
+  :root[data-theme="light"] .more-popover {
+    background: rgba(255, 255, 255, 0.97);
+    border-color: #cbd5e1;
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+  }
+  :root[data-theme="light"] .modal-box {
+    background: #ffffff;
+    border-color: #cbd5e1;
+    box-shadow: 0 18px 44px rgba(15, 23, 42, 0.22);
+  }
+  :root[data-theme="light"] .modal-head,
+  :root[data-theme="light"] .modal-foot {
+    background: #f8fafc;
+    border-color: #e2e8f0;
+  }
+  :root[data-theme="light"] .guide-step {
+    background: #f8fafc;
+    border-color: #e2e8f0;
+  }
+  :root[data-theme="light"] textarea,
+  :root[data-theme="light"] .json-drawer {
+    background: #f8fafc;
+    color: #0f172a;
+  }
+  :root[data-theme="light"] .checker {
+    background-image:
+      linear-gradient(45deg, #e2e8f0 25%, transparent 25%),
+      linear-gradient(-45deg, #e2e8f0 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #e2e8f0 75%),
+      linear-gradient(-45deg, transparent 75%, #e2e8f0 75%);
+    background-color: #f8fafc;
+  }
+  :root[data-theme="light"] .bg-theme { background: #f1f5f9; }
+  :root[data-theme="light"] .toast { color: #15803d; }
+  .bg-theme { background: #1c1f26; }
+
   * { box-sizing: border-box; user-select: none; }
   body {
     margin: 0;
@@ -831,10 +921,7 @@
     <input type="file" id="inImportFrameImgs" accept=".png,.gif,.webp,.jpg,.jpeg" multiple hidden>
     <input type="file" id="inClosedImg" accept=".png,.gif,.webp,.jpg,.jpeg" hidden>
     <input type="file" id="inProjectileImg" accept=".png,.gif,.webp,.jpg,.jpeg" hidden>
-    <button id="btnPickDir" title="导入整个本地角色文件夹（支持含 character.json 或纯图片目录）">导入本地文件夹</button>
-    <button id="btnPickZip" title="导入 .zip / .deskboy 完整角色压缩包">导入 ZIP 包</button>
-    <button id="btnImportJson" title="从导出的 character.json 或 POSE_LAYOUT 文件读取锚点与缩放参数">导入 JSON</button>
-    <button id="btnPickImgs" title="向当前角色追加动作图片或 GIF/WebP 动图">追加图片/动图</button>
+    <button id="btnThemeToggle" title="切换深色 / 浅色主题">浅色</button>
     <button id="btnGuide" title="查看导入/导出与校准操作引导">使用引导</button>
   </div>
 </header>
@@ -857,6 +944,9 @@
     <input type="url" id="remoteUrl" style="flex:1;min-width:150px" placeholder="https://.../character.json">
     <button id="btnLoadUrl">在线加载</button>
     <button id="btnLoadGithub" title="加载 GitHub main 分支上的大壮在线素材">GitHub 在线示例</button>
+    <button id="btnPickDir" title="导入整个本地角色文件夹（支持含 character.json 或纯图片目录）">导入本地文件夹</button>
+    <button id="btnPickZip" title="导入 .zip / .deskboy 完整角色压缩包">导入 ZIP 包</button>
+    <button id="btnImportJson" title="从导出的 character.json 或 POSE_LAYOUT 文件读取锚点与缩放参数">导入 JSON</button>
   </div>
 </div>
 
@@ -899,6 +989,14 @@
             <button id="btnZoomIn" title="放大视图">+</button>
             <input type="number" id="inZoomPct" class="num-sm" min="5" max="6400" step="5" value="150"><span>%</span>
             <button id="btnZoom100">100%</button>
+            <select id="matteBgPreview" title="切换画布底图（默认棋盘格与跟随主题均自动适配深浅色模式）">
+              <option value="checker">底图: 棋盘格</option>
+              <option value="theme">底图: 跟随主题</option>
+              <option value="dark">底图: 深灰</option>
+              <option value="white">底图: 纯白</option>
+              <option value="black">底图: 纯黑</option>
+              <option value="magenta">底图: 品红查边</option>
+            </select>
           </div>
         </details>
         <div class="tb-group" id="frameCtrl">
@@ -1015,13 +1113,6 @@
         <span class="slider-val" id="matteDefringeVal">70%</span>
       </div>
       <div class="field">
-        <select id="matteBgPreview" title="切换画布底色检查边缘白边或黑边">
-          <option value="checker">底色: 棋盘格</option>
-          <option value="dark">底色: 深灰</option>
-          <option value="white">底色: 纯白</option>
-          <option value="black">底色: 纯黑</option>
-          <option value="magenta">底色: 品红查边</option>
-        </select>
         <button id="btnMatteCompare" title="切换显示未抠图原图进行前后对比">对比原图</button>
         <label class="field" title="开启后应用抠图会自动按新透明区域重算锚点和体型倍率；默认关闭以保留手动调整好的位置">
           <input type="checkbox" id="matteAutoFit"> 应用后重算锚点与体型
@@ -1272,21 +1363,21 @@
       <button id="btnGuideCloseX">✕</button>
     </div>
     <div class="modal-body">
-      <div class="guide-step"><b>1. 四种导入方式的区别</b><br>
-        • <b>导入本地文件夹 / 导入 ZIP 包</b>：作为独立角色载入完整素材包；若其中 <code>character.json</code> 与内置「大壮」或已有角色重名/ID 冲突，系统会<b>自动改名并分配新 ID</b>，绝不覆盖内置角色。<br>
-        • <b>导入 JSON / 导出后再导入文本</b>：把导出的 <code>character.json</code> 或旧版 <code>POSE_LAYOUT</code> 参数套用到当前选中的角色（自动按动作 ID 或图片文件名匹配锚点、缩放 <code>s</code> 与基准尺寸 <code>refSize</code>），不会破坏现有图片资源。<br>
-        • <b>追加图片/动图 或 拖入画布</b>：直接把 <code>.zip</code>、<code>.json</code> 或图片拖到中间画布区即可识别导入。
+      <div class="guide-step"><b>1. 导入与新建角色</b><br>
+        • <b>导入本地文件夹 / 导入 ZIP 包</b>（位于第二行在线示例右侧）：作为独立角色载入完整素材包；若与内置「大壮」或已有角色重名/ID 冲突，系统会<b>自动改名并分配新 ID</b>，绝不覆盖内置角色。<br>
+        • <b>导入 JSON / JSON 文本</b>：将 <code>character.json</code> 或旧版 <code>POSE_LAYOUT</code> 参数套用到当前角色（自动按动作 ID 或文件名匹配锚点、缩放与基准尺寸），不破坏现有素材。<br>
+        • <b>新建动作 / 拖入画布</b>：点击左侧 <b>+ 新建动作</b> 或直接把 <code>.zip</code>、<code>.json</code>、图片拖入中间画布区即可识别导入。
       </div>
-      <div class="guide-step"><b>2. 锚点与体型校准流程</b><br>
-        • 左侧选动作 → 在画布点击或拖动 <b>青色十字</b> 对准角色“坐到窗沿/地面”的接触点（抓点模式可调绿色拎起位置）。<br>
-        • 调 <b>显示尺寸</b> 让所有动作人物大小一致（看右侧“模拟任务栏预览”中的浅灰叠影即可对比基准姿势）。<br>
-        • 需要去白边/白底时点顶部 <b>智能抠图</b>，调整容差/羽化后点击「应用到当前帧」或「批量抠全部」。
+      <div class="guide-step"><b>2. 锚点、任务栏示意与视图底图</b><br>
+        • 左侧选动作 → 拖动 <b>青色十字</b> 对准角色着地/落座点；横向实线下方标有 <b>「任务栏位置示意」</b>，下方同色虚线标有 <b>「桌面界限示意」</b>（按当前系统真实任务栏高度与角色桌面大小 1:1 联动）。<br>
+        • 右上角可随时切换 <b>深色 / 浅色</b> 主题；点击工具栏 <b>视图 ▾</b> 弹出浮动栏调整缩放或切换画布 <b>底图</b>（棋盘格、跟随主题、深灰、纯白、纯黑、品红查边），均不挤压编辑区。<br>
+        • 拖动右侧预览窗口与属性参数之间的横向分隔条可自由调节上下高度；点击 <b>抠图</b> 弹出浮动抠图栏，调整容差/羽化后可单帧应用或批量抠图。
       </div>
-      <div class="guide-step"><b>3. 保存、重命名与导出路径</b><br>
-        • 导入后的临时角色可点顶部 <b>重命名</b> 或 <b>删除角色</b>，桌面端点 <b>保存并安装</b> 即可写入磁盘并热更新到桌宠。<br>
-        • 点击 <b>导出角色 ZIP</b> 时，不勾选「导出全部变体」只导出当前变体，勾选则导出当前角色的全部变体；导出 ZIP 或 <b>下载 JSON</b> 时均会弹出保存位置选择框；也可点右侧 <b>设置默认路径</b> 预设导出目录。
+      <div class="guide-step"><b>3. 眨眼、微动与保存导出</b><br>
+        • 添加眨眼选区时每满 2 个自动切换到下一个眼组（适合多角色同框异步眨眼），调整眨眼间隔不会误增微动选区；帧工具栏支持 <b>‹ / ›</b> 快速切换帧，点击 <b>同步</b> 前会弹出确认框防误触。<br>
+        • 点击工具栏 <b>保存</b>（或开启自动保存）即可实时落盘并热更新到桌宠；点击 <b>导出 ZIP</b> 可选择是否勾选「全变体」，支持设置默认导出路径。
       </div>
-      <div class="guide-step"><b>快捷键</b>：方向键微调 1px · Shift+方向键微调 5px · Ctrl+S 保存 · 画布滚轮缩放视图</div>
+      <div class="guide-step"><b>快捷键</b>：方向键微调 1px · Shift+方向键微调 5px · Ctrl+Z/Y 撤销重做 · Ctrl+S 保存 · 滚轮缩放视图 · 空格+拖动平移画布</div>
     </div>
     <div class="modal-foot">
       <button class="primary" id="btnGuideClose">我知道了</button>

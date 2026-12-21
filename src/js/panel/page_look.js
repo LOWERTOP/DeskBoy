@@ -38,13 +38,22 @@ export function renderLook() {
           <button class="btn ghost" id="btn-char-dir">打开目录</button>
           ${!PS.activeChar.builtin ? '<button class="btn" id="btn-rename-char">重命名角色</button><button class="btn danger" id="btn-del-char">删除当前角色</button>' : ''}
         </div>
-        <div class="hint">支持标准角色包（含 character.json）或纯 PNG / GIF / WebP 图片文件夹自动识别导入，重名将自动避让。</div>` : ''}
+        <div class="hint">支持标准角色包（含 character.json）或纯 PNG / GIF / WebP 图片文件夹自动识别导入，重名将自动避让。</div>` : (bridge.isAndroid() ? `
+        <div class="btn-row" style="margin-top:10px">
+          <button class="btn primary" id="btn-imp-zip">导入角色 / 皮肤包 (ZIP)</button>
+          <button class="btn" id="btn-exp-zip">导出当前角色 (ZIP)</button>
+          ${!PS.activeChar.builtin ? '<button class="btn" id="btn-rename-char">重命名角色</button><button class="btn danger" id="btn-del-char">删除当前角色</button>' : ''}
+          ${PS.activeChar.builtin && PS.activeChar.hasOverride ? '<button class="btn ghost" id="btn-reset-builtin">恢复原装默认</button>' : ''}
+        </div>
+        <div class="hint">支持导入电脑端角色助手导出的 <code>.zip</code> / <code>.deskboy</code> 角色与皮肤包，也可导出当前角色包分享或备份。</div>` : '')}
         ${PS.registry.errors.length ? `<div class="hint" style="color:#c93b3b">部分角色加载失败：${PS.registry.errors.map(e => `${esc(e.id)}(${esc(e.error)})`).join('；')}</div>` : ''}
       </div>
       <div class="section">
         <div class="section-title">大小</div>
-        ${bridge.isAndroid() ? '<div class="hint">安卓端的缩放统一在「首页 → 移动端」里调整。</div>'
-          : scaleRow('look-scale') + '<div class="hint">也可以在桌宠上按住 Ctrl 滚动鼠标滚轮缩放（每个角色独立记忆大小）。</div>'}
+        ${scaleRow('look-scale')}
+        <div class="hint">${bridge.isAndroid()
+          ? '与首页大小实时同步，每个角色独立记忆大小。'
+          : '也可以在桌宠上按住 Ctrl 滚动鼠标滚轮缩放（每个角色独立记忆大小）。'}</div>
       </div>
       ${variants.length > 1 || isDazhuang ? `
       <div class="section">
@@ -120,7 +129,37 @@ export function renderLook() {
         try {
           const entry = await bridge.importCharacterZip();
           if (entry) await switchToImported(entry);
-        } catch (err) { toast('导入失败：' + err); }
+        } catch (err) { toast('导入失败：' + (err && err.message ? err.message : err), 3200); }
+      });
+
+      const expZip = scope.querySelector('#btn-exp-zip');
+      if (expZip) expZip.addEventListener('click', async () => {
+        try {
+          toast('正在打包导出…', 1500);
+          const res = await bridge.exportCharacterZip(PS.activeChar.id);
+          if (res && res.fileName) toast(`已导出：${res.fileName}`, 2600);
+        } catch (err) { toast('导出失败：' + (err && err.message ? err.message : err), 3200); }
+      });
+
+      const resetBuiltinBtn = scope.querySelector('#btn-reset-builtin');
+      if (resetBuiltinBtn) resetBuiltinBtn.addEventListener('click', () => {
+        openModalDialog({
+          title: '恢复原装默认',
+          bodyHtml: '<p style="margin:0;font-size:13px">确定恢复内置「大壮」的全部默认动作与配置吗？已删除的内置动作将重新恢复。</p>',
+          footHtml: '<button type="button" class="btn ghost" id="rb-cancel" autofocus>取消</button><button type="button" class="btn danger" id="rb-ok">确认恢复</button>',
+          onMount(dlg) {
+            dlg.querySelector('#rb-cancel').addEventListener('click', () => dlg.close('cancel'));
+            dlg.querySelector('#rb-ok').addEventListener('click', async () => {
+              try {
+                await bridge.resetBuiltinCharacter();
+                dlg.close('ok');
+                await reload();
+                await render();
+                toast('已恢复原装默认');
+              } catch (err) { toast('恢复失败：' + err); }
+            });
+          }
+        });
       });
 
       const newCharBtn = scope.querySelector('#btn-new-char');

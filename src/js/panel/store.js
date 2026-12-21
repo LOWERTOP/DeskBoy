@@ -283,7 +283,7 @@ export function save(opts = {}) {
   pendingSaveOpts = { reminders: false, ring: false, deleteCharId: '' };
 
   // 调用瞬间快照（数组深拷贝），排队期间后续勾选不污染本次 patch
-  const keep = ['character', 'scale', 'loop', 'action_order', 'seq', 'follow', 'pin', 'clip',
+  const keep = ['character', 'size', 'scale', 'loop', 'action_order', 'seq', 'follow', 'pin', 'clip',
     'music', 'remember', 'skin', 'hide_key',
     'autostart', 'backlight', 'music_peak', 'right_click',
     'key_log', 'pin_topmost', 'beta_update',
@@ -312,7 +312,7 @@ export function save(opts = {}) {
         const fresh = loadConfig(freshText, []);
         const charChanged = (patch.pet.character || 'dazhuang') !== (fresh.pet.character || 'dazhuang');
         for (const k of Object.keys(patch.pet)) {
-          if (charChanged && ['scale', 'hip', 'loop', 'action_order', 'skin', 'sock_black', 'action'].includes(k)) {
+          if (charChanged && ['size', 'scale', 'hip', 'loop', 'action_order', 'skin', 'sock_black', 'action'].includes(k)) {
             continue;
           }
           if (k in fresh.pet) fresh.pet[k] = Array.isArray(patch.pet[k]) ? patch.pet[k].slice() : patch.pet[k];
@@ -320,6 +320,7 @@ export function save(opts = {}) {
         if (deleteCharId && fresh.chars) delete fresh.chars[deleteCharId];
         if (!charChanged && charSpecSnap && charSnap) {
           setActiveCharState(fresh, charSpecSnap, {
+            size: charSnap.size,
             scale: charSnap.scale,
             hip: charSnap.hip,
             loop: charSnap.loop,
@@ -363,7 +364,7 @@ export function switchPage(p) {
   if (PS.endHoverPreview) PS.endHoverPreview();
   cancelHotkeyCapture();
   if (p === 'calibrator') {
-    PS.page = 'calibrator';
+    PS.page = bridge.isAndroid() ? 'look' : 'calibrator';
     render();
     return;
   }
@@ -412,7 +413,7 @@ export async function render() {
         <div class="spacer"></div>
         ${PS.embedded ? '<button class="icon-btn" id="btn-close" title="关闭">✕</button>' : ''}
       </div>
-      <div class="nav">${PAGES.map(([k, n]) =>
+      <div class="nav">${PAGES.filter(([k]) => !(bridge.isAndroid() && k === 'calibrator')).map(([k, n]) =>
         `<button class="${k === PS.page ? 'active' : ''}" data-page="${k}">${n}</button>`).join('')}</div>
       <div class="content" id="content"></div>
       <div class="footer"><span class="chip">${PS.embedded ? 'Android' : (window.__TAURI__ ? 'Desktop' : 'Preview')}</span><span>${verText}</span></div>

@@ -48,6 +48,8 @@ class MainActivity : Activity() {
 
     private var web: WebView? = null
     private var bridgeRef: PetBridge? = null
+    private var pendingZipCbId: String? = null
+    private var lastSizePushAt = 0L
     private var tab = 0
     private val tabIcons = mutableListOf<ImageView>()
     private val tabLabels = mutableListOf<TextView>()
@@ -231,11 +233,9 @@ class MainActivity : Activity() {
                 // 切回设置页时刷新 panel.js 配置，与首页滑杆/提醒保持一致
                 web?.let { PetBridge.emit(it, "panel-open", "{\"page\":\"home\"}") }
             }
-            // 打开设置页时暂时收起悬浮桌宠，避免挡住表单
-            PetOverlayService.onPanelOpen(true)
+            // 保持悬浮桌宠可见，方便实时查看设置与换肤效果
         } else {
             web?.visibility = View.GONE
-            PetOverlayService.onPanelOpen(false)
             rebuild()
         }
         updateTabs()
@@ -254,11 +254,33 @@ class MainActivity : Activity() {
                 builtInZoomControls = false
             }
         }
-        val bridge = PetBridge(this, w, closeAction = { runOnUiThread { showTab(0) } })
+        val bridge = PetBridge(
+            this,
+            w,
+            closeAction = { runOnUiThread { showTab(0) } },
+            pickZipAction = { cbId ->
+                runOnUiThread {
+                    pendingZipCbId = cbId
+                    try {
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, REQ_PICK_ZIP)
+                    } catch (e: Exception) {
+                        pendingZipCbId = null
+                        PetBridge.resolveAsync(w, cbId, org.json.JSONObject().put("__error", e.message ?: "无法打开文件选择器").toString())
+                    }
+                }
+            }
+        )
         bridgeRef = bridge
         w.addJavascriptInterface(bridge, "PetBridge")
         val loader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .addPathHandler("/petchar/", WebViewAssetLoader.InternalStoragePathHandler(this, CharacterStore.charactersDir(this)))
             .build()
         w.webViewClient = object : WebViewClient() {
             // 带 PetBridge 的 WebView 只允许停留在本地 assets 页，
@@ -286,15 +308,23 @@ class MainActivity : Activity() {
         if (tab == 0) rebuild()
     }
 
-    override fun onStart() {
-        super.onStart()
-        if (tab == 1) PetOverlayService.onPanelOpen(true)
-    }
-
-    override fun onStop() {
-        super.onStop()
-        // 退到后台时把悬浮桌宠放出来，别让它一直藏着
-        if (tab == 1) PetOverlayService.onPanelOpen(false)
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_ZIP) {
+            val cbId = pendingZipCbId ?: return
+            pendingZipCbId = null
+            val w = web ?: return
+            val uri = if (resultCode == RESULT_OK) data?.data else null
+            if (uri == null) {
+                PetBridge.resolveAsync(w, cbId, "null")
+                return
+            }
+            Thread {
+                val res = CharacterStore.importCharacterZip(this, uri)
+                PetBridge.resolveAsync(w, cbId, res)
+            }.start()
+        }
     }
 
     override fun onBackPressed() {
@@ -318,10 +348,10 @@ class MainActivity : Activity() {
         configHost.removeAllViews()
         val p = readPet()
 
-        // 桌宠大小
+        // 桌宠大小（与设置页统一使用 5~100 尺寸刻度，并绑定当前角色）
         val sizeCard = card("桌宠大小")
         scaleLabel = TextView(this).apply {
-            text = p.scalePct.toString() + "%"
+            text = p.size.toString()
             textSize = 13f
             setTextColor(cBrand)
             gravity = Gravity.END
@@ -331,24 +361,33 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         scaleHead.addView(TextView(this).apply {
-            text = "拖动滑杆调整桌宠大小"
+            text = "拖动滑杆调整桌宠大小（与设置页实时同步）"
             textSize = 13f
             setTextColor(cInk2)
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         scaleHead.addView(scaleLabel)
         val seek = SeekBar(this).apply {
-            max = 385
-            progress = (p.scalePct - 15).coerceIn(0, 385)
+            max = 95
+            progress = (p.size - 5).coerceIn(0, 95)
             progressTintList = ColorStateList.valueOf(cBrand)
             thumbTintList = ColorStateList.valueOf(cBrand)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
-                    scaleLabel?.text = (value + 15).toString() + "%"
+                    val sz = (value + 5).coerceIn(5, 100)
+                    scaleLabel?.text = sz.toString()
+                    if (fromUser) {
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastSizePushAt >= 80L) {
+                            lastSizePushAt = nowMs
+                            writePet("size", sz.toString())
+                        }
+                    }
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
                 override fun onStopTrackingTouch(sb: SeekBar?) {
-                    val pct = (sb?.progress ?: 0) + 15
-                    writePet("scale", String.format(java.util.Locale.US, "%.3f", pct / 100.0))
+                    val sz = ((sb?.progress ?: 10) + 5).coerceIn(5, 100)
+                    scaleLabel?.text = sz.toString()
+                    writePet("size", sz.toString())
                 }
             })
         }
@@ -479,7 +518,7 @@ class MainActivity : Activity() {
 
     // ---------- 配置读写（与桌宠共用 SharedPreferences 里的 pet.ini 文本） ----------
     private class PetValues {
-        var scalePct = 30
+        var size = 15
         var seq = false
         var rightClick = true
         var clip = true
@@ -489,29 +528,63 @@ class MainActivity : Activity() {
 
     private fun iniText(): String = prefs.getString("ini", "") ?: ""
 
+    private fun activeCharId(text: String): String =
+        iniGet(text, "pet", "character")?.takeIf { it.isNotBlank() } ?: "dazhuang"
+
     private fun readPet(): PetValues {
         val v = PetValues()
-        // 前端 reload 以 [char:dazhuang] 的 scale 为准、覆盖 [pet]，
-        // 首页读/写都必须以 char 段为准（旧版只写 [pet]，滑杆首次 persist 后失效）
-        val scale = (iniGet(iniText(), "char:dazhuang", "scale")
-            ?: iniGet(iniText(), "pet", "scale"))?.toFloatOrNull()
-        if (scale != null) v.scalePct = Math.round(scale * 100).coerceIn(15, 400)
-        v.seq = iniGet(iniText(), "pet", "seq") == "1"
-        v.rightClick = iniGet(iniText(), "pet", "right_click") != "0"
-        v.clip = iniGet(iniText(), "pet", "clip") != "0"
-        v.music = iniGet(iniText(), "pet", "music") != "0"
-        v.remember = iniGet(iniText(), "pet", "remember") != "0"
+        val txt = iniText()
+        val charSec = "char:${activeCharId(txt)}"
+        val sz = (iniGet(txt, charSec, "size")
+            ?: iniGet(txt, "pet", "size"))?.toFloatOrNull()
+        if (sz != null) {
+            v.size = Math.round(sz).coerceIn(5, 100)
+        } else {
+            val legacyScale = (iniGet(txt, charSec, "scale")
+                ?: iniGet(txt, "pet", "scale"))?.toFloatOrNull()
+            if (legacyScale != null) {
+                v.size = Math.round(legacyScale * 50f).coerceIn(5, 100)
+            }
+        }
+        v.seq = iniGet(txt, "pet", "seq") == "1"
+        v.rightClick = iniGet(txt, "pet", "right_click") != "0"
+        v.clip = iniGet(txt, "pet", "clip") != "0"
+        v.music = iniGet(txt, "pet", "music") != "0"
+        v.remember = iniGet(txt, "pet", "remember") != "0"
         return v
     }
 
     private fun writePet(key: String, value: String) {
-        var next = iniSet(iniText(), "pet", key, value)
-        if (key == "scale") {
-            // 与 panel 缩放一致双写：[char:dazhuang] 才是 reload 实际采用的值
-            next = iniSet(next, "char:dazhuang", key, value)
+        val txt = iniText()
+        var next = iniSet(txt, "pet", key, value)
+        if (key == "size") {
+            val charSec = "char:${activeCharId(txt)}"
+            next = iniSet(next, charSec, "size", value)
+            // 清除旧 scale，避免前端 getActiveCharState 读到陈旧 scale 覆盖新 size
+            next = iniRemove(next, charSec, "scale")
+            next = iniRemove(next, "pet", "scale")
         }
         prefs.edit().putString("ini", next).commit()
         PetOverlayService.requestReload(this)
+    }
+
+    private fun iniRemove(text: String, section: String, key: String): String {
+        val out = mutableListOf<String>()
+        var cur = ""
+        for (raw in text.split("\n")) {
+            val line = raw.trim()
+            if (line.startsWith("[") && line.endsWith("]")) {
+                cur = line.substring(1, line.length - 1).trim()
+                out.add(raw)
+                continue
+            }
+            if (cur == section && line.isNotEmpty() && !line.startsWith(";") && !line.startsWith("#")) {
+                val j = line.indexOf('=')
+                if (j > 0 && line.substring(0, j).trim() == key) continue
+            }
+            out.add(raw)
+        }
+        return out.joinToString("\n")
     }
 
     private fun iniGet(text: String, section: String, key: String): String? {
@@ -570,5 +643,9 @@ class MainActivity : Activity() {
             }
         }
         return lines.joinToString("\n")
+    }
+
+    companion object {
+        private const val REQ_PICK_ZIP = 4021
     }
 }

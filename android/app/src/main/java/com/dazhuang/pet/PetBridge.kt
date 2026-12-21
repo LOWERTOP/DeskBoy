@@ -27,11 +27,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 class PetBridge(
     private val ctx: Context,
     private val web: WebView,
-    private val closeAction: (() -> Unit)? = null
+    private val closeAction: (() -> Unit)? = null,
+    private val pickZipAction: ((String) -> Unit)? = null
 ) {
 
     companion object {
-        const val VERSION = "3.0.0-0-Dev.17"
+        const val VERSION = "3.0.0-0-Dev.18"
         // 在线更新地址固定内置，不再暴露给用户配置
         const val UPDATE_URL = "https://kejiruanku.cc.cd/dazhuang/latest.json"
 
@@ -70,6 +71,12 @@ class PetBridge(
             val js = "window.__petEmit && window.__petEmit(" + JSONObject.quote(msg) + ")"
             web.post { web.evaluateJavascript(js, null) }
         }
+
+        fun resolveAsync(web: WebView, cbId: String, json: String) {
+            val js = "window.__petAsyncResolve && window.__petAsyncResolve(" +
+                JSONObject.quote(cbId) + "," + JSONObject.quote(json) + ")"
+            web.post { web.evaluateJavascript(js, null) }
+        }
     }
 
     private class ProxyConfigException(msg: String) : Exception(msg)
@@ -87,6 +94,7 @@ class PetBridge(
     fun getEnv(): String = JSONObject()
         .put("version", VERSION)
         .put("platform", "android")
+        .put("char_protocol_base", "https://appassets.androidplatform.net/petchar")
         .put("config", prefs.getString("ini", "") ?: "")
         .toString()
 
@@ -159,6 +167,50 @@ class PetBridge(
     @JavascriptInterface
     fun quit() {
         if (ctx is PetOverlayService) ctx.quit()
+    }
+
+    // ---------- 角色 / 皮肤管理与动作删除 ----------
+    @JavascriptInterface
+    fun listCharacters(): String = CharacterStore.listCharactersJson(appCtx)
+
+    @JavascriptInterface
+    fun saveCharacterManifest(charId: String, manifestJson: String): String =
+        CharacterStore.saveCharacterManifest(appCtx, charId, manifestJson)
+
+    @JavascriptInterface
+    fun deleteCharacterAction(charId: String, actionId: String): String =
+        CharacterStore.deleteCharacterAction(appCtx, charId, actionId)
+
+    @JavascriptInterface
+    fun renameCharacter(charId: String, newName: String): String =
+        CharacterStore.renameCharacter(appCtx, charId, newName)
+
+    @JavascriptInterface
+    fun deleteCharacter(charId: String): String =
+        CharacterStore.deleteCharacter(appCtx, charId)
+
+    @JavascriptInterface
+    fun resetBuiltinCharacter(): String =
+        CharacterStore.resetBuiltinCharacter(appCtx)
+
+    @JavascriptInterface
+    fun importCharacterZip(cbId: String) {
+        val picker = pickZipAction
+        if (picker != null) {
+            picker(cbId)
+        } else {
+            webRef.get()?.let {
+                resolveAsync(it, cbId, JSONObject().put("__error", "当前页面不支持选择文件，请在设置页导入").toString())
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun exportCharacterZip(charId: String, cbId: String) {
+        CoroutineScope(Dispatchers.IO).launch {
+            val res = CharacterStore.exportCharacterZip(ctx, charId)
+            webRef.get()?.let { resolveAsync(it, cbId, res) }
+        }
     }
 
     /** 只认 [pet] 节字段，与桌面 Rust ini_get 按节解析一致 */
