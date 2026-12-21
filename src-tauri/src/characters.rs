@@ -1272,31 +1272,37 @@ pub fn import_from_folder(root: &Path, src_dir: &Path) -> Result<CharacterEntry,
 }
 
 fn unwrap_single_root(staged: &Path) -> PathBuf {
-    if staged.join("character.json").exists() {
-        return staged.to_path_buf();
-    }
-    let Ok(rd) = fs::read_dir(staged) else {
-        return staged.to_path_buf();
-    };
-    let mut dirs = Vec::new();
-    let mut files = 0usize;
-    for e in rd.flatten() {
-        let p = e.path();
-        if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-            if name.starts_with('.') || name == "__MACOSX" {
-                continue;
+    const MAX_UNWRAP_DEPTH: usize = 3;
+    let mut cur = staged.to_path_buf();
+    for _ in 0..MAX_UNWRAP_DEPTH {
+        if cur.join("character.json").exists() {
+            return cur;
+        }
+        let Ok(rd) = fs::read_dir(&cur) else {
+            return cur;
+        };
+        let mut dirs = Vec::new();
+        let mut files = 0usize;
+        for e in rd.flatten() {
+            let p = e.path();
+            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                if name.starts_with('.') || name == "__MACOSX" {
+                    continue;
+                }
+            }
+            if p.is_dir() {
+                dirs.push(p);
+            } else {
+                files += 1;
             }
         }
-        if p.is_dir() {
-            dirs.push(p);
+        if files == 0 && dirs.len() == 1 {
+            cur = dirs.remove(0);
         } else {
-            files += 1;
+            return cur;
         }
     }
-    if files == 0 && dirs.len() == 1 {
-        return dirs.remove(0);
-    }
-    staged.to_path_buf()
+    cur
 }
 
 pub fn import_from_zip(root: &Path, zip_path: &Path) -> Result<CharacterEntry, String> {
