@@ -4,6 +4,7 @@ import { loadMediaFrames } from '../anim_decoder.js';
 import { sourceToCanvas } from '../matting.js';
 import { groupEyeBoxes, resolveBlinkGroupTiming, synthClosed, synthClosedGroupPatch } from '../eyes.js';
 import { applyMicroRegionToCanvas } from '../shared/micro_motion.js';
+import { computeFrameLayout } from '../shared/frame_layout.js';
 import { CS, clamp, drawInfiniteChecker, editedAssets, effectiveFrameParams, effectiveGrabPoint, frameMatteMap, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, refreshLivePetScale, resolvePreviewCharScale, sessionChars, syncViewportCanvasSize , $ } from './state.js';
 import { assetRootFor, getActionMedia } from './media.js';
 import { buildExportManifest, resetHistory, syncCanvasInputs, updateSaveUI } from './history.js';
@@ -309,14 +310,27 @@ export function frameBounds(cv, mf, f) {
            x1: Math.max(...pts.map(p=>p[0])), y1: Math.max(...pts.map(p=>p[1])), ax, ay, fs };
 }
 export function drawFrameTransformed(ctx, src, mf, f, cv, scale, ox, oy) {
-  const ax = Number.isFinite(f.ax) ? f.ax : mf.w * 0.5;
-  const ay = Number.isFinite(f.ay) ? f.ay : mf.h * 0.85;
-  const fs = Number.isFinite(f.s) ? f.s : 1;
+  const lay = computeFrameLayout({
+    iw: mf.w,
+    ih: mf.h,
+    CW: cv.width || mf.w,
+    CH: cv.height || mf.h,
+    anchorX: cv.anchorX,
+    anchorY: cv.anchorY,
+    s: Number.isFinite(f.s) ? f.s : 1,
+    ax: f.ax,
+    ay: f.ay,
+    rot: f.rot,
+    flipX: f.flipX,
+    flipY: f.flipY,
+    isProxy: true,
+    hasExplicitScale: true,
+  });
   ctx.save();
-  ctx.translate(ox + cv.anchorX * scale, oy + cv.anchorY * scale);
-  if (Number(f.rot)) ctx.rotate(Number(f.rot) * Math.PI / 180);
-  ctx.scale((f.flipX ? -1 : 1) * fs * scale, (f.flipY ? -1 : 1) * fs * scale);
-  ctx.drawImage(src, -ax, -ay, mf.w, mf.h);
+  ctx.translate(ox + lay.anchorX * scale, oy + lay.anchorY * scale);
+  if (lay.rot) ctx.rotate(lay.rot * Math.PI / 180);
+  ctx.scale((lay.flipX ? -1 : 1) * lay.s * scale, (lay.flipY ? -1 : 1) * lay.s * scale);
+  ctx.drawImage(src, -lay.ax, -lay.ay, lay.iw, lay.ih);
   ctx.restore();
 }
 export function applyMicroRegionPreview(tmp, reg, fs, scale, tSec) {

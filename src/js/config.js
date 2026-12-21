@@ -538,6 +538,77 @@ export function decodeIniText(v) {
 // 枚举/id 类单行字段：剔除换行与 section 括号，防写坏 ini 结构
 const iniSingleLine = v => String(v == null ? '' : v).replace(/[\r\n\[\]]+/g, ' ').trim();
 
+function parseActionDurMap(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'string') return out;
+  for (const part of raw.split(',')) {
+    const idx = part.indexOf(':');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = parseFloat(part.slice(idx + 1).trim());
+    if (k && Number.isFinite(v) && v >= 0.02 && v <= 5) out[k] = Number(v.toFixed(3));
+  }
+  return out;
+}
+
+function serializeActionDurMap(map) {
+  if (!map || typeof map !== 'object') return '';
+  return Object.entries(map)
+    .filter(([k, v]) => k && Number.isFinite(Number(v)) && Number(v) >= 0.02 && Number(v) <= 5)
+    .map(([k, v]) => `${iniSingleLine(k)}:${Number(v).toFixed(3).replace(/\.?0+$/, '')}`)
+    .join(',');
+}
+
+function parseActionDwellMap(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'string') return out;
+  for (const part of raw.split(',')) {
+    const idx = part.indexOf(':');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const vals = part.slice(idx + 1).trim().split('-').map(s => parseFloat(s.trim()));
+    if (k && vals.length >= 2 && Number.isFinite(vals[0]) && Number.isFinite(vals[1])) {
+      const lo = Math.max(1, Math.min(120, vals[0]));
+      const hi = Math.max(lo, Math.min(120, vals[1]));
+      out[k] = [Number(lo.toFixed(1)), Number(hi.toFixed(1))];
+    }
+  }
+  return out;
+}
+
+function serializeActionDwellMap(map) {
+  if (!map || typeof map !== 'object') return '';
+  return Object.entries(map)
+    .filter(([k, v]) => k && Array.isArray(v) && v.length >= 2 && Number.isFinite(Number(v[0])) && Number.isFinite(Number(v[1])))
+    .map(([k, v]) => {
+      const lo = Math.max(1, Math.min(120, Number(v[0])));
+      const hi = Math.max(lo, Math.min(120, Number(v[1])));
+      return `${iniSingleLine(k)}:${lo.toFixed(1).replace(/\.0$/, '')}-${hi.toFixed(1).replace(/\.0$/, '')}`;
+    })
+    .join(',');
+}
+
+function parseActionWeightMap(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'string') return out;
+  for (const part of raw.split(',')) {
+    const idx = part.indexOf(':');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = parseFloat(part.slice(idx + 1).trim());
+    if (k && Number.isFinite(v) && v >= 0.1 && v <= 10) out[k] = Number(v.toFixed(2));
+  }
+  return out;
+}
+
+function serializeActionWeightMap(map) {
+  if (!map || typeof map !== 'object') return '';
+  return Object.entries(map)
+    .filter(([k, v]) => k && Number.isFinite(Number(v)) && Number(v) >= 0.1 && Number(v) <= 10)
+    .map(([k, v]) => `${iniSingleLine(k)}:${Number(v).toFixed(2).replace(/\.?0+$/, '')}`)
+    .join(',');
+}
+
 function boolOf(v, dflt) {
   if (v === undefined) return dflt;
   return !['', '0', 'false', 'no', 'off'].includes(String(v).trim().toLowerCase());
@@ -663,7 +734,10 @@ export function loadConfig(text, availableKeys) {
       loop: s.loop ? s.loop.split(',').map(x => x.trim()).filter(Boolean) : undefined,
       action_order: s.action_order ? s.action_order.split(',').map(x => x.trim()).filter(Boolean) : undefined,
       variant_order: s.variant_order ? s.variant_order.split(',').map(x => x.trim()).filter(Boolean) : undefined,
-      order_synced_at: Number(s.order_synced_at) || 0
+      order_synced_at: Number(s.order_synced_at) || 0,
+      action_dur: parseActionDurMap(s.action_dur),
+      action_dwell: parseActionDwellMap(s.action_dwell),
+      action_weight: parseActionWeightMap(s.action_weight)
     };
   }
   if (cfg.chars.dazhuang) {
@@ -811,7 +885,10 @@ export function getActiveCharState(cfg, charSpec) {
   for (const vid of rawVarIds) {
     if (!variant_order.includes(vid)) variant_order.push(vid);
   }
-  const out = { variant, sock_black, size, scale, hip, action, loop, action_order: order, variant_order, order_synced_at };
+  const action_dur = (cur.action_dur && typeof cur.action_dur === 'object') ? { ...cur.action_dur } : {};
+  const action_dwell = (cur.action_dwell && typeof cur.action_dwell === 'object') ? { ...cur.action_dwell } : {};
+  const action_weight = (cur.action_weight && typeof cur.action_weight === 'object') ? { ...cur.action_weight } : {};
+  const out = { variant, sock_black, size, scale, hip, action, loop, action_order: order, variant_order, order_synced_at, action_dur, action_dwell, action_weight };
   cfg.chars[id] = out;
   return out;
 }
@@ -908,6 +985,12 @@ export function serializeConfig(cfg) {
     if (Array.isArray(cs.action_order)) lines.push(`action_order = ${cs.action_order.map(iniSingleLine).join(',')}`);
     if (Array.isArray(cs.variant_order) && cs.variant_order.length) lines.push(`variant_order = ${cs.variant_order.map(iniSingleLine).join(',')}`);
     if (Number(cs.order_synced_at) > 0) lines.push(`order_synced_at = ${Math.round(Number(cs.order_synced_at))}`);
+    const durLine = serializeActionDurMap(cs.action_dur);
+    if (durLine) lines.push(`action_dur = ${durLine}`);
+    const dwellLine = serializeActionDwellMap(cs.action_dwell);
+    if (dwellLine) lines.push(`action_dwell = ${dwellLine}`);
+    const weightLine = serializeActionWeightMap(cs.action_weight);
+    if (weightLine) lines.push(`action_weight = ${weightLine}`);
   }
   for (const r of cfg.reminders || []) {
     lines.push('', `[${iniSingleLine(r.id)}]`);

@@ -1620,5 +1620,96 @@ test('Dev.25: 角色助手修改角色/皮肤名称按钮位于删除按钮之�
   assert.ok(!lookSrc.includes('形象变体'), '设置页 page_look.js 标题应统一为 皮肤');
 });
 
+// Phase B0: shared/frame_layout.js 矩阵单元测试
+await test('shared/frame_layout.js 代理图/旧版高清图/宽高图/旋转翻转与锚点投影矩阵单测', async () => {
+  const fl = await import('../src/js/shared/frame_layout.js');
+  const scales = [0.4, 0.55, 0.74, 0.75, 1.0, 1.2];
+  const base = { CW: 472, CH: 525, anchorX: 236, anchorY: 460, headTopY: 80, feetY: 460 };
+
+  for (const s of scales) {
+    // 1. 768x768 规范化代理图：永不触发 isHiRes，且保留原 s
+    const p = fl.computeFrameLayout({ ...base, iw: 768, ih: 768, s, ax: 384, ay: 650, isProxy: true });
+    assert.equal(p.isProxy, true);
+    assert.equal(p.isHiRes, false);
+    assert.equal(p.s, s);
+    assert.equal(p.effS, s);
+    assert.equal(p.effW, 768);
+    assert.equal(p.effH, 768);
+    assert.equal(p.dx, Math.round(236 - 384 * s));
+    assert.equal(p.dy, Math.round(460 - 650 * s));
+
+    // 2. 旧版高清图 (1280x1280, isProxy=false)：仅 s < 0.75 时 isHiRes=true
+    const h = fl.computeFrameLayout({ ...base, iw: 1280, ih: 1280, s, ax: 640, ay: 1080, isProxy: false, hasExplicitScale: true });
+    const expectHi = s < 0.75;
+    assert.equal(h.isHiRes, expectHi, `s=${s} isHiRes`);
+    assert.equal(h.effS, expectHi ? 1.0 : s, `s=${s} effS`);
+    assert.equal(h.effW, expectHi ? 1280 * s : 1280, `s=${s} effW`);
+    assert.equal(h.effH, expectHi ? 1280 * s : 1280, `s=${s} effH`);
+  }
+
+  // 3. 宽图/高图未显式编辑的巨图防爆限幅
+  const huge = fl.computeFrameLayout({ ...base, iw: 4000, ih: 2000, s: 1.0, isProxy: false, hasExplicitScale: false });
+  assert.ok(huge.iw * huge.s <= base.CW * 2.5 + 1e-6);
+  assert.ok(huge.ih * huge.s <= base.CH * 2.5 + 1e-6);
+
+  // 4. 宽图/高图 + 旋转 + 翻转 + 补边透传
+  const rf = fl.computeFrameLayout({ ...base, iw: 640, ih: 480, s: 0.8, rot: 15, flipX: true, flipY: false, padL: 20, padT: 10, padR: 30, padB: 15 });
+  assert.equal(rf.CW, base.CW + 50);
+  assert.equal(rf.CH, base.CH + 25);
+  assert.equal(rf.anchorX, base.anchorX + 20);
+  assert.equal(rf.anchorY, base.anchorY + 10);
+  assert.equal(rf.rot, 15);
+  assert.equal(rf.flipX, true);
+  assert.equal(rf.flipY, false);
+
+  // 5. projectNormPoint 正常投影与越界回落
+  const normal = fl.computeFrameLayout({ ...base, iw: 472, ih: 525, s: 1.0, ax: 236, ay: 460, rawCW: 472, rawCH: 525 });
+  const [ox, oy] = fl.projectNormPoint(normal, 0.5, 0.5);
+  assert.ok(Math.abs(ox - 0.5) < 1e-4 && Math.abs(oy - 0.5) < 1e-4);
+
+  const far = { ...normal, dx: 5000, dy: 5000 };
+  const [fx, fy] = fl.projectNormPoint(far, 0.5, 0.5);
+  assert.ok(fx >= 0.08 && fx <= 0.92 && fy >= 0.05 && fy <= 0.98);
+
+  // 6. computeEffectMetrics 默认值与覆盖倍率
+  const em = fl.computeEffectMetrics(normal, 480, 1, { scale: 1.5, speed: 0.8, fontScale: 1.2, origin: [0.4, 0.2], offset: [5, -3] });
+  assert.ok(em.baseScale > 0 && Math.abs(em.scale - em.baseScale * 1.5) < 1e-6);
+  assert.equal(em.speed, 0.8);
+  assert.equal(em.fontScale, 1.2);
+  assert.deepEqual(em.origin, [0.4, 0.2]);
+  assert.deepEqual(em.offset, [5, -3]);
+});
+
+// Phase B1: config.js 动作播放节奏覆盖往返序列化验证
+await test('config.js action_dur / action_dwell / action_weight 读写往返与边界保护单测', async () => {
+  const cfgMod = await import('../src/js/config.js');
+  const iniText = [
+    '[pet]',
+    'ver = 8',
+    'character = dazhuang',
+    '[char:dazhuang]',
+    'action_dur = wave:0.16,dance:0.08,bad:99',
+    'action_dwell = glance:5-12,wave:0.2-200',
+    'action_weight = glance:2.5,wave:0.5,too_high:50',
+  ].join('\n');
+  const loaded = cfgMod.loadConfig(iniText);
+  const dz = loaded.chars.dazhuang;
+  assert.deepEqual(dz.action_dur, { wave: 0.16, dance: 0.08 });
+  assert.deepEqual(dz.action_dwell, { glance: [5, 12], wave: [1, 120] });
+  assert.deepEqual(dz.action_weight, { glance: 2.5, wave: 0.5 });
+
+  const out = cfgMod.serializeConfig(loaded);
+  assert.ok(out.includes('action_dur = wave:0.16,dance:0.08'), out);
+  assert.ok(out.includes('action_dwell = glance:5-12,wave:1-120'), out);
+  assert.ok(out.includes('action_weight = glance:2.5,wave:0.5'), out);
+
+  // 未自定义时不写入多余字段，保持向后兼容
+  const empty = cfgMod.loadConfig('[pet]\nver = 8\n');
+  const emptyOut = cfgMod.serializeConfig(empty);
+  assert.ok(!emptyOut.includes('action_dur ='));
+  assert.ok(!emptyOut.includes('action_dwell ='));
+  assert.ok(!emptyOut.includes('action_weight ='));
+});
+
 console.log(`\n共通过 ${passed} 项验证。`);
 if (process.exitCode) process.exit(process.exitCode);

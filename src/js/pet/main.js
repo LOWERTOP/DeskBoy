@@ -287,7 +287,7 @@ export async function applyConfig(cfg, initial) {
     || engine.variantId !== cs.variant
     || engine.charRev !== (charSpec.rev || 0);
 
-  engine.setLoop(cs.loop, cs.action_order, pet.seq);
+  engine.setLoop(cs.loop, cs.action_order, pet.seq, { dur: cs.action_dur, dwell: cs.action_dwell, weight: cs.action_weight });
   // 切换角色/皮肤时不提前把新角色的 hip/scale 套到旧角色画布上，避免异步加载期间瞬间放大/缩小/错位
   let deferredLocalResize = false;
   if (!needReload) {
@@ -918,6 +918,9 @@ export async function onPanelCmd(p) {
           if ('loop' in patch.pet) charPatch.loop = patch.pet.loop;
           if ('action_order' in patch.pet) charPatch.action_order = patch.pet.action_order;
           if ('variant_order' in patch.pet) charPatch.variant_order = patch.pet.variant_order;
+          if ('action_dur' in patch.pet) charPatch.action_dur = patch.pet.action_dur;
+          if ('action_dwell' in patch.pet) charPatch.action_dwell = patch.pet.action_dwell;
+          if ('action_weight' in patch.pet) charPatch.action_weight = patch.pet.action_weight;
           if ('skin' in patch.pet) charPatch.variant = patch.pet.skin;
           if ('sock_black' in patch.pet) charPatch.sock_black = patch.pet.sock_black;
           setActiveCharState(S.cfg, nextSpec, charPatch);
