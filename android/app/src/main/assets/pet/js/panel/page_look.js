@@ -139,7 +139,7 @@ export function renderLook() {
       </div>
       ${variants.length > 1 || isDazhuang ? `
       <div class="section">
-        <div class="section-title">${isDazhuang ? '皮肤' : '形象变体'}${variants.length > 1 ? '<span class="drag-hint">（可拖动调整顺序）</span>' : ''}</div>
+        <div class="section-title">皮肤${variants.length > 1 ? '<span class="drag-hint">（可拖动调整顺序）</span>' : ''}</div>
         <div class="skin-cards">
           ${variants.map(v => {
             const defAct = (PS.activeChar.actionMap && PS.activeChar.defaultAction && PS.activeChar.actionMap.get(PS.activeChar.defaultAction))

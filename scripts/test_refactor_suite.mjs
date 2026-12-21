@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.24');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.25');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -1579,6 +1579,45 @@ test('Dev.24: 角色助手新增/删除变体按钮位置、多变体目录隔�
   const s3 = cfgMod.getActiveCharState(cfg, spec);
   assert.equal(s3.variant, 'default');
   assert.deepEqual(s3.variant_order, ['default', 'winter']);
+});
+
+test('Dev.25: 角色助手修改角色/皮肤名称按钮位于删除按钮之后，统一“皮肤”文案', () => {
+  const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
+  // 角色栏：新增角色 -> 删除角色 -> 修改角色名称
+  const ncIdx = html.indexOf('id="btnNewChar"');
+  const dcIdx = html.indexOf('id="btnDeleteChar"');
+  const rcIdx = html.indexOf('id="btnRenameChar"');
+  assert.ok(ncIdx > 0 && dcIdx > ncIdx && rcIdx > dcIdx,
+    '修改角色名称按钮必须位于删除角色按钮之后');
+  assert.ok(html.includes('id="btnRenameChar" title="修改当前自定义角色名称">修改角色名称</button>'),
+    '修改角色名称按钮文案应统一');
+
+  // 皮肤栏：皮肤 -> varSelect -> 新增皮肤 -> 删除皮肤 -> 修改皮肤名称 -> 在线 URL
+  const skinLabelIdx = html.indexOf('<span>皮肤</span>');
+  const varIdx = html.indexOf('id="varSelect"');
+  const nvIdx = html.indexOf('id="btnNewVariant"');
+  const dvIdx = html.indexOf('id="btnDeleteVariant"');
+  const rvIdx = html.indexOf('id="btnRenameVariant"');
+  const urlIdx = html.indexOf('<span>在线 URL</span>');
+  assert.ok(skinLabelIdx > 0 && varIdx > skinLabelIdx && nvIdx > varIdx && dvIdx > nvIdx && rvIdx > dvIdx && urlIdx > rvIdx,
+    '皮肤栏顺序应为：皮肤 -> 下拉框 -> 新增皮肤 -> 删除皮肤 -> 修改皮肤名称 -> 在线 URL');
+  assert.ok(html.includes('>新增皮肤</button>'), '新增按钮文案应为 新增皮肤');
+  assert.ok(html.includes('>删除皮肤</button>'), '删除按钮文案应为 删除皮肤');
+  assert.ok(html.includes('>修改皮肤名称</button>'), '修改皮肤名称按钮文案应统一');
+  assert.ok(html.includes('id="renameVariantModal"'), '缺少 renameVariantModal 弹窗');
+  assert.ok(!html.includes('新增变体') && !html.includes('删除变体') && !html.includes('全变体'),
+    'calibrator.html 中不应残留“新增变体/删除变体/全变体”');
+
+  const actionsSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/actions_ui.js'), 'utf8');
+  assert.ok(actionsSrc.includes("if ($('btnRenameVariant'))"), 'actions_ui.js 必须控制 btnRenameVariant 可见性');
+
+  const ioSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/io.js'), 'utf8');
+  assert.ok(ioSrc.includes('export function openRenameVariantDialog()'), 'io.js 缺少 openRenameVariantDialog');
+  assert.ok(ioSrc.includes("if ($('btnRenameVariant')) $('btnRenameVariant').onclick = openRenameVariantDialog;"),
+    'io.js 未绑定 btnRenameVariant 点击事件');
+
+  const lookSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_look.js'), 'utf8');
+  assert.ok(!lookSrc.includes('形象变体'), '设置页 page_look.js 标题应统一为 皮肤');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);

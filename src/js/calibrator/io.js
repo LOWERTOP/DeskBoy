@@ -328,7 +328,7 @@ export function openNewCharDialog() {
 }
 
 export function openNewVariantDialog() {
-  if (!canModifyCurCharMeta()) return setToast('内置「大壮」或在线示例不支持新增变体', true);
+  if (!canModifyCurCharMeta()) return setToast('内置「大壮」或在线示例不支持新增皮肤', true);
   const inp = $('newVariantInput');
   const errEl = $('newVariantErr');
   const okBtn = $('btnNewVariantOk');
@@ -342,13 +342,13 @@ export function openNewVariantDialog() {
   const close = () => { modal.hidden = true; };
   const submit = async () => {
     const name = inp.value.trim();
-    if (!name) { errEl.textContent = '变体名称不能为空'; return; }
+    if (!name) { errEl.textContent = '皮肤名称不能为空'; return; }
     if (!Array.isArray(CS.curSpec.variants) || !CS.curSpec.variants.length) {
       CS.curSpec.variants = [{ id: 'default', name: '默认', dir: '' }];
     }
     const lowerName = name.toLowerCase();
     if (CS.curSpec.variants.some(v => String(v.name || v.id || '').trim().toLowerCase() === lowerName)) {
-      errEl.textContent = `已存在名为“${name}”的变体，请换一个名称`;
+      errEl.textContent = `已存在名为“${name}”的皮肤，请换一个名称`;
       return;
     }
     okBtn.disabled = true;
@@ -370,7 +370,7 @@ export function openNewVariantDialog() {
       } else {
         markDirtyAndScheduleAutoSave({ historyKey: 'add_variant' });
       }
-      setToast(`已新增变体「${name}」（目录：${dir}）`);
+      setToast(`已新增皮肤「${name}」（目录：${dir}）`);
     } catch (err) {
       okBtn.disabled = false;
       errEl.textContent = String(err && err.message ? err.message : err);
@@ -387,9 +387,9 @@ export function openNewVariantDialog() {
 }
 
 export function deleteCurrentVariant() {
-  if (!canModifyCurCharMeta()) return setToast('内置「大壮」或在线示例不支持删除变体', true);
+  if (!canModifyCurCharMeta()) return setToast('内置「大壮」或在线示例不支持删除皮肤', true);
   const vars = Array.isArray(CS.curSpec.variants) ? CS.curSpec.variants : [];
-  if (vars.length <= 1) return setToast('至少需要保留一套变体', true);
+  if (vars.length <= 1) return setToast('至少需要保留一套皮肤', true);
   const delIdx = vars.findIndex(v => v.id === CS.curVariant);
   if (delIdx < 0) return;
   const target = vars[delIdx];
@@ -399,8 +399,8 @@ export function deleteCurrentVariant() {
   const sharedDir = delDir && vars.some((v, i) => i !== delIdx && String(v.dir || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') === delDir);
 
   openConfirmDialog({
-    title: '删除变体',
-    html: `确定删除变体「<b>${escHtml(delName)}</b>」吗？该变体下的独立参数覆盖与专属素材引用将被移除，设置面板将自动回退到其余变体。`,
+    title: '删除皮肤',
+    html: `确定删除皮肤「<b>${escHtml(delName)}</b>」吗？该皮肤下的独立参数覆盖与专属素材引用将被移除，设置面板将自动回退到其余皮肤。`,
     async onConfirm() {
       try {
         CS.curSpec.variants.splice(delIdx, 1);
@@ -446,9 +446,9 @@ export function deleteCurrentVariant() {
         } else {
           markDirtyAndScheduleAutoSave({ historyKey: 'delete_variant' });
         }
-        setToast(`已删除变体「${delName}」，已切回「${nextVar.name || nextVar.id}」`);
+        setToast(`已删除皮肤「${delName}」，已切回「${nextVar.name || nextVar.id}」`);
       } catch (err) {
-        setToast('删除变体失败：' + (err && err.message ? err.message : err), true);
+        setToast('删除皮肤失败：' + (err && err.message ? err.message : err), true);
       }
     }
   });
@@ -457,8 +457,62 @@ export function deleteCurrentVariant() {
 if ($('btnRenameChar')) $('btnRenameChar').onclick = openRenameDialog;
 if ($('btnNewChar')) $('btnNewChar').onclick = openNewCharDialog;
 if ($('btnDeleteChar')) $('btnDeleteChar').onclick = deleteCurrentCharacter;
+export function openRenameVariantDialog() {
+  if (!canModifyCurCharMeta()) return setToast('内置「大壮」或在线示例不支持修改皮肤名称', true);
+  const vars = Array.isArray(CS.curSpec.variants) ? CS.curSpec.variants : [];
+  const target = vars.find(v => v.id === CS.curVariant) || vars[0];
+  if (!target) return setToast('未找到可修改的皮肤', true);
+  const inp = $('renameVariantInput');
+  const errEl = $('renameVariantErr');
+  const okBtn = $('btnRenameVariantOk');
+  const modal = $('renameVariantModal');
+  if (!inp || !errEl || !okBtn || !modal) return;
+  errEl.textContent = '';
+  inp.value = target.name || target.id;
+  okBtn.disabled = false;
+  modal.hidden = false;
+  inp.focus();
+  inp.select();
+  const close = () => { modal.hidden = true; };
+  const submit = async () => {
+    const nextName = inp.value.trim();
+    if (!nextName) { errEl.textContent = '皮肤名称不能为空'; return; }
+    if (nextName === (target.name || target.id)) { close(); return; }
+    const lowerName = nextName.toLowerCase();
+    if (vars.some(v => v !== target && String(v.name || v.id || '').trim().toLowerCase() === lowerName)) {
+      errEl.textContent = `已存在名为“${nextName}”的皮肤，请换一个名称`;
+      return;
+    }
+    okBtn.disabled = true;
+    try {
+      target.name = nextName;
+      close();
+      renderSourceSelectors();
+      updateExportBox();
+      if (canAutoSaveNow()) {
+        await saveAllChanges({ manual: false, silent: true });
+      } else {
+        markDirtyAndScheduleAutoSave({ historyKey: 'rename_variant' });
+      }
+      setToast(`已修改皮肤名称为「${nextName}」`);
+    } catch (err) {
+      okBtn.disabled = false;
+      errEl.textContent = String(err && err.message ? err.message : err);
+    }
+  };
+  okBtn.onclick = submit;
+  if ($('btnRenameVariantCancel')) $('btnRenameVariantCancel').onclick = close;
+  if ($('btnRenameVariantCloseX')) $('btnRenameVariantCloseX').onclick = close;
+  modal.onclick = e => { if (e.target === modal) close(); };
+  inp.onkeydown = e => {
+    if (e.key === 'Enter') { e.preventDefault(); submit(); }
+    else if (e.key === 'Escape') { e.preventDefault(); close(); }
+  };
+}
+
 if ($('btnNewVariant')) $('btnNewVariant').onclick = openNewVariantDialog;
 if ($('btnDeleteVariant')) $('btnDeleteVariant').onclick = deleteCurrentVariant;
+if ($('btnRenameVariant')) $('btnRenameVariant').onclick = openRenameVariantDialog;
 if ($('btnGuide')) $('btnGuide').onclick = () => { $('guideModal').hidden = false; };
 if ($('btnGuideClose')) $('btnGuideClose').onclick = () => { $('guideModal').hidden = true; };
 if ($('btnGuideCloseX')) $('btnGuideCloseX').onclick = () => { $('guideModal').hidden = true; };
@@ -976,8 +1030,8 @@ $('btnExportZip').onclick = async () => {
     });
     if (!res.saved) return setToast('已取消导出 ZIP');
     const scopeLabel = exportAllVariants
-      ? `全部 ${variantIds.length} 个变体`
-      : `当前变体「${(getVariantObj(CS.curSpec, CS.curVariant) || {}).name || CS.curVariant}」`;
+      ? `全部 ${variantIds.length} 套皮肤`
+      : `当前皮肤「${(getVariantObj(CS.curSpec, CS.curVariant) || {}).name || CS.curVariant}」`;
     const webpTip = webpCount > 0 ? `，含 ${webpCount} 张 WebP` : '';
     setToast(`已导出${scopeLabel}角色包（${entries.length} 个文件${webpTip}${missingAssets.length ? `，缺 ${missingAssets.length} 个素材` : ''}）：${res.path}`, missingAssets.length > 0);
   } catch (err) {
