@@ -1,10 +1,10 @@
 import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, WEBP_ENCODE_QUALITY, STATIC_COMPRESSIBLE_EXT_RE, ensurePngExt, ensureWebpExt, isWebpBytes, isGifBytes, isAnimatedWebpBytes, isAnimatedImageBytes } from './webp_utils.js';
 // 角色助手：媒体加载、不可变原图备份、抠图缓存与 GIF 多帧展开
 import { resolveAssetUrls, inferLegacyRefSize } from '../character.js';
-import { loadMediaFrames } from '../anim_decoder.js';
+import { decodeBlobMedia, loadMediaFrames } from '../anim_decoder.js';
 import { sourceToCanvas, computeOpaqueBounds, computeAutoFit, analyzeBackground, removeBackground, removeBackgroundPreview, canvasToPngBytes } from '../matting.js';
 import { normalizeRefCanvas } from '../shared/math.js';
-import { CS, assetKey, clamp, editedAssets, effectiveFrameFile, effectiveFrameParams, ensureWritableFrameParams, frameKey, frameMatteMap, isMultiVariantSpec, mediaCache, pendingRawBlobs, rawSourceBackup, resolveDiskRelPath, rgbToHex, setToast , $ } from './state.js';
+import { CS, assetKey, clamp, editedAssets, effectiveFrameFile, effectiveFrameParams, ensureWritableFrameParams, frameKey, frameMatteMap, isMultiVariantSpec, mediaCache, pendingRawBlobs, rawSourceBackup, resolveDiskRelPath, rgbToHex, setBlobMapUrl, setToast , $ } from './state.js';
 import { buildExportManifest, updateSaveUI } from './history.js';
 import { drawEditor, drawPreviews } from './renderer.js';
 
@@ -387,8 +387,7 @@ export async function ensureExpandedGifFrames(act, variantId, rawList) {
       frames: [{ source: mf.source, w: mf.w, h: mf.h, dur: frameObj.dur }]
     });
     const url = blobUrlFromBytes(proxy.bytes, proxy.mime);
-    CS.curSpec.blobMap.set(rel, url);
-    CS.curSpec.blobMap.set(rel.toLowerCase(), url);
+    setBlobMapUrl(CS.curSpec.blobMap, [rel, rel.toLowerCase()], url);
     // 原装角色也要落盘,否则清单引用展开帧而覆盖目录里没有,重载后丢失
     if (CS.curSpec.installed || CS.curSpec.builtin) pendingRawBlobs.set(diskRel, proxy.bytes);
     newFrames.push(frameObj);
@@ -465,10 +464,7 @@ export async function applyMatteToFrame(act, fIdx, opts = {}) {
       f.file = newRel;
       if (CS.curSpec.avatar === oldRel) CS.curSpec.avatar = newRel;
     }
-    if (CS.curSpec.blobMap instanceof Map) {
-      CS.curSpec.blobMap.set(newRel, url);
-      CS.curSpec.blobMap.set(newRel.toLowerCase(), url);
-    }
+    setBlobMapUrl(CS.curSpec.blobMap, [newRel, newRel.toLowerCase()], url);
   }
 
   if (!opts.skipAutoFit) {
@@ -555,3 +551,39 @@ export function syncMatteControlsUI() {
   syncMatteStatusBadge();
 }
 
+
+export async function normalizeUploadedStaticProxy(file) {
+  const rawExt = ((file && file.name ? file.name : '').match(/\.[^.]+$/) || ['.png'])[0].toLowerCase();
+  const rawBytes = new Uint8Array(await file.arrayBuffer());
+  if (/\.gif$/i.test(rawExt) || isAnimatedImageBytes(rawBytes)) {
+    return {
+      bytes: rawBytes,
+      ext: rawExt,
+      url: blobUrlFromBytes(rawBytes, (file && file.type) || (rawExt === '.webp' ? 'image/webp' : 'image/gif')),
+      normalized: false
+    };
+  }
+  try {
+    const tmpUrl = URL.createObjectURL(file);
+    let decoded = null;
+    try {
+      decoded = await decodeBlobMedia(tmpUrl, (file && file.name) || `img${rawExt}`);
+    } finally {
+      try { URL.revokeObjectURL(tmpUrl); } catch {}
+    }
+    const frame = decoded && Array.isArray(decoded.frames) && decoded.frames[0];
+    if (frame && frame.img) {
+      const srcCanvas = sourceToCanvas(frame.img, frame.w || decoded.w, frame.h || decoded.h);
+      if (srcCanvas && srcCanvas.width > 0 && srcCanvas.height > 0) {
+        const sq = normalizeToRuntimeProxy(srcCanvas, RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD);
+        const out = await canvasToRuntimeProxyBytes(sq);
+        if (out && out.bytes && out.bytes.length) {
+          const outExt = `.${out.ext || 'webp'}`;
+          const mime = out.mime || (outExt === '.webp' ? 'image/webp' : 'image/png');
+          return { bytes: out.bytes, ext: outExt, url: blobUrlFromBytes(out.bytes, mime), normalized: true };
+        }
+      }
+    }
+  } catch {}
+  return { bytes: rawBytes, ext: rawExt, url: blobUrlFromBytes(rawBytes, (file && file.type) || ''), normalized: false };
+}

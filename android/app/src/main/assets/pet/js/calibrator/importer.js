@@ -3,7 +3,7 @@ import { normalizeManifest, inferLegacyRefSize } from '../character.js';
 import { computeOpaqueBounds, computeAutoFit } from '../matting.js';
 import { normalizeRefCanvas } from '../shared/math.js';
 import { unwrapTopFolder } from '../shared/zip.js';
-import { IMAGE_EXT_RE, allocateUniqueCharMeta, clamp, guessBindingSlot, readRawBytes, sanitizeId, setToast, splitFrameStem } from './state.js';
+import { IMAGE_EXT_RE, allocateUniqueCharMeta, clamp, guessBindingSlot, readRawBytes, sanitizeId, setBlobMapUrl, setToast, splitFrameStem } from './state.js';
 import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, STATIC_COMPRESSIBLE_EXT_RE, blobUrlFromBytes, canvasToRuntimeProxyBytes, ensurePngExt, ensureWebpExt, isAnimatedWebpBytes, transcodeBytesToWebp } from './media.js';
 
 export function sanitizeImportedManifest(manifest, blobMap) {
@@ -313,8 +313,7 @@ export async function compressRemainingStaticAssetsToWebp(manifestJson, blobMap,
       blobMap.delete(dp.toLowerCase());
     }
     rawFileMap.set(nextDisk, res.bytes);
-    blobMap.set(nextDisk, nextUrl);
-    blobMap.set(nextDisk.toLowerCase(), nextUrl);
+    setBlobMapUrl(blobMap, [nextDisk, nextDisk.toLowerCase()], nextUrl);
     convertedByDiskLower.set(dp.toLowerCase(), nextDisk);
     count++;
   }
@@ -611,8 +610,7 @@ export async function normalizeImportedPack(manifestJson, blobMap, rawFileMap) {
       blobMap.delete(dp.toLowerCase());
     }
     rawFileMap.set(nextDisk, proxy.bytes);
-    blobMap.set(nextDisk, nextUrl);
-    blobMap.set(nextDisk.toLowerCase(), nextUrl);
+    setBlobMapUrl(blobMap, [nextDisk, nextDisk.toLowerCase()], nextUrl);
     metaByDisk.set(dp, { k, tx, ty, origW: d.origW, origH: d.origH, ext: proxy.ext, fitS: d.fitS, autoUseFit: d.autoUseFit });
     newPathByOldDisk.set(dp, nextDisk);
     count++;
@@ -835,8 +833,7 @@ export async function buildSpecFromVirtualFiles(rawFiles, sourceName) {
         : /\.png$/i.test(f.path) ? 'image/png' : 'image/jpeg'
     });
     const url = URL.createObjectURL(blob);
-    blobMap.set(f.path, url);
-    blobMap.set(f.path.toLowerCase(), url);
+    setBlobMapUrl(blobMap, [f.path, f.path.toLowerCase()], url);
   }
 
   if (!manifestJson) {

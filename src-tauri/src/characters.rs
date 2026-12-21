@@ -391,7 +391,7 @@ fn collect_override_files_and_mtime_rec(
                 .modified()
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
+                .map(|d| d.as_millis() as u64)
                 .unwrap_or(0);
             if mt > *max_mtime {
                 *max_mtime = mt;

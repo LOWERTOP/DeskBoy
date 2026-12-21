@@ -627,3 +627,22 @@ export async function readRawBytes(rawEntry) {
   }
   return null;
 }
+
+export function setBlobMapUrl(blobMap, keys, newUrl) {
+  if (!(blobMap instanceof Map)) return;
+  const keyList = (Array.isArray(keys) ? keys : [keys]).filter(k => typeof k === 'string' && k.length > 0);
+  if (!keyList.length) return;
+  const prevUrls = new Set();
+  for (const k of keyList) {
+    const old = blobMap.get(k);
+    if (old && old !== newUrl && String(old).startsWith('blob:')) prevUrls.add(old);
+    blobMap.set(k, newUrl);
+  }
+  if (!prevUrls.size) return;
+  const stillUsed = new Set(blobMap.values());
+  for (const old of prevUrls) {
+    if (!stillUsed.has(old)) {
+      try { URL.revokeObjectURL(old); } catch {}
+    }
+  }
+}
