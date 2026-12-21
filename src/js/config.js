@@ -33,13 +33,13 @@ export const HIP_RATIO = POSE_CANVAS.anchorY / POSE_CANVAS.H;
 export const DEFAULT_SCALE = 0.3;
 export const SCALE_MIN = 0.005;
 export const SCALE_MAX = 4.0;
-// 统一绝对显示大小（数值 5 ~ 150，默认 20，无百分号）：
+// 统一绝对显示大小（数值 5 ~ 150，默认 30，无百分号）：
 // - 以 Win10 标准任务栏高度（40 逻辑像素）为基准：10 = 1 倍任务栏（40px），即每 1 单位 = 4 逻辑像素；
 // - 以角色默认动作的实际有效（非透明）像素高度为尺子，彻底与素材分辨率（500px/768px/2K/4K）和透明留白解耦；
 // - 有效宽度安全上限 768px，防止超宽横躺角色被拉出过宽窗口。
 export const SIZE_MIN = 5;
 export const SIZE_MAX = 150;
-export const DEFAULT_SIZE = 20;
+export const DEFAULT_SIZE = 30;
 export const SIZE_PX_PER_UNIT = 4;
 export const PET_MAX_EFFECTIVE_WIDTH_PX = 768;
 export const PET_MIN_RENDER_PX = SIZE_MIN * SIZE_PX_PER_UNIT;

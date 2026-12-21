@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.20');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.21');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -694,14 +694,14 @@ await test('回归测试：多眼分组异步眨眼、单眼侧脸兼容与微�
   assert.ok(!microOneBody.includes('dx = Math.round('), '_microMotionOne 不得对 dx 做 Math.round 整数截断');
 });
 
-// 19. 回归测试（统一绝对大小 5-150，默认 20，锚定默认动作实际有效像素高度）
-await test('回归测试：统一绝对大小 5-150（默认 20，10=1×Win10任务栏40px）跨分辨率一致', async () => {
+// 19. 回归测试（统一绝对大小 5-150，默认 30，锚定默认动作实际有效像素高度）
+await test('回归测试：统一绝对大小 5-150（默认 30，10=1×Win10任务栏40px）跨分辨率一致', async () => {
   const cfgMod = await import('../src/js/config.js');
   const { Engine } = await import('../src/js/engine/engine.js');
   assert.equal(cfgMod.SCALE_MIN, 0.005, 'SCALE_MIN 应下调至 0.005 以支持高分角色小数值');
   assert.equal(cfgMod.SIZE_MIN, 5, 'SIZE_MIN 应为 5');
   assert.equal(cfgMod.SIZE_MAX, 150, 'SIZE_MAX 应为 150');
-  assert.equal(cfgMod.DEFAULT_SIZE, 20, 'DEFAULT_SIZE 应为 20（80px）');
+  assert.equal(cfgMod.DEFAULT_SIZE, 30, 'DEFAULT_SIZE 应为 30（120px）');
   assert.equal(cfgMod.SIZE_PX_PER_UNIT, 4, 'SIZE_PX_PER_UNIT 应为 4（10 = 40px Win10 任务栏高度）');
   assert.equal(cfgMod.PET_MAX_EFFECTIVE_WIDTH_PX, 768, 'PET_MAX_EFFECTIVE_WIDTH_PX 应为 768px');
 
@@ -1229,7 +1229,7 @@ await test('回归测试：预览窗口模拟任务栏使用主屏真实高度�
     '应读取当前编辑角色自身的桌面缩放比例而非借用其他角色'
   );
   const scNew = resolvePreviewCharScale({ id: 'brand_new_2k', canvas: { width: 1200, height: 1200, effectiveH: 1000, effectiveW: 800 }, defaultScale: 0.35 }, mockCfg);
-  assert.ok(Math.abs(scNew - 0.08) < 1e-6, `未保存新角色应按自身有效高度换算缩放比例，期望 0.08 实际 ${scNew}`);
+  assert.ok(Math.abs(scNew - 0.12) < 1e-6, `未保存新角色应按自身有效高度换算缩放比例，期望 0.12 实际 ${scNew}`);
 
   assert.ok(!rendJs.includes('* 0.65, winTaskbarLogicalH'), 'renderer.js 不得用 0.65×画布高截断真实任务栏比例');
 });
@@ -1428,6 +1428,26 @@ await test('回归测试：切换角色/皮肤等待视口同步防拉伸缩放�
     'applyResizeKeepAnchor 必须按真实锚点坐标 (ax, anchorY) 选取显示器缩放');
   assert.ok(engSrc.includes('const base = clamp(rawHip, 0.05, 0.98);'),
     'Engine._mapHip 必须与 load() 保持一致的 [0.05, 0.98] 钳制区间，不得截断脚底锚点');
+});
+
+
+// 38. 回归测试（Dev.21：DEFAULT_SIZE=30、手动调大小也延迟提交画布防缩小到左上角/放大裁切、切换角色前冲刷防抖大小保存）
+await test('回归测试：默认大小 30、手动调大小延迟提交画布防左上角闪缩、切换角色前冲刷未保存大小', async () => {
+  const cfgMod = await import('../src/js/config.js');
+  const petMain = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
+  const engSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
+  const lookSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_look.js'), 'utf8');
+
+  assert.equal(cfgMod.DEFAULT_SIZE, 30, 'DEFAULT_SIZE 必须为 30');
+  assert.ok(engSrc.includes('setSize(size, opts = {})') && engSrc.includes('setScale(scale, opts = {})')
+    && engSrc.includes('setHip(hip, opts = {})'),
+    'Engine 的 setSize/setScale/setHip 必须支持 deferCanvas 参数');
+  assert.ok(petMain.includes('let deferredLocalResize = false;')
+    && petMain.includes('engine.setSize(cs.size, { deferCanvas: useDefer })')
+    && petMain.includes('if (deferredLocalResize && !needReload && engine._reloadResizeDeferred)'),
+    'pet/main.js 手动调整大小时必须先调整原生窗口并等待视口同步后再 commitReloadCanvas');
+  assert.ok(lookSrc.includes('if (PS.saveTimer) saveNow();'),
+    'page_look.js 切换角色前必须先冲刷当前角色未落盘的防抖大小保存');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);

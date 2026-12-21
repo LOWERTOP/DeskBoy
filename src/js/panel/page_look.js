@@ -95,6 +95,8 @@ export function renderLook() {
         el.addEventListener('click', () => {
           const id = el.dataset.char;
           if (PS.cfg.pet.character === id) return;
+          // 先把当前角色未落盘的大小/配置防抖保存冲刷出去，避免切换角色时丢掉刚调好的大小
+          if (PS.saveTimer) saveNow();
           PS.cfg.pet.character = id;
           syncActiveChar();
           saveNow();
