@@ -2,7 +2,8 @@
 import { bridge } from '../bridge.js';
 import {
   loadConfig, serializeConfig, getActiveCharState, setActiveCharState,
-  actionLabelFor, fmtDuration, SKINS, SKIN_DIRS, DEFAULT_SKIN, todayStr
+  actionLabelFor, fmtDuration, SKINS, SKIN_DIRS, DEFAULT_SKIN, todayStr,
+  SCALE_MIN, SCALE_MAX, PET_MAX_RENDER_PX, effectiveMaxScaleForCanvas
 } from '../config.js';
 import {
   BUILTIN_DAZHUANG, BINDING_SLOTS, CharacterRegistry,
@@ -439,30 +440,79 @@ export function bindSwitches(scope, onChange, excludeSelector = '') {
 
 
 // ---------------- 首页 ----------------
+function activeScaleBounds() {
+  const minSc = SCALE_MIN;
+  const maxSc = Math.max(minSc, Math.min(SCALE_MAX, effectiveMaxScaleForCanvas(PS.activeChar && PS.activeChar.canvas, PET_MAX_RENDER_PX)));
+  return { minSc, maxSc };
+}
+
+function scaleToSliderPos(sc, minSc, maxSc) {
+  if (maxSc <= minSc + 1e-6) return 0;
+  const clamped = Math.max(minSc, Math.min(maxSc, Number(sc) || minSc));
+  const t = Math.log(clamped / minSc) / Math.log(maxSc / minSc);
+  return Math.round(Math.max(0, Math.min(1, t)) * 1000);
+}
+
+function sliderPosToScale(pos, minSc, maxSc) {
+  const t = Math.max(0, Math.min(1, Number(pos) / 1000));
+  const raw = minSc * Math.pow(maxSc / minSc, t);
+  return Math.round(Math.max(minSc, Math.min(maxSc, raw)) * 1000) / 1000;
+}
+
 export function scaleRow(id) {
   const p = PS.cfg.pet;
+  const { minSc, maxSc } = activeScaleBounds();
+  const clamped = Math.max(minSc, Math.min(maxSc, Number(p.scale) || minSc));
+  const pos = scaleToSliderPos(clamped, minSc, maxSc);
+  const curPct = Math.round(clamped * 100);
+  const minPct = Math.round(minSc * 100);
+  const maxPct = Math.round(maxSc * 100);
   return `
     <div class="row"><div class="grow">
       <div class="label">桌宠大小</div>
       <div class="slider-row">
-        <input type="range" id="${id}" min="15" max="400" value="${Math.round(p.scale * 100)}">
-        <span class="chip" id="${id}-label">${Math.round(p.scale * 100)}%</span>
+        <input type="range" id="${id}" min="0" max="1000" step="1" value="${pos}">
+        <input type="number" id="${id}-num" min="${minPct}" max="${maxPct}" step="1" value="${curPct}" style="width:58px;text-align:right" title="直接输入缩放百分比（${minPct}% ~ ${maxPct}%，单边上限 ${PET_MAX_RENDER_PX}px）">
+        <span class="chip" id="${id}-label">%</span>
       </div>
     </div></div>`;
 }
 
 export function bindScaleRow(scope, id) {
   const range = scope.querySelector('#' + id);
-  const label = scope.querySelector('#' + id + '-label');
+  const num = scope.querySelector('#' + id + '-num');
   if (!range) return;
+  const applyScale = (sc, immediate = false) => {
+    const { minSc, maxSc } = activeScaleBounds();
+    const clamped = Math.round(Math.max(minSc, Math.min(maxSc, sc)) * 1000) / 1000;
+    PS.cfg.pet.scale = clamped;
+    PS.charState = setActiveCharState(PS.cfg, PS.activeChar, { scale: clamped });
+    if (immediate) saveNow();
+    else scheduleSave();
+    return clamped;
+  };
   range.addEventListener('input', () => {
-    label.textContent = range.value + '%';
-    const sc = Number(range.value) / 100;
-    PS.cfg.pet.scale = sc;
-    PS.charState = setActiveCharState(PS.cfg, PS.activeChar, { scale: sc });
-    scheduleSave();
+    const { minSc, maxSc } = activeScaleBounds();
+    const sc = applyScale(sliderPosToScale(range.value, minSc, maxSc), false);
+    if (num) num.value = String(Math.round(sc * 100));
   });
   range.addEventListener('change', () => saveNow());
+  if (num) {
+    num.addEventListener('input', () => {
+      const v = Number(num.value);
+      if (!Number.isFinite(v) || v <= 0) return;
+      const { minSc, maxSc } = activeScaleBounds();
+      const sc = applyScale(v / 100, false);
+      range.value = String(scaleToSliderPos(sc, minSc, maxSc));
+    });
+    num.addEventListener('change', () => {
+      const { minSc, maxSc } = activeScaleBounds();
+      const v = Number(num.value);
+      const sc = applyScale(Number.isFinite(v) ? v / 100 : PS.cfg.pet.scale, true);
+      num.value = String(Math.round(sc * 100));
+      range.value = String(scaleToSliderPos(sc, minSc, maxSc));
+    });
+  }
 }
 
 

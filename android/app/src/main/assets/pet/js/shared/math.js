@@ -73,9 +73,10 @@ export function normBox(src, box) {
   if (!Array.isArray(box) || box.length < 4) return box;
   const [x0, y0] = normPt(src, box[0], box[1]);
   const [x1, y1] = normPt(src, box[2], box[3]);
-  return box.length >= 5 && Number.isFinite(Number(box[4]))
-    ? [x0, y0, x1, y1, Number(box[4])]
-    : [x0, y0, x1, y1];
+  const hasDeg = box.length >= 5 && Number.isFinite(Number(box[4]));
+  const hasGrp = box.length >= 6 && Number.isFinite(Number(box[5])) && Math.round(Number(box[5])) > 0;
+  if (hasGrp) return [x0, y0, x1, y1, hasDeg ? Number(box[4]) : 0, Math.max(0, Math.min(3, Math.round(Number(box[5]))))];
+  return hasDeg ? [x0, y0, x1, y1, Number(box[4])] : [x0, y0, x1, y1];
 }
 
 export function normBoxes(src, boxes) {

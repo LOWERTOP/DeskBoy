@@ -373,3 +373,84 @@ export function buildClosedMap(sprites, eyeCoarse = EYE_COARSE, eyeFixed = EYE_F
   }
   return map;
 }
+
+
+export const MAX_EYE_BOXES = 8;
+export const MAX_EYE_GROUPS = 4;
+
+export function eyeBoxGroup(rect) {
+  if (!Array.isArray(rect) || rect.length < 6) return 0;
+  const g = Number(rect[5]);
+  return Number.isFinite(g) ? Math.max(0, Math.min(MAX_EYE_GROUPS - 1, Math.round(g))) : 0;
+}
+
+export function groupEyeBoxes(boxes) {
+  if (!Array.isArray(boxes) || !boxes.length) return [];
+  const buckets = new Map();
+  for (const r of boxes) {
+    if (!Array.isArray(r) || r.length < 4) continue;
+    const g = eyeBoxGroup(r);
+    if (!buckets.has(g)) buckets.set(g, []);
+    buckets.get(g).push(r);
+  }
+  return Array.from(buckets.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([group, list]) => ({ group, boxes: list }));
+}
+
+// 仅保留指定分组眼睛区域（含旋转外接盒与 4px 羽化边距）的透明闭眼贴片，
+// 使多个角色分组同时眨眼时可独立叠加、互不覆盖。
+export function synthClosedGroupPatch(sourceCanvas, groupBoxes, fixed = true, refined = false) {
+  if (!sourceCanvas || !Array.isArray(groupBoxes) || !groupBoxes.length) return null;
+  const W = sourceCanvas.width, H = sourceCanvas.height;
+  if (W <= 0 || H <= 0) return null;
+  const full = synthClosed(cloneCanvas(sourceCanvas), groupBoxes, fixed, refined);
+  if (!full) return null;
+  const patch = document.createElement('canvas');
+  patch.width = W;
+  patch.height = H;
+  const pctx = patch.getContext('2d');
+  const pad = 4;
+  let copied = 0;
+  for (const r of groupBoxes) {
+    if (!Array.isArray(r) || r.length < 4) continue;
+    const x0 = Number(r[0]) || 0, y0 = Number(r[1]) || 0;
+    const x1 = Number(r[2]) || 0, y1 = Number(r[3]) || 0;
+    const deg = r.length >= 5 && Number.isFinite(Number(r[4])) ? Number(r[4]) : 0;
+    const cx = (x0 + x1) * 0.5, cy = (y0 + y1) * 0.5;
+    const hw = Math.abs(x1 - x0) * 0.5 + pad;
+    const hh = Math.abs(y1 - y0) * 0.5 + pad;
+    const rad = deg * Math.PI / 180;
+    const cosA = Math.abs(Math.cos(rad)), sinA = Math.abs(Math.sin(rad));
+    const ex = hw * cosA + hh * sinA;
+    const ey = hw * sinA + hh * cosA;
+    const ax0 = Math.max(0, Math.floor(cx - ex));
+    const ay0 = Math.max(0, Math.floor(cy - ey));
+    const ax1 = Math.min(W, Math.ceil(cx + ex));
+    const ay1 = Math.min(H, Math.ceil(cy + ey));
+    if (ax1 <= ax0 || ay1 <= ay0) continue;
+    pctx.drawImage(full, ax0, ay0, ax1 - ax0, ay1 - ay0, ax0, ay0, ax1 - ax0, ay1 - ay0);
+    copied++;
+  }
+  return copied > 0 ? patch : null;
+}
+
+export function buildClosedGroupsMap(sprites, eyeFixed = {}) {
+  const map = new Map();
+  for (const key of Object.keys(eyeFixed || {})) {
+    const src = sprites.get(key);
+    if (!src) continue;
+    const groups = groupEyeBoxes(eyeFixed[key]);
+    if (groups.length < 2) continue;
+    const refined = REFINED_BLINK_POSES.has(key);
+    const out = [];
+    for (const g of groups) {
+      try {
+        const patch = synthClosedGroupPatch(src, g.boxes, true, refined);
+        if (patch) out.push({ group: g.group, canvas: patch });
+      } catch (_) {}
+    }
+    if (out.length >= 2) map.set(key, out);
+  }
+  return map;
+}

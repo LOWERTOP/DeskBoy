@@ -31,8 +31,17 @@ export const POSE_LAYOUT_BY_SKIN = {
 };
 export const HIP_RATIO = POSE_CANVAS.anchorY / POSE_CANVAS.H;
 export const DEFAULT_SCALE = 0.3;
-export const SCALE_MIN = 0.15;
+export const SCALE_MIN = 0.04;
 export const SCALE_MAX = 4.0;
+// 桌宠单边最大逻辑渲染尺寸封顶 768px（与 768×768 运行时代理画布一致），避免 2K/4K 素材把桌宠撑得过大
+export const PET_MAX_RENDER_PX = 768;
+
+export function effectiveMaxScaleForCanvas(canvas, maxPx = PET_MAX_RENDER_PX) {
+  const cw = Number(canvas && (canvas.width ?? canvas.W)) || POSE_CANVAS.W;
+  const ch = Number(canvas && (canvas.height ?? canvas.H)) || POSE_CANVAS.H;
+  const maxDim = Math.max(1, cw, ch);
+  return Math.max(SCALE_MIN, Math.min(SCALE_MAX, maxPx / maxDim));
+}
 export const DWELL = [8, 20];
 export const FPS = 30;
 

@@ -88,7 +88,7 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           PRERELEASE="false"
-          if echo "$TAG" | grep -Eiq -- '-(alpha|beta|rc|pre)'; then
+          if echo "$TAG" | grep -Eiq -- '-(alpha|beta|rc|pre|dev)'; then
             PRERELEASE="true"
           fi
           if ! gh release view "$TAG" >/dev/null 2>&1; then

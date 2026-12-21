@@ -1000,6 +1000,13 @@
           <div class="prop-row">
             <span class="prop-label">选区°</span><input type="number" id="inBoxAngle" class="num-xs" min="-180" max="180" step="1" value="0" title="当前选中选区的旋转角度（度）">
             <button id="btnBoxAngle0" title="重置当前选区角度为 0°">0°</button>
+            <span class="prop-label" id="eyeGroupLabel" style="display:none">眼组</span>
+            <select id="eyeGroupSelect" style="display:none;width:62px" title="同一角色的眼睛设为同一组；不同组将独立异步眨眼">
+              <option value="0">组 1</option>
+              <option value="1">组 2</option>
+              <option value="2">组 3</option>
+              <option value="3">组 4</option>
+            </select>
           </div>
           <div class="prop-row span2">
             <span class="prop-label">体型 s</span>
