@@ -4,7 +4,7 @@ import { loadMediaFrames } from '../anim_decoder.js';
 import { sourceToCanvas } from '../matting.js';
 import { groupEyeBoxes, resolveBlinkGroupTiming, synthClosed, synthClosedGroupPatch } from '../eyes.js';
 import { applyMicroRegionToCanvas } from '../shared/micro_motion.js';
-import { CS, clamp, drawInfiniteChecker, editedAssets, effectiveFrameParams, effectiveGrabPoint, frameMatteMap, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, sessionChars, syncViewportCanvasSize , $ } from './state.js';
+import { CS, clamp, drawInfiniteChecker, editedAssets, effectiveFrameParams, effectiveGrabPoint, frameMatteMap, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, refreshLivePetScale, resolvePreviewCharScale, sessionChars, syncViewportCanvasSize , $ } from './state.js';
 import { assetRootFor, getActionMedia } from './media.js';
 import { buildExportManifest, resetHistory, syncCanvasInputs, updateSaveUI } from './history.js';
 import { drawMicroOverlays, effectiveBlinkCfg, effectiveEyeFixedList, effectiveMicroMotionCfg, listVisibleBoxes, microRegionsOf } from './geometry.js';
@@ -332,9 +332,9 @@ export async function drawSeatPreview() {
     bx0 = Math.min(bx0, b.x0); by0 = Math.min(by0, b.y0);
     bx1 = Math.max(bx1, b.x1); by1 = Math.max(by1, b.y1);
   }
-  const winTaskbarLogicalH = 40;
-  const charScaleRef = Math.max(0.005, Number(CS.livePetScale) || Number(CS.curSpec.defaultScale) || 0.35);
-  const taskbarWorldH = Math.min(Math.max(cv.height || 560, 200) * 0.65, winTaskbarLogicalH / charScaleRef);
+  const realTaskbarLogicalH = Math.max(16, Number(CS.liveTaskbarLogicalH) || 48);
+  const charScaleRef = Math.max(0.005, resolvePreviewCharScale(CS.curSpec, CS.liveCfg));
+  const taskbarWorldH = Math.min(Math.max(cv.height || 560, 200) * 4, realTaskbarLogicalH / charScaleRef);
   const shelfMargin = Math.max(taskbarWorldH + 10, 58);
   const halfW = Math.max(140, cv.anchorX - bx0, bx1 - cv.anchorX);
   bx0 = cv.anchorX - halfW;
@@ -359,7 +359,7 @@ export async function drawSeatPreview() {
   const ax = ox + cv.anchorX * scale, ay = oy + cv.anchorY * scale;
   ctx.fillStyle = '#1b1e25';
   ctx.fillRect(0, 0, rawPW, rawPH);
-  // 模拟真实 Windows 11 任务栏（逻辑高度 48px），顶边严格贴合落坐基准线 ay，高度随角色比例与预览缩放联动
+  // 模拟真实系统任务栏（读取主屏实际逻辑高度），顶边严格贴合落坐基准线 ay，与当前角色真实桌面尺寸 1:1 比例联动
   const taskbarH = taskbarWorldH * scale;
   if (taskbarH > 1 && ay < rawPH) {
     ctx.save();
@@ -396,10 +396,12 @@ export async function drawSeatPreview() {
       const fontSize = clamp(Math.round(taskbarH * 0.26), 9, 13);
       ctx.font = `${fontSize}px sans-serif`;
       ctx.textBaseline = 'middle';
-      if (startX > 90) {
+      if (startX > 66) {
         ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
         ctx.textAlign = 'left';
-        ctx.fillText('模拟任务栏', 10, ay + taskbarH * 0.5);
+        const tbPx = Math.round(realTaskbarLogicalH);
+        const tbText = startX > 108 ? `模拟任务栏 ${tbPx}px` : `${tbPx}px`;
+        ctx.fillText(tbText, 10, ay + taskbarH * 0.5);
       }
       if (rawPW - (startX + totalW) > 58) {
         ctx.fillStyle = 'rgba(226, 232, 240, 0.82)';
@@ -638,6 +640,10 @@ export function loadCharacterSpec(spec, labelInSession = null, sessionKey = null
   if (labelInSession) {
     sessionChars.set(CS.curSessionKey, { spec: CS.curSpec, label: labelInSession });
   }
+  CS.livePetScale = resolvePreviewCharScale(CS.curSpec, CS.liveCfg);
+  refreshLivePetScale(CS.curSpec).then(() => {
+    if (CS.curSpec && CS.previewTab === 'seat') drawSeatPreview();
+  }).catch(() => {});
   CS.curVariant = (preserveState && preserveState.variant && CS.curSpec.variants.some(v => v.id === preserveState.variant))
     ? preserveState.variant
     : ((CS.curSpec.variants[0] && CS.curSpec.variants[0].id) || 'default');

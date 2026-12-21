@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.15');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.16');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -930,7 +930,7 @@ await test('回归测试：多帧 WebP 预览跟随显示尺寸、文案改名�
   assert.ok(mediaSrc.includes('sourceFrameIdx: i'), 'calibrator/media.js 必须为多帧展开项保留 sourceFrameIdx');
   const renSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/renderer.js'), 'utf8');
   assert.ok(renSrc.includes('picked.item.sourceFrameIdx'), 'calibrator/renderer.js 预览必须按 sourceFrameIdx 解析多帧参数');
-  assert.ok(renSrc.includes('const winTaskbarLogicalH = 40;'), '模拟任务栏预览逻辑高度应与 Dev.11 40px 标尺对齐');
+  assert.ok(renSrc.includes('CS.liveTaskbarLogicalH') && renSrc.includes('resolvePreviewCharScale('), '模拟任务栏预览应使用真实主屏任务栏逻辑高度与当前角色桌面缩放比例');
   const calMainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
   assert.ok(calMainSrc.includes('for (let i = 0; i < frameCount; i++)') && calMainSrc.includes('ensureWritableFrameParams(act, i).s = v'),
     'calibrator/main.js setBodyScale 必须同步更新本动作全部帧的显示尺寸');
@@ -1124,6 +1124,114 @@ await test('回归测试：截图橡皮擦逐个删除命中、画笔大小预�
   const shotHtml = fs.readFileSync(path.join(root, 'src/shot.html'), 'utf8');
   assert.ok(shotHtml.includes('data-tool="eraser"') && shotHtml.includes('id="sizePop"'),
     'shot.html 必须包含橡皮擦按钮与画笔大小预览气泡');
+});
+
+
+await test('回归测试：调整眨眼参数不误建微动选区 & 眼睛选区每满2个自动切换下一分组', async () => {
+  const { nextAutoEyeGroup } = await import('../src/js/eyes.js');
+
+  // 逐个添加 8 只眼：每满 2 只自动递增分组（0,0 -> 1,1 -> 2,2 -> 3,3）
+  const eyes = [];
+  let curSel = 0;
+  const assigned = [];
+  for (let i = 0; i < 8; i++) {
+    const g = nextAutoEyeGroup(eyes, curSel);
+    curSel = g;
+    assigned.push(g);
+    eyes.push(g > 0 ? [10, 10, 20, 20, 0, g] : [10, 10, 20, 20]);
+  }
+  assert.deepStrictEqual(assigned, [0, 0, 1, 1, 2, 2, 3, 3], '每满2个眼睛选区应自动切到下一分组');
+
+  // 若选中了已满 2 只眼的组 0 再继续添加，也应自动落到下一个未满组（组 1）
+  const twoInG0 = [[10, 10, 20, 20], [30, 10, 40, 20]];
+  assert.strictEqual(nextAutoEyeGroup(twoInG0, 0), 1, '组1已满2只眼后应自动切至组2');
+
+  const geomSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/geometry.js'), 'utf8');
+  assert.ok(geomSrc.includes("export function applyMicroInputs(scope = 'all')")
+    && geomSrc.includes("if (scope === 'all' || scope === 'micro')")
+    && geomSrc.includes("if (scope === 'all' || scope === 'blink')"),
+    'applyMicroInputs 必须隔离 micro 与 blink 作用域，防止调整眨眼间隔时误建微动选区');
+
+  const mainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  assert.ok(mainSrc.includes("applyMicroInputs('micro')") && mainSrc.includes("applyMicroInputs('blink')"),
+    'main.js 必须将微动控件与眨眼控件分别绑定到对应作用域');
+  assert.ok(mainSrc.includes('nextAutoEyeGroup(list, rawGrp)'),
+    'main.js 添加眼睛选区时必须调用 nextAutoEyeGroup 自动切换分组');
+});
+
+
+// 29. 回归测试（工具栏视图/抠图浮层、上下帧按钮、替换图片/动作属性常显、快速清除移至属性栏、预览与属性上下分隔条）
+await test('回归测试：角色助手浮层视图/抠图栏、上下帧切换、常显操作与预览/属性上下自由缩放', async () => {
+  const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
+  const mainJs = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  const actUiJs = fs.readFileSync(path.join(root, 'src/js/calibrator/actions_ui.js'), 'utf8');
+
+  assert.ok(html.includes('id="viewMenu"'), 'calibrator.html 必须包含 #viewMenu 弹出按钮');
+  assert.ok(html.includes('.view-popover'), 'calibrator.html 必须将 .view-popover 设为浮动浮层');
+  assert.ok(mainJs.includes("const viewMenu = $('viewMenu')"), 'main.js 必须绑定 #viewMenu 浮层交互');
+
+  assert.ok(html.includes('id="btnPrevFrame"') && html.includes('id="btnNextFrame"'), 'calibrator.html 必须包含上下帧按钮');
+  assert.ok(mainJs.includes("$('btnPrevFrame')") && mainJs.includes("$('btnNextFrame')"), 'main.js 必须绑定上下帧切换事件');
+
+  assert.ok(/\.matte-bar\s*\{[^}]*position:\s*absolute/.test(html), '.matte-bar 必须为绝对定位浮层，不挤压编辑画布');
+  assert.ok(mainJs.includes('positionMatteBar'), 'main.js 必须定位抠图浮层');
+
+  const moreIdx = html.indexOf('id="moreMenu"');
+  const replaceIdx = html.indexOf('id="btnReplaceImg"');
+  const propsIdx = html.indexOf('id="btnActionProps"');
+  assert.ok(replaceIdx > 0 && replaceIdx < moreIdx, '#btnReplaceImg 必须提升到常显工具栏');
+  assert.ok(propsIdx > 0 && propsIdx < moreIdx, '#btnActionProps 必须提升到常显工具栏');
+
+  const propPanelIdx = html.indexOf('id="propPanel"');
+  const clearEyesIdx = html.indexOf('id="btnClearEyes"');
+  const clearMicroIdx = html.indexOf('id="btnClearMicro"');
+  assert.ok(propPanelIdx > 0 && clearEyesIdx > propPanelIdx && clearMicroIdx > propPanelIdx, '#btnClearEyes 和 #btnClearMicro 必须位于 #propPanel 内');
+
+  assert.ok(html.includes('id="splitPreviewProps"'), 'calibrator.html 必须包含预览与属性之间的上下分隔条 #splitPreviewProps');
+  assert.ok(actUiJs.includes("const sV = $('splitPreviewProps')"), 'actions_ui.js 必须绑定 #splitPreviewProps 拖拽逻辑');
+});
+
+// 30. 回归测试（预览窗口模拟任务栏真实高度与当前角色桌面大小 1:1 比例对应）
+await test('回归测试：预览窗口模拟任务栏使用主屏真实高度且与当前角色桌面尺寸 1:1 比例对应', async () => {
+  const { resolveTaskbarLogicalHeight, resolvePreviewCharScale } = await import('../src/js/calibrator/state.js');
+  const rendJs = fs.readFileSync(path.join(root, 'src/js/calibrator/renderer.js'), 'utf8');
+
+  // Windows 11 150% DPI: physical 2160h, work_h 2088 => 72px / 1.5 = 48 logical px
+  assert.strictEqual(resolveTaskbarLogicalHeight({
+    monitors: [{ x: 0, y: 0, w: 3840, h: 2160, work_x: 0, work_y: 0, work_w: 3840, work_h: 2088, scale: 1.5, dpr: 1.5, primary: true }]
+  }), 48, 'Win11 150% DPI 任务栏应解析为 48 逻辑像素');
+
+  // Windows 10 100% DPI: physical 1080h, work_h 1040 => 40 logical px
+  assert.strictEqual(resolveTaskbarLogicalHeight({
+    monitors: [{ x: 0, y: 0, w: 1920, h: 1080, work_x: 0, work_y: 0, work_w: 1920, work_h: 1040, scale: 1, dpr: 1, primary: true }]
+  }), 40, 'Win10 100% DPI 任务栏应解析为 40 逻辑像素');
+
+  // macOS Dock at bottom (work_y=25, work_h=991, h=1080, scale=1 => 64pt)
+  assert.strictEqual(resolveTaskbarLogicalHeight({
+    monitors: [{ x: 0, y: 0, w: 1728, h: 1080, work_x: 0, work_y: 25, work_w: 1728, work_h: 991, scale: 1, dpr: 2, primary: true }]
+  }), 64, 'macOS 底部 Dock 应解析为 64 逻辑点');
+
+  // Auto-hidden taskbar fallback => 48 logical px
+  assert.strictEqual(resolveTaskbarLogicalHeight({
+    monitors: [{ x: 0, y: 0, w: 1920, h: 1080, work_x: 0, work_y: 0, work_w: 1920, work_h: 1080, scale: 1, dpr: 1, primary: true }]
+  }), 48, '自动隐藏任务栏时应回退为 48 逻辑像素');
+
+  const mockCfg = {
+    pet: { character: 'dazhuang', size: 20, scale: 0.3 },
+    chars: {
+      dazhuang: { size: 20, scale: 0.3 },
+      cat_hd: { size: 35, scale: 0.175 },
+    }
+  };
+  assert.strictEqual(
+    resolvePreviewCharScale({ id: 'cat_hd', canvas: { width: 1024, height: 1024 }, defaultScale: 0.35 }, mockCfg),
+    0.175,
+    '应读取当前编辑角色自身的桌面缩放比例而非借用其他角色'
+  );
+  const scNew = resolvePreviewCharScale({ id: 'brand_new_2k', canvas: { width: 1200, height: 1200, effectiveH: 1000, effectiveW: 800 }, defaultScale: 0.35 }, mockCfg);
+  assert.ok(Math.abs(scNew - 0.08) < 1e-6, `未保存新角色应按自身有效高度换算缩放比例，期望 0.08 实际 ${scNew}`);
+
+  assert.ok(!rendJs.includes('* 0.65, winTaskbarLogicalH'), 'renderer.js 不得用 0.65×画布高截断真实任务栏比例');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);

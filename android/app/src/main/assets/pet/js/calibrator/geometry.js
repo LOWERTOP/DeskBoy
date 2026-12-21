@@ -458,57 +458,61 @@ export function activeEyeGroup(act) {
   return 0;
 }
 
-export function applyMicroInputs() {
+export function applyMicroInputs(scope = 'all') {
   const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
   act.userEdited = true;
-  const slot = ensureEditableMicroCfg(act, CS.curFrameIdx);
-  if (!slot.regions.length) slot.regions = microRegionsOf(slot);
-  const rIdx = (CS.selectedBox && CS.selectedBox.kind === 'micro') ? clamp(CS.selectedBox.index || 0, 0, Math.max(0, slot.regions.length - 1)) : 0;
-  const reg = slot.regions[rIdx] || (slot.regions[rIdx] = { box: slot.box || [0.3,0.55,0.7,0.98], angle: 0 });
-  reg.enabled = $('chkMicroOn').checked;
-  reg.mode = $('microMode').value;
-  reg.amp = Math.max(0.5, Number($('microAmp').value) || 6);
-  reg.period = Math.max(0.4, Number($('microPeriod').value) || 3);
-  slot.enabled = slot.regions.some(r => r.enabled !== false);
-  syncMicroCompat(slot);
-  const fixed = effectiveEyeFixedList(act, CS.curFrameIdx);
-  const ov = variantOverride(act, true);
-  const prevBlink = ov.blink && typeof ov.blink === 'object' ? ov.blink : {};
-  const gMin = Math.max(0.3, Number($('blinkGapMin').value) || 2);
-  const gMax = Math.max(gMin, Number($('blinkGapMax').value) || 6);
-  const dMin = Math.max(0.05, Number($('blinkDurMin').value) || 0.12);
-  const dMax = Math.max(dMin, Number($('blinkDurMax').value) || 0.30);
-  const gapPair = [gMin, gMax];
-  const durPair = [dMin, dMax];
-  const activeGrp = activeEyeGroup(act);
-  const nextGroups = { ...(prevBlink.groups && typeof prevBlink.groups === 'object' ? prevBlink.groups : {}) };
-  nextGroups[String(activeGrp)] = { gap: gapPair, dur: durPair };
-  if ($('chkBlinkOn').checked && (prevBlink.mode === 'frame' || effectiveBlinkCfg(act).mode === 'frame')) {
-    const curB = effectiveBlinkCfg(act);
-    ov.blink = { ...prevBlink, mode: 'frame', closedFile: prevBlink.closedFile || curB.closedFile,
-      userEdited: true, preview: CS.blinkPreviewOn,
-      gap: gapPair, dur: durPair, groups: nextGroups };
-  } else if ($('chkBlinkOn').checked && fixed && fixed.length >= 1) {
-    ensureEditableEyeList(act, CS.curFrameIdx);
-    const keepTopGap = activeGrp === 0 || !Array.isArray(prevBlink.gap) ? gapPair : prevBlink.gap;
-    const keepTopDur = activeGrp === 0 || !Array.isArray(prevBlink.dur) ? durPair : prevBlink.dur;
-    ov.blink = {
-      ...ov.blink,
-      mode: 'auto', source: prevBlink.source || 'default', preview: CS.blinkPreviewOn,
-      userEdited: true,
-      gap: keepTopGap,
-      dur: keepTopDur,
-      groups: nextGroups
-    };
-  } else {
-    ov.blink = { ...prevBlink, mode: 'off', userEdited: true, gap: null, dur: null };
+  if (scope === 'all' || scope === 'micro') {
+    const slot = ensureEditableMicroCfg(act, CS.curFrameIdx);
+    if (!slot.regions.length) slot.regions = microRegionsOf(slot);
+    const rIdx = (CS.selectedBox && CS.selectedBox.kind === 'micro') ? clamp(CS.selectedBox.index || 0, 0, Math.max(0, slot.regions.length - 1)) : 0;
+    const reg = slot.regions[rIdx] || (slot.regions[rIdx] = { box: slot.box || [0.3,0.55,0.7,0.98], angle: 0 });
+    reg.enabled = $('chkMicroOn').checked;
+    reg.mode = $('microMode').value;
+    reg.amp = Math.max(0.5, Number($('microAmp').value) || 6);
+    reg.period = Math.max(0.4, Number($('microPeriod').value) || 3);
+    slot.enabled = slot.regions.some(r => r.enabled !== false);
+    syncMicroCompat(slot);
   }
-  CS.previewBlinkCache = { key: '', canvas: null };
+  if (scope === 'all' || scope === 'blink') {
+    const fixed = effectiveEyeFixedList(act, CS.curFrameIdx);
+    const ov = variantOverride(act, true);
+    const prevBlink = ov.blink && typeof ov.blink === 'object' ? ov.blink : {};
+    const gMin = Math.max(0.3, Number($('blinkGapMin').value) || 2);
+    const gMax = Math.max(gMin, Number($('blinkGapMax').value) || 6);
+    const dMin = Math.max(0.05, Number($('blinkDurMin').value) || 0.12);
+    const dMax = Math.max(dMin, Number($('blinkDurMax').value) || 0.30);
+    const gapPair = [gMin, gMax];
+    const durPair = [dMin, dMax];
+    const activeGrp = activeEyeGroup(act);
+    const nextGroups = { ...(prevBlink.groups && typeof prevBlink.groups === 'object' ? prevBlink.groups : {}) };
+    nextGroups[String(activeGrp)] = { gap: gapPair, dur: durPair };
+    if ($('chkBlinkOn').checked && (prevBlink.mode === 'frame' || effectiveBlinkCfg(act).mode === 'frame')) {
+      const curB = effectiveBlinkCfg(act);
+      ov.blink = { ...prevBlink, mode: 'frame', closedFile: prevBlink.closedFile || curB.closedFile,
+        userEdited: true, preview: CS.blinkPreviewOn,
+        gap: gapPair, dur: durPair, groups: nextGroups };
+    } else if ($('chkBlinkOn').checked && fixed && fixed.length >= 1) {
+      ensureEditableEyeList(act, CS.curFrameIdx);
+      const keepTopGap = activeGrp === 0 || !Array.isArray(prevBlink.gap) ? gapPair : prevBlink.gap;
+      const keepTopDur = activeGrp === 0 || !Array.isArray(prevBlink.dur) ? durPair : prevBlink.dur;
+      ov.blink = {
+        ...ov.blink,
+        mode: 'auto', source: prevBlink.source || 'default', preview: CS.blinkPreviewOn,
+        userEdited: true,
+        gap: keepTopGap,
+        dur: keepTopDur,
+        groups: nextGroups
+      };
+    } else {
+      ov.blink = { ...prevBlink, mode: 'off', userEdited: true, gap: null, dur: null };
+    }
+    CS.previewBlinkCache = { key: '', canvas: null };
+  }
   syncBoxAngleUI();
   updateExportBox();
   drawEditor();
   drawPreviews();
-  markDirtyAndScheduleAutoSave({ historyKey: 'micro_inputs' });
+  markDirtyAndScheduleAutoSave({ historyKey: scope === 'blink' ? 'blink_inputs' : 'micro_inputs' });
 }
 
