@@ -310,35 +310,31 @@ export async function drawSeatPreview() {
     if (seq !== CS.seatRenderSeq) return;
     if (gm[0]) ghost = { act: gAct, mf: gm[0], f: effectiveFrameParams(gAct, 0) };
   }
-  // 预览统一包住当前动作全部帧（及可选叠影），并以落地锚点 cv.anchorX 水平对称居中、cv.anchorY 垂直稳固
+  // 预览视口锚定角色标准画布（及参考叠影 + 任务栏），不随当前动作的体型 s 反向缩放，
+  // 从而拖动「体型 s」时人物（含多帧 WebP / GIF 全部帧）在预览中实时按真实比例变化。
   let cur = null;
-  let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
   let allMedia = [];
   if (act) {
     allMedia = await getActionMedia(CS.curSpec, CS.curVariant, act);
     if (seq !== CS.seatRenderSeq) return;
-    for (let mi = 0; mi < allMedia.length; mi++) {
-      const mItem = allMedia[mi];
-      if (!mItem) continue;
-      const b = frameBounds(cv, mItem, effectiveFrameParams(act, mi));
-      bx0 = Math.min(bx0, b.x0); by0 = Math.min(by0, b.y0);
-      bx1 = Math.max(bx1, b.x1); by1 = Math.max(by1, b.y1);
+  }
+  if (act && allMedia.length) {
+    const tSec = performance.now() / 1000;
+    const picked = pickAnimFrame(allMedia, act, tSec);
+    if (picked && picked.item) {
+      const paramIdx = Number.isInteger(picked.item.sourceFrameIdx) ? picked.item.sourceFrameIdx : picked.idx;
+      cur = { mf: picked.item, idx: picked.idx, f: effectiveFrameParams(act, paramIdx), tSec };
     }
   }
+  let bx0 = 0, by0 = 0, bx1 = cv.width, by1 = Math.max(cv.height || 0, cv.anchorY);
   if (ghost) {
     const b = frameBounds(cv, ghost.mf, ghost.f);
     bx0 = Math.min(bx0, b.x0); by0 = Math.min(by0, b.y0);
     bx1 = Math.max(bx1, b.x1); by1 = Math.max(by1, b.y1);
   }
-  if (act && allMedia.length) {
-    const tSec = performance.now() / 1000;
-    const picked = pickAnimFrame(allMedia, act, tSec);
-    if (picked && picked.item) cur = { mf: picked.item, idx: picked.idx, f: effectiveFrameParams(act, picked.idx), tSec };
-  }
-  if (!Number.isFinite(bx0)) { bx0 = 0; by0 = 0; bx1 = cv.width; by1 = cv.anchorY; }
-  const winTaskbarLogicalH = 48;
-  const charScaleRef = Math.max(0.1, Number(CS.livePetScale) || Number(CS.curSpec.defaultScale) || 0.35);
-  const taskbarWorldH = winTaskbarLogicalH / charScaleRef;
+  const winTaskbarLogicalH = 40;
+  const charScaleRef = Math.max(0.005, Number(CS.livePetScale) || Number(CS.curSpec.defaultScale) || 0.35);
+  const taskbarWorldH = Math.min(Math.max(cv.height || 560, 200) * 0.65, winTaskbarLogicalH / charScaleRef);
   const shelfMargin = Math.max(taskbarWorldH + 10, 58);
   const halfW = Math.max(140, cv.anchorX - bx0, bx1 - cv.anchorX);
   bx0 = cv.anchorX - halfW;
@@ -550,13 +546,12 @@ export async function drawGridPreview() {
     const media = await getActionMedia(CS.curSpec, CS.curVariant, act);
     if (seq !== CS.gridRenderSeq) return;
     if (media[0]) {
-      const f = effectiveFrameParams(act, 0);
-      const b = frameBounds(cv, media[0], f);
-      const fitS = Math.min(s, (cellW - 14) / Math.max(1, b.x1 - b.x0), (cellH - 30) / Math.max(1, b.y1 - b.y0));
+      const paramIdx = Number.isInteger(media[0].sourceFrameIdx) ? media[0].sourceFrameIdx : 0;
+      const f = effectiveFrameParams(act, paramIdx);
       ctx.save();
       ctx.beginPath(); ctx.rect(ox + 3, oy + 3, cellW - 6, cellH - 6); ctx.clip();
-      drawFrameTransformed(ctx, media[0].source, media[0], f, cv, fitS,
-        ox + cellW / 2 - cv.anchorX * fitS, baseY - cv.anchorY * fitS);
+      drawFrameTransformed(ctx, media[0].source, media[0], f, cv, s,
+        ox + cellW / 2 - cv.anchorX * s, baseY - cv.anchorY * s);
       ctx.restore();
     }
     ctx.fillStyle = '#cbd5e1';

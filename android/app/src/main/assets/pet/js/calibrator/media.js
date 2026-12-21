@@ -36,6 +36,7 @@ export async function getRawActionMedia(spec, variantId, act) {
           h: bf.h,
           dur: bf.dur ?? effDur ?? act.frameDur ?? 0.24,
           frameCfg: f,
+          sourceFrameIdx: i,
           relFile: effFile,
           origRel: backup.origRel || effFile,
           diskRelPath: backup.diskRelPath || resolveDiskRelPath(spec, variantId, effFile),
@@ -52,7 +53,12 @@ export async function getRawActionMedia(spec, variantId, act) {
     const key = `${spec.id}|${variantId}|${spec.rev || 0}|${urls[0] || f.file}`;
     let media = mediaCache.get(key);
     if (!media) {
-      media = await loadMediaFrames(urls, effFile, { staticOnly });
+      const hasOverride = !!(spec && (
+        (spec.overrideFiles instanceof Set && spec.overrideFiles.has(effFile))
+        || (spec.rawFileMap instanceof Map && spec.rawFileMap.has(effFile))
+      ));
+      const frameStaticOnly = staticOnly && !hasOverride;
+      media = await loadMediaFrames(urls, effFile, { staticOnly: frameStaticOnly });
       if (media) mediaCache.set(key, media);
     }
     if (!media) continue;
@@ -78,6 +84,7 @@ export async function getRawActionMedia(spec, variantId, act) {
         h: src.naturalHeight || src.height || 1,
         dur: mf.dur ?? effDur ?? act.frameDur ?? 0.24,
         frameCfg: f,
+        sourceFrameIdx: i,
         relFile: effFile,
         origRel: effFile,
         diskRelPath,

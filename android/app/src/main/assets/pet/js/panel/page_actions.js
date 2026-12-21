@@ -49,7 +49,7 @@ export function openActionEditorModal(existingAct) {
           value="${existingAct ? (existingAct.frameDur || 0.24) : 0.24}">
       </div>
       <div class="form-field">
-        <label for="act-s">体型缩放 s（0.01 ~ 20）</label>
+        <label for="act-s">显示尺寸（0.01 ~ 20）</label>
         <input class="input left" id="act-s" type="number" step="0.01" min="0.01" max="20"
           value="${Number.isFinite(f0.s) ? f0.s : ''}" placeholder="自动">
       </div>

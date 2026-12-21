@@ -1009,7 +1009,7 @@
             </select>
           </div>
           <div class="prop-row span2">
-            <span class="prop-label">体型 s</span>
+            <span class="prop-label">显示尺寸</span>
             <input type="range" id="inSRange" min="0.02" max="8" step="0.01" value="1" style="flex:1;min-width:60px">
             <input type="number" id="inS" class="num-sm" step="0.01" min="0.01" max="20">
             <button id="btnAutoFitOne" title="根据非透明区域自动匹配当前动作大小与落脚点">自动适配</button>
@@ -1131,9 +1131,9 @@
             <input type="number" id="apDwellMax" min="2" max="3600" step="1" style="width:76px">
           </div>
         </label>
-        <label class="ap-field">当前帧体型 s / 锚点 (ax, ay)
+        <label class="ap-field">当前帧显示尺寸 / 锚点 (ax, ay)
           <div class="ap-inline">
-            <input type="number" id="apS" min="0.01" max="20" step="0.01" style="width:66px" title="体型缩放 s">
+            <input type="number" id="apS" min="0.01" max="20" step="0.01" style="width:66px" title="显示尺寸">
             <input type="number" id="apAx" step="1" style="width:62px" title="锚点 X">
             <input type="number" id="apAy" step="1" style="width:62px" title="着地锚点 Y">
           </div>
@@ -1195,7 +1195,7 @@
       </div>
       <div class="guide-step"><b>2. 锚点与体型校准流程</b><br>
         • 左侧选动作 → 在画布点击或拖动 <b>青色十字</b> 对准角色“坐到窗沿/地面”的接触点（抓点模式可调绿色拎起位置）。<br>
-        • 调 <b>体型 s</b> 让所有动作人物大小一致（看右侧“模拟任务栏预览”中的浅灰叠影即可对比基准姿势）。<br>
+        • 调 <b>显示尺寸</b> 让所有动作人物大小一致（看右侧“模拟任务栏预览”中的浅灰叠影即可对比基准姿势）。<br>
         • 需要去白边/白底时点顶部 <b>智能抠图</b>，调整容差/羽化后点击「应用到当前帧」或「批量抠全部」。
       </div>
       <div class="guide-step"><b>3. 保存、重命名与导出路径</b><br>
