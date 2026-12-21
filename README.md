@@ -1,7 +1,7 @@
 <div align="center">
   <img src="scripts/icon.png" alt="DeskBoy 大壮桌宠图标" width="112" />
-  <h1>DeskBoy · 大壮桌宠开发测试分支</h1>
-  <p><strong>基于 <code>dazhuang-pet/dazhuang</code> 的协作开发与前沿测试版仓库</strong></p>
+  <h1>DeskBoy · 大壮桌宠</h1>
+  <p><strong>基于 <code>dazhuang-pet/dazhuang</code> 的协作开发仓库</strong></p>
   <p>
     <a href="https://github.com/LOWERTOP/DeskBoy/releases/latest"><img src="https://img.shields.io/badge/Dev%20Release-v2.3.0--5--Dev.34-7c3aed?style=flat-square" alt="Dev Release v2.3.0-5-Dev.34" /></a>
     <a href="https://github.com/dazhuang-pet/dazhuang"><img src="https://img.shields.io/badge/Upstream-dazhuang--pet%2Fdazhuang-2563eb?style=flat-square" alt="Upstream dazhuang-pet/dazhuang" /></a>
@@ -12,7 +12,7 @@
   <p>
     <a href="#仓库定位与分支说明">仓库定位与分支</a> ·
     <a href="#角色与全量图鉴">角色与图鉴</a> ·
-    <a href="#本分支核心特性与优化">核心特性</a> ·
+    <a href="#核心特性">核心特性</a> ·
     <a href="#交互操作一览">操作指南</a> ·
     <a href="#下载与测试版更新">下载与更新</a> ·
     <a href="#本地开发与构建">开发构建</a> ·
@@ -26,12 +26,12 @@
 ## 仓库定位与分支说明
 
 > [!IMPORTANT]
-> **请勿与官方源仓库混淆**：本仓库协作维护的 **社区协作开发与前沿测试版仓库**，也是客户端内「设置 → 检查测试版更新」功能的专属更新源。如需下载官方稳定正式版或 macOS 通用安装包，请前往官方源仓库 [`dazhuang-pet/dazhuang`](https://github.com/dazhuang-pet/dazhuang)。
+> **请勿与官方源仓库混淆**：本仓库为协作维护的 **社区协作开发仓库**，也是客户端内「设置 → 检查测试版更新」功能的更新源。如需下载官方稳定正式版或 macOS 通用安装包，请前往官方源仓库 [`dazhuang-pet/dazhuang`](https://github.com/dazhuang-pet/dazhuang)。
 
 | 项目维度 | 本仓库（`LOWERTOP/DeskBoy`） | 官方源仓库（`dazhuang-pet/dazhuang`） |
 | --- | --- | --- |
-| **仓库定位** | 社区协作开发、新特性先行验证与测试版（`*-Dev.*`）持续迭代 | 原项目官方主仓库，负责稳定正式版发布与三端归档 |
-| **默认分支职责** | **`main`**：日常开发、打标发布 `Dev` 测试包、维护本分支文档 | **`main`**：官方主线代码与正式发行版本 |
+| **仓库定位** | 社区协作开发与测试版（`*-Dev.*`）发布 | 原项目官方主仓库，负责稳定正式版发布与三端归档 |
+| **默认分支职责** | **`main`**：日常开发、打标发布 `Dev` 测试包、维护文档 | **`main`**：官方主线代码与正式发行版本 |
 | **PR / 上游推送分支** | **`Develop`**：专用上游同步分支，保留源仓库基线与 `release/` 归档包；**未来所有向上游源仓库的推送与 PR 均统一由 `Develop` 分支完成** | 接收来自 `LOWERTOP:Develop` 的功能整合 PR |
 | **应用内更新通道** | 「检查测试版更新」固定拉取本仓库最新 Release | 「检查更新」默认读取官方正式版更新清单 |
 
@@ -119,7 +119,7 @@
 
 ---
 
-## 本分支核心特性与优化
+## 核心特性
 
 ### 桌面物理与精准像素点击
 - **可见像素级命中与真实点击穿透**：采用 `144×216` 严格不透明像素掩膜（`alpha > 96`，桌面端点击入口二次 O(1) 像素核对）并即时刷新 Windows 窗口扩展样式，透明背景完全穿透不遮挡背后窗口操作。
@@ -137,12 +137,18 @@
 - **设置面板与预览体验**：设置面板仅点击关闭按钮关闭（避免切窗失焦误关）；「动作」列表悬停 600ms 持续循环预览当前动作并暂停后台自动切换，支持洗牌袋公平轮播。
 
 ### 角色助手（Calibrator）与自定义角色
-- **原装热保存与自定义角色包**：支持直接编辑原装大壮（可一键还原默认）及导入导出本地目录、`.zip`、`.deskboy` 角色包；变体设定相互隔离，支持「导出全部变体」ZIP 打包。
+- **原装热保存与自定义角色包**：支持直接编辑原装大壮（可一键还原默认）及导入导出本地目录、`.zip`、`.deskboy` 角色包，角色助手复用原生角色导入；变体设定相互隔离，支持「导出全部变体」ZIP 打包。
 - **可视化编辑全套能力**：可拖动旋转与缩放的 OBB 眨眼/微动选区、画布直接点选对象、以光标为中心滚轮缩放及全景滚动、`Ctrl+Z / Ctrl+Y` 全程撤销重做、EDT 智能去底抠图与笔刷修边、GIF/WebP 拆帧、当前帧替换/多帧导入/删除/导出 PNG；替换高清大图时自动等比继承原有视觉身高、落座锚点、抓点与特效基准。
+
+### 素材、眨眼与显示尺寸
+- **统一显示尺寸标尺**：大小以 5 ~ 150 的绝对显示尺寸计（默认 20，每单位 4 逻辑像素），以角色实际有效像素高度为尺，与素材分辨率和透明留白解耦；有效宽度上限 768px，最小渲染高度保底。
+- **多帧素材**：支持多帧 WebP、GIF、APNG 导入与播放，预览可缩放；导入、抠图与导出全链路统一 WebP 压缩，素材规范化为 768px 代理并重投影坐标。
+- **多眼异步眨眼与微动**：多组眼睛独立异步眨眼，眼组绑定同步；微动变形流畅，选区可旋转缩放。
+- **截图**：框选后选区始终可缩放、平移，支持标注、复制与保存。
 
 ### Windows 性能、网络代理与更新体验
 - **内存与流畅度优化**：辅助窗口按需懒加载并在关闭/闲置后销毁释放 WebView2 内存；多帧 `hitMaskCache` 消除周期性 GPU 回读；闲置自适应 30fps 渲染；精细化 `SetWinEventHook` 与 Release LTO 编译优化，降低视频播放与日常办公占用。
-- **网络代理与更新机制**：桌面端（`reqwest` `system-proxy` + `socks`）与 Android 同步支持「跟随系统代理（默认）/ 直连 / 自定义 HTTP·HTTPS·SOCKS5」；支持单实例唤回、无黑框自复制更新助手被动覆盖安装与 NSIS 静默强杀旧进程，安装包下载强制校验 SHA256。
+- **网络代理与更新机制**：桌面端（`reqwest` `system-proxy` + `socks`）与 Android 同步支持「跟随系统代理（默认）/ 直连 / 自定义 HTTP·HTTPS·SOCKS5」；支持单实例唤回、无黑框自复制更新助手被动覆盖安装与 NSIS 静默强杀旧进程，安装包下载支持断点续传并强制校验 SHA256。
 
 ---
 
@@ -155,7 +161,7 @@
 | **长按角色 0.35 秒** | 呼出径向圆环菜单（默认关闭），拖到扇区或中心设置按钮松手打开 |
 | **鼠标悬停 2 秒** | 在不透明像素上悬停触发害羞泛红与挠头动作 |
 | **双击角色** | 立即关闭当前正在展示的举牌 / 飞袜提醒 |
-| **`Ctrl + 鼠标滚轮`** | 以当前落座锚点为中心无级缩放（15% ~ 400%，默认 30%） |
+| **`Ctrl + 鼠标滚轮`** | 以当前落座锚点为中心缩放显示尺寸（5 ~ 150，默认 20；有效宽度上限 768px） |
 | **动作项悬停 0.6 秒** | 在「设置 → 动作」停留时持续循环预览该动作，移开恢复 |
 | **复制文本后点击角色** | 剪贴板有效期内一键带入文本跳转「新建提醒」 |
 | **全局快捷键** | `Ctrl+Alt+H`（可自定义）显示 / 隐藏；`Ctrl+Alt+S`（截图开启后生效）全局截图 |
@@ -165,8 +171,8 @@
 
 ## 下载与测试版更新
 
-### DeskBoy 前沿测试版（本仓库）
-每次推送 `v*-Dev.*` 标签后，GitHub Actions 会自动构建并发布到 [**LOWERTOP/DeskBoy Releases**](https://github.com/LOWERTOP/DeskBoy/releases/latest)：
+### DeskBoy 测试版（本仓库）
+推送 `v*-Dev.*` 标签后，GitHub Actions 自动构建并发布到 [**LOWERTOP/DeskBoy Releases**](https://github.com/LOWERTOP/DeskBoy/releases/latest)：
 
 - **Windows 桌面端**：
   - **`DaZhuang.exe`** — 绿色单文件版（`pet.ini` 优先存于同目录，只读时自动回退 `%APPDATA%\DaZhuang\pet.ini`）
@@ -174,7 +180,7 @@
   - **`DaZhuang-Setup.exe`** — NSIS 安装程序（向导自动匹配系统语言，推荐用于应用内覆盖更新）
   - **`DaZhuang_*.msi`** — Windows MSI 安装包
 - **Android 悬浮窗版**：
-  - **`DaZhuang.apk`** — 悬浮窗运行，支持动作、拖拽、缩放、9 套换肤、代理设置与定时提醒
+  - **`DaZhuang.apk`** — 悬浮窗运行，支持动作、拖拽、缩放、9 套换肤、代理设置与定时提醒；测试版使用独立包名，可与正式版共存
 - **应用内获取测试版**：打开「设置 → 检查测试版更新」后点击「检查更新」，即可自动检测本仓库最新测试版并经 SHA256 校验后启动安装（支持 GitHub CDN 回退与自定义代理）。
 
 ### 官方正式版与 macOS 通用包
@@ -210,7 +216,7 @@
 npm install
 npm run dev                        # 启动 Tauri 桌面开发调试
 npm run build                      # 构建本平台发行包
-node scripts/test_seat_toggle.mjs  # 运行落座锚点与吸附回归测试
+npm test                           # 运行前端回归测试
 ```
 
 ### 各平台打包脚本
@@ -230,10 +236,11 @@ node scripts/test_seat_toggle.mjs  # 运行落座锚点与吸附回归测试
 ver = 8
 character = dazhuang
 skin = std_black       ; std_black / std_white / vest_black / vest_white / summer_black_socks / summer_white_socks / summer_black_inner / summer_white_inner / summer_barefoot
-scale = 0.300          ; 缩放比例 0.15 ~ 4.00
-follow = 1             ; 吸附前台窗口标题栏
+size = 20              ; 显示尺寸 5 ~ 150（默认 20，每单位 4 逻辑像素）
+scale = 0.300          ; 内部缩放比例（与 size 同步）
+follow = 0             ; 吸附前台窗口标题栏
 taskbar_guard = 1      ; 防止被任务栏遮挡
-pin_topmost = 0        ; 全屏应用内强制置顶
+pin_topmost = 1        ; 全屏置顶（默认开启）
 snap_edge = 0          ; 屏幕贴边偷看
 peek_folder = 0        ; 桌面新建文件夹围观
 ring_menu = 0          ; 长按圆环菜单（默认关闭）
@@ -245,6 +252,7 @@ hide_key = Ctrl+Alt+H  ; 全局显示 / 隐藏快捷键
 proxy_mode = system    ; system（跟随系统）/ direct（直连）/ custom（自定义）
 proxy_url =            ; 自定义代理地址（http://、https:// 或 socks5://）
 beta_update = 0        ; 检查 LOWERTOP/DeskBoy 测试版更新
+autostart = 1          ; 开机自启（默认开启）
 
 [stat]
 touch = 0              ; 摸头次数
@@ -268,7 +276,7 @@ DeskBoy/
 ├── android/                  # Android 悬浮窗工程（Kotlin + WebView）
 ├── scripts/                  # 构建脚本与 test_seat_toggle.mjs 回归测试
 ├── server/                   # 更新清单生成脚本 publish.py
-└── release/                  # 历史归档产物
+└── release/                  # 发布归档产物
 ```
 
 ---
@@ -277,4 +285,4 @@ DeskBoy/
 
 - **官方原项目**：[`dazhuang-pet/dazhuang`](https://github.com/dazhuang-pet/dazhuang)
 - **本开发仓库**：[`LOWERTOP/DeskBoy`](https://github.com/LOWERTOP/DeskBoy)（由协作作者 **[LOWERTOP](https://github.com/LOWERTOP)** 维护）
-- **协同开发流程**：新特性与修复在本仓库 `main` 分支迭代与发版测试；向下游/上游回馈代码与发起 PR 时，均统一经由 `Develop` 分支完成同步与推送，确保与源仓库边界清晰、互不干扰。
+- **协同开发流程**：开发与发版测试在本仓库 `main` 分支进行；向上游回馈代码与发起 PR 时，统一经由 `Develop` 分支同步与推送。
