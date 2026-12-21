@@ -1,4 +1,4 @@
-# DeskBoy (大壮) PC 端架构文档 — v3.0.0-0-Dev.01
+# DeskBoy (大壮) 架构文档
 
 ## 1. 整体分层架构
 
@@ -69,14 +69,12 @@ src/
    - Windows / macOS：通过 `window.__TAURI__.core.invoke` 与事件总线通信；
    - Android：通过 `window.PetBridge`（对应 `android/.../PetBridge.kt` 的 `@JavascriptInterface`）通信，不支持的能力（如全局快捷键、桌面右键菜单、多只大壮）自动安全降级；
    - 浏览器预览：自动回退到 `localStorage` 与模拟视口，方便独立调试角色助手。
-3. **版本与预发布 CI 契约**：
-   - `scripts/verify_version.sh` 支持标准 SemVer 预发布标签（`v3.0.0-0-Dev.01` / `beta` / `rc` / `pre`）及原有 `v2.3.0-5-Dev.XX` 标签；
-   - `.github/workflows/build-windows.yml` 与 `build-macos.yml` 根据 tag 自动设置 `--prerelease=true/false`，不再硬编码覆盖预发布状态。
+3. **版本与 CI 契约**：
+   - `scripts/verify_version.sh` 校验各处版本号与 Android `versionCode` 递增一致；
+   - Windows 构建在编译前运行 `npm test`，标签构建按预发布规则发布 Release。
 
-## 3. Rust 后端 (`src-tauri/`) 下一阶段模块化蓝图
+## 3. 素材与渲染管线
 
-当前版本为确保 Windows MSVC / macOS Universal CI 一次编译通过，保留了 `src-tauri/src/` 现有已验证实现。在具备本地 `cargo check` / Windows SDK 环境后，可按以下低风险路径逐步拆分 `src-tauri/src/lib.rs`（3928 行）：
-
-1. `src-tauri/src/platform/mod.rs`：定义统一的 `PlatformBackend` trait（前景窗口/任务栏吸附、点击穿透、音频峰值表、整屏截图、右键菜单），消除 `lib.rs` 中 35+ 处内联 `#[cfg(windows)]` / `#[cfg(target_os = "macos")]` 分支，便于 macOS 逐步补齐功能。
-2. `src-tauri/src/state.rs`：抽出 `AppState`、`ShotData`、`InstRect`、`HitMask` 等共享状态结构体。
-3. `src-tauri/src/commands/`：将 70 个 `#[tauri::command]` 按领域拆分为 `window.rs`、`character.rs`、`fx.rs`、`shot.rs`、`system.rs`。
+- 显示尺寸以绝对标尺计（5 ~ 150，默认 20），与素材分辨率、透明留白解耦，有效宽度上限 768px。
+- 导入、抠图、导出统一 WebP 压缩；多帧 WebP、GIF、APNG 经 `anim_decoder.js` 解码播放。
+- 多眼分组异步眨眼与微动由引擎域统一调度，角色助手选区与眼组绑定同步。
