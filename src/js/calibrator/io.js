@@ -335,7 +335,27 @@ if ($('btnGuideClose')) $('btnGuideClose').onclick = () => { $('guideModal').hid
 if ($('btnGuideCloseX')) $('btnGuideCloseX').onclick = () => { $('guideModal').hidden = true; };
 if ($('guideModal')) $('guideModal').onclick = e => { if (e.target === $('guideModal')) $('guideModal').hidden = true; };
 
-$('btnPickDir').onclick = () => $('inDir').click();
+async function loadNativeImportedCharacter(entry) {
+  if (!entry || !entry.id) return;
+  await registry.refresh();
+  const target = registry.get(entry.id);
+  if (target) loadCharacterSpec(target, null, entry.id);
+  const finalName = (target && target.name) || entry.name || entry.id;
+  setToast(entry.notice ? `已导入角色「${finalName}」· ${entry.notice}` : `已导入角色「${finalName}」`);
+}
+
+$('btnPickDir').onclick = async () => {
+  if (bridge.isDesktop()) {
+    try {
+      const entry = await bridge.importCharacterFolder();
+      if (entry) await loadNativeImportedCharacter(entry);
+    } catch (err) {
+      setToast('导入目录失败：' + (err && err.message ? err.message : err), true);
+    }
+    return;
+  }
+  $('inDir').click();
+};
 $('inDir').onchange = async e => {
   const files = Array.from(e.target.files || []);
   e.target.value = '';
@@ -357,7 +377,18 @@ $('inDir').onchange = async e => {
   }
 };
 
-$('btnPickZip').onclick = () => $('inZip').click();
+$('btnPickZip').onclick = async () => {
+  if (bridge.isDesktop()) {
+    try {
+      const entry = await bridge.importCharacterZip();
+      if (entry) await loadNativeImportedCharacter(entry);
+    } catch (err) {
+      setToast('导入 ZIP 失败：' + (err && err.message ? err.message : err), true);
+    }
+    return;
+  }
+  $('inZip').click();
+};
 $('inZip').onchange = async e => {
   const file = e.target.files && e.target.files[0];
   e.target.value = '';

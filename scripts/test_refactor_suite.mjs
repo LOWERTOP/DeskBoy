@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.13');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.14');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -1057,6 +1057,27 @@ await test('回归测试：截图选区 8 方向缩放手柄、边框调整与�
     'shot.js 必须接入选区手柄命中与拖拽调整逻辑');
   assert.ok(shotSrc.includes('shaftBack') && shotSrc.includes('if (dist > shaftBack)'),
     'shot.js 箭头线段终点必须回缩至箭头底边内侧，避免圆帽遮挡尖端');
+});
+
+
+await test('回归测试：角色助手桌面端导入复用设置页原生导入与自动重命名链路', async () => {
+  const ioSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/io.js'), 'utf8');
+  assert.ok(ioSrc.includes('bridge.importCharacterFolder()') && ioSrc.includes('bridge.importCharacterZip()'),
+    '角色助手目录/ZIP 导入按钮在桌面端必须复用 bridge.importCharacterFolder / importCharacterZip');
+  assert.ok(ioSrc.includes('entry.notice') && ioSrc.includes('await registry.refresh()'),
+    '角色助手原生导入后必须刷新角色列表、切换到新角色并展示自动重命名提示 entry.notice');
+
+  const libRs = fs.readFileSync(path.join(root, 'src-tauri/src/lib.rs'), 'utf8');
+  const folderFn = libRs.slice(libRs.indexOf('async fn import_character_folder'), libRs.indexOf('async fn import_character_zip'));
+  const zipFn = libRs.slice(libRs.indexOf('async fn import_character_zip'), libRs.indexOf('async fn import_character_zip') + 1200);
+  assert.ok(folderFn.includes('window: tauri::WebviewWindow') && folderFn.includes('.set_parent(&win_c)'),
+    'import_character_folder 必须以调用方窗口为对话框父窗口并归还焦点');
+  assert.ok(zipFn.includes('window: tauri::WebviewWindow') && zipFn.includes('.set_parent(&win_c)'),
+    'import_character_zip 必须以调用方窗口为对话框父窗口并归还焦点');
+
+  const shotSrc = fs.readFileSync(path.join(root, 'src/js/shot.js'), 'utf8');
+  assert.ok(shotSrc.includes("hit && (tool === 'select' || hit !== 'move')"),
+    '截图选区四角/四边在任意标注工具下必须始终处于可调整状态');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);
