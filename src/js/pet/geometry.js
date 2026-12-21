@@ -252,7 +252,7 @@ export function applyResizeKeepAnchor(oldLay, oldScale) {
   const [nx, ny] = clampToVisibleMonitors(cx - newCxOff, anchorY - newAnchorY, newLay);
   S.x = nx;
   S.y = ny;
-  pushWindowRect(S.x, S.y, newLay.W, newLay.H);
+  return pushWindowRect(S.x, S.y, newLay.W, newLay.H);
 }
 
 export function rollDailyStatsIfNeeded() {

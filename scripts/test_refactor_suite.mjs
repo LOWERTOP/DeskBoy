@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.09');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.10');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -775,6 +775,65 @@ await test('回归测试：120px 最小尺寸保底、多屏接缝防异常吸�
   assert.ok(stringsXml.includes('大壮 Beta'), 'Android 测试版应用名应区分显示为 大壮 Beta');
   const setupSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_setup.js'), 'utf8');
   assert.ok(setupSrc.includes('大壮 Beta') && setupSrc.includes('跨通道安装包将作为独立应用共存安装'), '设置页应明确提示跨通道更新与共存机制');
+});
+
+// 21. 回归测试（切换角色防闪动/防误触发落地翻滚 & 无敲键盘动作不触发飘键动画）
+await test('回归测试：切换角色延迟提交画布防移位闪动/防翻滚 & 无敲键盘动作不飘键', async () => {
+  const { Engine } = await import('../src/js/engine/engine.js');
+  const c = globalThis.document.createElement('canvas');
+  c.width = 180; c.height = 280;
+  c.style.width = '180.00px'; c.style.height = '280.00px';
+  const eng = new Engine(c);
+
+  // 1) 无敲键盘动作的新建角色：addBubble 不得生成飘动按键或抖手
+  eng.charSpec = {
+    id: 'custom_no_typing',
+    canvas: { width: 600, height: 600, anchorX: 300, anchorY: 450 },
+    bindings: { default: 'idle' },
+    actions: [{ id: 'idle', name: '待机', category: 'idle', frames: [{ file: 'idle.webp' }] }],
+    actionMap: new Map([['idle', { id: 'idle', name: '待机', category: 'idle', effects: {} }]])
+  };
+  eng.actionFrames = new Map([['idle', [{ canvas: c, dur: 0.24, transform: { dx: 0, dy: 0, s: 1, effS: 1 } }]]]);
+  eng.act = 'idle';
+  eng.bubbles = [];
+  eng.handT0 = -99;
+  assert.equal(eng.addBubble('K', 10), false, '无 typing 动作时 addBubble 必须返回 false');
+  assert.equal(eng.bubbles.length, 0, '无 typing 动作时不得生成飘动按键');
+  assert.equal(eng.handT0, -99, '无 typing 动作时不得触发敲键抖手动画');
+
+  // 有 typing 动作时正常生成飘动按键
+  eng.charSpec.bindings.typing = 'typing';
+  eng.charSpec.actionMap.set('typing', { id: 'typing', name: '敲键盘', category: 'trigger', effects: { typingBubbles: { enabled: true } } });
+  eng.actionFrames.set('typing', [{ canvas: c, dur: 0.24, transform: { dx: 0, dy: 0, s: 1, effS: 1 } }]);
+  eng.poseTransform.set('typing', { dx: 0, dy: 0, s: 1, effS: 1, rawCW: 600, rawCH: 600 });
+  eng.resize(false, false);
+  eng.addBubble('A', 12);
+  assert.equal(eng.bubbles.length, 1, '存在 typing 动作时应正常生成飘动按键');
+
+  // 2) 角色切换延迟提交画布：deferCanvas=true 时不提前改 DOM canvas 尺寸且 render 静默，commitReloadCanvas 后立即生效
+  const oldW = c.width, oldH = c.height;
+  eng.CW = 1024; eng.CH = 1024;
+  eng.scale = 0.5;
+  eng.resize(false, true);
+  assert.equal(eng._reloadResizeDeferred, true, 'deferCanvas=true 应置位 _reloadResizeDeferred');
+  assert.equal(c.width, oldW, '窗口未落定前不得提前修改 canvas.width');
+  assert.equal(c.height, oldH, '窗口未落定前不得提前修改 canvas.height');
+  eng.commitReloadCanvas(15);
+  assert.equal(eng._reloadResizeDeferred, false, 'commitReloadCanvas 应解除延迟标志');
+  assert.ok(c.width !== oldW || c.height !== oldH, 'commitReloadCanvas 后应同步提交新画布尺寸');
+
+  // 3) 源码守卫：main.js / seat.js / reactions.js 协同防闪动、防误翻滚、防无敲键飘字
+  const mainSrc = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
+  assert.ok(mainSrc.includes('if (!needReload)') && mainSrc.includes('deferResize: !firstLoad'),
+    'pet/main.js 切换角色不得在 reloadCharacter 前提前套用新角色 scale/hip，且需启用 deferResize');
+  assert.ok(mainSrc.includes('S.noFallUntil = now() + 0.6') && mainSrc.includes('engine.commitReloadCanvas()'),
+    'pet/main.js 切换角色后须等待窗口落位再 commitReloadCanvas 并屏蔽误触发自由落体');
+  const seatSrc = fs.readFileSync(path.join(root, 'src/js/pet/seat.js'), 'utf8');
+  assert.ok(seatSrc.includes('S.reloading') && seatSrc.includes('S.noFallUntil'),
+    'pet/seat.js 必须在重载期暂停 applySeat 并在切换宽限期内屏蔽落地翻滚');
+  const reactSrc = fs.readFileSync(path.join(root, 'src/js/pet/reactions.js'), 'utf8');
+  assert.ok(reactSrc.includes('if (!typingAct || !engine.hasAction(typingAct)) return;'),
+    'pet/reactions.js 必须在无 typing 动作时直接返回，不得调用 addBubble');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);

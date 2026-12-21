@@ -108,7 +108,7 @@ export function onSeat(rect) {
 export function applySeat() {
   const rect = S.seat;
   if (!S.seatDirty || !rect || !S.ready || !S.cfg) return;
-  if (S.dragging || S.phys || S.remind || S.panelOpen || S.slide) return; // slide中保留dirty，滑完主循环补
+  if (S.reloading || S.dragging || S.phys || S.remind || S.panelOpen || S.slide) return; // 重载或滑行中保留dirty，落定后主循环补
   if (!S.cfg.pet.follow) { S.seatDirty = false; return; } // 关着吸附就别攒着，免得日后打开时按过期位置跳
   if (S.peek) return; // 贴边偷看中不被吸附拉走；退出偷看后保留的dirty再补上
   if (now() < S.followPausedUntil) return;
@@ -184,7 +184,7 @@ export function applySeat() {
   // 窗口最大化时窗口顶边在屏幕外，桌宠只能落回地面：这里走自由落体 + 落地翻滚，
   // 不再用匀速平移，视觉上和"松手抛出"一致
   const flyAct = engine.resolveBinding('throwFly');
-  if (!cross && ty - S.y > 12 * s && Math.abs(ty - bottom) < 2 && flyAct && engine.hasAction(flyAct)) {
+  if (!cross && now() >= (S.noFallUntil || 0) && ty - S.y > 12 * s && Math.abs(ty - bottom) < 2 && flyAct && engine.hasAction(flyAct)) {
     S.slide = null;
     S.x = Math.round(tx);
     S.phys = {
