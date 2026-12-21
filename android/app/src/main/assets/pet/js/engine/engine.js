@@ -880,17 +880,17 @@ export class Engine {
     return scaleToSize(this.scale, this.getEffectiveMetrics());
   }
 
-  setSize(size) {
+  setSize(size, opts = {}) {
     const sc = sizeToScale(size, this.getEffectiveMetrics());
-    this.setScale(sc);
+    this.setScale(sc, opts);
     return this.scale;
   }
 
-  setScale(scale) {
+  setScale(scale, opts = {}) {
     const minSc = Math.max(SCALE_MIN, this.minScale || SCALE_MIN);
     const maxSc = Math.max(minSc, Math.min(SCALE_MAX, this.maxScale || SCALE_MAX));
     this.scale = clamp(scale, minSc, maxSc);
-    this.resize();
+    this.resize(!!(opts && opts.preserveFx), !!(opts && opts.deferCanvas));
     this._dirty = true;
   }
 
@@ -918,12 +918,12 @@ export class Engine {
     return clamp((base * oc.H + oc.padT) / Math.max(1, this.CH), 0.05, 0.98);
   }
 
-  setHip(hip) {
+  setHip(hip, opts = {}) {
     const next = this._mapHip(hip);
     if (Math.abs(next - this.hip) <= 1e-5) return false;
     this.hip = next;
     this.legBoxCache.clear();
-    this.resize(true);
+    this.resize(true, !!(opts && opts.deferCanvas));
     this._dirty = true;
     return true;
   }

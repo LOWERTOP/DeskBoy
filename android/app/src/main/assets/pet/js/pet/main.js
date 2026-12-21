@@ -281,16 +281,24 @@ export async function applyConfig(cfg, initial) {
 
   engine.setLoop(cs.loop, cs.action_order, pet.seq);
   // 切换角色/皮肤时不提前把新角色的 hip/scale 套到旧角色画布上，避免异步加载期间瞬间放大/缩小/错位
+  let deferredLocalResize = false;
   if (!needReload) {
-    engine.setHip(cs.hip);
+    const useDefer = !firstLoad && bridge.isDesktop();
+    const hipChanged = engine.setHip(cs.hip, { deferCanvas: useDefer });
+    if (hipChanged && useDefer) deferredLocalResize = true;
     const curSize = engine.getDisplaySize();
-    if (firstLoad || curSize !== cs.size || Math.abs(engine.scale - cs.scale) > 1e-4) {
+    // 有明确 size 时以 size 为唯一权威真源，避免面板估算 scale 与引擎实测 scale 的微小误差触发多余二次 resize
+    const needSizeResize = Number.isFinite(cs.size)
+      ? (firstLoad || curSize !== cs.size)
+      : (firstLoad || Math.abs(engine.scale - cs.scale) > 1e-4);
+    if (needSizeResize) {
       if (Number.isFinite(cs.size)) {
-        engine.setSize(cs.size);
+        engine.setSize(cs.size, { deferCanvas: useDefer });
         pet.scale = Math.round(engine.scale * 1000) / 1000;
       } else {
-        engine.setScale(cs.scale);
+        engine.setScale(cs.scale, { deferCanvas: useDefer });
       }
+      if (useDefer) deferredLocalResize = true;
     }
   }
 
@@ -403,14 +411,17 @@ export async function applyConfig(cfg, initial) {
       || Math.abs(newLay.anchorY - oldLay.anchorY) > 0.01;
     if (sizeChanged || anchorChanged) {
       const rectP = applyResizeKeepAnchor(oldLay, oldScale);
-      if (needReload && rectP && typeof rectP.then === 'function') {
+      if ((needReload || deferredLocalResize) && rectP && typeof rectP.then === 'function') {
         await rectP.catch(() => {});
-        // 等待 WebView2 视口与原生 SetWindowPos 同步落定再提交画布，杜绝 DWM 拉伸导致的瞬间放大缩小与漂移
+        // 等待 WebView2 视口与原生 SetWindowPos 同步落定再提交画布，杜绝 DWM 拉伸/缩小到左上角与放大裁切
         const dpr = engine.dpr || 1;
         const webDpr = engine._webDpr || dpr;
         const cssK = dpr / webDpr;
         await waitViewportMatch(newLay.W * cssK, newLay.H * cssK, sizeChanged);
       }
+    }
+    if (deferredLocalResize && !needReload && engine._reloadResizeDeferred) {
+      engine.commitReloadCanvas();
     }
   }
   if (needReload) {
