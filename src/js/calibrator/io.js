@@ -6,7 +6,7 @@ import { POSE_LAYOUT } from '../config.js';
 import { BUILTIN_DAZHUANG, normalizeManifest, resolveAssetUrls } from '../character.js';
 import { sourceToCanvas, canvasToPngBytes, buildZipBlob } from '../matting.js';
 import { parseZipBlob } from '../shared/zip.js';
-import { CS, GITHUB_ASSETS_BASE, assetKey, collectUsedCharNames, editedAssets, effectiveFrameFile, effectiveGrabPoint, effectiveProjectile, ensureWritableFrameParams, escHtml, frameKey, frameMatteMap, getVariantObj, isReservedName, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, sessionChars, setToast, setWritableGrabPoint , $, readRawBytes } from './state.js';
+import { CS, GITHUB_ASSETS_BASE, assetKey, buildUniqueVariantId, collectUsedCharNames, editedAssets, effectiveFrameFile, effectiveGrabPoint, effectiveProjectile, ensureWritableFrameParams, escHtml, frameKey, frameMatteMap, getVariantObj, isReservedName, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, sessionChars, setToast, setWritableGrabPoint , $, readRawBytes } from './state.js';
 import { buildSpecFromVirtualFiles } from './importer.js';
 import { STATIC_COMPRESSIBLE_EXT_RE, assetRootFor, canvasToRuntimeProxyBytes, ensureWebpExt, getActionMedia, isWebpBytes, isAnimatedWebpBytes, transcodeBytesToWebp } from './media.js';
 import { buildExportManifest, canAutoSaveNow, isDirty, markDirtyAndScheduleAutoSave, performRedo, performUndo, saveAllChanges, syncCanvasInputs, updateExportBox, updateSaveUI } from './history.js';
@@ -327,9 +327,138 @@ export function openNewCharDialog() {
   };
 }
 
+export function openNewVariantDialog() {
+  if (!canModifyCurCharMeta()) return setToast('内置「大壮」或在线示例不支持新增变体', true);
+  const inp = $('newVariantInput');
+  const errEl = $('newVariantErr');
+  const okBtn = $('btnNewVariantOk');
+  const modal = $('newVariantModal');
+  if (!inp || !errEl || !okBtn || !modal) return;
+  errEl.textContent = '';
+  inp.value = '';
+  okBtn.disabled = false;
+  modal.hidden = false;
+  inp.focus();
+  const close = () => { modal.hidden = true; };
+  const submit = async () => {
+    const name = inp.value.trim();
+    if (!name) { errEl.textContent = '变体名称不能为空'; return; }
+    if (!Array.isArray(CS.curSpec.variants) || !CS.curSpec.variants.length) {
+      CS.curSpec.variants = [{ id: 'default', name: '默认', dir: '' }];
+    }
+    const lowerName = name.toLowerCase();
+    if (CS.curSpec.variants.some(v => String(v.name || v.id || '').trim().toLowerCase() === lowerName)) {
+      errEl.textContent = `已存在名为“${name}”的变体，请换一个名称`;
+      return;
+    }
+    okBtn.disabled = true;
+    try {
+      const id = buildUniqueVariantId(name, CS.curSpec.variants);
+      const dir = `variants/${id}`;
+      CS.curSpec.variants.push({ id, name, dir });
+      CS.curVariant = id;
+      CS.compareOriginal = false;
+      CS.mattePreviewCache = { key: '', canvas: null };
+      CS.hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+      close();
+      renderSourceSelectors();
+      renderActionList();
+      await selectAction(CS.curActId, false);
+      updateExportBox();
+      if (canAutoSaveNow()) {
+        await saveAllChanges({ manual: false, silent: true });
+      } else {
+        markDirtyAndScheduleAutoSave({ historyKey: 'add_variant' });
+      }
+      setToast(`已新增变体「${name}」（目录：${dir}）`);
+    } catch (err) {
+      okBtn.disabled = false;
+      errEl.textContent = String(err && err.message ? err.message : err);
+    }
+  };
+  okBtn.onclick = submit;
+  if ($('btnNewVariantCancel')) $('btnNewVariantCancel').onclick = close;
+  if ($('btnNewVariantCloseX')) $('btnNewVariantCloseX').onclick = close;
+  modal.onclick = e => { if (e.target === modal) close(); };
+  inp.onkeydown = e => {
+    if (e.key === 'Enter') { e.preventDefault(); submit(); }
+    else if (e.key === 'Escape') { e.preventDefault(); close(); }
+  };
+}
+
+export function deleteCurrentVariant() {
+  if (!canModifyCurCharMeta()) return setToast('内置「大壮」或在线示例不支持删除变体', true);
+  const vars = Array.isArray(CS.curSpec.variants) ? CS.curSpec.variants : [];
+  if (vars.length <= 1) return setToast('至少需要保留一套变体', true);
+  const delIdx = vars.findIndex(v => v.id === CS.curVariant);
+  if (delIdx < 0) return;
+  const target = vars[delIdx];
+  const delId = target.id;
+  const delName = target.name || delId;
+  const delDir = target.dir ? String(target.dir).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : '';
+  const sharedDir = delDir && vars.some((v, i) => i !== delIdx && String(v.dir || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') === delDir);
+
+  openConfirmDialog({
+    title: '删除变体',
+    html: `确定删除变体「<b>${escHtml(delName)}</b>」吗？该变体下的独立参数覆盖与专属素材引用将被移除，设置面板将自动回退到其余变体。`,
+    async onConfirm() {
+      try {
+        CS.curSpec.variants.splice(delIdx, 1);
+        for (const act of CS.curSpec.actions || []) {
+          if (act && act.skinOverrides && typeof act.skinOverrides === 'object' && Object.prototype.hasOwnProperty.call(act.skinOverrides, delId)) {
+            delete act.skinOverrides[delId];
+            if (!Object.keys(act.skinOverrides).length) act.skinOverrides = null;
+          }
+        }
+        const prefix = `${delId}::`;
+        for (const [k, item] of Array.from(editedAssets.entries())) {
+          if (k.startsWith(prefix)) {
+            if (!sharedDir && delDir && item && item.diskRelPath && String(item.diskRelPath).startsWith(delDir + '/')) {
+              pendingDeleteAssets.add(item.diskRelPath);
+            }
+            if (item && item.thumbUrl && String(item.thumbUrl).startsWith('blob:')) {
+              try { URL.revokeObjectURL(item.thumbUrl); } catch (_) {}
+            }
+            editedAssets.delete(k);
+          }
+        }
+        for (const k of Array.from(pendingRawBlobs.keys())) {
+          if (k.startsWith(prefix)) pendingRawBlobs.delete(k);
+        }
+        for (const k of Array.from(rawSourceBackup.keys())) {
+          if (k.startsWith(prefix)) rawSourceBackup.delete(k);
+        }
+        for (const k of Array.from(frameMatteMap.keys())) {
+          if (k.startsWith(prefix)) frameMatteMap.delete(k);
+        }
+        const nextVar = CS.curSpec.variants[0];
+        CS.curVariant = nextVar.id;
+        CS.compareOriginal = false;
+        CS.mattePreviewCache = { key: '', canvas: null };
+        CS.hoverSample = { key: '', canvas: null, data: null, w: 0, h: 0 };
+        mediaCache.clear();
+        renderSourceSelectors();
+        renderActionList();
+        await selectAction(CS.curActId, false);
+        updateExportBox();
+        if (canAutoSaveNow()) {
+          await saveAllChanges({ manual: false, silent: true });
+        } else {
+          markDirtyAndScheduleAutoSave({ historyKey: 'delete_variant' });
+        }
+        setToast(`已删除变体「${delName}」，已切回「${nextVar.name || nextVar.id}」`);
+      } catch (err) {
+        setToast('删除变体失败：' + (err && err.message ? err.message : err), true);
+      }
+    }
+  });
+}
+
 if ($('btnRenameChar')) $('btnRenameChar').onclick = openRenameDialog;
 if ($('btnNewChar')) $('btnNewChar').onclick = openNewCharDialog;
 if ($('btnDeleteChar')) $('btnDeleteChar').onclick = deleteCurrentCharacter;
+if ($('btnNewVariant')) $('btnNewVariant').onclick = openNewVariantDialog;
+if ($('btnDeleteVariant')) $('btnDeleteVariant').onclick = deleteCurrentVariant;
 if ($('btnGuide')) $('btnGuide').onclick = () => { $('guideModal').hidden = false; };
 if ($('btnGuideClose')) $('btnGuideClose').onclick = () => { $('guideModal').hidden = true; };
 if ($('btnGuideCloseX')) $('btnGuideCloseX').onclick = () => { $('guideModal').hidden = true; };
