@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.16');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.17');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -1232,6 +1232,61 @@ await test('回归测试：预览窗口模拟任务栏使用主屏真实高度�
   assert.ok(Math.abs(scNew - 0.08) < 1e-6, `未保存新角色应按自身有效高度换算缩放比例，期望 0.08 实际 ${scNew}`);
 
   assert.ok(!rendJs.includes('* 0.65, winTaskbarLogicalH'), 'renderer.js 不得用 0.65×画布高截断真实任务栏比例');
+});
+
+// 31. 回归测试（编辑器底层任务栏虚线、Win10/Win11默认任务栏高度识别、帧同步确认弹窗与按钮文案精简）
+await test('回归测试：编辑器底层任务栏联动虚线、Win10/Win11 默认任务栏高度、帧同步确认弹窗与按钮文案', async () => {
+  const { detectDefaultTaskbarLogicalHeight, resolveTaskbarLogicalHeight } = await import('../src/js/calibrator/state.js');
+  const rendJs = fs.readFileSync(path.join(root, 'src/js/calibrator/renderer.js'), 'utf8');
+  const mainJs = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  const histJs = fs.readFileSync(path.join(root, 'src/js/calibrator/history.js'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
+
+  // Win10 vs Win11 default taskbar logical height fallback
+  assert.strictEqual(detectDefaultTaskbarLogicalHeight({ platform: 'Windows', platformVersion: '10.0.0' }), 40, 'Win10 默认任务栏高度应为 40px');
+  assert.strictEqual(detectDefaultTaskbarLogicalHeight({ platform: 'Windows', platformVersion: '15.0.0' }), 48, 'Win11 默认任务栏高度应为 48px');
+  assert.strictEqual(resolveTaskbarLogicalHeight(null, null, 40), 40, '无工作区差值时应使用传入的系统默认高度 40px');
+  assert.strictEqual(resolveTaskbarLogicalHeight(null, null, 48), 48, '无工作区差值时应使用传入的系统默认高度 48px');
+
+  // Editor dashed taskbar line must be drawn BEFORE ctx.drawImage(mf.source, ...) (behind character)
+  const dashIdx = rendJs.indexOf('const taskbarBottomY = cay + taskbarWorldH * CS.zoom * v.dpr;');
+  const drawImgIdx = rendJs.indexOf('ctx.drawImage(mf.source, 0, 0, mf.w, mf.h);');
+  assert.ok(dashIdx > 0 && drawImgIdx > dashIdx, '编辑器任务栏联动虚线必须在绘制角色图层之前绘制（置于角色底层）');
+
+  // #btnSyncFrames must open confirm dialog before overwriting all frames
+  const syncBlock = mainJs.slice(mainJs.indexOf("$('btnSyncFrames').onclick"), mainJs.indexOf('export function allocUniqueActionFrameRel'));
+  assert.ok(syncBlock.includes('openConfirmDialog(') && syncBlock.includes('确认同步到全部帧'), '#btnSyncFrames 必须通过 openConfirmDialog 二次确认');
+
+  // Button label refinements
+  assert.ok(!histJs.includes('保存原装修改') && histJs.includes("CS.curSpec.builtin ? '保存'"), '内置角色保存按钮应改为「保存」');
+  assert.ok(html.includes('>动作属性</button>') && !html.includes('>动作属性…</button>'), '动作属性按钮应去掉省略号');
+});
+
+// 32. 回归测试（切换角色严禁触发自由落体与落地翻滚动画，包括在设置面板停留超过0.6秒后关闭或已在任务栏上切换角色）
+await test('回归测试：切换角色直接落位，绝不触发自由落体或落地翻滚动画', async () => {
+  const petMain = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
+  const petSeat = fs.readFileSync(path.join(root, 'src/js/pet/seat.js'), 'utf8');
+  const petState = fs.readFileSync(path.join(root, 'src/js/pet/state.js'), 'utf8');
+
+  assert.ok(petState.includes('skipNextSeatFall: false'), 'pet/state.js 必须初始化 skipNextSeatFall 状态');
+  assert.ok(petMain.includes('S.skipNextSeatFall = true;') && petMain.includes('S.noFallUntil = Math.max(S.noFallUntil || 0, now() + 2.0);'),
+    'pet/main.js 切换角色完成重载后必须设置 skipNextSeatFall 并延长 noFallUntil');
+  assert.ok(petSeat.includes("const wasOnTaskbar = !!(S.attached && S.attached.kind === 'taskbar');")
+    && petSeat.includes('const skipFall = !!S.skipNextSeatFall;')
+    && petSeat.includes('!wasOnTaskbar && !skipFall && now() >= (S.noFallUntil || 0)'),
+    'pet/seat.js 必须在已在任务栏或刚切换角色后彻底屏蔽自由落体/落地动画并直接落位');
+  assert.ok(petSeat.includes('if (cross || skipFall)'),
+    'pet/seat.js 刚切换角色后的首次落座应直接 moveWindow 落位，不播滑行或翻滚');
+});
+
+// 33. 回归测试（CI 必须随 v* tag 同步自动构建安卓 APK 并校验安卓版本号与镜像一致性）
+await test('回归测试：build-android.yml 随 v* tag 同步自动构建且 build-windows.yml 不跳过安卓校验', async () => {
+  const andYml = fs.readFileSync(path.join(root, '.github/workflows/build-android.yml'), 'utf8');
+  const winYml = fs.readFileSync(path.join(root, '.github/workflows/build-windows.yml'), 'utf8');
+  assert.ok(/on:\s*\n\s*push:\s*\n\s*tags:\s*\n\s*-\s*'v\*'/.test(andYml),
+    'build-android.yml 必须监听 push tags v* 同步自动构建安卓 APK');
+  assert.ok(!winYml.includes('SKIP_ANDROID_MIRROR'),
+    'build-windows.yml 不得跳过安卓镜像与版本号一致性校验');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);

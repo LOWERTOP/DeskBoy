@@ -267,6 +267,12 @@ export async function applyConfig(cfg, initial) {
   if (needReload) {
     S.reloading = true;
     S.slide = null;
+    S.skipNextSeatFall = true;
+    if (!firstLoad && S.phys) {
+      S.phys = null;
+      engine.phys = false;
+      engine.squashK = 0;
+    }
     S.maskForce = true;
     const prev = engine.act;
     try {
@@ -351,6 +357,8 @@ export async function applyConfig(cfg, initial) {
   }
   if (needReload) {
     S.reloading = false;
+    S.skipNextSeatFall = true;
+    S.noFallUntil = Math.max(S.noFallUntil || 0, now() + 2.0);
     if (engine._reloadResizeDeferred) engine.commitReloadCanvas();
   }
   if (needReload && !firstLoad) {
