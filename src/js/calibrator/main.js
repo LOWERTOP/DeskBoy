@@ -64,6 +64,10 @@ export async function appendPickedImageFiles(fileList) {
       // 原装多皮肤共用同一份动作清单:新动作素材存覆盖根目录,
       // 各皮肤解析时都能命中;存当前皮肤目录则切到其他皮肤图片丢失
       pendingRawBlobs.set(CS.curSpec.builtin ? rel : diskRel, rawBytes);
+      if (CS.curSpec.overrideFiles instanceof Set) {
+        CS.curSpec.overrideFiles.add(rel.toLowerCase());
+        CS.curSpec.overrideFiles.add(diskRel.toLowerCase());
+      }
     }
     frames.push({ file: rel, ax: null, ay: null, s: null, dur: null });
   }
@@ -1713,24 +1717,30 @@ if ($('btnBoxAngle0')) $('btnBoxAngle0').onclick = () => setActiveBoxAngle(0);
 if ($('eyeGroupSelect')) {
   $('eyeGroupSelect').onchange = () => {
     const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
-    if (!act || !CS.selectedBox || CS.selectedBox.kind !== 'eye') return;
-    const list = ensureEditableEyeList(act, CS.curFrameIdx);
-    if (!Array.isArray(list) || !list[CS.selectedBox.index]) return;
+    if (!act) return;
     const rawGrp = Number($('eyeGroupSelect').value);
     const grp = Number.isFinite(rawGrp) ? Math.max(0, Math.min(MAX_EYE_GROUPS - 1, Math.round(rawGrp))) : 0;
-    const prev = list[CS.selectedBox.index];
-    const deg = prev.length >= 5 && Number.isFinite(Number(prev[4])) ? Number(prev[4]) : 0;
-    const next = prev.slice(0, 4);
-    if (grp > 0) next.push(Math.abs(deg) >= 0.1 ? deg : 0, grp);
-    else if (Math.abs(deg) >= 0.1) next.push(deg);
-    list[CS.selectedBox.index] = next;
-    act.userEdited = true;
-    CS.previewBlinkCache = { key: '', canvas: null };
-    syncBoxAngleUI();
-    updateExportBox();
-    drawEditor();
-    drawPreviews();
-    markDirtyAndScheduleAutoSave({ historyKey: 'eye_group' });
+    if (CS.selectedBox && CS.selectedBox.kind === 'eye') {
+      const list = ensureEditableEyeList(act, CS.curFrameIdx);
+      if (Array.isArray(list) && list[CS.selectedBox.index]) {
+        const prev = list[CS.selectedBox.index];
+        const deg = prev.length >= 5 && Number.isFinite(Number(prev[4])) ? Number(prev[4]) : 0;
+        const next = prev.slice(0, 4);
+        if (grp > 0) next.push(Math.abs(deg) >= 0.1 ? deg : 0, grp);
+        else if (Math.abs(deg) >= 0.1) next.push(deg);
+        list[CS.selectedBox.index] = next;
+        act.userEdited = true;
+        CS.previewBlinkCache = { key: '', canvas: null };
+        syncMicroInputs();
+        updateExportBox();
+        drawEditor();
+        drawPreviews();
+        markDirtyAndScheduleAutoSave({ historyKey: 'eye_group' });
+        return;
+      }
+    }
+    // 未选中具体眼框时切换眼组下拉框，立即刷新该组绑定的眨眼间隔/闭眼时长数值
+    syncMicroInputs();
   };
 }
 if ($('btnDelSelBox')) $('btnDelSelBox').onclick = () => deleteSelectedBox();

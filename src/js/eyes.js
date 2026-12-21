@@ -384,6 +384,26 @@ export function eyeBoxGroup(rect) {
   return Number.isFinite(g) ? Math.max(0, Math.min(MAX_EYE_GROUPS - 1, Math.round(g))) : 0;
 }
 
+
+// 按眼组读取绑定的眨眼间隔与闭眼时长（组专属配置 > 动作默认配置 > 兜底默认），
+// 保证同一眼组内所有眼睛严格共用同一套参数与动画计时。
+export function resolveBlinkGroupTiming(blinkCfg, groupIdx = 0, fallbackGap = [2, 6], fallbackDur = [0.12, 0.30]) {
+  const gKey = String(Math.max(0, Math.min(MAX_EYE_GROUPS - 1, Math.round(Number(groupIdx) || 0))));
+  const groups = blinkCfg && blinkCfg.groups && typeof blinkCfg.groups === 'object' ? blinkCfg.groups : null;
+  const gCfg = groups ? (groups[gKey] || groups[Number(gKey)] || null) : null;
+  const rawGap = (gCfg && Array.isArray(gCfg.gap) && gCfg.gap.length >= 2)
+    ? gCfg.gap
+    : ((blinkCfg && Array.isArray(blinkCfg.gap) && blinkCfg.gap.length >= 2) ? blinkCfg.gap : fallbackGap);
+  const rawDur = (gCfg && Array.isArray(gCfg.dur) && gCfg.dur.length >= 2)
+    ? gCfg.dur
+    : ((blinkCfg && Array.isArray(blinkCfg.dur) && blinkCfg.dur.length >= 2) ? blinkCfg.dur : fallbackDur);
+  const g0 = Math.max(0.3, Number(rawGap[0]) || fallbackGap[0]);
+  const g1 = Math.max(g0, Number(rawGap[1]) || fallbackGap[1]);
+  const d0 = Math.max(0.05, Number(rawDur[0]) || fallbackDur[0]);
+  const d1 = Math.max(d0, Number(rawDur[1]) || fallbackDur[1]);
+  return { gap: [g0, g1], dur: [d0, d1] };
+}
+
 export function groupEyeBoxes(boxes) {
   if (!Array.isArray(boxes) || !boxes.length) return [];
   const buckets = new Map();

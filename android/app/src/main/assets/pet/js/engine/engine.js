@@ -7,7 +7,7 @@ import {
 } from '../config.js';
 import { BUILTIN_DAZHUANG, resolveAssetUrls, inferLegacyRefSize } from '../character.js';
 import { loadMediaFrames } from '../anim_decoder.js';
-import { buildClosedMap, buildClosedGroupsMap } from '../eyes.js';
+import { buildClosedMap, buildClosedGroupsMap, resolveBlinkGroupTiming } from '../eyes.js';
 import { computeAutoFit } from '../matting.js';
 
 import {
@@ -224,7 +224,9 @@ export class Engine {
         const effDur = (skinPose && Number.isFinite(Number(skinPose.dur)) && Number(skinPose.dur) > 0)
           ? Number(skinPose.dur) : f.dur;
         const urls = resolveAssetUrls(charSpec, variantId, effFile, urlOpts);
-        const media = await loadMediaFrames(urls, effFile, { staticOnly });
+        const isBundledAsset = urls.length > 0 && /^(?:\.\.\/src\/)?assets\//i.test(String(urls[0] || ''));
+        const frameStaticOnly = staticOnly && isBundledAsset;
+        const media = await loadMediaFrames(urls, effFile, { staticOnly: frameStaticOnly });
         if (!media || !media.frames.length) { missingFrames.push(`${act.id}:${effFile}`); continue; }
         for (const mf of media.frames) {
           const rawW = sourceWidth(mf.source);
@@ -1375,12 +1377,15 @@ export class Engine {
     if (!frame || (!frame.closedCanvas && !(frame.closedGroups && frame.closedGroups.length >= 2))) return false;
     if (frame.closedGroups && frame.closedGroups.length >= 2) {
       this.lastBlinkFire = now;
+      const meta = this.getActionMeta(this.act);
+      const bCfg = (this.getActionMeta(this.act) && this.getActionMeta(this.act).blink) || null;
       for (let i = 0; i < frame.closedGroups.length; i++) {
         const g = frame.closedGroups[i];
-        const st = this.blinkGroupStates.get(g.group) || { blinkT0: 0, blinkDur: BLINK_DUR[0], nextBlink: now + rand(BLINK_GAP[0], BLINK_GAP[1]) };
-        st.blinkDur = Math.max(dur, BLINK_DUR[0]);
+        const gt = resolveBlinkGroupTiming(bCfg, g.group, BLINK_GAP, BLINK_DUR);
+        const st = this.blinkGroupStates.get(g.group) || { blinkT0: 0, blinkDur: gt.dur[0], nextBlink: now + rand(gt.gap[0], gt.gap[1]) };
+        st.blinkDur = Math.max(dur, gt.dur[0]);
         st.blinkT0 = now + i * 0.06;
-        st.nextBlink = st.blinkT0 + rand(BLINK_GAP[0], BLINK_GAP[1]);
+        st.nextBlink = st.blinkT0 + rand(gt.gap[0], gt.gap[1]);
         this.blinkGroupStates.set(g.group, st);
       }
       this._dirty = true;
@@ -1683,9 +1688,14 @@ export class Engine {
     const blinkGap = Array.isArray(blinkCfg.gap) && blinkCfg.gap.length >= 2
       ? [Math.max(0.3, Number(blinkCfg.gap[0]) || BLINK_GAP[0]), Math.max(0.4, Number(blinkCfg.gap[1]) || BLINK_GAP[1])]
       : BLINK_GAP;
-    const blinkDur = Array.isArray(blinkCfg.dur) && blinkCfg.dur.length >= 2
+    const baseBlinkDur = Array.isArray(blinkCfg.dur) && blinkCfg.dur.length >= 2
       ? [Math.max(0.05, Number(blinkCfg.dur[0]) || 0.12), Math.max(0.06, Number(blinkCfg.dur[1]) || 0.30)]
       : BLINK_DUR; // 默认沿用先生修复的闭眼时长
+    const singleGroupId = (frame && Array.isArray(frame.closedGroups) && frame.closedGroups.length === 1)
+      ? frame.closedGroups[0].group : 0;
+    const singleTiming = resolveBlinkGroupTiming(blinkCfg, singleGroupId, blinkGap, baseBlinkDur);
+    const effSingleGap = singleTiming.gap;
+    const blinkDur = singleTiming.dur;
     if (this.blinkT0) {
       if (now - this.blinkT0 >= this.blinkDur) this.blinkT0 = 0;
     } else if (!this.dragging && !this.phys && !this.remind && !this.blend && hasClosed &&
@@ -1697,7 +1707,7 @@ export class Engine {
       if (!queued) {
         this.blinkDur = rand(blinkDur[0], blinkDur[1]);
         this.nextBlink = now + (Math.random() < 0.12
-          ? this.blinkDur + rand(0.14, 0.22) : rand(blinkGap[0], blinkGap[1]));
+          ? this.blinkDur + rand(0.14, 0.22) : rand(effSingleGap[0], effSingleGap[1]));
       }
     } else if (this.pendingBlink && !this.blend && !hasClosed) {
       this.pendingBlink = false; // 已切到无闭眼图动作，丢弃顺延请求
@@ -1712,14 +1722,16 @@ export class Engine {
       // 多角色分组异步眨眼：每组独立计时器，仅将各自闭眼贴片按曲线 alpha 叠加到睁眼底图上
       let anyBlinking = false;
       const activeOverlays = [];
+      const bCfg = blinkCfg;
       for (let gi = 0; gi < frame.closedGroups.length; gi++) {
         const g = frame.closedGroups[gi];
+        const gt = resolveBlinkGroupTiming(bCfg, g.group, blinkGap, blinkDur);
         let st = this.blinkGroupStates.get(g.group);
         if (!st) {
           st = {
             blinkT0: 0,
-            blinkDur: rand(blinkDur[0], blinkDur[1]),
-            nextBlink: now + rand(0.5 + gi * 0.6, Math.max(1.2, blinkGap[1]))
+            blinkDur: rand(gt.dur[0], gt.dur[1]),
+            nextBlink: now + rand(Math.min(gt.gap[0], 0.5 + gi * 0.6), Math.max(gt.gap[0], gt.gap[1]))
           };
           this.blinkGroupStates.set(g.group, st);
         }
@@ -1728,9 +1740,9 @@ export class Engine {
           if (now >= st.blinkT0 && now - st.blinkT0 >= st.blinkDur) st.blinkT0 = 0;
         } else if (!this.dragging && !this.phys && !this.remind && !this.blend && now >= st.nextBlink) {
           st.blinkT0 = now;
-          st.blinkDur = rand(blinkDur[0], blinkDur[1]);
+          st.blinkDur = rand(gt.dur[0], gt.dur[1]);
           st.nextBlink = now + (Math.random() < 0.12
-            ? st.blinkDur + rand(0.14, 0.22) : rand(blinkGap[0], blinkGap[1]));
+            ? st.blinkDur + rand(0.14, 0.22) : rand(gt.gap[0], gt.gap[1]));
         }
         if (st.blinkT0 && now >= st.blinkT0 && !this.blend) {
           const c = blinkCurve(clamp((now - st.blinkT0) / st.blinkDur, 0, 1));

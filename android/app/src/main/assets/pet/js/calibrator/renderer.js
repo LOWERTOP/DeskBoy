@@ -2,7 +2,7 @@
 import { normalizeManifest, resolveAssetUrls } from '../character.js';
 import { loadMediaFrames } from '../anim_decoder.js';
 import { sourceToCanvas } from '../matting.js';
-import { groupEyeBoxes, synthClosed, synthClosedGroupPatch } from '../eyes.js';
+import { groupEyeBoxes, resolveBlinkGroupTiming, synthClosed, synthClosedGroupPatch } from '../eyes.js';
 import { applyMicroRegionToCanvas } from '../shared/micro_motion.js';
 import { CS, clamp, drawInfiniteChecker, editedAssets, effectiveFrameParams, effectiveGrabPoint, frameMatteMap, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, sessionChars, syncViewportCanvasSize , $ } from './state.js';
 import { assetRootFor, getActionMedia } from './media.js';
@@ -445,10 +445,13 @@ export async function drawSeatPreview() {
             CS.previewBlinkCache={key:bKey,canvas:null,groups:patches};
           }
           const patches=CS.previewBlinkCache.groups||[];
-          const active=patches.filter((_,gIdx)=>{
-            const period=2.6+gIdx*0.47;
-            const phase=(tSec+gIdx*1.15)%period;
-            return phase>=period-0.36;
+          const active=patches.filter((pItem,gIdx)=>{
+            const gt=resolveBlinkGroupTiming(bl,pItem.group,[2,6],[0.12,0.30]);
+            const dur=clamp((gt.dur[0]+gt.dur[1])*0.5,0.06,1.5);
+            const gap=clamp((gt.gap[0]+gt.gap[1])*0.5,0.4,12);
+            const period=gap+dur;
+            const phase=(tSec+gIdx*0.83)%period;
+            return phase>=period-dur;
           });
           if (active.length) {
             const comp=sourceToCanvas(mf.source);
@@ -456,14 +459,20 @@ export async function drawSeatPreview() {
             for (const p of active) cctx.drawImage(p.canvas,0,0);
             drawSrc=comp;
           }
-        } else if ((tSec % 2.6) >= 2.2) {
-          const bKey=`${CS.curSpec.id}|${CS.curVariant}|${CS.curActId}|${cur.idx}|${JSON.stringify(effEyes)}`;
-          if (CS.previewBlinkCache.key!==bKey) {
-            const copy=sourceToCanvas(mf.source);
-            const refined=['glance','doze','phone','blank','surprise','huglegs','sniff','sitgrieve','scratch','footup','liechin','liehead','lieknee'].includes(CS.curActId) && (!act.frames||act.frames.length<=1);
-            CS.previewBlinkCache={key:bKey,canvas:synthClosed(copy,effEyes,true,refined)||null};
+        } else if (groups.length===1) {
+          const gt=resolveBlinkGroupTiming(bl,groups[0].group,[2,6],[0.12,0.30]);
+          const dur=clamp((gt.dur[0]+gt.dur[1])*0.5,0.06,1.5);
+          const gap=clamp((gt.gap[0]+gt.gap[1])*0.5,0.4,12);
+          const period=gap+dur;
+          if ((tSec % period) >= period - dur) {
+            const bKey=`${CS.curSpec.id}|${CS.curVariant}|${CS.curActId}|${cur.idx}|${JSON.stringify(effEyes)}`;
+            if (CS.previewBlinkCache.key!==bKey) {
+              const copy=sourceToCanvas(mf.source);
+              const refined=['glance','doze','phone','blank','surprise','huglegs','sniff','sitgrieve','scratch','footup','liechin','liehead','lieknee'].includes(CS.curActId) && (!act.frames||act.frames.length<=1);
+              CS.previewBlinkCache={key:bKey,canvas:synthClosed(copy,effEyes,true,refined)||null};
+            }
+            if (CS.previewBlinkCache.canvas) drawSrc=CS.previewBlinkCache.canvas;
           }
-          if (CS.previewBlinkCache.canvas) drawSrc=CS.previewBlinkCache.canvas;
         }
       }
     }
