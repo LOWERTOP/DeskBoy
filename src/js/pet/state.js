@@ -46,7 +46,7 @@ export const S = {
   musicOn: false, musicLoudT0: 0, musicLoudLast: 0, noteAt: 0, audioAt: 0,
   remind: null, lastKey: 0, hidden: false, autoHidden: false,
   clipText: '', clipAt: 0, followPausedUntil: 0,
-  seat: null, seatDirty: false, attached: null, dropHoldId: 0, snapHold: null, seatApplied: null, statSaveAt: 0, maskAt: 0, lastMask: null,
+  seat: null, seatDirty: false, skipNextSeatFall: false, attached: null, dropHoldId: 0, snapHold: null, seatApplied: null, statSaveAt: 0, maskAt: 0, lastMask: null,
   lastMaskAct: '', lastMaskScale: 0,
   lastRenderAt: 0, saveAt: 0, dirty: false,
   panelOpen: false, volAt: 0, lastVolume: null,

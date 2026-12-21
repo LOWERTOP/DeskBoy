@@ -221,7 +221,7 @@ export function updateSaveUI(mode = null) {
   const desktopCustom = isDesktopWritable();
   if (topBtn) {
     topBtn.textContent = desktopCustom
-      ? (CS.curSpec.builtin ? '保存原装修改' : (CS.curSpec.installed ? '保存修改' : '保存并安装'))
+      ? (CS.curSpec.builtin ? '保存' : (CS.curSpec.installed ? '保存修改' : '保存并安装'))
       : '保存草稿';
   }
   if (bottomBtn) {

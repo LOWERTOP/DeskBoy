@@ -185,6 +185,39 @@ export async function drawEditor() {
   ctx.closePath();
   ctx.stroke();
   ctx.restore();
+  const ax = Number.isFinite(f.ax) ? f.ax : Math.round(mf.w * 0.5);
+  const ay = Number.isFinite(f.ay) ? f.ay : Math.round(mf.h * 0.85);
+  const [cax, cay] = imgToCanvasPt(ax, ay);
+  // 锚点下方联动同色虚线（置于角色底层）：标示当前系统真实任务栏高度对应的底边位置
+  {
+    const realTaskbarLogicalH = Math.max(16, Number(CS.liveTaskbarLogicalH) || 48);
+    const charScaleRef = Math.max(0.005, resolvePreviewCharScale(CS.curSpec, CS.liveCfg));
+    const cvH = (CS.curSpec && CS.curSpec.canvas && CS.curSpec.canvas.height) || 560;
+    const taskbarWorldH = Math.min(Math.max(cvH, 200) * 4, realTaskbarLogicalH / charScaleRef);
+    const taskbarBottomY = cay + taskbarWorldH * CS.zoom * v.dpr;
+    if (Number.isFinite(taskbarBottomY) && taskbarBottomY > cay + 1) {
+      ctx.save();
+      ctx.strokeStyle = '#00f0ff';
+      ctx.globalAlpha = 0.72;
+      ctx.lineWidth = Math.max(1.2, 1.5 * v.dpr);
+      ctx.setLineDash([7 * v.dpr, 5 * v.dpr]);
+      ctx.beginPath();
+      ctx.moveTo(0, taskbarBottomY);
+      ctx.lineTo(c.width, taskbarBottomY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = `bold ${Math.round(11 * v.dpr)}px sans-serif`;
+      const tbLabel = `任务栏高度 ${Math.round(realTaskbarLogicalH)}px`;
+      const tw = ctx.measureText(tbLabel).width;
+      const lx = Math.max(8 * v.dpr, c.width - tw - 14 * v.dpr);
+      const ly = taskbarBottomY - 6 * v.dpr;
+      ctx.fillStyle = 'rgba(0,0,0,0.68)';
+      ctx.fillRect(lx - 4 * v.dpr, ly - 11 * v.dpr, tw + 8 * v.dpr, 15 * v.dpr);
+      ctx.fillStyle = '#00f0ff';
+      ctx.fillText(tbLabel, lx, ly);
+      ctx.restore();
+    }
+  }
   ctx.imageSmoothingEnabled = v.rawK < 2;
   ctx.save();
   ctx.translate(v.ox * v.dpr, v.oy * v.dpr);
@@ -194,9 +227,6 @@ export async function drawEditor() {
   ctx.drawImage(mf.source, 0, 0, mf.w, mf.h);
   ctx.restore();
 
-  const ax = Number.isFinite(f.ax) ? f.ax : Math.round(mf.w * 0.5);
-  const ay = Number.isFinite(f.ay) ? f.ay : Math.round(mf.h * 0.85);
-  const [cax, cay] = imgToCanvasPt(ax, ay);
   drawCrosshair(ctx, cax, cay, '#00f0ff', `锚点 (${ax}, ${ay})`);
   const gp = effectiveGrabPoint(act);
   if (gp) {
@@ -642,7 +672,10 @@ export function loadCharacterSpec(spec, labelInSession = null, sessionKey = null
   }
   CS.livePetScale = resolvePreviewCharScale(CS.curSpec, CS.liveCfg);
   refreshLivePetScale(CS.curSpec).then(() => {
-    if (CS.curSpec && CS.previewTab === 'seat') drawSeatPreview();
+    if (CS.curSpec) {
+      drawEditor();
+      if (CS.previewTab === 'seat') drawSeatPreview();
+    }
   }).catch(() => {});
   CS.curVariant = (preserveState && preserveState.variant && CS.curSpec.variants.some(v => v.id === preserveState.variant))
     ? preserveState.variant

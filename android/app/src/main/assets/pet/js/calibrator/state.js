@@ -114,7 +114,25 @@ export const CS = {
   apClosedDraft: null,
 };
 
-export function resolveTaskbarLogicalHeight(layout, screenFallback = null) {
+export function detectDefaultTaskbarLogicalHeight(envInfo = null) {
+  const platform = String(
+    (envInfo && envInfo.platform)
+    || (typeof navigator !== 'undefined' && navigator.userAgentData && navigator.userAgentData.platform)
+    || (typeof navigator !== 'undefined' && navigator.platform)
+    || ''
+  );
+  const platformVersion = String((envInfo && envInfo.platformVersion) || '');
+  if (/win/i.test(platform)) {
+    const major = parseInt(platformVersion.split('.')[0], 10);
+    if (Number.isFinite(major) && major > 0) {
+      // Chromium / WebView2 UA-CH 规范：platformVersion 主版本号 >= 13 为 Windows 11（默认 48px），1~12 为 Windows 10（默认 40px）
+      return major >= 13 ? 48 : 40;
+    }
+  }
+  return 48;
+}
+
+export function resolveTaskbarLogicalHeight(layout, screenFallback = null, defaultH = 48) {
   const mons = Array.isArray(layout && layout.monitors) ? layout.monitors : [];
   const pm = mons.find(m => m && m.primary) || mons[0] || null;
   if (pm && Number.isFinite(Number(pm.h)) && Number.isFinite(Number(pm.work_h))) {
@@ -134,7 +152,7 @@ export function resolveTaskbarLogicalHeight(layout, screenFallback = null) {
   }
   const fb = Number(screenFallback);
   if (Number.isFinite(fb) && fb >= 16 && fb <= 200) return Math.round(fb * 10) / 10;
-  return 48;
+  return Number.isFinite(Number(defaultH)) && Number(defaultH) >= 16 ? Number(defaultH) : 48;
 }
 
 export function resolvePreviewCharScale(spec, liveCfg = null) {
@@ -167,6 +185,15 @@ export async function refreshLivePetScale(spec = CS.curSpec) {
   const screenGap = (typeof window !== 'undefined' && window.screen && Number.isFinite(window.screen.height) && Number.isFinite(window.screen.availHeight))
     ? (window.screen.height - window.screen.availHeight)
     : null;
+  let osDefaultH = 48;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.userAgentData && typeof navigator.userAgentData.getHighEntropyValues === 'function') {
+      const hi = await navigator.userAgentData.getHighEntropyValues(['platform', 'platformVersion']);
+      osDefaultH = detectDefaultTaskbarLogicalHeight(hi);
+    } else {
+      osDefaultH = detectDefaultTaskbarLogicalHeight(null);
+    }
+  } catch (_) {}
   try {
     const t = typeof window !== 'undefined' ? window.__TAURI__ : null;
     if (t && t.core && typeof t.core.invoke === 'function') {
@@ -175,9 +202,9 @@ export async function refreshLivePetScale(spec = CS.curSpec) {
         t.core.invoke('get_layout'),
       ]);
       if (layoutRes.status === 'fulfilled' && layoutRes.value) {
-        CS.liveTaskbarLogicalH = resolveTaskbarLogicalHeight(layoutRes.value, screenGap);
+        CS.liveTaskbarLogicalH = resolveTaskbarLogicalHeight(layoutRes.value, screenGap, osDefaultH);
       } else {
-        CS.liveTaskbarLogicalH = resolveTaskbarLogicalHeight(null, screenGap);
+        CS.liveTaskbarLogicalH = resolveTaskbarLogicalHeight(null, screenGap, osDefaultH);
       }
       if (cfgRes.status === 'fulfilled') {
         const text = cfgRes.value;
@@ -193,7 +220,7 @@ export async function refreshLivePetScale(spec = CS.curSpec) {
       }
     }
   } catch (_) {}
-  CS.liveTaskbarLogicalH = resolveTaskbarLogicalHeight(null, screenGap);
+  CS.liveTaskbarLogicalH = resolveTaskbarLogicalHeight(null, screenGap, osDefaultH);
 }
 refreshLivePetScale();
 

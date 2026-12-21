@@ -1164,13 +1164,24 @@ $('frameSelect').onchange = async () => {
 $('btnSyncFrames').onclick = () => {
   const act = CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
-  const f = effectiveFrameParams(act, CS.curFrameIdx);
-  for (let i = 0; i < act.frames.length; i++) {
-    const slot = ensureWritableFrameParams(act, i);
-    slot.ax = f.ax; slot.ay = f.ay; slot.s = f.s;
+  if (!Array.isArray(act.frames) || act.frames.length <= 1) {
+    setToast('当前动作仅 1 帧，无需同步');
+    return;
   }
-  markDirtyAndScheduleAutoSave();
-  setToast('已把当前帧定位同步到本动作全部帧');
+  const f = effectiveFrameParams(act, CS.curFrameIdx);
+  openConfirmDialog({
+    title: '确认同步到全部帧',
+    html: `将把当前帧（第 <b>${CS.curFrameIdx + 1}</b> 帧）的锚点 <b>(${f.ax}, ${f.ay})</b> 与显示尺寸 <b>${f.s}</b> 同步到「<b>${escHtml(act.label || act.id)}</b>」的全部 <b>${act.frames.length}</b> 帧。<br>此操作会覆盖其他帧原有的定位参数，确定继续吗？`,
+    onConfirm: () => {
+      for (let i = 0; i < act.frames.length; i++) {
+        const slot = ensureWritableFrameParams(act, i);
+        slot.ax = f.ax; slot.ay = f.ay; slot.s = f.s;
+      }
+      markDirtyAndScheduleAutoSave();
+      drawPreviews();
+      setToast('已把当前帧定位同步到本动作全部帧');
+    }
+  });
 };
 
 export function allocUniqueActionFrameRel(actId, suffix = 'frame', ext = 'png') {
@@ -2030,6 +2041,9 @@ boot();
 // 切回角色助手窗口时，同步最新桌面角色大小与系统真实任务栏高度，确保预览比例始终准确
 window.addEventListener('focus', () => {
   refreshLivePetScale(CS.curSpec).then(() => {
-    if (CS.curSpec && CS.previewTab === 'seat') drawSeatPreview();
+    if (CS.curSpec) {
+      drawEditor();
+      if (CS.previewTab === 'seat') drawSeatPreview();
+    }
   }).catch(() => {});
 });
