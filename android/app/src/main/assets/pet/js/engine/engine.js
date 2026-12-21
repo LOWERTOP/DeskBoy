@@ -1976,17 +1976,18 @@ export class Engine {
       }
     }
     this._drawPortal(ctx, now);
-    if (this.zzzEnabled && eff.zzz && eff.zzz.enabled !== false
-      && !this.dragging && !this.phys) {
-      this._drawZzz(ctx, now, eff.zzz);
+    if (this.zzzEnabled && eff.zzz && !this.dragging && !this.phys) {
+      const zzzCfg = this._fxCfg('zzz');
+      if (zzzCfg.enabled !== false) this._drawZzz(ctx, now, zzzCfg);
     }
 
     // 拖拽晃动衰减 + 头晕星星
     if (this.dragging) {
       this.dragShake *= Math.exp(-dt * 4.5);
-      if (!eff.dizzy || eff.dizzy.enabled !== false) {
+      const dizzyCfg = this._fxCfg('dizzy');
+      if (dizzyCfg.enabled !== false) {
         const swingRatio = clamp(Math.abs(Math.sin(this.dragAngle * 0.5)) * 1.2 + Math.abs(this.dragOmega) / 5.0, 0, 1);
-        this._drawDizzy(ctx, now, 0.35 + 0.65 * Math.max(this.dragShake, swingRatio), eff.dizzy);
+        this._drawDizzy(ctx, now, 0.35 + 0.65 * Math.max(this.dragShake, swingRatio), dizzyCfg);
       }
     } else if (this.dragShake > 0.001 || Math.abs(this.dragAngle) > 0.001) {
       this.dragShake *= Math.exp(-dt * 12.0);

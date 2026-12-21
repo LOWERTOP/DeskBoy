@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.31');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.32');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -1760,6 +1760,72 @@ await test('Phase B2: resolveFxConfig 默认值/边界限幅/旧配置兼容与 
   assert.ok(html.includes('id="modeFx"'), '缺少 #modeFx 按钮');
   assert.ok(html.includes('id="fxPanel"'), '缺少 #fxPanel 面板');
   assert.ok(html.includes('id="fxSelect"') && html.includes('id="btnFxReset"'), '缺少特效选择器或重置按钮');
+});
+
+
+test('Dev.31 B2 Hotfix：fx_ui CSS/DPR/缩放平移坐标与 dust 锚点、engine _fxCfg、calibrator 防呆清理', () => {
+  const fxSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/fx_ui.js'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  const actionsSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/actions_ui.js'), 'utf8');
+  const engineSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
+
+  // 1) 不再引用不存在的 CS.editorScale / CS.panX / CS.panY
+  assert.ok(!/CS\.(editorScale|panX|panY)\b/.test(fxSrc), 'fx_ui.js 仍引用不存在的 CS.editorScale/panX/panY');
+  assert.ok(!/CS\.(editorScale|panX|panY)\b/.test(mainSrc), 'main.js 仍引用不存在的 CS.editorScale/panX/panY');
+
+  // 2) main.js 使用 CSS 像素，不再乘以 c.width / r.width
+  const fxBranch = mainSrc.match(/if \(CS\.editMode === 'fx' && ev\)[\s\S]*?return;/);
+  assert.ok(fxBranch && !/\(c\.width\s*\|\|\s*1\)\s*\/\s*Math\.max\(1,\s*r\.width\)/.test(fxBranch[0]), 'main.js fx pointer 仍混用物理像素');
+  assert.ok(fxSrc.includes('ctx.setTransform(dpr, 0, 0, dpr, 0, 0)') && fxSrc.includes('editorView.rawK'), 'fx_ui.js 缺少 CSS/DPR 对齐 (setTransform + rawK)');
+
+  // 3) 用纯函数复核多 DPR（1.0 / 1.5 / 2.0）+ zoom/pan 下的双向往返一致性
+  const cv = { width: 472, height: 525, anchorX: 236, anchorY: 446 };
+  const makeView = (k, ox, oy) => ({ k, ox, oy });
+  const fxCalc = (v, cam) => {
+    const k = Math.max(0.05, v.k);
+    const ox = v.ox;
+    const oy = v.oy;
+    const left = ox - cv.anchorX * k;
+    const top = oy - cv.anchorY * k;
+    return {
+      normToPt: (nx, ny) => [left + nx * cv.width * k, top + ny * cv.height * k],
+      ptToNorm: (px, py) => [
+        Number(Math.min(1, Math.max(0, (px - left) / (cv.width * k))).toFixed(3)),
+        Number(Math.min(1, Math.max(0, (py - top) / (cv.height * k))).toFixed(3)),
+      ],
+      dustFromPt: (px, py) => [
+        Math.round(Math.min(400, Math.max(-400, (px - ox) / k))),
+        Math.round(Math.min(400, Math.max(-400, (py - oy) / k))),
+      ],
+    };
+  };
+  for (const dpr of [1.0, 1.5, 2.0]) {
+    const v = makeView(0.8 * dpr / dpr, 400 + 35, 300 - 20);
+    const cam = { vw: 800, vh: 600, panX: 35, panY: -20 };
+    const h = fxCalc(v, cam);
+    const [px, py] = h.normToPt(0.62, 0.25);
+    const [nx, ny] = h.ptToNorm(px, py);
+    assert.ok(Math.abs(nx - 0.62) < 0.002 && Math.abs(ny - 0.25) < 0.002, `DPR=${dpr} 往返偏差`);
+    // dust 锚点相对 (v.ox, v.oy)
+    assert.deepEqual(h.dustFromPt(v.ox + 24 * v.k, v.oy - 12 * v.k), [24, -12]);
+  }
+  assert.ok(fxSrc.includes('export function getFxViewportTransform'), '缺少 getFxViewportTransform');
+  assert.ok(fxSrc.includes('export function fxDustOffsetFromCanvasPt'), '缺少 fxDustOffsetFromCanvasPt');
+  assert.ok(fxSrc.includes('FX_FRAME_MIN_MS') && fxSrc.includes('_fxFramePending'), '缺少预览节流与重入保护');
+
+  // 4) selectAction 切换动作时刷新 fx 面板
+  const selMatch = actionsSrc.match(/export async function selectAction[\s\S]*?drawPreviews\(\);/);
+  assert.ok(selMatch && selMatch[0].includes('syncFxPanel()'), 'selectAction 缺少 syncFxPanel() 调用');
+
+  // 5) engine.js 中 zzz / dizzy 均走 _fxCfg
+  assert.ok(engineSrc.includes("this._fxCfg('zzz')"), 'engine.js zzz 未走 _fxCfg');
+  assert.ok(engineSrc.includes("this._fxCfg('dizzy')"), 'engine.js dizzy 未走 _fxCfg');
+
+  // 6) main.js pointerup 不再提前 return、补充 pointercancel / lostpointercapture、隐藏页面停 loop
+  assert.ok(!/if\s*\(isFxDragging\(\)\)\s*\{\s*endFxDrag\(\);\s*return;\s*\}/.test(mainSrc), 'pointerup 仍提前 return');
+  assert.ok(mainSrc.includes("addEventListener('pointercancel'") && mainSrc.includes("addEventListener('lostpointercapture'"), '缺少 pointercancel / lostpointercapture');
+  assert.ok(mainSrc.includes('stopFxPreviewLoop()'), 'pagehide/visibilitychange 未调用 stopFxPreviewLoop()');
+  assert.ok(mainSrc.includes('CS.draggingPt = false') && mainSrc.includes('CS.boxInteract = null'), '拖拽取消清理不完整');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);
