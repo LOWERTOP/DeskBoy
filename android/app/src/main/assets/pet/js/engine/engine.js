@@ -912,7 +912,7 @@ export class Engine {
   }
 
   _mapHip(rawHip) {
-    const base = clamp(rawHip, 0.3, 0.9);
+    const base = clamp(rawHip, 0.05, 0.98);
     const oc = this._origCanvas;
     if (!oc || (!oc.padT && !oc.padB)) return base;
     return clamp((base * oc.H + oc.padT) / Math.max(1, this.CH), 0.05, 0.98);

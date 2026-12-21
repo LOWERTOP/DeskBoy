@@ -226,6 +226,35 @@ export function pickUserLoopAction(preferred) {
   return engine.resolveBinding('default') || 'glance';
 }
 
+function waitViewportMatch(targetCssW, targetCssH, sizeChanged, timeoutMs = 140) {
+  if (typeof window === 'undefined' || !bridge.isDesktop()) return Promise.resolve();
+  const raf = typeof requestAnimationFrame === 'function'
+    ? fn => requestAnimationFrame(fn)
+    : fn => setTimeout(fn, 16);
+  const tw = Math.max(1, Math.round(targetCssW));
+  const th = Math.max(1, Math.round(targetCssH));
+  const matches = () => Math.abs((window.innerWidth || 0) - tw) <= 2
+    && Math.abs((window.innerHeight || 0) - th) <= 2;
+  if (!sizeChanged || matches()) {
+    return new Promise(res => raf(() => res()));
+  }
+  return new Promise(resolve => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      window.removeEventListener('resize', onResize);
+      clearTimeout(timer);
+      raf(() => resolve());
+    };
+    const onResize = () => {
+      if (matches()) finish();
+    };
+    window.addEventListener('resize', onResize);
+    const timer = setTimeout(finish, timeoutMs);
+  });
+}
+
 export async function applyConfig(cfg, initial) {
   const pet = cfg.pet;
   const charSpec = registry.get(pet.character || 'dazhuang');
@@ -369,12 +398,18 @@ export async function applyConfig(cfg, initial) {
     }
   } else if (!firstLoad) {
     const newLay = layoutNow();
-    if (newLay.W !== oldLay.W || newLay.H !== oldLay.H
-      || Math.abs((newLay.anchorX || 0) - (oldLay.anchorX || 0)) > 0.01
-      || Math.abs(newLay.anchorY - oldLay.anchorY) > 0.01) {
+    const sizeChanged = Math.abs(newLay.W - oldLay.W) > 0.5 || Math.abs(newLay.H - oldLay.H) > 0.5;
+    const anchorChanged = Math.abs((newLay.anchorX || 0) - (oldLay.anchorX || 0)) > 0.01
+      || Math.abs(newLay.anchorY - oldLay.anchorY) > 0.01;
+    if (sizeChanged || anchorChanged) {
       const rectP = applyResizeKeepAnchor(oldLay, oldScale);
       if (needReload && rectP && typeof rectP.then === 'function') {
         await rectP.catch(() => {});
+        // 等待 WebView2 视口与原生 SetWindowPos 同步落定再提交画布，杜绝 DWM 拉伸导致的瞬间放大缩小与漂移
+        const dpr = engine.dpr || 1;
+        const webDpr = engine._webDpr || dpr;
+        const cssK = dpr / webDpr;
+        await waitViewportMatch(newLay.W * cssK, newLay.H * cssK, sizeChanged);
       }
     }
   }

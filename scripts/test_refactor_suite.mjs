@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.19');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.20');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -1410,6 +1410,24 @@ await test('回归测试：切换角色/皮肤阻断后台动作与轮询竞态�
     '仅当原本确实坐在普通窗口上且落差显著时才触发自由落体与着地动画');
   assert.ok(engJs.includes("m.category !== 'trigger'"),
     'pickNext 回退池不得包含 trigger 类触发动作（如跌落/着地/挣扎）');
+});
+
+
+// 37. 回归测试（Dev.20：切换角色/皮肤等待 WebView2 视口同步落定再提交画布、锚点坐标选屏、_mapHip 保留 [0.05, 0.98] 脚底锚点）
+await test('回归测试：切换角色/皮肤等待视口同步防拉伸缩放、锚点选屏对齐、_mapHip 不截断脚底锚点', async () => {
+  const petMain = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
+  const petGeom = fs.readFileSync(path.join(root, 'src/js/pet/geometry.js'), 'utf8');
+  const engSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
+
+  assert.ok(petMain.includes('function waitViewportMatch(')
+    && petMain.includes('await waitViewportMatch(newLay.W * cssK, newLay.H * cssK, sizeChanged);'),
+    'pet/main.js 切换角色/皮肤改变窗口尺寸后必须等待 WebView2 视口同步再 commitReloadCanvas');
+  assert.ok(petMain.indexOf('await waitViewportMatch(') < petMain.indexOf('engine.commitReloadCanvas()'),
+    'waitViewportMatch 必须在 commitReloadCanvas 之前执行');
+  assert.ok(petGeom.includes('const mon = monitorAt(ax, anchorY);'),
+    'applyResizeKeepAnchor 必须按真实锚点坐标 (ax, anchorY) 选取显示器缩放');
+  assert.ok(engSrc.includes('const base = clamp(rawHip, 0.05, 0.98);'),
+    'Engine._mapHip 必须与 load() 保持一致的 [0.05, 0.98] 钳制区间，不得截断脚底锚点');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);

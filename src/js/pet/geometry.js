@@ -147,7 +147,8 @@ export function clampToVisibleMonitors(x, y, logLay) {
   const s0 = S.coordScale || 1;
   const padL = lay.padL || 0;
   const baseW = lay.baseW || lay.W;
-  const m = monitorAt(x + (padL + baseW * 0.5) * s0, y + seatAnchorY(lay, s0));
+  const anchorXOff = Number.isFinite(lay.anchorX) ? lay.anchorX : (padL + baseW * 0.5);
+  const m = monitorAt(x + anchorXOff * s0, y + seatAnchorY(lay, s0));
   const s = m.scale || s0;
   const a = bodyRect(x, y, lay, s);
   const anchor = y + seatAnchorY(lay, s);
@@ -241,19 +242,19 @@ export function seatBottomY(work, lay, s) {
 
 export function applyResizeKeepAnchor(oldLay, oldScale) {
   const newLay = layoutNow();
-  const mon = monitorAt(S.x, S.y, oldLay.W * oldScale, oldLay.H * oldScale);
-  const newScale = mon.scale || oldScale || 1;
-  S.coordScale = newScale;
-  const oldAnchorY = seatAnchorY(oldLay, oldScale);
-  const newAnchorY = seatAnchorY(newLay, newScale);
   const oldAnchorXOff = Number.isFinite(oldLay.anchorX)
     ? oldLay.anchorX * oldScale
     : ((oldLay.padL || 0) + (oldLay.baseW || oldLay.W) * 0.5) * oldScale;
+  const oldAnchorY = seatAnchorY(oldLay, oldScale);
+  const ax = S.x + oldAnchorXOff;
+  const anchorY = S.y + oldAnchorY;
+  const mon = monitorAt(ax, anchorY);
+  const newScale = mon.scale || oldScale || 1;
+  S.coordScale = newScale;
   const newAnchorXOff = Number.isFinite(newLay.anchorX)
     ? newLay.anchorX * newScale
     : ((newLay.padL || 0) + (newLay.baseW || newLay.W) * 0.5) * newScale;
-  const ax = S.x + oldAnchorXOff;
-  const anchorY = S.y + oldAnchorY;
+  const newAnchorY = seatAnchorY(newLay, newScale);
   const [nx, ny] = clampToVisibleMonitors(ax - newAnchorXOff, anchorY - newAnchorY, newLay);
   S.x = nx;
   S.y = ny;
