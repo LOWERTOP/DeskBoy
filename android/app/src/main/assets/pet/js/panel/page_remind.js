@@ -98,7 +98,7 @@ export function briefly(scope, pageName) {
   // 占位：为提醒页预留滚动位置等行为
   if (pageName === 'remind') {
     const ta = scope.querySelector('#rem-text');
-    if (ta) ta.scrollIntoView({ block: 'nearest' });
+    // 取消自动滚动跳转，保持当前视图位置
   }
 }
 

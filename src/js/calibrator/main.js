@@ -1202,10 +1202,14 @@ export async function replaceCurrentImageFile(file) {
   const newRel = ensureProxyExt(oldRel);
   const diskNew = ensureProxyExt(resolveDiskRelPath(CS.curSpec, CS.curVariant, oldRel, prevRaw ? prevRaw.loadedUrl : ''));
 
+  const firstDur = (decoded.frames.length > 1 && decoded.frames[0].dur)
+    ? decoded.frames[0].dur
+    : (effectiveFrameDur(act, safeIdx) || act.frameDur || 0.24);
+  if (decoded.frames.length > 1) f.dur = firstDur;
   const backupPayload = {
     origRel: newRel,
     diskRelPath: diskNew,
-    frames: [{ source: canvas, w: canvas.width, h: canvas.height, dur: effectiveFrameDur(act, safeIdx) || act.frameDur || 0.24 }]
+    frames: [{ source: canvas, w: canvas.width, h: canvas.height, dur: firstDur }]
   };
   rawSourceBackup.set(assetKey(CS.curVariant, newRel), backupPayload);
   if (oldRel !== newRel) rawSourceBackup.delete(assetKey(CS.curVariant, oldRel));
@@ -1348,6 +1352,56 @@ export async function replaceCurrentImageFile(file) {
     if (!Number.isFinite(slot.s)) slot.s = fit.s;
   }
 
+  // 若选中的是多帧动图（多帧 WebP / 多帧 GIF），将其余帧一并展开插入到当前帧之后，不再压成单帧
+  if (decoded.frames.length > 1) {
+    const baseSlot = effectiveFrameParams(act, safeIdx);
+    const extraFrames = [];
+    for (let fi = 1; fi < decoded.frames.length; fi++) {
+      const mf = decoded.frames[fi];
+      const fCanvas = normalizeToRuntimeProxy(sourceToCanvas(mf.source), RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD).canvas;
+      const fProxy = await canvasToRuntimeProxyBytes(fCanvas);
+      const fBytes = fProxy.bytes;
+      const fUrl = blobUrlFromBytes(fBytes, fProxy.mime);
+      const fRel = allocUniqueActionFrameRel(act.id, 'imp', fProxy.ext);
+      const fDisk = resolveDiskRelPath(CS.curSpec, CS.curVariant, fRel);
+      const fDur = mf.dur || act.frameDur || 0.24;
+      rawSourceBackup.set(assetKey(CS.curVariant, fRel), {
+        origRel: fRel,
+        diskRelPath: fDisk,
+        frames: [{ source: fCanvas, w: fCanvas.width, h: fCanvas.height, dur: fDur }]
+      });
+      editedAssets.set(assetKey(CS.curVariant, fRel), {
+        relFile: fRel,
+        diskRelPath: fDisk,
+        origRel: fRel,
+        canvas: fCanvas,
+        thumbUrl: fUrl,
+        pngBytes: fBytes,
+        savedToDisk: false,
+        savedDraft: false
+      });
+      if (CS.curSpec.blobMap instanceof Map) {
+        CS.curSpec.blobMap.set(fRel, fUrl);
+        CS.curSpec.blobMap.set(fRel.toLowerCase(), fUrl);
+        if (fDisk !== fRel) {
+          CS.curSpec.blobMap.set(fDisk, fUrl);
+          CS.curSpec.blobMap.set(fDisk.toLowerCase(), fUrl);
+        }
+      }
+      if (CS.curSpec.rawFileMap instanceof Map) CS.curSpec.rawFileMap.set(fRel, fBytes);
+      extraFrames.push({
+        file: fRel,
+        ax: baseSlot.ax,
+        ay: baseSlot.ay,
+        s: baseSlot.s,
+        dur: fDur,
+        noLegacyRef: true,
+        proxySize: RUNTIME_PROXY_SIZE
+      });
+    }
+    act.frames.splice(safeIdx + 1, 0, ...extraFrames);
+  }
+
   mediaCache.clear();
   if (CS.matteOpen) loadMatteStateForCurrentFrame(canvas, false);
   else syncMatteStatusBadge();
@@ -1361,10 +1415,13 @@ export async function replaceCurrentImageFile(file) {
   // 自动保存会清媒体缓存并 bump rev：保存落定后再重绘一次，
   // 避免闪屏后停留在空白/旧帧（drawEditor 本身离屏原子贴回、失败保留上一帧）
   setTimeout(() => { drawEditor(); drawPreviews(); }, 900);
-  const multiTip = decoded.frames.length > 1 ? '（动图取首帧；如需追加全部帧请点「导入帧」）' : '';
   const fmtLabel = proxy.ext === 'webp' ? 'WebP 代理' : 'PNG 回退代理';
   const normTip = normRes.normalized ? ` · ${RUNTIME_SAFE_PAD}px 安全留白` : '';
-  setToast(`已替换当前帧图片（${canvas.width}×${canvas.height} · ${fmtLabel}${normTip}）${multiTip}`);
+  if (decoded.frames.length > 1) {
+    setToast(`已导入多帧动图（共 ${decoded.frames.length} 帧 · ${canvas.width}×${canvas.height} · ${fmtLabel}${normTip}）`);
+  } else {
+    setToast(`已替换当前帧图片（${canvas.width}×${canvas.height} · ${fmtLabel}${normTip}）`);
+  }
 }
 
 export async function importFramesToCurrentAction(fileList) {

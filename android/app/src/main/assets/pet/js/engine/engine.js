@@ -1,6 +1,7 @@
 // 渲染引擎：多角色/多帧/动图合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
 import {
-  HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, PET_MIN_RENDER_PX, PET_MAX_RENDER_PX, effectiveMinScaleForCanvas, effectiveMaxScaleForCanvas, DWELL, DEFAULT_SKIN,
+  HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, SIZE_MIN, SIZE_MAX, DEFAULT_SIZE,
+  resolveCharEffectiveMetrics, sizeToScale, scaleToSize, effectiveScaleBoundsForMetrics, DWELL, DEFAULT_SKIN,
   STRUGGLE_GRAB_BY_SKIN, EYE_FIXED, EYE_FIXED_BY_SKIN, POSE_LAYOUT, POSE_LAYOUT_BY_SKIN,
   MICRO_MOTION, MICRO_MOTION_BY_SKIN
 } from '../config.js';
@@ -49,8 +50,11 @@ export class Engine {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.scale = DEFAULT_SCALE;
-    this.minScale = effectiveMinScaleForCanvas(POSE_CANVAS, PET_MIN_RENDER_PX);
-    this.maxScale = effectiveMaxScaleForCanvas(POSE_CANVAS, PET_MAX_RENDER_PX);
+    this.defaultEffectiveH = 480;
+    this.defaultEffectiveW = POSE_CANVAS.W;
+    const initBounds = effectiveScaleBoundsForMetrics({ effH: this.defaultEffectiveH, effW: this.defaultEffectiveW });
+    this.minScale = initBounds.minSc;
+    this.maxScale = initBounds.maxSc;
     this.dpr = 1;
     this.ps = DEFAULT_SCALE;
     this.scaleCache = new Map();
@@ -534,20 +538,7 @@ export class Engine {
     if (Number.isFinite(opts.targetHip)) {
       this.hip = this._mapHip(opts.targetHip);
     }
-    // 按角色基准画布尺寸约束缩放范围（单边保持在 [PET_MIN_RENDER_PX=120px, PET_MAX_RENDER_PX=768px]）
-    const baseMaxDimCanvas = this._origCanvas
-      ? { width: this._origCanvas.W, height: this._origCanvas.H }
-      : { width: this.CW, height: this.CH };
-    this.minScale = effectiveMinScaleForCanvas(baseMaxDimCanvas, PET_MIN_RENDER_PX);
-    this.maxScale = Math.max(
-      this.minScale,
-      Math.min(
-        this._androidMaxScale || SCALE_MAX,
-        effectiveMaxScaleForCanvas(baseMaxDimCanvas, PET_MAX_RENDER_PX)
-      )
-    );
-    const desiredScale = Number.isFinite(opts.targetScale) ? opts.targetScale : this.scale;
-    this.scale = clamp(desiredScale, this.minScale, Math.min(SCALE_MAX, this.maxScale));
+    // 先完成帧编译，再基于默认动作的实际非透明有效高度计算绝对大小标尺（见帧编译后段）
 
     const drawTransformed = (ctx2, src, sw, sh, rf) => {
       const { iw, ih, s, ax, ay, rot, flipX, flipY } = rf;
@@ -632,6 +623,46 @@ export class Engine {
       }
       this.actionFrames.set(act.id, compiledFrames);
     }
+
+    // 测量默认动作的实际有效（非透明）像素高度与宽度作为绝对大小标尺（10 = 40px Win10 任务栏高度）
+    const defActId = this.defaultActionId();
+    const defCanvas = this.sprites.get(defActId) || this.sprites.values().next().value || null;
+    let measuredH = 0, measuredW = 0;
+    if (defCanvas && defCanvas.width > 0 && defCanvas.height > 0) {
+      try {
+        const dctx = defCanvas.getContext('2d', { willReadFrequently: true });
+        const dimg = dctx.getImageData(0, 0, defCanvas.width, defCanvas.height).data;
+        let minX = defCanvas.width, minY = defCanvas.height, maxX = -1, maxY = -1;
+        for (let y = 0; y < defCanvas.height; y++) {
+          const row = y * defCanvas.width * 4;
+          for (let x = 0; x < defCanvas.width; x++) {
+            if (dimg[row + x * 4 + 3] >= 16) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+            }
+          }
+        }
+        if (maxY >= minY && maxX >= minX) {
+          measuredH = maxY - minY + 1;
+          measuredW = maxX - minX + 1;
+        }
+      } catch (_) {}
+    }
+    const fbMetrics = resolveCharEffectiveMetrics(charSpec);
+    this.defaultEffectiveH = measuredH > 0 ? measuredH : fbMetrics.effH;
+    this.defaultEffectiveW = measuredW > 0 ? measuredW : fbMetrics.effW;
+    const effBounds = effectiveScaleBoundsForMetrics({ effH: this.defaultEffectiveH, effW: this.defaultEffectiveW });
+    this.minScale = effBounds.minSc;
+    this.maxScale = Math.max(
+      this.minScale,
+      Math.min(this._androidMaxScale || SCALE_MAX, effBounds.maxSc)
+    );
+    const desiredScale = Number.isFinite(Number(opts.targetSize))
+      ? sizeToScale(Number(opts.targetSize), { effH: this.defaultEffectiveH, effW: this.defaultEffectiveW })
+      : (Number.isFinite(opts.targetScale) ? opts.targetScale : this.scale);
+    this.scale = clamp(desiredScale, this.minScale, Math.min(SCALE_MAX, this.maxScale));
 
     this._buildSig();
     this.legBoxCache.clear();
@@ -833,6 +864,23 @@ export class Engine {
     const speed = Math.hypot(vx, vy);
     this.dragShake = clamp(Math.max(this.dragShake * 0.85, speed / 2200), 0, 1);
     this._dirty = true;
+  }
+
+  getEffectiveMetrics() {
+    return {
+      effH: Math.max(1, this.defaultEffectiveH || 480),
+      effW: Math.max(1, this.defaultEffectiveW || this.CW || POSE_CANVAS.W)
+    };
+  }
+
+  getDisplaySize() {
+    return scaleToSize(this.scale, this.getEffectiveMetrics());
+  }
+
+  setSize(size) {
+    const sc = sizeToScale(size, this.getEffectiveMetrics());
+    this.setScale(sc);
+    return this.scale;
   }
 
   setScale(scale) {
@@ -1578,7 +1626,7 @@ export class Engine {
     if (frame0 && frame0.closedCanvas && now >= this.nextBlink) return true;
     const meta = this.getActionMeta(this.act);
     const eff = (meta && meta.effects) || {};
-    if (eff.legSwing || eff.blush?.enabled || eff.hugSway?.enabled) return true;
+    if (eff.legSwing || eff.blush?.enabled) return true;
     if (eff.shyScratch?.enabled) return true;
     const microCfg0 = this._effMicroCfg(meta, eff.microMotion, 0);
     if (microCfg0 && microCfg0.enabled !== false) {
@@ -1823,11 +1871,8 @@ export class Engine {
       st.drawImage(this.scratch, 0, 0);
       st.restore();
     }
-    // 鼠标摇晃不再驱动身体抖动；只保留「委屈抱腿」自身的轻晃
-    let sway = 0;
-    if (eff.hugSway && eff.hugSway.enabled && !this.dragging && !this.phys) {
-      sway = Math.sin(now * 2.4) * 1.6 + Math.sin(now * 5.1) * 0.5;
-    }
+    // 取消个别动作（如委屈类动作）的整体晃动效果，保持画面稳定
+    const sway = 0;
     const tilt = this.peekTilt || 0;
     this._lastRenderSway = sway;
     this._lastRenderTilt = tilt;

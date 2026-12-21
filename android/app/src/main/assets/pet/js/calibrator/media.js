@@ -1,4 +1,4 @@
-import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, WEBP_ENCODE_QUALITY, STATIC_COMPRESSIBLE_EXT_RE, ensurePngExt, ensureWebpExt, isWebpBytes } from './webp_utils.js';
+import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, WEBP_ENCODE_QUALITY, STATIC_COMPRESSIBLE_EXT_RE, ensurePngExt, ensureWebpExt, isWebpBytes, isGifBytes, isAnimatedWebpBytes, isAnimatedImageBytes } from './webp_utils.js';
 // 角色助手：媒体加载、不可变原图备份、抠图缓存与 GIF 多帧展开
 import { resolveAssetUrls, inferLegacyRefSize } from '../character.js';
 import { loadMediaFrames } from '../anim_decoder.js';
@@ -226,7 +226,7 @@ export async function getActionMedia(spec, variantId, act, allowLiveMatte = true
 // 其余变体回落到各自按皮肤表,不再继承首个变体的调整。
 
 // ---------------- 抠图交互、多帧 GIF 展开与批量应用 ----------------
-export { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, WEBP_ENCODE_QUALITY, STATIC_COMPRESSIBLE_EXT_RE, ensurePngExt, ensureWebpExt, isWebpBytes };
+export { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, WEBP_ENCODE_QUALITY, STATIC_COMPRESSIBLE_EXT_RE, ensurePngExt, ensureWebpExt, isWebpBytes, isGifBytes, isAnimatedWebpBytes, isAnimatedImageBytes };
 
 
 export async function canvasToRuntimeProxyBytes(canvas, quality = WEBP_ENCODE_QUALITY) {
@@ -268,6 +268,10 @@ export async function transcodeBytesToWebp(rawBytesOrBlob, { maxSide = 0, qualit
   if (!bytes.length) return null;
 
   const alreadyWebp = isWebpBytes(bytes);
+  // 多帧动态 WebP 必须原样保留，绝不经由 new Image() + canvas 压扁成单帧静图
+  if (alreadyWebp && isAnimatedWebpBytes(bytes)) {
+    return { bytes, mime: 'image/webp', ext: 'webp', transcoded: false, animated: true };
+  }
   if (alreadyWebp && !maxSide && !forceReencode) {
     return { bytes, mime: 'image/webp', ext: 'webp', transcoded: false };
   }

@@ -99,10 +99,6 @@ export function renderSetup() {
       const ringEl = scope.querySelector('#ring-section');
       if (ringEl) {
         ringView.bind(ringEl);
-        if (PS.scrollToRingAfterRender) {
-          PS.scrollToRingAfterRender = false;
-          setTimeout(() => ringEl.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
-        }
       }
       bindSwitches(scope, (tag, val) => {
         PS.cfg.pet[tag] = val ? 1 : 0;

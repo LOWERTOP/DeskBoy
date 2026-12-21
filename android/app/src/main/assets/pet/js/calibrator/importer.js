@@ -4,7 +4,7 @@ import { computeOpaqueBounds, computeAutoFit } from '../matting.js';
 import { normalizeRefCanvas } from '../shared/math.js';
 import { unwrapTopFolder } from '../shared/zip.js';
 import { IMAGE_EXT_RE, allocateUniqueCharMeta, clamp, guessBindingSlot, sanitizeId, setToast, splitFrameStem } from './state.js';
-import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, STATIC_COMPRESSIBLE_EXT_RE, blobUrlFromBytes, canvasToRuntimeProxyBytes, ensurePngExt, ensureWebpExt, transcodeBytesToWebp } from './media.js';
+import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, STATIC_COMPRESSIBLE_EXT_RE, blobUrlFromBytes, canvasToRuntimeProxyBytes, ensurePngExt, ensureWebpExt, isAnimatedWebpBytes, transcodeBytesToWebp } from './media.js';
 
 export function sanitizeImportedManifest(manifest, blobMap) {
   let repaired = false;
@@ -293,6 +293,7 @@ export async function compressRemainingStaticAssetsToWebp(manifestJson, blobMap,
     if (skipLower.has(dp.toLowerCase())) continue;
     const rawBytes = await readRawBytes(rawItem);
     if (!rawBytes || !rawBytes.length) continue;
+    if (isAnimatedWebpBytes(rawBytes)) continue;
     const res = await transcodeBytesToWebp(rawBytes, { maxSide: RUNTIME_PROXY_SIZE });
     if (!res) continue;
     if (res.ext !== 'webp') {
@@ -401,6 +402,8 @@ export async function normalizeImportedPack(manifestJson, blobMap, rawFileMap) {
   let firstSizeKey = '';
   for (const diskPath of diskToEntries.keys()) {
     const rawItem = rawFileMap.get(diskPath);
+    const rawBytesCheck = await readRawBytes(rawItem);
+    if (rawBytesCheck && isAnimatedWebpBytes(rawBytesCheck)) continue;
     const existingUrl = blobMap.get(diskPath) || blobMap.get(diskPath.toLowerCase()) || '';
     const dec = await decodeStaticFileToCanvas(rawItem, existingUrl);
     if (!dec) continue;

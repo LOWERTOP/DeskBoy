@@ -3,7 +3,7 @@ import { bridge } from '../bridge.js';
 import {
   loadConfig, serializeConfig, getActiveCharState, setActiveCharState,
   actionLabelFor, fmtDuration, SKINS, SKIN_DIRS, DEFAULT_SKIN, todayStr,
-  SCALE_MIN, SCALE_MAX, PET_MIN_RENDER_PX, PET_MAX_RENDER_PX, effectiveMinScaleForCanvas, effectiveMaxScaleForCanvas
+  SIZE_MIN, SIZE_MAX, DEFAULT_SIZE, SIZE_PX_PER_UNIT, resolveCharEffectiveMetrics, sizeToScale
 } from '../config.js';
 import {
   BUILTIN_DAZHUANG, BINDING_SLOTS, CharacterRegistry,
@@ -20,7 +20,8 @@ export const PAGES = [
 export const HOVER_PREVIEW_DELAY = 600;
 
 export const PS = {
-  scrollToRingAfterRender: false,
+  scrollByPage: Object.create(null),
+  lastRenderedPage: '',
   cfg: null,
   registry: new CharacterRegistry(),
   activeChar: BUILTIN_DAZHUANG,
@@ -116,6 +117,7 @@ export function syncActiveChar() {
   if (PS.cfg) {
     PS.cfg.pet.character = PS.activeChar.id;
     PS.charState = getActiveCharState(PS.cfg, PS.activeChar);
+    PS.cfg.pet.size = PS.charState.size;
     PS.cfg.pet.scale = PS.charState.scale;
     PS.cfg.pet.hip = PS.charState.hip;
     PS.cfg.pet.skin = PS.charState.variant;
@@ -367,7 +369,6 @@ export function switchPage(p) {
   }
   if (p === 'ring') {
     PS.page = 'setup';
-    PS.scrollToRingAfterRender = true;
   } else if (p === 'help') {
     PS.page = 'setup';
     render();
@@ -383,6 +384,18 @@ export async function render() {
   if (!PS.cfg) return;
   if (PS.endHoverPreview) PS.endHoverPreview();
   PS.endHoverPreview = null;
+  // 保留当前滚动位置，取消所有设置项点击重绘后自动返回顶端的行为
+  const prevContent = PS.rootEl && PS.rootEl.querySelector('#content');
+  const prevTop = prevContent ? prevContent.scrollTop : 0;
+  const prevLeft = prevContent ? prevContent.scrollLeft : 0;
+  const prevActList = prevContent && prevContent.querySelector('.act-list');
+  const prevActTop = prevActList ? prevActList.scrollTop : 0;
+  const samePage = PS.lastRenderedPage === PS.page;
+  if (PS.lastRenderedPage) {
+    PS.scrollByPage[PS.lastRenderedPage] = prevTop;
+  }
+  const targetTop = samePage ? prevTop : (Number.isFinite(PS.scrollByPage[PS.page]) ? PS.scrollByPage[PS.page] : 0);
+  const targetLeft = samePage ? prevLeft : 0;
   syncActiveChar();
   const v = bridge.version();
   const verText = `全平台版 v${esc(v)}`;
@@ -421,6 +434,21 @@ export async function render() {
   content.innerHTML = view.html();
   view.bind(content);
   bindImgFallbacks(PS.rootEl);
+  const restoreScroll = () => {
+    if (content) {
+      content.scrollTop = targetTop;
+      content.scrollLeft = targetLeft;
+    }
+    if (samePage && prevActTop > 0) {
+      const nextActList = content && content.querySelector('.act-list');
+      if (nextActList) nextActList.scrollTop = prevActTop;
+    }
+  };
+  restoreScroll();
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(restoreScroll);
+  }
+  PS.lastRenderedPage = PS.page;
 }
 
 export const switchHtml = (on, tag) =>
@@ -440,41 +468,15 @@ export function bindSwitches(scope, onChange, excludeSelector = '') {
 
 
 // ---------------- 首页 ----------------
-function activeScaleBounds() {
-  const canvas = PS.activeChar && PS.activeChar.canvas;
-  const minSc = Math.max(SCALE_MIN, effectiveMinScaleForCanvas(canvas, PET_MIN_RENDER_PX));
-  const maxSc = Math.max(minSc, Math.min(SCALE_MAX, effectiveMaxScaleForCanvas(canvas, PET_MAX_RENDER_PX)));
-  return { minSc, maxSc };
-}
-
-function scaleToSliderPos(sc, minSc, maxSc) {
-  if (maxSc <= minSc + 1e-6) return 0;
-  const clamped = Math.max(minSc, Math.min(maxSc, Number(sc) || minSc));
-  const t = Math.log(clamped / minSc) / Math.log(maxSc / minSc);
-  return Math.round(Math.max(0, Math.min(1, t)) * 1000);
-}
-
-function sliderPosToScale(pos, minSc, maxSc) {
-  const t = Math.max(0, Math.min(1, Number(pos) / 1000));
-  const raw = minSc * Math.pow(maxSc / minSc, t);
-  return Math.round(Math.max(minSc, Math.min(maxSc, raw)) * 1000) / 1000;
-}
-
 export function scaleRow(id) {
   const p = PS.cfg.pet;
-  const { minSc, maxSc } = activeScaleBounds();
-  const clamped = Math.max(minSc, Math.min(maxSc, Number(p.scale) || minSc));
-  const pos = scaleToSliderPos(clamped, minSc, maxSc);
-  const curPct = Math.round(clamped * 100);
-  const minPct = Math.round(minSc * 100);
-  const maxPct = Math.round(maxSc * 100);
+  const curSize = Math.round(Math.max(SIZE_MIN, Math.min(SIZE_MAX, Number.isFinite(Number(p.size)) ? Number(p.size) : DEFAULT_SIZE)));
   return `
     <div class="row"><div class="grow">
       <div class="label">桌宠大小</div>
       <div class="slider-row">
-        <input type="range" id="${id}" min="0" max="1000" step="1" value="${pos}">
-        <input type="number" id="${id}-num" min="${minPct}" max="${maxPct}" step="1" value="${curPct}" style="width:58px;text-align:right" title="直接输入缩放百分比（${minPct}% ~ ${maxPct}%，单边范围 ${PET_MIN_RENDER_PX}px ~ ${PET_MAX_RENDER_PX}px）">
-        <span class="chip" id="${id}-label">%</span>
+        <input type="range" id="${id}" min="${SIZE_MIN}" max="${SIZE_MAX}" step="1" value="${curSize}">
+        <input type="number" id="${id}-num" min="${SIZE_MIN}" max="${SIZE_MAX}" step="1" value="${curSize}" style="width:62px;text-align:right" title="直接输入大小数值（${SIZE_MIN} ~ ${SIZE_MAX}，10 = 1 倍 Win10 任务栏高度 ${10 * SIZE_PX_PER_UNIT}px，默认 ${DEFAULT_SIZE}）">
       </div>
     </div></div>`;
 }
@@ -483,35 +485,33 @@ export function bindScaleRow(scope, id) {
   const range = scope.querySelector('#' + id);
   const num = scope.querySelector('#' + id + '-num');
   if (!range) return;
-  const applyScale = (sc, immediate = false) => {
-    const { minSc, maxSc } = activeScaleBounds();
-    const clamped = Math.round(Math.max(minSc, Math.min(maxSc, sc)) * 1000) / 1000;
-    PS.cfg.pet.scale = clamped;
-    PS.charState = setActiveCharState(PS.cfg, PS.activeChar, { scale: clamped });
+  const applySize = (sz, immediate = false) => {
+    const clampedSize = Math.round(Math.max(SIZE_MIN, Math.min(SIZE_MAX, Number.isFinite(Number(sz)) ? Number(sz) : DEFAULT_SIZE)));
+    const sc = Math.round(sizeToScale(clampedSize, resolveCharEffectiveMetrics(PS.activeChar)) * 1000) / 1000;
+    PS.cfg.pet.size = clampedSize;
+    PS.cfg.pet.scale = sc;
+    PS.charState = setActiveCharState(PS.cfg, PS.activeChar, { size: clampedSize, scale: sc });
     if (immediate) saveNow();
     else scheduleSave();
-    return clamped;
+    return clampedSize;
   };
   range.addEventListener('input', () => {
-    const { minSc, maxSc } = activeScaleBounds();
-    const sc = applyScale(sliderPosToScale(range.value, minSc, maxSc), false);
-    if (num) num.value = String(Math.round(sc * 100));
+    const sz = applySize(range.value, false);
+    if (num) num.value = String(sz);
   });
   range.addEventListener('change', () => saveNow());
   if (num) {
     num.addEventListener('input', () => {
       const v = Number(num.value);
       if (!Number.isFinite(v) || v <= 0) return;
-      const { minSc, maxSc } = activeScaleBounds();
-      const sc = applyScale(v / 100, false);
-      range.value = String(scaleToSliderPos(sc, minSc, maxSc));
+      const sz = applySize(v, false);
+      range.value = String(sz);
     });
     num.addEventListener('change', () => {
-      const { minSc, maxSc } = activeScaleBounds();
       const v = Number(num.value);
-      const sc = applyScale(Number.isFinite(v) ? v / 100 : PS.cfg.pet.scale, true);
-      num.value = String(Math.round(sc * 100));
-      range.value = String(scaleToSliderPos(sc, minSc, maxSc));
+      const sz = applySize(Number.isFinite(v) ? v : PS.cfg.pet.size, true);
+      num.value = String(sz);
+      range.value = String(sz);
     });
   }
 }
