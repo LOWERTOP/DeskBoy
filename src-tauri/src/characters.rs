@@ -285,7 +285,7 @@ fn has_allowed_ext(path: &Path, allow: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
-fn allowed_cors_origin(req: &tauri::http::Request<Vec<u8>>) -> Option<&'static str> {
+pub fn allowed_cors_origin(req: &tauri::http::Request<Vec<u8>>) -> Option<&'static str> {
     let origin = req.headers().get("origin")?.to_str().ok()?;
     match origin {
         "http://tauri.localhost" => Some("http://tauri.localhost"),
@@ -1380,9 +1380,14 @@ fn picked_action_paths() -> &'static Mutex<HashSet<PathBuf>> {
     SET.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
+const MAX_PICKED_ACTION_PATHS: usize = 512;
+
 pub fn allow_picked_action_path(path: &Path) {
     if let Ok(can) = path.canonicalize() {
         if let Ok(mut set) = picked_action_paths().lock() {
+            if set.len() >= MAX_PICKED_ACTION_PATHS && !set.contains(&can) {
+                set.clear();
+            }
             set.insert(can);
         }
     }

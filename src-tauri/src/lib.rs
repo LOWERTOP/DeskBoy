@@ -2423,12 +2423,19 @@ fn serve_shot_protocol(
     state: &AppState,
     req: tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<Vec<u8>> {
-    if req.method() == tauri::http::Method::OPTIONS {
-        return tauri::http::Response::builder()
-            .status(204)
-            .header("Access-Control-Allow-Origin", "*")
+    let cors_origin = characters::allowed_cors_origin(&req);
+    let with_cors = |mut b: tauri::http::response::Builder| {
+        b = b
             .header("Access-Control-Allow-Methods", "GET, OPTIONS")
-            .header("Access-Control-Allow-Headers", "*")
+            .header("Access-Control-Allow-Headers", "Content-Type")
+            .header("Vary", "Origin");
+        if let Some(origin) = cors_origin {
+            b = b.header("Access-Control-Allow-Origin", origin);
+        }
+        b
+    };
+    if req.method() == tauri::http::Method::OPTIONS {
+        return with_cors(tauri::http::Response::builder().status(204))
             .body(Vec::new())
             .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()));
     }
@@ -2439,19 +2446,21 @@ fn serve_shot_protocol(
         .and_then(|g| g.as_ref().map(|s| Arc::clone(&s.bmp)))
         .filter(|b| !b.is_empty());
     match bmp_arc {
-        Some(arc) => tauri::http::Response::builder()
-            .status(200)
-            .header("Content-Type", "image/bmp")
-            .header("Access-Control-Allow-Origin", "*")
-            .header("Cache-Control", "no-store")
-            .body((*arc).clone())
-            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
-        None => tauri::http::Response::builder()
-            .status(404)
-            .header("Content-Type", "text/plain; charset=utf-8")
-            .header("Access-Control-Allow-Origin", "*")
-            .body(b"no shot".to_vec())
-            .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+        Some(arc) => with_cors(
+            tauri::http::Response::builder()
+                .status(200)
+                .header("Content-Type", "image/bmp")
+                .header("Cache-Control", "no-store"),
+        )
+        .body((*arc).clone())
+        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+        None => with_cors(
+            tauri::http::Response::builder()
+                .status(404)
+                .header("Content-Type", "text/plain; charset=utf-8"),
+        )
+        .body(b"no shot".to_vec())
+        .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
     }
 }
 

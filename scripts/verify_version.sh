@@ -39,6 +39,7 @@ fail=0
 grep -q "^version = \"$hyphen\"" src-tauri/Cargo.toml || { echo "Cargo.toml != $hyphen"; fail=1; }
 grep -q "\"version\": \"$hyphen\"" src-tauri/tauri.conf.json || { echo "tauri.conf.json != $hyphen"; fail=1; }
 grep -q "version: '$display'" src/js/character.js || { echo "character.js != $display"; fail=1; }
+grep -q "\"version\": \"$display\"" src/assets/character.json || { echo "src/assets/character.json != $display"; fail=1; }
 grep -q "\"version\": \"$hyphen\"" package.json || { echo "package.json != $hyphen"; fail=1; }
 
 if [ "${SKIP_ANDROID_MIRROR:-}" != "1" ]; then
