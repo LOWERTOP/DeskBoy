@@ -226,6 +226,21 @@ export function pickUserLoopAction(preferred) {
   return engine.resolveBinding('default') || 'glance';
 }
 
+function waitCompositorFrames(count = 1) {
+  const n = Math.max(1, Number(count) || 1);
+  const raf = typeof requestAnimationFrame === 'function'
+    ? fn => requestAnimationFrame(fn)
+    : fn => setTimeout(fn, 16);
+  return new Promise(resolve => {
+    let left = n;
+    const step = () => {
+      if (--left <= 0) resolve();
+      else raf(step);
+    };
+    raf(step);
+  });
+}
+
 function waitViewportMatch(targetCssW, targetCssH, sizeChanged, timeoutMs = 140) {
   if (typeof window === 'undefined' || !bridge.isDesktop()) return Promise.resolve();
   const raf = typeof requestAnimationFrame === 'function'
@@ -409,7 +424,22 @@ export async function applyConfig(cfg, initial) {
     const sizeChanged = Math.abs(newLay.W - oldLay.W) > 0.5 || Math.abs(newLay.H - oldLay.H) > 0.5;
     const anchorChanged = Math.abs((newLay.anchorX || 0) - (oldLay.anchorX || 0)) > 0.01
       || Math.abs(newLay.anchorY - oldLay.anchorY) > 0.01;
+    const hidForResize = !!(
+      (needReload || deferredLocalResize)
+      && sizeChanged
+      && bridge.isDesktop()
+      && !S.hidden
+      && !S.autoHidden
+    );
     if (sizeChanged || anchorChanged) {
+      if ((needReload || deferredLocalResize) && bridge.isDesktop()) {
+        // 先让 WebView2 合成器冲刷出全透明空帧，再调用原生 SetWindowPos 改尺寸/位置，
+        // 从根源杜绝 DWM 在窗口左上/右下跳变瞬间携带旧角色像素产生瞬移
+        await waitCompositorFrames(2);
+        if (hidForResize) {
+          await bridge.showPet(false).catch(() => {});
+        }
+      }
       const rectP = applyResizeKeepAnchor(oldLay, oldScale);
       if ((needReload || deferredLocalResize) && rectP && typeof rectP.then === 'function') {
         await rectP.catch(() => {});
@@ -422,6 +452,16 @@ export async function applyConfig(cfg, initial) {
     }
     if (deferredLocalResize && !needReload && engine._reloadResizeDeferred) {
       engine.commitReloadCanvas();
+      if (hidForResize) {
+        await waitCompositorFrames(1);
+        bridge.showPet(true).catch(() => {});
+      }
+    }
+    if (needReload && engine._reloadResizeDeferred) {
+      engine.commitReloadCanvas();
+      if (hidForResize) {
+        await waitCompositorFrames(1);
+      }
     }
   }
   if (needReload) {
@@ -433,7 +473,12 @@ export async function applyConfig(cfg, initial) {
       S.cfg.pet.y = S.y;
     }
     if (engine._reloadResizeDeferred) engine.commitReloadCanvas();
+    if (canvas && canvas.style && canvas.style.visibility === 'hidden') {
+      canvas.style.visibility = '';
+    }
     S.reloading = false;
+  } else if (canvas && canvas.style && canvas.style.visibility === 'hidden') {
+    canvas.style.visibility = '';
   }
   if (needReload && !firstLoad) {
     if (!Number.isFinite(S.x) || !Number.isFinite(S.y)
@@ -844,7 +889,7 @@ export async function onPanelCmd(p) {
 
         if (patch.pet) {
           for (const k of Object.keys(patch.pet)) {
-            if (charChanged && ['size', 'scale', 'hip', 'loop', 'action_order', 'skin', 'sock_black', 'action'].includes(k)) {
+            if (charChanged && ['size', 'scale', 'hip', 'loop', 'action_order', 'variant_order', 'skin', 'sock_black', 'action'].includes(k)) {
               continue;
             }
             if (k in S.cfg.pet) S.cfg.pet[k] = patch.pet[k];
@@ -859,6 +904,7 @@ export async function onPanelCmd(p) {
           if ('hip' in patch.pet) charPatch.hip = patch.pet.hip;
           if ('loop' in patch.pet) charPatch.loop = patch.pet.loop;
           if ('action_order' in patch.pet) charPatch.action_order = patch.pet.action_order;
+          if ('variant_order' in patch.pet) charPatch.variant_order = patch.pet.variant_order;
           if ('skin' in patch.pet) charPatch.variant = patch.pet.skin;
           if ('sock_black' in patch.pet) charPatch.sock_black = patch.pet.sock_black;
           setActiveCharState(S.cfg, nextSpec, charPatch);
