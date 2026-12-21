@@ -275,6 +275,7 @@ export async function selectAction(actId, fitView = false) {
   }
 
   await syncInputs();
+  syncFxPanel();
   if (fitView) await fitZoomToView();
   else await drawEditor();
   drawPreviews();

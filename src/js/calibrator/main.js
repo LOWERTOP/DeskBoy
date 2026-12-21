@@ -4,7 +4,7 @@ import { decodeBlobMedia } from '../anim_decoder.js';
 import { sourceToCanvas, computeOpaqueBounds, computeAutoFit, analyzeBackground, removeBackground, canvasToPngBytes } from '../matting.js';
 import { normDeg } from '../shared/math.js';
 import { MAX_EYE_BOXES, MAX_EYE_GROUPS, eyeBoxGroup, nextAutoEyeGroup } from '../eyes.js';
-import { bindFxPanelControls, endFxDrag, handleFxPointerDown, handleFxPointerMove, isFxDragging } from './fx_ui.js';
+import { bindFxPanelControls, endFxDrag, handleFxPointerDown, handleFxPointerMove, isFxDragging, stopFxPreviewLoop } from './fx_ui.js';
 import { CS, IMAGE_EXT_RE, assetKey, clamp, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, ensureWritableFrameParams, frameKey, frameMatteMap, hexToRgb, isMultiVariantSpec, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, rgbToHex, sanitizeId, sessionChars, setBlobMapUrl, setToast, setWritableGrabPoint, syncSkinFramesDelete, variantOverride , $ , refreshLivePetScale } from './state.js';
 import { buildSpecFromVirtualFiles } from './importer.js';
 import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, applyMatteToFrame, blobUrlFromBytes, bumpMattePreview, canvasToRuntimeProxyBytes, ensureExpandedGifFrames, ensurePngExt, ensureWebpExt, getActionMedia, getMatteConfigForFrame, getRawActionMedia, loadMatteStateForCurrentFrame, normalizeToRuntimeProxy, normalizeUploadedStaticProxy, syncMatteControlsUI, syncMatteStatusBadge, transcodeBytesToWebp } from './media.js';
@@ -106,14 +106,12 @@ export async function applyPointClick(px, py, isDown, ev = null) {
   const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
 
-  // 特效编辑模式：直接在画布拖动特效锚点（由 canvas pointer 事件走 handleFxPointer*）
+  // 特效编辑模式：统一使用 CSS 像素坐标（与 CS.editorView / CS.editorCam 一致）
   if (CS.editMode === 'fx' && ev) {
     const c = $('editCanvas');
     const r = c.getBoundingClientRect();
-    const sx = (c.width || 1) / Math.max(1, r.width);
-    const sy = (c.height || 1) / Math.max(1, r.height);
-    const cx = (ev.clientX - r.left) * sx;
-    const cy = (ev.clientY - r.top) * sy;
+    const cx = ev.clientX - r.left;
+    const cy = ev.clientY - r.top;
     if (isDown) handleFxPointerDown(cx, cy);
     else if (isFxDragging()) handleFxPointerMove(cx, cy);
     return;
@@ -397,19 +395,25 @@ $('editCanvas').addEventListener('pointermove', async ev => {
   }
 });
 
-window.addEventListener('pointerup', ev => {
-  if (isFxDragging()) { endFxDrag(); return; }
-  if (CS.editorPanDrag && ev.pointerId === CS.editorPanDrag.id) {
+function clearTransientPointerDrags(ev = null) {
+  if (isFxDragging()) endFxDrag();
+  CS.draggingPt = false;
+  CS.boxInteract = null;
+  if (CS.editorPanDrag && (!ev || ev.pointerId === undefined || ev.pointerId === CS.editorPanDrag.id)) {
     CS.editorPanDrag = null;
     const ec = $('editCanvas');
     if (ec) ec.classList.remove('panning');
   }
-  if (CS.seatPanDrag && ev.pointerId === CS.seatPanDrag.id) {
+  if (CS.seatPanDrag && (!ev || ev.pointerId === undefined || ev.pointerId === CS.seatPanDrag.id)) {
     CS.seatPanDrag = null;
     const sc = $('seatCanvas');
     if (sc) sc.classList.remove('panning');
   }
-});
+}
+
+window.addEventListener('pointerup', ev => clearTransientPointerDrags(ev));
+window.addEventListener('pointercancel', ev => clearTransientPointerDrags(ev));
+window.addEventListener('lostpointercapture', ev => clearTransientPointerDrags(ev));
 
 $('editCanvas').addEventListener('pointerleave', () => {
   CS.lastHoverPt = null;
@@ -2040,10 +2044,16 @@ export async function boot() {
     renderSourceSelectors();
   });
   window.addEventListener('pagehide', () => {
+    stopFxPreviewLoop();
+    clearTransientPointerDrags();
     if (isDirty() && canAutoSaveNow()) saveAllChanges({ manual: false, silent: true });
   });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && isDirty() && canAutoSaveNow()) saveAllChanges({ manual: false, silent: true });
+    if (document.hidden) {
+      stopFxPreviewLoop();
+      clearTransientPointerDrags();
+      if (isDirty() && canAutoSaveNow()) saveAllChanges({ manual: false, silent: true });
+    }
   });
 
   clearInterval(CS.animTimer);
