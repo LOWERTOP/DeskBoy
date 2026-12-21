@@ -33,8 +33,18 @@ export const HIP_RATIO = POSE_CANVAS.anchorY / POSE_CANVAS.H;
 export const DEFAULT_SCALE = 0.3;
 export const SCALE_MIN = 0.04;
 export const SCALE_MAX = 4.0;
-// 桌宠单边最大逻辑渲染尺寸封顶 768px（与 768×768 运行时代理画布一致），避免 2K/4K 素材把桌宠撑得过大
+// 桌宠单边逻辑渲染尺寸范围 [120px, 768px]：
+// - 下限 120px 避免过小导致本体宽低于可达性门槛、多屏反复拉回或异常吸附；
+// - 上限 768px 与运行时代理画布一致，避免 2K/4K 素材把桌宠撑得过大
+export const PET_MIN_RENDER_PX = 120;
 export const PET_MAX_RENDER_PX = 768;
+
+export function effectiveMinScaleForCanvas(canvas, minPx = PET_MIN_RENDER_PX) {
+  const cw = Number(canvas && (canvas.width ?? canvas.W)) || POSE_CANVAS.W;
+  const ch = Number(canvas && (canvas.height ?? canvas.H)) || POSE_CANVAS.H;
+  const maxDim = Math.max(1, cw, ch);
+  return Math.max(SCALE_MIN, Math.min(SCALE_MAX, minPx / maxDim));
+}
 
 export function effectiveMaxScaleForCanvas(canvas, maxPx = PET_MAX_RENDER_PX) {
   const cw = Number(canvas && (canvas.width ?? canvas.W)) || POSE_CANVAS.W;

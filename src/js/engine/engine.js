@@ -1,6 +1,6 @@
 // 渲染引擎：多角色/多帧/动图合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
 import {
-  HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, PET_MAX_RENDER_PX, effectiveMaxScaleForCanvas, DWELL, DEFAULT_SKIN,
+  HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, PET_MIN_RENDER_PX, PET_MAX_RENDER_PX, effectiveMinScaleForCanvas, effectiveMaxScaleForCanvas, DWELL, DEFAULT_SKIN,
   STRUGGLE_GRAB_BY_SKIN, EYE_FIXED, EYE_FIXED_BY_SKIN, POSE_LAYOUT, POSE_LAYOUT_BY_SKIN,
   MICRO_MOTION, MICRO_MOTION_BY_SKIN
 } from '../config.js';
@@ -49,7 +49,8 @@ export class Engine {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.scale = DEFAULT_SCALE;
-    this.maxScale = 4;
+    this.minScale = effectiveMinScaleForCanvas(POSE_CANVAS, PET_MIN_RENDER_PX);
+    this.maxScale = effectiveMaxScaleForCanvas(POSE_CANVAS, PET_MAX_RENDER_PX);
     this.dpr = 1;
     this.ps = DEFAULT_SCALE;
     this.scaleCache = new Map();
@@ -529,15 +530,19 @@ export class Engine {
       }
     }
 
-    // 按角色基准画布尺寸封顶最大缩放（单边不超过 PET_MAX_RENDER_PX=768px），避免 2K/高分素材过大
+    // 按角色基准画布尺寸约束缩放范围（单边保持在 [PET_MIN_RENDER_PX=120px, PET_MAX_RENDER_PX=768px]）
     const baseMaxDimCanvas = this._origCanvas
       ? { width: this._origCanvas.W, height: this._origCanvas.H }
       : { width: this.CW, height: this.CH };
-    this.maxScale = Math.min(
-      this._androidMaxScale || SCALE_MAX,
-      effectiveMaxScaleForCanvas(baseMaxDimCanvas, PET_MAX_RENDER_PX)
+    this.minScale = effectiveMinScaleForCanvas(baseMaxDimCanvas, PET_MIN_RENDER_PX);
+    this.maxScale = Math.max(
+      this.minScale,
+      Math.min(
+        this._androidMaxScale || SCALE_MAX,
+        effectiveMaxScaleForCanvas(baseMaxDimCanvas, PET_MAX_RENDER_PX)
+      )
     );
-    this.scale = clamp(this.scale, SCALE_MIN, Math.min(SCALE_MAX, this.maxScale));
+    this.scale = clamp(this.scale, this.minScale, Math.min(SCALE_MAX, this.maxScale));
 
     const drawTransformed = (ctx2, src, sw, sh, rf) => {
       const { iw, ih, s, ax, ay, rot, flipX, flipY } = rf;
@@ -821,7 +826,9 @@ export class Engine {
   }
 
   setScale(scale) {
-    this.scale = clamp(scale, SCALE_MIN, Math.min(SCALE_MAX, this.maxScale || SCALE_MAX));
+    const minSc = Math.max(SCALE_MIN, this.minScale || SCALE_MIN);
+    const maxSc = Math.max(minSc, Math.min(SCALE_MAX, this.maxScale || SCALE_MAX));
+    this.scale = clamp(scale, minSc, maxSc);
     this.resize();
     this._dirty = true;
   }
