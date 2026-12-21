@@ -232,8 +232,8 @@ pub fn check(url: &str, current: &str) -> Result<Option<UpdateInfo>, String> {
         return Err("安装包地址无效（须为 HTTPS 且不含上级路径）".into());
     }
     let sha = asset.sha256.trim();
-    if !sha.is_empty() && (sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit())) {
-        return Err("安装包校验信息（SHA256）格式无效".into());
+    if sha.is_empty() || sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("安装包缺少有效的 SHA256 校验信息，已拒绝更新".into());
     }
     Ok(Some(UpdateInfo {
         version: m.version,
@@ -351,6 +351,10 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
     let path = dir.join(format!("DaZhuang-{}.{}", safe_ver, ext));
     let part_path = dir.join(format!("DaZhuang-{}.{}.part", safe_ver, ext));
 
+    let expected_sha = info.sha256.trim();
+    if expected_sha.len() != 64 || !expected_sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("安装包缺少有效的 SHA256 校验信息，已拒绝下载".into());
+    }
     // 断点续传：复用同版本 .part 临时文件；若已下满且校验通过直接完成
     let mut existing = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
     if info.size > 0 && existing > info.size {
@@ -358,13 +362,9 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
         existing = 0;
     }
     if info.size > 0 && existing == info.size {
-        let ok = if info.sha256.is_empty() {
-            true
-        } else {
-            sha256_file(&part_path)
-                .map(|d| d.eq_ignore_ascii_case(&info.sha256))
-                .unwrap_or(false)
-        };
+        let ok = sha256_file(&part_path)
+            .map(|d| d.eq_ignore_ascii_case(expected_sha))
+            .unwrap_or(false);
         if ok {
             let _ = app.emit_to(
                 "panel",
@@ -459,12 +459,10 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
             received, total
         ));
     }
-    if !info.sha256.is_empty() {
-        let digest = sha256_file(&part_path)?;
-        if !digest.eq_ignore_ascii_case(&info.sha256) {
-            let _ = std::fs::remove_file(&part_path);
-            return Err("安装包校验失败（SHA256 不匹配）".into());
-        }
+    let digest = sha256_file(&part_path)?;
+    if !digest.eq_ignore_ascii_case(expected_sha) {
+        let _ = std::fs::remove_file(&part_path);
+        return Err("安装包校验失败（SHA256 不匹配）".into());
     }
     let _ = std::fs::remove_file(&path);
     std::fs::rename(&part_path, &path).map_err(|e| e.to_string())?;
