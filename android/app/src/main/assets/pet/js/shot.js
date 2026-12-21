@@ -309,18 +309,17 @@ function redraw() {
     ctx.restore();
     const r = normSel();
     if (r) {
-      if (tool === 'select') {
-        const hs = Math.max(4, 4.5 * sc);
-        ctx.save();
-        ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = '#0284c7';
-        ctx.lineWidth = Math.max(1.5, 1.8 * sc);
-        for (const h of selectionHandles(r)) {
-          ctx.fillRect(h.x - hs, h.y - hs, hs * 2, hs * 2);
-          ctx.strokeRect(h.x - hs, h.y - hs, hs * 2, hs * 2);
-        }
-        ctx.restore();
+      // 选区 8 个缩放控制点在任意工具下始终显示，随时可拖拽调整截取范围
+      const hs = Math.max(4, 4.5 * sc);
+      ctx.save();
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#0284c7';
+      ctx.lineWidth = Math.max(1.5, 1.8 * sc);
+      for (const h of selectionHandles(r)) {
+        ctx.fillRect(h.x - hs, h.y - hs, hs * 2, hs * 2);
+        ctx.strokeRect(h.x - hs, h.y - hs, hs * 2, hs * 2);
       }
+      ctx.restore();
       // 实时显示选区宽高（物理像素）
       const label = `${r.x1 - r.x0} × ${r.y1 - r.y0}`;
       const fs = Math.round(12 * sc);
@@ -422,17 +421,16 @@ view.addEventListener('pointerdown', async ev => {
   if (ev.button !== 0 || !base) return;
   view.setPointerCapture(ev.pointerId);
   const p = clampPt(toImg(ev));
-  if (tool === 'select') {
-    const hit = hitSelectionHandle(p[0], p[1], sel, hitRadius());
-    if (hit) {
-      const orig = normSel();
-      selDrag = { mode: hit, orig, startX: p[0], startY: p[1] };
-      view.style.cursor = selectionCursor(hit);
-    } else {
-      selDrag = { mode: 'new', x0: p[0], y0: p[1] };
-      sel = { x0: p[0], y0: p[1], x1: p[0], y1: p[1] };
-      view.style.cursor = 'crosshair';
-    }
+  const hit = hitSelectionHandle(p[0], p[1], sel, hitRadius());
+  // 任意工具下命中选区四角/四边均可直接调整选区大小；仅框选工具下拖拽内部平移或外部重画
+  if (hit && (tool === 'select' || hit !== 'move')) {
+    const orig = normSel();
+    selDrag = { mode: hit, orig, startX: p[0], startY: p[1] };
+    view.style.cursor = selectionCursor(hit);
+  } else if (tool === 'select') {
+    selDrag = { mode: 'new', x0: p[0], y0: p[1] };
+    sel = { x0: p[0], y0: p[1], x1: p[0], y1: p[1] };
+    view.style.cursor = 'crosshair';
   } else if (tool === 'text') {
     const curDpr = dpr;
     const text = await askTextInline();
@@ -452,8 +450,9 @@ view.addEventListener('pointermove', ev => {
   if (!base) return;
   const p = clampPt(toImg(ev));
   if (!selDrag && !shape) {
-    view.style.cursor = tool === 'select'
-      ? selectionCursor(hitSelectionHandle(p[0], p[1], sel, hitRadius()))
+    const hit = hitSelectionHandle(p[0], p[1], sel, hitRadius());
+    view.style.cursor = (hit && (tool === 'select' || hit !== 'move'))
+      ? selectionCursor(hit)
       : 'crosshair';
     return;
   }

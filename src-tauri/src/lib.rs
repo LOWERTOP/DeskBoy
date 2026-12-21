@@ -1521,24 +1521,22 @@ fn list_characters(state: State<AppState>) -> Vec<characters::CharacterEntry> {
 #[tauri::command]
 async fn import_character_folder(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<Option<characters::CharacterEntry>, String> {
     let app_c = app.clone();
+    let win_c = window.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        let mut builder = app_c
+        let builder = app_c
             .dialog()
             .file()
-            .set_title("选择角色文件夹（含 character.json 或纯图片目录）");
-        if let Some(panel) = app_c.get_webview_window("panel") {
-            builder = builder.set_parent(&panel);
-        }
+            .set_title("选择角色文件夹（含 character.json 或纯图片目录）")
+            .set_parent(&win_c);
         builder.blocking_pick_folder()
     })
     .await
     .map_err(|e| e.to_string())?;
-    if let Some(panel) = app.get_webview_window("panel") {
-        let _ = panel.set_focus();
-    }
+    let _ = window.set_focus();
     let Some(fp) = picked else {
         return Ok(None);
     };
@@ -1556,25 +1554,23 @@ async fn import_character_folder(
 #[tauri::command]
 async fn import_character_zip(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<Option<characters::CharacterEntry>, String> {
     let app_c = app.clone();
+    let win_c = window.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        let mut builder = app_c
+        let builder = app_c
             .dialog()
             .file()
             .set_title("选择角色包 (.zip / .deskboy)")
-            .add_filter("角色压缩包", &["zip", "deskboy"]);
-        if let Some(panel) = app_c.get_webview_window("panel") {
-            builder = builder.set_parent(&panel);
-        }
+            .add_filter("角色压缩包", &["zip", "deskboy"])
+            .set_parent(&win_c);
         builder.blocking_pick_file()
     })
     .await
     .map_err(|e| e.to_string())?;
-    if let Some(panel) = app.get_webview_window("panel") {
-        let _ = panel.set_focus();
-    }
+    let _ = window.set_focus();
     let Some(fp) = picked else {
         return Ok(None);
     };
