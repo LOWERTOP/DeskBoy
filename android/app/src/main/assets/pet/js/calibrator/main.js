@@ -4,9 +4,9 @@ import { decodeBlobMedia } from '../anim_decoder.js';
 import { sourceToCanvas, computeOpaqueBounds, computeAutoFit, analyzeBackground, removeBackground, canvasToPngBytes } from '../matting.js';
 import { normDeg } from '../shared/math.js';
 import { MAX_EYE_BOXES, MAX_EYE_GROUPS, eyeBoxGroup, nextAutoEyeGroup } from '../eyes.js';
-import { CS, IMAGE_EXT_RE, assetKey, clamp, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, ensureWritableFrameParams, frameKey, frameMatteMap, hexToRgb, isMultiVariantSpec, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, rgbToHex, sanitizeId, sessionChars, setToast, setWritableGrabPoint, syncSkinFramesDelete, variantOverride , $ , refreshLivePetScale } from './state.js';
+import { CS, IMAGE_EXT_RE, assetKey, clamp, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, ensureWritableFrameParams, frameKey, frameMatteMap, hexToRgb, isMultiVariantSpec, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, rgbToHex, sanitizeId, sessionChars, setBlobMapUrl, setToast, setWritableGrabPoint, syncSkinFramesDelete, variantOverride , $ , refreshLivePetScale } from './state.js';
 import { buildSpecFromVirtualFiles } from './importer.js';
-import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, applyMatteToFrame, blobUrlFromBytes, bumpMattePreview, canvasToRuntimeProxyBytes, ensureExpandedGifFrames, ensurePngExt, ensureWebpExt, getActionMedia, getMatteConfigForFrame, getRawActionMedia, loadMatteStateForCurrentFrame, normalizeToRuntimeProxy, syncMatteControlsUI, syncMatteStatusBadge, transcodeBytesToWebp } from './media.js';
+import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, applyMatteToFrame, blobUrlFromBytes, bumpMattePreview, canvasToRuntimeProxyBytes, ensureExpandedGifFrames, ensurePngExt, ensureWebpExt, getActionMedia, getMatteConfigForFrame, getRawActionMedia, loadMatteStateForCurrentFrame, normalizeToRuntimeProxy, normalizeUploadedStaticProxy, syncMatteControlsUI, syncMatteStatusBadge, transcodeBytesToWebp } from './media.js';
 import { MAX_PREVIEW_ZOOM, canAutoSaveNow, fitZoomToView, flushPendingDirtyWork, isDirty, markDirtyAndScheduleAutoSave, performRedo, performUndo, recordHistory, saveAllChanges, setZoom, updateExportBox, updateSaveUI } from './history.js';
 import { applyMicroInputs, effectiveBlinkCfg, effectiveEyeFixedList, effectiveMicroMotionCfg, ensureEditableEyeList, ensureEditableMicroCfg, hitTestBoxes, microRegionsOf, syncBoxAngleUI, syncMicroCompat, syncMicroInputs, toBoxLocal, writeBoxOBB } from './geometry.js';
 import { applyCanvasBgClass, canvasToImgPt, drawEditor, drawPreviews, drawSeatPreview, editorK, imgToCanvasPt, loadCharacterSpec, scheduleDraw } from './renderer.js';
@@ -53,12 +53,7 @@ export async function appendPickedImageFiles(fileList) {
       rel = `actions/${stem}_${kIdx++}${ext}`;
     }
     const diskRel = resolveDiskRelPath(CS.curSpec, CS.curVariant, rel);
-    CS.curSpec.blobMap.set(rel, url);
-    CS.curSpec.blobMap.set(rel.toLowerCase(), url);
-    if (diskRel !== rel) {
-      CS.curSpec.blobMap.set(diskRel, url);
-      CS.curSpec.blobMap.set(diskRel.toLowerCase(), url);
-    }
+    setBlobMapUrl(CS.curSpec.blobMap, diskRel !== rel ? [rel, rel.toLowerCase(), diskRel, diskRel.toLowerCase()] : [rel, rel.toLowerCase()], url);
     if (CS.curSpec.rawFileMap instanceof Map) CS.curSpec.rawFileMap.set(rel, rawBytes);
     if (CS.curSpec.installed || CS.curSpec.builtin) {
       // 原装多皮肤共用同一份动作清单:新动作素材存覆盖根目录,
@@ -695,8 +690,7 @@ export async function renameCurrentFrameFile() {
   const diskNew = resolveDiskRelPath(CS.curSpec, CS.curVariant, newRel);
   if (!(CS.curSpec.blobMap instanceof Map)) CS.curSpec.blobMap = new Map();
   const url = URL.createObjectURL(new Blob([bytes]));
-  CS.curSpec.blobMap.set(newRel, url); CS.curSpec.blobMap.set(newRel.toLowerCase(), url);
-  if (diskNew !== newRel) { CS.curSpec.blobMap.set(diskNew, url); CS.curSpec.blobMap.set(diskNew.toLowerCase(), url); }
+  setBlobMapUrl(CS.curSpec.blobMap, diskNew !== newRel ? [newRel, newRel.toLowerCase(), diskNew, diskNew.toLowerCase()] : [newRel, newRel.toLowerCase()], url);
   if (CS.curSpec.rawFileMap instanceof Map) CS.curSpec.rawFileMap.set(newRel, bytes);
   if (CS.curSpec.installed || CS.curSpec.builtin) pendingRawBlobs.set(CS.curSpec.builtin ? newRel : diskNew, bytes);
   const edited = editedAssets.get(assetKey(CS.curVariant, oldRel));
@@ -736,12 +730,11 @@ if ($('inClosedImg')) $('inClosedImg').onchange = async e => {
   e.target.value = '';
   const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!file || !act) return;
-  const ext = (file.name.match(/\.[^.]+$/) || ['.png'])[0].toLowerCase();
-  const rel = `actions/${act.id}_closed${ext}`;
-  const bytes = new Uint8Array(await file.arrayBuffer());
+  const proxy = await normalizeUploadedStaticProxy(file);
+  const rel = `actions/${act.id}_closed${proxy.ext}`;
+  const bytes = proxy.bytes;
   if (!(CS.curSpec.blobMap instanceof Map)) CS.curSpec.blobMap = new Map();
-  const url = URL.createObjectURL(file);
-  CS.curSpec.blobMap.set(rel, url); CS.curSpec.blobMap.set(rel.toLowerCase(), url);
+  setBlobMapUrl(CS.curSpec.blobMap, [rel, rel.toLowerCase()], proxy.url);
   if (CS.curSpec.rawFileMap instanceof Map) CS.curSpec.rawFileMap.set(rel, bytes);
   if (CS.curSpec.installed || CS.curSpec.builtin) pendingRawBlobs.set(rel, bytes);
   const ov = variantOverride(act, true);
@@ -1334,14 +1327,7 @@ export async function replaceCurrentImageFile(file) {
     delete f.refSize;
     f.proxySize = RUNTIME_PROXY_SIZE;
   }
-  if (CS.curSpec.blobMap instanceof Map) {
-    CS.curSpec.blobMap.set(newRel, url);
-    CS.curSpec.blobMap.set(newRel.toLowerCase(), url);
-    if (diskNew !== newRel) {
-      CS.curSpec.blobMap.set(diskNew, url);
-      CS.curSpec.blobMap.set(diskNew.toLowerCase(), url);
-    }
-  }
+  setBlobMapUrl(CS.curSpec.blobMap, diskNew !== newRel ? [newRel, newRel.toLowerCase(), diskNew, diskNew.toLowerCase()] : [newRel, newRel.toLowerCase()], url);
   if (CS.curSpec.rawFileMap instanceof Map) {
     CS.curSpec.rawFileMap.set(newRel, pngBytes);
   }
@@ -1458,14 +1444,7 @@ export async function replaceCurrentImageFile(file) {
         savedToDisk: false,
         savedDraft: false
       });
-      if (CS.curSpec.blobMap instanceof Map) {
-        CS.curSpec.blobMap.set(fRel, fUrl);
-        CS.curSpec.blobMap.set(fRel.toLowerCase(), fUrl);
-        if (fDisk !== fRel) {
-          CS.curSpec.blobMap.set(fDisk, fUrl);
-          CS.curSpec.blobMap.set(fDisk.toLowerCase(), fUrl);
-        }
-      }
+      setBlobMapUrl(CS.curSpec.blobMap, fDisk !== fRel ? [fRel, fRel.toLowerCase(), fDisk, fDisk.toLowerCase()] : [fRel, fRel.toLowerCase()], fUrl);
       if (CS.curSpec.rawFileMap instanceof Map) CS.curSpec.rawFileMap.set(fRel, fBytes);
       extraFrames.push({
         file: fRel,
@@ -1551,12 +1530,7 @@ export async function importFramesToCurrentAction(fileList) {
         savedToDisk: false,
         savedDraft: false
       });
-      CS.curSpec.blobMap.set(rel, url);
-      CS.curSpec.blobMap.set(rel.toLowerCase(), url);
-      if (diskRel !== rel) {
-        CS.curSpec.blobMap.set(diskRel, url);
-        CS.curSpec.blobMap.set(diskRel.toLowerCase(), url);
-      }
+      setBlobMapUrl(CS.curSpec.blobMap, diskRel !== rel ? [rel, rel.toLowerCase(), diskRel, diskRel.toLowerCase()] : [rel, rel.toLowerCase()], url);
       if (CS.curSpec.rawFileMap instanceof Map) CS.curSpec.rawFileMap.set(rel, pngBytes);
 
       let ax = curParams.ax, ay = curParams.ay, s = curParams.s;

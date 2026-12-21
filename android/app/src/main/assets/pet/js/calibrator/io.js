@@ -484,9 +484,9 @@ export function openRenameVariantDialog() {
       return;
     }
     okBtn.disabled = true;
+    const prevName = target.name;
     try {
       target.name = nextName;
-      close();
       renderSourceSelectors();
       updateExportBox();
       if (canAutoSaveNow()) {
@@ -494,8 +494,12 @@ export function openRenameVariantDialog() {
       } else {
         markDirtyAndScheduleAutoSave({ historyKey: 'rename_variant' });
       }
+      close();
       setToast(`已修改皮肤名称为「${nextName}」`);
     } catch (err) {
+      target.name = prevName;
+      renderSourceSelectors();
+      updateExportBox();
       okBtn.disabled = false;
       errEl.textContent = String(err && err.message ? err.message : err);
     }

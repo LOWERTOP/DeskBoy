@@ -2,8 +2,8 @@
 import { bridge } from '../bridge.js';
 import { BUILTIN_DAZHUANG, BINDING_SLOTS, resolveAssetUrls } from '../character.js';
 import { computeAutoFit } from '../matting.js';
-import { CS, assetKey, clamp, currentVariantLabel, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, effectiveProjectile, ensureWritableFrameParams, escHtml, frameMatteMap, isMultiVariantSpec, pendingRawBlobs, registry, sanitizeId, sessionChars, setToast, syncSkinFramesDelete, syncSkinFramesSwap, variantOverride , $ } from './state.js';
-import { assetRootFor, getActionMedia, getRawActionMedia, loadMatteStateForCurrentFrame, syncMatteStatusBadge } from './media.js';
+import { CS, assetKey, clamp, currentVariantLabel, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, effectiveProjectile, ensureWritableFrameParams, escHtml, frameMatteMap, isMultiVariantSpec, pendingRawBlobs, registry, sanitizeId, sessionChars, setBlobMapUrl, setToast, syncSkinFramesDelete, syncSkinFramesSwap, variantOverride , $ } from './state.js';
+import { assetRootFor, getActionMedia, getRawActionMedia, loadMatteStateForCurrentFrame, normalizeUploadedStaticProxy, syncMatteStatusBadge } from './media.js';
 import { fitZoomToView, markDirtyAndScheduleAutoSave, syncCanvasInputs, updateExportBox, updateSaveUI } from './history.js';
 import { effectiveBlinkCfg, syncMicroInputs } from './geometry.js';
 import { drawEditor, drawPreviews, drawSeatPreview } from './renderer.js';
@@ -787,8 +787,7 @@ export async function addBase3ActionsFromBarefoot() {
     while (usedIds.has(aid.toLowerCase())) aid = `${d.id}_${k++}`;
     usedIds.add(aid.toLowerCase());
     const url = URL.createObjectURL(new Blob([bytes], { type: 'image/webp' }));
-    CS.curSpec.blobMap.set(d.file, url);
-    CS.curSpec.blobMap.set(d.file.toLowerCase(), url);
+    setBlobMapUrl(CS.curSpec.blobMap, [d.file, d.file.toLowerCase()], url);
     if (CS.curSpec.rawFileMap instanceof Map) CS.curSpec.rawFileMap.set(d.file, bytes);
     if (CS.curSpec.installed || CS.curSpec.builtin) pendingRawBlobs.set(d.file, bytes);
     const x0 = cv.anchorX - d.ax * d.s;
@@ -892,14 +891,13 @@ export function wireActionPropsAndJsonUI() {
       e.target.value = '';
       const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
       if (!file || !act) return;
-      const ext = (file.name.match(/\.[^.]+$/) || ['.png'])[0].toLowerCase();
+      const proxy = await normalizeUploadedStaticProxy(file);
       const rel = isMultiVariantSpec()
-        ? `actions/${sanitizeId(act.id, 'act')}_${sanitizeId(CS.curVariant, 'skin')}_proj${ext}`
-        : `actions/${sanitizeId(act.id, 'act')}_proj${ext}`;
-      const bytes = new Uint8Array(await file.arrayBuffer());
+        ? `actions/${sanitizeId(act.id, 'act')}_${sanitizeId(CS.curVariant, 'skin')}_proj${proxy.ext}`
+        : `actions/${sanitizeId(act.id, 'act')}_proj${proxy.ext}`;
+      const bytes = proxy.bytes;
       if (!(CS.curSpec.blobMap instanceof Map)) CS.curSpec.blobMap = new Map();
-      const url = URL.createObjectURL(file);
-      CS.curSpec.blobMap.set(rel, url); CS.curSpec.blobMap.set(rel.toLowerCase(), url);
+      setBlobMapUrl(CS.curSpec.blobMap, [rel, rel.toLowerCase()], proxy.url);
       if (CS.curSpec.rawFileMap instanceof Map) CS.curSpec.rawFileMap.set(rel, bytes);
       if (CS.curSpec.installed || CS.curSpec.builtin) pendingRawBlobs.set(rel, bytes);
       CS.apProjDraft = rel;
