@@ -173,13 +173,14 @@ export async function boot() {
       bridge.setInstances(S.cfg.pet.instances).catch(() => 0);
     }
   }
+  if (!S.attached) S.attached = { kind: 'taskbar' };
   S.ready = true;
   setInterval(async () => {
     try {
       const l = await bridge.getLayout();
       updateLayoutMeta(l);
       // peek/show/ring/hidden 期间不采纳轮询位置，防演出位置被改写（M9）
-      if (l && !S.dragging && !S.slide && !S.phys && !S.peek && !S.show
+      if (l && !S.reloading && !S.dragging && !S.slide && !S.phys && !S.peek && !S.show
         && !S.ring && !S.hidden && !isRectBusy()) {
         const lx = Math.round(l.x), ly = Math.round(l.y);
         if (Math.abs(lx - S.x) > 1 || Math.abs(ly - S.y) > 1) {
@@ -264,23 +265,38 @@ export async function applyConfig(cfg, initial) {
     }
   }
 
+  const prevCharIdBeforeReload = engine.charId;
   if (needReload) {
+    // 切换角色/皮肤瞬间立即阻断后台动作轮播、淡入淡出过渡、滑行、物理与待处理吸附，
+    // 确保以当前落座锚点为基准一步直切，切换落定后再重新激活干净的动作循环间隔
     S.reloading = true;
     S.slide = null;
+    S.seatDirty = false;
     S.skipNextSeatFall = true;
+    S.hoverPreview = null;
+    S.previewUntil = 0;
+    engine.forceLoop = false;
+    engine.blend = null;
+    engine.dwellUntil = now() + 1e9;
+    S.typingActive = false;
+    S.typingUntil = 0;
+    S.shyActive = false;
+    S.shyUntil = 0;
     if (!firstLoad && S.phys) {
       S.phys = null;
       engine.phys = false;
-      engine.squashK = 0;
+      engine.squashK = 1;
     }
     S.maskForce = true;
     const prev = engine.act;
+    const sameChar = !firstLoad && prevCharIdBeforeReload === charSpec.id;
     try {
       const applied = await engine.reloadCharacter(charSpec, cs.variant, {
         targetSize: cs.size,
         targetScale: cs.scale,
         targetHip: cs.hip,
-        deferResize: !firstLoad
+        deferResize: !firstLoad,
+        noBlend: !firstLoad
       });
       if (applied !== false) {
         pet.scale = Math.round(engine.scale * 1000) / 1000;
@@ -288,17 +304,23 @@ export async function applyConfig(cfg, initial) {
       }
       if (applied !== false) {
         clearFatal();
-        if (engine.hasAction(prev) && (isInUserLoop(prev) || S.dragging || S.phys || S.remind || S.hoverPreview)) {
-          engine.act = prev;
-          engine.prevAct = prev;
+        const tSw = now();
+        let nextAct;
+        if (sameChar && engine.hasAction(prev) && isInUserLoop(prev)) {
+          nextAct = prev;
         } else {
-          const def = pickUserLoopAction();
-          engine.act = def;
-          engine.prevAct = def;
-          engine.dwellUntil = now() + 2.5;
+          nextAct = pickUserLoopAction();
         }
-        // 切换角色刚落定期间屏蔽自由落体翻滚：不同角色高度/锚点差不得误判为“窗口消失掉落”
-        S.noFallUntil = now() + 0.6;
+        engine.act = nextAct;
+        engine.prevAct = nextAct;
+        engine.actT0 = tSw;
+        engine.blend = null;
+        // 切换完成后按新动作的停留区间重新激活后台动作循环，避免刚切完立刻跳动作
+        const swMeta = engine.getActionMeta(nextAct);
+        const swRange = (swMeta && swMeta.dwell) || [8, 20];
+        engine.dwellUntil = tSw + Math.max(3.5, swRange[0] + Math.random() * Math.max(0, swRange[1] - swRange[0]));
+        // 切换角色/皮肤刚落定期间屏蔽自由落体翻滚
+        S.noFallUntil = tSw + 3.0;
         engine.bubbles = [];
         if (!engine.resolveBinding('typing')) {
           S.typingActive = false;
@@ -348,6 +370,7 @@ export async function applyConfig(cfg, initial) {
   } else if (!firstLoad) {
     const newLay = layoutNow();
     if (newLay.W !== oldLay.W || newLay.H !== oldLay.H
+      || Math.abs((newLay.anchorX || 0) - (oldLay.anchorX || 0)) > 0.01
       || Math.abs(newLay.anchorY - oldLay.anchorY) > 0.01) {
       const rectP = applyResizeKeepAnchor(oldLay, oldScale);
       if (needReload && rectP && typeof rectP.then === 'function') {
@@ -356,10 +379,15 @@ export async function applyConfig(cfg, initial) {
     }
   }
   if (needReload) {
-    S.reloading = false;
+    S.seatDirty = false;
     S.skipNextSeatFall = true;
-    S.noFallUntil = Math.max(S.noFallUntil || 0, now() + 2.0);
+    S.noFallUntil = Math.max(S.noFallUntil || 0, now() + 3.0);
+    if (!firstLoad && S.cfg && S.cfg.pet) {
+      S.cfg.pet.x = S.x;
+      S.cfg.pet.y = S.y;
+    }
     if (engine._reloadResizeDeferred) engine.commitReloadCanvas();
+    S.reloading = false;
   }
   if (needReload && !firstLoad) {
     if (!Number.isFinite(S.x) || !Number.isFinite(S.y)
@@ -538,12 +566,12 @@ export function bindEvents() {
   bridge.on('window-sync', p => {
     if (!p) return;
     if (p.label && p.label !== LABEL) return;
-    if (p.scale && !S.dragging && !S.phys && !S.slide && !S.peek && !S.show && !S.ring) {
+    if (p.scale && !S.reloading && !S.dragging && !S.phys && !S.slide && !S.peek && !S.show && !S.ring) {
       S.coordScale = p.scale;
       engine.setWinScale(p.scale);
       S.maskForce = true;
     }
-    if (!S.dragging && !S.slide && !S.phys && !S.peek && !S.show && !S.ring
+    if (!S.reloading && !S.dragging && !S.slide && !S.phys && !S.peek && !S.show && !S.ring
       && !isRectBusy()
       && Number.isFinite(p.x) && Number.isFinite(p.y)) {
       S.x = Math.round(p.x);
@@ -967,7 +995,7 @@ export function tickInner() {
   } else if (engine.forceLoop) {
     engine.forceLoop = false;
   }
-  const busy = engine.blend || S.dragging || S.phys || S.remind || S.show || !!S.hoverPreview
+  const busy = S.reloading || engine.blend || S.dragging || S.phys || S.remind || S.show || !!S.hoverPreview
     || (S.previewUntil && t < S.previewUntil);
   const typingAct = engine.resolveBinding('typing');
   const hoverAct = engine.resolveBinding('hover');
@@ -1005,7 +1033,7 @@ export function tickInner() {
   }
 
   // 打字姿态守护：按键窗口内若动作未切过去或被其它状态打断后恢复，立刻切回打字；超时退出
-  if (t < S.typingUntil && !S.hidden && !S.phys && !S.remind && !S.dragging && !S.show && !S.peek
+  if (t < S.typingUntil && !S.reloading && !S.hidden && !S.phys && !S.remind && !S.dragging && !S.show && !S.peek
     && !S.hoverPreview && typingAct && engine.hasAction(typingAct)) {
     S.typingActive = true;
     if (engine.act !== typingAct && !engine.blend && !throwGuardActive(t)) {
@@ -1038,7 +1066,7 @@ export function tickInner() {
 
   // 听歌守护：电脑在出声却没在听歌动作（状态被拖拽/提醒/打字/预览切走后没恢复）
   // → 重新戴上耳机；出声停止超过阈值再摘掉
-  if (S.cfg.pet.music && !S.hidden && !S.dragging && !S.remind && !S.phys && !S.show
+  if (S.cfg.pet.music && !S.reloading && !S.hidden && !S.dragging && !S.remind && !S.phys && !S.show
     && !S.hoverPreview && musicAct && engine.hasAction(musicAct)) {
     const loud = t - S.musicLoudLast < MUSIC_STOP;
     if (loud) {
@@ -1065,7 +1093,7 @@ export function tickInner() {
   // 看不见的地方，1 秒内自动拉回默认座位 —— 「拖出去就找不回来」不可能再发生
   if (t - (S.reachAt || 0) > 1.0) {
     S.reachAt = t;
-    if (S.ready && !S.dragging && !S.peek && !S.phys && !S.slide && !S.show
+    if (S.ready && !S.reloading && !S.dragging && !S.peek && !S.phys && !S.slide && !S.show
       && !S.remind && !S.hidden && !petReachable(S.x, S.y, layoutNow(), 0.32)) {
       recallPet('off-screen');
     }

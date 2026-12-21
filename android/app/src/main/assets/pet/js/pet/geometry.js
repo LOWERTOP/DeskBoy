@@ -246,10 +246,15 @@ export function applyResizeKeepAnchor(oldLay, oldScale) {
   S.coordScale = newScale;
   const oldAnchorY = seatAnchorY(oldLay, oldScale);
   const newAnchorY = seatAnchorY(newLay, newScale);
-  const cx = S.x + ((oldLay.padL || 0) + (oldLay.baseW || oldLay.W) * 0.5) * oldScale;
-  const newCxOff = ((newLay.padL || 0) + (newLay.baseW || newLay.W) * 0.5) * newScale;
+  const oldAnchorXOff = Number.isFinite(oldLay.anchorX)
+    ? oldLay.anchorX * oldScale
+    : ((oldLay.padL || 0) + (oldLay.baseW || oldLay.W) * 0.5) * oldScale;
+  const newAnchorXOff = Number.isFinite(newLay.anchorX)
+    ? newLay.anchorX * newScale
+    : ((newLay.padL || 0) + (newLay.baseW || newLay.W) * 0.5) * newScale;
+  const ax = S.x + oldAnchorXOff;
   const anchorY = S.y + oldAnchorY;
-  const [nx, ny] = clampToVisibleMonitors(cx - newCxOff, anchorY - newAnchorY, newLay);
+  const [nx, ny] = clampToVisibleMonitors(ax - newAnchorXOff, anchorY - newAnchorY, newLay);
   S.x = nx;
   S.y = ny;
   return pushWindowRect(S.x, S.y, newLay.W, newLay.H);

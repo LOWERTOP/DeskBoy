@@ -721,7 +721,8 @@ export class Engine {
             && baseH === (job.charSpec.canvas.height || baseH);
           const targetSc = job.opts && Number.isFinite(job.opts.targetScale) ? job.opts.targetScale : this.scale;
           const sameScale = Math.abs(targetSc - this.scale) <= 1e-4;
-          const snapshot = (sameDims && sameScale && !(job.opts && job.opts.deferResize))
+          const useBlend = !(job.opts && job.opts.noBlend);
+          const snapshot = (useBlend && sameDims && sameScale && !(job.opts && job.opts.deferResize))
             ? this._snapshotPet() : null;
           await this.load(job.charSpec, job.variantId, { ...job.opts, keepStyle: true });
           if (snapshot && !this._pendingReload) {
@@ -1272,6 +1273,7 @@ export class Engine {
       baseW: this.Wc, baseH: this.Hc,
       padL, padR, padT, padB,
       petH: this.petHc, headroom: this.headroomC,
+      anchorX: padL + (this.anchorX / Math.max(1, this.CW)) * this.Wc,
       anchorY: padT + this.headroomC + this.hip * this.petHc,
       headTopY,
       feetY,
@@ -1450,8 +1452,12 @@ export class Engine {
 
   pickNext() {
     const avail = this.actionOrder.filter(k => this.hasAction(k));
+    const nonTrig = avail.filter(k => {
+      const m = this.getActionMeta(k);
+      return !m || m.category !== 'trigger';
+    });
     const enabled = this.loopOrder.filter(k => this.hasAction(k));
-    const poolAll = enabled.length ? enabled : avail;
+    const poolAll = enabled.length ? enabled : (nonTrig.length ? nonTrig : avail);
     if (!poolAll.length) return this.act;
     if (poolAll.length === 1) return poolAll[0];
     if (this.seqMode) {
