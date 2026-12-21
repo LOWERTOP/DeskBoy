@@ -53,6 +53,9 @@ jobs:
           }
           if [ "$INPUT_TAG" != "all-v3" ]; then
             apply_one "$INPUT_TAG"
+            if [ "$INPUT_PRERELEASE" != "true" ]; then
+              gh release edit "$INPUT_TAG" --latest --prerelease=false --draft=false
+            fi
             exit 0
           fi
           # 先转正已存在的全部 v3 版
@@ -86,6 +89,12 @@ jobs:
               --jq '.[].tagName | select(startswith("v3.0.0-0-Dev."))'); do
             apply_one "$tag"
           done
+          # 最新版标 Latest：取 Dev 号最大者
+          LATEST_TAG=$(gh release list --limit 100 --json tagName --jq '.[].tagName | select(startswith("v3.0.0-0-Dev."))' | sort -t. -k4 -n | tail -1)
+          if [ -n "$LATEST_TAG" ] && [ "$INPUT_PRERELEASE" != "true" ]; then
+            gh release edit "$LATEST_TAG" --latest --prerelease=false --draft=false
+            echo "set $LATEST_TAG as Latest"
+          fi
           echo "--- final state ---"
           gh release list --limit 100 --json tagName,isPrerelease \
             --jq '.[] | select(.tagName | startswith("v3.0.0-0-Dev.")) | "\(.tagName) prerelease=\(.isPrerelease)"'
