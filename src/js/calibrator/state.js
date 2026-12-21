@@ -1,7 +1,7 @@
 // 角色助手集中状态与变体/帧参数访问器
 import {
-  DEFAULT_SKIN, SCALE_MIN, DEFAULT_SIZE, POSE_LAYOUT, POSE_LAYOUT_BY_SKIN, STRUGGLE_GRAB_BY_SKIN,
-  loadConfig, getActiveCharState
+  DEFAULT_SKIN, SCALE_MIN, SCALE_MAX, DEFAULT_SIZE, POSE_LAYOUT, POSE_LAYOUT_BY_SKIN, STRUGGLE_GRAB_BY_SKIN,
+  loadConfig, getActiveCharState, resolveCharEffectiveMetrics, sizeToScale
 } from '../config.js';
 import { CharacterRegistry } from '../character.js';
 import { clamp, rgbToHex, hexToRgb } from '../shared/math.js';
@@ -35,6 +35,9 @@ export const CS = {
   editorCam: { panX: 0, panY: 0, dpr: 1, vw: 0, vh: 0 },
   seatCam: { panX: 0, panY: 0, dpr: 1, vw: 0, vh: 0 },
   livePetScale: null,
+  livePetSize: DEFAULT_SIZE,
+  liveCfg: null,
+  liveTaskbarLogicalH: 48,
   spacePanKeyDown: false,
   editorPanDrag: null,
   seatPanDrag: null,
@@ -111,23 +114,86 @@ export const CS = {
   apClosedDraft: null,
 };
 
-export async function refreshLivePetScale() {
+export function resolveTaskbarLogicalHeight(layout, screenFallback = null) {
+  const mons = Array.isArray(layout && layout.monitors) ? layout.monitors : [];
+  const pm = mons.find(m => m && m.primary) || mons[0] || null;
+  if (pm && Number.isFinite(Number(pm.h)) && Number.isFinite(Number(pm.work_h))) {
+    const div = Number(pm.scale) > 0 ? Number(pm.scale) : 1;
+    const monY = Number(pm.y) || 0;
+    const monH = Number(pm.h) || 0;
+    const workY = Number.isFinite(Number(pm.work_y)) ? Number(pm.work_y) : monY;
+    const workH = Number(pm.work_h) || 0;
+    const bottomGap = ((monY + monH) - (workY + workH)) / div;
+    if (Number.isFinite(bottomGap) && bottomGap >= 16 && bottomGap <= 200) {
+      return Math.round(bottomGap * 10) / 10;
+    }
+    const topGap = (workY - monY) / div;
+    if (Number.isFinite(topGap) && topGap >= 16 && topGap <= 200) {
+      return Math.round(topGap * 10) / 10;
+    }
+  }
+  const fb = Number(screenFallback);
+  if (Number.isFinite(fb) && fb >= 16 && fb <= 200) return Math.round(fb * 10) / 10;
+  return 48;
+}
+
+export function resolvePreviewCharScale(spec, liveCfg = null) {
+  const targetSpec = spec || CS.curSpec || null;
+  if (liveCfg && targetSpec) {
+    const st = getActiveCharState(liveCfg, targetSpec);
+    const charId = targetSpec.id || '';
+    const hasSavedCharEntry = !!(
+      (liveCfg.chars && charId && liveCfg.chars[charId])
+      || (liveCfg.pet && liveCfg.pet.character === charId)
+    );
+    if (hasSavedCharEntry && st && Number.isFinite(Number(st.scale)) && Number(st.scale) >= SCALE_MIN && Number(st.scale) <= SCALE_MAX) {
+      return Number(st.scale);
+    }
+    const sz = Number(st && st.size !== undefined ? st.size : (liveCfg.pet && liveCfg.pet.size));
+    if (Number.isFinite(sz) && sz > 0) {
+      return sizeToScale(sz, resolveCharEffectiveMetrics(targetSpec));
+    }
+  }
+  if (targetSpec && Number.isFinite(Number(CS.livePetSize)) && Number(CS.livePetSize) > 0) {
+    return sizeToScale(Number(CS.livePetSize), resolveCharEffectiveMetrics(targetSpec));
+  }
+  if (Number.isFinite(Number(CS.livePetScale)) && Number(CS.livePetScale) >= SCALE_MIN) {
+    return Number(CS.livePetScale);
+  }
+  return Math.max(SCALE_MIN, Number(targetSpec && targetSpec.defaultScale) || 0.35);
+}
+
+export async function refreshLivePetScale(spec = CS.curSpec) {
+  const screenGap = (typeof window !== 'undefined' && window.screen && Number.isFinite(window.screen.height) && Number.isFinite(window.screen.availHeight))
+    ? (window.screen.height - window.screen.availHeight)
+    : null;
   try {
-    const t = window.__TAURI__;
+    const t = typeof window !== 'undefined' ? window.__TAURI__ : null;
     if (t && t.core && typeof t.core.invoke === 'function') {
-      const text = await t.core.invoke('load_config');
-      const cfg = loadConfig(typeof text === 'string' ? text : '', []);
-      const st = getActiveCharState(cfg, { id: cfg.pet.character || 'dazhuang' });
-      const rawSize = Number(st && st.size !== undefined ? st.size : cfg.pet.size);
-      if (Number.isFinite(rawSize) && rawSize > 0) CS.livePetSize = rawSize;
-      else if (!Number.isFinite(CS.livePetSize)) CS.livePetSize = DEFAULT_SIZE;
-      const raw = Number(st && st.scale !== undefined ? st.scale : cfg.pet.scale);
-      if (Number.isFinite(raw) && raw >= SCALE_MIN && raw <= 5) {
-        CS.livePetScale = raw;
+      const [cfgRes, layoutRes] = await Promise.allSettled([
+        t.core.invoke('load_config'),
+        t.core.invoke('get_layout'),
+      ]);
+      if (layoutRes.status === 'fulfilled' && layoutRes.value) {
+        CS.liveTaskbarLogicalH = resolveTaskbarLogicalHeight(layoutRes.value, screenGap);
+      } else {
+        CS.liveTaskbarLogicalH = resolveTaskbarLogicalHeight(null, screenGap);
+      }
+      if (cfgRes.status === 'fulfilled') {
+        const text = cfgRes.value;
+        const cfg = loadConfig(typeof text === 'string' ? text : '', []);
+        CS.liveCfg = cfg;
+        const target = spec || CS.curSpec || { id: cfg.pet.character || 'dazhuang' };
+        const st = getActiveCharState(cfg, target);
+        const rawSize = Number(st && st.size !== undefined ? st.size : cfg.pet.size);
+        if (Number.isFinite(rawSize) && rawSize > 0) CS.livePetSize = rawSize;
+        else if (!Number.isFinite(CS.livePetSize)) CS.livePetSize = DEFAULT_SIZE;
+        CS.livePetScale = resolvePreviewCharScale(target, cfg);
         return;
       }
     }
   } catch (_) {}
+  CS.liveTaskbarLogicalH = resolveTaskbarLogicalHeight(null, screenGap);
 }
 refreshLivePetScale();
 

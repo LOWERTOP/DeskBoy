@@ -194,6 +194,7 @@
   .tag.matte { background: rgba(251,191,36,0.18); color: #fde047; }
 
   .editor-pane {
+    position: relative;
     display: flex;
     flex-direction: column;
     min-width: 0;
@@ -276,9 +277,18 @@
     height: 110px;
   }
   .matte-bar {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    top: 44px;
+    z-index: 30;
     padding: 8px 12px;
-    background: #1b202b;
-    border-bottom: 1px solid var(--border);
+    background: rgba(27, 32, 43, 0.96);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    max-height: 48%;
+    overflow-y: auto;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -680,10 +690,65 @@
     color: var(--muted);
     margin-bottom: 2px;
   }
+  .view-popover {
+    position: fixed;
+    top: 86px;
+    left: 240px;
+    z-index: 900;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    padding: 8px 10px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  .more-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+  }
+  .more-row > span {
+    flex-shrink: 0;
+    min-width: 38px;
+    color: var(--muted);
+  }
+  .more-row > input[type="text"] {
+    flex: 1;
+    min-width: 0;
+  }
+  .btn-step {
+    min-width: 22px;
+    padding: 0 5px !important;
+    font-weight: 700;
+    line-height: 1;
+  }
+  .h-splitter {
+    height: 6px;
+    cursor: ns-resize;
+    background: var(--border);
+    flex-shrink: 0;
+    position: relative;
+    transition: background 0.12s;
+  }
+  .h-splitter:hover,
+  .h-splitter.dragging {
+    background: var(--accent);
+  }
   .prop-panel {
     border-top: 1px solid var(--border);
     background: var(--panel);
     flex-shrink: 0;
+  }
+  .prop-panel[open] {
+    display: flex;
+    flex-direction: column;
+    height: var(--props-h, 240px);
+    min-height: 92px;
+    max-height: calc(100% - 140px);
   }
   .prop-panel > summary {
     cursor: pointer;
@@ -694,9 +759,11 @@
     user-select: none;
     background: var(--panel-2);
     border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+    flex-shrink: 0;
   }
   .prop-body {
-    max-height: 248px;
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
     padding: 8px 10px;
     display: flex;
@@ -823,17 +890,22 @@
           <button id="btnUndo" title="后退：撤销上一步修改 (Ctrl+Z)" disabled>↶</button>
           <button id="btnRedo" title="前进：重做已撤销的修改 (Ctrl+Y / Ctrl+Shift+Z)" disabled>↷</button>
         </div>
-        <div class="tb-group">
-          <button id="btnZoomFit" title="自适应画布窗口大小">适应</button>
-          <button id="btnZoomOut" title="缩小视图">-</button>
-          <input type="range" id="zoomRange" min="5" max="1600" step="1" value="150" style="width:74px">
-          <button id="btnZoomIn" title="放大视图">+</button>
-          <input type="number" id="inZoomPct" class="num-sm" min="5" max="6400" step="5" value="150"><span>%</span>
-          <button id="btnZoom100">100%</button>
-        </div>
+        <details class="more-menu view-menu" id="viewMenu">
+          <summary id="viewMenuBtn" title="视图缩放选项（滚轮可直接缩放）">视图 ▾</summary>
+          <div class="view-popover" id="viewPopover">
+            <button id="btnZoomFit" title="自适应画布窗口大小">适应</button>
+            <button id="btnZoomOut" title="缩小视图">-</button>
+            <input type="range" id="zoomRange" min="5" max="1600" step="1" value="150" style="width:96px">
+            <button id="btnZoomIn" title="放大视图">+</button>
+            <input type="number" id="inZoomPct" class="num-sm" min="5" max="6400" step="5" value="150"><span>%</span>
+            <button id="btnZoom100">100%</button>
+          </div>
+        </details>
         <div class="tb-group" id="frameCtrl">
           <span>帧</span>
+          <button id="btnPrevFrame" class="btn-step" title="上一帧">‹</button>
           <select id="frameSelect"></select>
+          <button id="btnNextFrame" class="btn-step" title="下一帧">›</button>
           <button id="btnSyncFrames" title="把当前帧的 ax/ay/s 同步到本动作所有帧">同步</button>
         </div>
         <div class="tb-group">
@@ -841,6 +913,10 @@
           <button id="modeGrab" title="拖动绿色拎起抓点">抓点</button>
           <button id="modeEyes" title="在画布上拖出左右眼睛范围（支持超出图片边界）">眼睛</button>
           <button id="modeMicro" title="在画布上拖出微动区域（支持超出图片边界）">微动</button>
+        </div>
+        <div class="tb-group">
+          <button id="btnReplaceImg" title="替换或变更当前动作当前帧的图片（支持 PNG/WebP/JPG/GIF）">替换图片</button>
+          <button id="btnActionProps" class="primary" title="打开当前动作完整属性编辑（分类 / 播放模式 / 帧间隔 / 投掷物 / 系统绑定 / 帧排序 / 删除）">动作属性…</button>
         </div>
         <div class="tb-group" style="margin-left:auto">
           <button id="btnToggleMatte" title="打开或关闭智能抠图面板">抠图</button>
@@ -855,7 +931,6 @@
             <div class="more-popover">
               <div class="more-sec">
                 <div class="more-sec-title">当前帧与图片</div>
-                <button id="btnReplaceImg" title="替换或变更当前动作当前帧的图片（支持 PNG/WebP/JPG/GIF）">替换图片</button>
                 <button id="btnImportFrame" title="向当前动作导入并追加一帧或多帧图片">导入帧</button>
                 <button id="btnDelFrame" class="danger" title="删除当前动作的这一帧（多帧动作可用）">删当前帧</button>
                 <button id="btnExportCurImg" title="导出当前帧图片（包含已应用的抠图效果）">导出当前图</button>
@@ -863,19 +938,25 @@
               </div>
               <div class="more-sec">
                 <div class="more-sec-title">动作与文件名</div>
-                <span>ID</span><input type="text" id="inActId" style="width:92px" title="直接修改动作 ID（仅支持字母/数字/-/_，自动同步绑定与覆盖）">
-                <button id="btnRenameActId" title="应用动作 ID 修改">改ID</button>
-                <span>名称</span><input type="text" id="inActLabel" style="width:96px" title="直接修改当前动作名称（含原装角色新增动作）">
-                <button id="btnActionProps" class="primary" title="打开当前动作完整属性编辑（分类 / 播放模式 / 帧间隔 / 投掷物 / 系统绑定 / 帧排序 / 删除）">动作属性…</button>
-                <span>文件名</span><input type="text" id="inFrameFile" style="width:130px" title="直接修改当前图片文件名（保持扩展名）">
-                <button id="btnRenameFrameFile" title="应用图片文件名修改">改名</button>
+                <div class="more-row">
+                  <span>ID</span>
+                  <input type="text" id="inActId" title="直接修改动作 ID（仅支持字母/数字/-/_，自动同步绑定与覆盖）">
+                  <button id="btnRenameActId" title="应用动作 ID 修改">改ID</button>
+                </div>
+                <div class="more-row">
+                  <span>名称</span>
+                  <input type="text" id="inActLabel" title="直接修改当前动作名称（含原装角色新增动作）">
+                </div>
+                <div class="more-row">
+                  <span>文件名</span>
+                  <input type="text" id="inFrameFile" title="直接修改当前图片文件名（保持扩展名）">
+                  <button id="btnRenameFrameFile" title="应用图片文件名修改">改名</button>
+                </div>
               </div>
               <div class="more-sec">
                 <div class="more-sec-title">快速清除</div>
                 <button id="btnClearGrab" title="移除当前动作的拎起抓点">清除抓点</button>
                 <button id="btnDelSelBox" title="删除当前选中的选区 (Delete)">删选区</button>
-                <button id="btnClearEyes" title="清除当前动作的眼睛范围（恢复自动找眼）">清除眼睛</button>
-                <button id="btnClearMicro" title="清除当前动作的微动区域">清除微动</button>
               </div>
             </div>
           </details>
@@ -989,7 +1070,8 @@
       <canvas id="seatCanvas" width="380" height="452"></canvas>
       <canvas id="gridCanvas" width="700" height="860"></canvas>
     </div>
-    <details class="prop-panel" open>
+    <div class="h-splitter" id="splitPreviewProps" title="拖动上下调整预览窗口与属性参数高度（双击恢复默认）"></div>
+    <details class="prop-panel" id="propPanel" open>
       <summary>属性参数</summary>
       <div class="prop-body">
         <div class="prop-grid">
@@ -1036,6 +1118,7 @@
             <span id="blinkSrcLabel" style="color:var(--muted);font-size:12px">默认眨眼素材</span>
             <button id="btnPickClosed" title="选择自定义闭眼素材">改素材</button>
             <button id="btnDefaultClosed" title="恢复默认眨眼素材">默认</button>
+            <button id="btnClearEyes" title="清除当前动作的眼睛范围（恢复自动找眼）">清除眼睛</button>
           </div>
           <div class="prop-row span2">
             <label class="field" title="关闭后当前动作不做微动"><input type="checkbox" id="chkMicroOn"> 微动</label>
@@ -1047,6 +1130,7 @@
             </select>
             <span class="prop-label">幅度</span><input type="number" id="microAmp" class="num-xs" min="0.5" max="60" step="0.5" value="6">
             <span class="prop-label">周期</span><input type="number" id="microPeriod" class="num-xs" min="0.4" max="20" step="0.1" value="3"><span>s</span>
+            <button id="btnClearMicro" title="清除当前动作的微动区域">清除微动</button>
           </div>
         </div>
       </div>

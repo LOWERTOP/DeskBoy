@@ -3,8 +3,8 @@ import { bridge } from '../bridge.js';
 import { decodeBlobMedia } from '../anim_decoder.js';
 import { sourceToCanvas, computeOpaqueBounds, computeAutoFit, analyzeBackground, removeBackground, canvasToPngBytes } from '../matting.js';
 import { normDeg } from '../shared/math.js';
-import { MAX_EYE_BOXES, MAX_EYE_GROUPS, eyeBoxGroup } from '../eyes.js';
-import { CS, IMAGE_EXT_RE, assetKey, clamp, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, ensureWritableFrameParams, frameKey, frameMatteMap, hexToRgb, isMultiVariantSpec, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, rgbToHex, sanitizeId, sessionChars, setToast, setWritableGrabPoint, syncSkinFramesDelete, variantOverride , $ } from './state.js';
+import { MAX_EYE_BOXES, MAX_EYE_GROUPS, eyeBoxGroup, nextAutoEyeGroup } from '../eyes.js';
+import { CS, IMAGE_EXT_RE, assetKey, clamp, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, ensureWritableFrameParams, frameKey, frameMatteMap, hexToRgb, isMultiVariantSpec, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, rgbToHex, sanitizeId, sessionChars, setToast, setWritableGrabPoint, syncSkinFramesDelete, variantOverride , $ , refreshLivePetScale } from './state.js';
 import { buildSpecFromVirtualFiles } from './importer.js';
 import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, applyMatteToFrame, blobUrlFromBytes, bumpMattePreview, canvasToRuntimeProxyBytes, ensureExpandedGifFrames, ensurePngExt, ensureWebpExt, getActionMedia, getMatteConfigForFrame, getRawActionMedia, loadMatteStateForCurrentFrame, normalizeToRuntimeProxy, syncMatteControlsUI, syncMatteStatusBadge, transcodeBytesToWebp } from './media.js';
 import { MAX_PREVIEW_ZOOM, canAutoSaveNow, fitZoomToView, flushPendingDirtyWork, isDirty, markDirtyAndScheduleAutoSave, performRedo, performUndo, recordHistory, saveAllChanges, setZoom, updateExportBox, updateSaveUI } from './history.js';
@@ -509,14 +509,19 @@ export async function finishBoxCreate(drag) {
       return;
     }
     const rawGrp = $('eyeGroupSelect') ? Number($('eyeGroupSelect').value) : 0;
-    const grp = Number.isFinite(rawGrp) ? Math.max(0, Math.min(MAX_EYE_GROUPS - 1, Math.round(rawGrp))) : 0;
+    const grp = nextAutoEyeGroup(list, rawGrp);
+    if ($('eyeGroupSelect')) $('eyeGroupSelect').value = String(grp);
     const rect = [Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1)];
     if (grp > 0) rect.push(boxAngle || 0, grp);
     else if (boxAngle) rect.push(boxAngle);
     list.push(rect);
     CS.selectedBox = { kind: 'eye', index: list.length - 1 };
     CS.previewBlinkCache = { key: '', canvas: null };
-    setToast(`已添加眼 ${list.length}（组 ${grp + 1}），单眼/侧脸已生效；可继续拖框添加更多眼睛或切换眼组实现异步眨眼`);
+    const grpCount = list.filter(b => eyeBoxGroup(b) === grp).length;
+    const nextHint = grpCount >= 2 && grp + 1 < MAX_EYE_GROUPS
+      ? `；当前组已满 2 只眼，继续添加将自动切换至组 ${grp + 2}`
+      : '；可继续拖框添加更多眼睛或切换眼组实现异步眨眼';
+    setToast(`已添加眼 ${list.length}（组 ${grp + 1}）${nextHint}`);
   }
   syncMicroInputs();
   updateExportBox();
@@ -878,9 +883,15 @@ $('btnAutoFitAll').onclick = async () => {
   setToast(`已为全部 ${CS.curSpec.actions.length} 个动作自动匹配最佳大小与落脚点`);
 };
 
+const positionMatteBar = () => {
+  const bar = $('matteBar');
+  const sub = $('editorSubbar');
+  if (bar && sub) bar.style.top = (sub.offsetHeight + 6) + 'px';
+};
 $('btnToggleMatte').onclick = async () => {
   CS.matteOpen = !CS.matteOpen;
   $('matteBar').hidden = !CS.matteOpen;
+  if (CS.matteOpen) positionMatteBar();
   $('btnToggleMatte').classList.toggle('active', CS.matteOpen);
   if (CS.matteOpen) {
     const act = CS.curSpec.actionMap.get(CS.curActId);
@@ -1121,6 +1132,17 @@ $('btnDownloadPng').onclick = async () => {
     setToast('导出 PNG 失败：' + (err.message || err), true);
   }
 };
+
+const stepFrame = delta => {
+  const sel = $('frameSelect');
+  if (!sel || !sel.options || sel.options.length <= 1) return;
+  const total = sel.options.length;
+  const next = ((CS.curFrameIdx || 0) + delta + total) % total;
+  sel.value = String(next);
+  sel.onchange();
+};
+if ($('btnPrevFrame')) $('btnPrevFrame').onclick = () => stepFrame(-1);
+if ($('btnNextFrame')) $('btnNextFrame').onclick = () => stepFrame(1);
 
 $('frameSelect').onchange = async () => {
   CS.curFrameIdx = parseInt($('frameSelect').value, 10) || 0;
@@ -1766,9 +1788,11 @@ if ($('btnResetBuiltin')) {
     });
   };
 }
-for (const id of ['chkMicroOn', 'microMode', 'microAmp', 'microPeriod',
-  'chkBlinkOn', 'blinkGapMin', 'blinkGapMax', 'blinkDurMin', 'blinkDurMax']) {
-  $(id).addEventListener('change', () => applyMicroInputs());
+for (const id of ['chkMicroOn', 'microMode', 'microAmp', 'microPeriod']) {
+  $(id).addEventListener('change', () => applyMicroInputs('micro'));
+}
+for (const id of ['chkBlinkOn', 'blinkGapMin', 'blinkGapMax', 'blinkDurMin', 'blinkDurMax']) {
+  $(id).addEventListener('change', () => applyMicroInputs('blink'));
 }
 $('btnClearMicro').onclick = () => {
   const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
@@ -1889,6 +1913,29 @@ export async function boot() {
     applySubbarCollapsed(initCollapsed, false);
     btnToggleSubbar.onclick = () => applySubbarCollapsed(!subbar.classList.contains('opts-collapsed'), true);
   }
+  // 「视图」悬浮弹出栏：定位在按钮正下方，不挤压编辑画布；点外部/Esc 关闭
+  const viewMenu = $('viewMenu');
+  const viewPopover = $('viewPopover');
+  const viewMenuBtn = $('viewMenuBtn');
+  if (viewMenu && viewPopover && viewMenuBtn) {
+    const placeViewPopover = () => {
+      const r = viewMenuBtn.getBoundingClientRect();
+      const pw = viewPopover.offsetWidth || 320;
+      const left = Math.max(8, Math.min(window.innerWidth - pw - 8, r.left));
+      viewPopover.style.left = Math.round(left) + 'px';
+      viewPopover.style.top = Math.round(r.bottom + 6) + 'px';
+    };
+    viewMenu.addEventListener('toggle', () => {
+      if (viewMenu.open) placeViewPopover();
+    });
+    window.addEventListener('resize', () => { if (viewMenu.open) placeViewPopover(); });
+    document.addEventListener('click', e => {
+      if (viewMenu.open && !viewMenu.contains(e.target)) viewMenu.open = false;
+    });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && viewMenu.open) viewMenu.open = false;
+    });
+  }
   // 「更多」菜单：点动作按钮后自动收起，点外部/Esc 关闭，避免浮层遮挡画布
   const moreMenu = $('moreMenu');
   if (moreMenu) {
@@ -1979,3 +2026,10 @@ export async function boot() {
 }
 
 boot();
+
+// 切回角色助手窗口时，同步最新桌面角色大小与系统真实任务栏高度，确保预览比例始终准确
+window.addEventListener('focus', () => {
+  refreshLivePetScale(CS.curSpec).then(() => {
+    if (CS.curSpec && CS.previewTab === 'seat') drawSeatPreview();
+  }).catch(() => {});
+});

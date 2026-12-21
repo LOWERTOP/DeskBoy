@@ -433,8 +433,83 @@ export function initSplitters() {
   };
   wire(sL, 'left');
   wire(sR, 'right');
+
+  // 右侧预览区与属性参数区上下拖拽分隔条
+  const sV = $('splitPreviewProps');
+  const propPanel = $('propPanel');
+  const previewPane = propPanel && propPanel.parentElement;
+  const PROPS_KEY = 'deskboy.calibrator.propsH';
+  const DEFAULT_PROPS_H = 230;
+  const MIN_PROPS_H = 96;
+  const MIN_PREVIEW_BODY_H = 120;
+  let curPropsH = DEFAULT_PROPS_H;
+  try {
+    const savedH = Number(localStorage.getItem(PROPS_KEY));
+    if (Number.isFinite(savedH) && savedH >= MIN_PROPS_H) curPropsH = savedH;
+  } catch (_) {}
+  const applyPropsHeight = (h, persist = false) => {
+    if (!previewPane) return;
+    const totalH = previewPane.clientHeight || 520;
+    const tabsH = previewPane.querySelector('.preview-tabs')?.offsetHeight || 34;
+    const splitH = sV ? (sV.offsetHeight || 6) : 6;
+    const maxH = Math.max(MIN_PROPS_H, totalH - tabsH - splitH - MIN_PREVIEW_BODY_H);
+    const clamped = clamp(Math.round(h), MIN_PROPS_H, maxH);
+    previewPane.style.setProperty('--props-h', `${clamped}px`);
+    curPropsH = clamped;
+    if (persist) {
+      try { localStorage.setItem(PROPS_KEY, String(clamped)); } catch (_) {}
+    }
+  };
+  const syncPropsSplitterVisibility = () => {
+    if (!sV || !propPanel) return;
+    sV.style.display = propPanel.open ? '' : 'none';
+  };
+  if (sV && propPanel && previewPane) {
+    applyPropsHeight(curPropsH, false);
+    syncPropsSplitterVisibility();
+    propPanel.addEventListener('toggle', () => {
+      syncPropsSplitterVisibility();
+      if (propPanel.open) applyPropsHeight(curPropsH, false);
+      schedulePreviewFit();
+    });
+    sV.addEventListener('dblclick', () => {
+      curPropsH = DEFAULT_PROPS_H;
+      applyPropsHeight(curPropsH, true);
+      schedulePreviewFit();
+    });
+    sV.addEventListener('pointerdown', ev => {
+      if (ev.button !== 0 || !propPanel.open) return;
+      ev.preventDefault();
+      sV.classList.add('dragging');
+      try { sV.setPointerCapture(ev.pointerId); } catch (_) {}
+      const startY = ev.clientY;
+      const startH = propPanel.getBoundingClientRect().height || curPropsH;
+      const onMove = mv => {
+        const dy = mv.clientY - startY;
+        applyPropsHeight(startH - dy, false);
+        schedulePreviewFit();
+      };
+      const onUp = () => {
+        sV.classList.remove('dragging');
+        sV.removeEventListener('pointermove', onMove);
+        sV.removeEventListener('pointerup', onUp);
+        sV.removeEventListener('pointercancel', onUp);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        applyPropsHeight(curPropsH, true);
+        schedulePreviewFit();
+      };
+      sV.addEventListener('pointermove', onMove);
+      sV.addEventListener('pointerup', onUp);
+      sV.addEventListener('pointercancel', onUp);
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+  }
+
   window.addEventListener('resize', () => {
     applyPaneWidths(readNumVar('--left-w', curL), readNumVar('--right-w', curR), false);
+    if (propPanel && propPanel.open) applyPropsHeight(curPropsH, false);
     schedulePreviewFit();
   });
 }

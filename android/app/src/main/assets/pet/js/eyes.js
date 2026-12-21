@@ -474,3 +474,19 @@ export function buildClosedGroupsMap(sprites, eyeFixed = {}) {
   }
   return map;
 }
+
+/**
+ * 添加眼睛选区时的默认分组：每组满 2 只眼后，再添加自动切换到下一个未满 2 只眼的分组（组1→组2→组3→组4）。
+ */
+export function nextAutoEyeGroup(existingList, selectedGrp = 0) {
+  const base = Number.isFinite(Number(selectedGrp))
+    ? Math.max(0, Math.min(MAX_EYE_GROUPS - 1, Math.round(Number(selectedGrp))))
+    : 0;
+  const list = Array.isArray(existingList) ? existingList : [];
+  const countOf = g => list.reduce((n, b) => n + (eyeBoxGroup(b) === g ? 1 : 0), 0);
+  if (countOf(base) < 2) return base;
+  for (let g = base + 1; g < MAX_EYE_GROUPS; g++) {
+    if (countOf(g) < 2) return g;
+  }
+  return base;
+}
