@@ -389,7 +389,6 @@ export async function applyConfig(cfg, initial) {
     else if (snapEdgeChanged && snapEdgeOn && !S.peek && !S.dragging && !S.phys && !firstLoad) maybeSnapEdge(true);
   }
 
-  if (bridge.isAndroid() && S.panelOpen) dockPetForPanel(true);
   if (S.fullscreen && pet.pin_topmost && S.autoHidden) {
     S.autoHidden = false;
     setHidden(false);
@@ -571,7 +570,6 @@ export function bindEvents() {
     if (!IS_MAIN) return;
     S.panelOpen = bridge.isAndroid();
     S.followPausedUntil = now() + (bridge.isAndroid() ? 600 : 0.6); // 桌面不永久冻结窗口跟随；安卓停靠期间暂停
-    if (bridge.isAndroid()) dockPetForPanel(true);
   });
   bridge.on('panel-close', () => {
     if (!IS_MAIN) return;
@@ -936,7 +934,8 @@ export function tickInner() {
   }
   if (S.dragging && !bridge.isDesktop()) {
     const rt = bridge.getRawTouch();
-    if (rt && rt.down === false) onPointerUp();
+    const staleNative = !!(rt && rt.ts && (Date.now() - rt.ts > 1500) && (t - (S.lastPtrAt || 0) > 1.2));
+    if ((rt && rt.down === false) || staleNative) onPointerUp();
   }
   if (S.dragging && t - (S.lastPtrAt || 0) > 8) abortDrag();
 
@@ -973,6 +972,19 @@ export function tickInner() {
   const typingAct = engine.resolveBinding('typing');
   const hoverAct = engine.resolveBinding('hover');
   const musicAct = engine.resolveBinding('music');
+  // 防卡死守护：非拖拽/非物理/非预览状态下若仍停留在拎起/抛飞/落地动作，立即恢复日常循环
+  if (!busy) {
+    const dragActG = engine.resolveBinding('drag');
+    const flyActG = engine.resolveBinding('throwFly');
+    const landActG = engine.resolveBinding('throwLand');
+    if ((dragActG && engine.act === dragActG)
+      || (flyActG && engine.act === flyActG)
+      || (landActG && engine.act === landActG)) {
+      engine.dragging = false;
+      engine.phys = false;
+      engine.setAction(pickUserLoopAction(S.dragPrev), t, { dwell: 2.5, dur: 0 });
+    }
+  }
   if (!busy && t >= engine.dwellUntil && !S.musicOn) {
     if (S.typingActive && typingAct && engine.act === typingAct && t < S.typingUntil) engine.dwellUntil = S.typingUntil + 0.1;
     else if (S.shyActive && hoverAct && engine.act === hoverAct && t < S.shyUntil) engine.dwellUntil = S.shyUntil + 0.1;

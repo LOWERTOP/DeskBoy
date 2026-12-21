@@ -968,10 +968,47 @@ $('matteFeather').oninput = () => { CS.matteState.feather = Number($('matteFeath
 $('matteErode').oninput = () => { CS.matteState.erode = Number($('matteErode').value); bumpMattePreview(); };
 $('matteDefringe').oninput = () => { CS.matteState.defringe = Number($('matteDefringe').value) / 100; bumpMattePreview(); };
 
-$('matteBgPreview').onchange = () => {
-  CS.matteBgStyle = $('matteBgPreview').value || 'checker';
-  applyCanvasBgClass();
-};
+const CAL_THEME_KEY = 'deskboy_calibrator_theme';
+const CAL_BG_KEY = 'deskboy_calibrator_bg';
+function applyCalibratorTheme(nextTheme, redraw = true) {
+  const mode = nextTheme === 'light' ? 'light' : 'dark';
+  CS.theme = mode;
+  document.documentElement.dataset.theme = mode;
+  const btn = $('btnThemeToggle');
+  if (btn) {
+    btn.textContent = mode === 'light' ? '深色' : '浅色';
+    btn.title = mode === 'light' ? '切换到深色主题' : '切换到浅色主题';
+  }
+  try { localStorage.setItem(CAL_THEME_KEY, mode); } catch (_) {}
+  if (redraw) {
+    applyCanvasBgClass();
+    drawEditor();
+    drawPreviews();
+  }
+}
+try {
+  const savedTheme = localStorage.getItem(CAL_THEME_KEY);
+  if (savedTheme === 'light' || savedTheme === 'dark') applyCalibratorTheme(savedTheme, false);
+  const savedBg = localStorage.getItem(CAL_BG_KEY);
+  if (savedBg && ['checker', 'theme', 'dark', 'white', 'black', 'magenta'].includes(savedBg)) {
+    CS.matteBgStyle = savedBg;
+    if ($('matteBgPreview')) $('matteBgPreview').value = savedBg;
+    applyCanvasBgClass();
+  }
+} catch (_) {}
+if ($('btnThemeToggle')) {
+  $('btnThemeToggle').onclick = () => {
+    applyCalibratorTheme(CS.theme === 'light' ? 'dark' : 'light', true);
+  };
+}
+if ($('matteBgPreview')) {
+  $('matteBgPreview').onchange = () => {
+    CS.matteBgStyle = $('matteBgPreview').value || 'checker';
+    try { localStorage.setItem(CAL_BG_KEY, CS.matteBgStyle); } catch (_) {}
+    applyCanvasBgClass();
+    drawEditor();
+  };
+}
 
 $('btnMatteCompare').onclick = async () => {
   CS.compareOriginal = !CS.compareOriginal;

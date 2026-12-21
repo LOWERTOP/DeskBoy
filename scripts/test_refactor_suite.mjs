@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.17');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.18');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -1287,6 +1287,105 @@ await test('回归测试：build-android.yml 随 v* tag 同步自动构建且 bu
     'build-android.yml 必须监听 push tags v* 同步自动构建安卓 APK');
   assert.ok(!winYml.includes('SKIP_ANDROID_MIRROR'),
     'build-windows.yml 不得跳过安卓镜像与版本号一致性校验');
+});
+
+// 34. 回归测试（Dev.18 角色助手深浅色主题、顶部导入按钮布局调整、标尺文案更新、视图弹出框画布底色修复）
+await test('回归测试：角色助手深浅色切换、导入按钮布局、标尺文案与视图弹出框底图切换', async () => {
+  const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
+  const mainJs = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  const rendJs = fs.readFileSync(path.join(root, 'src/js/calibrator/renderer.js'), 'utf8');
+  const stateJs = fs.readFileSync(path.join(root, 'src/js/calibrator/state.js'), 'utf8');
+  const ioJs = fs.readFileSync(path.join(root, 'src/js/calibrator/io.js'), 'utf8');
+
+  // Top-right light/dark toggle and light theme variables
+  assert.ok(html.includes('id="btnThemeToggle"'), 'calibrator.html 应包含右上角深浅色切换按钮 #btnThemeToggle');
+  assert.ok(html.includes(':root[data-theme="light"]'), 'calibrator.html 应定义浅色主题变量 :root[data-theme="light"]');
+  assert.ok(mainJs.includes('deskboy_calibrator_theme') && mainJs.includes("$('btnThemeToggle')"),
+    'calibrator/main.js 应绑定深浅色切换并持久化到 localStorage');
+
+  // Removed top-right #btnPickImgs; moved 3 import buttons right after #btnLoadGithub
+  assert.ok(!html.includes('id="btnPickImgs"'), 'calibrator.html 右上角应移除追加图片/动图按钮 #btnPickImgs');
+  assert.ok(ioJs.includes("if ($('btnPickImgs')) $('btnPickImgs').onclick"),
+    'calibrator/io.js 应对 #btnPickImgs 做空值保护');
+  const ghIdx = html.indexOf('id="btnLoadGithub"');
+  const dirIdx = html.indexOf('id="btnPickDir"');
+  const zipIdx = html.indexOf('id="btnPickZip"');
+  const jsonIdx = html.indexOf('id="btnImportJson"');
+  const barEndIdx = html.indexOf('</div>', ghIdx);
+  assert.ok(ghIdx > 0 && dirIdx > ghIdx && zipIdx > dirIdx && jsonIdx > zipIdx && jsonIdx < barEndIdx,
+    '三个导入按钮应位于第二行 .source-bar 的 #btnLoadGithub 之后');
+
+  // Canvas labels: 桌面界限示意 & 任务栏位置示意
+  assert.ok(rendJs.includes("'桌面界限示意'") && rendJs.includes("'任务栏位置示意'"),
+    'calibrator/renderer.js 应渲染「桌面界限示意」与「任务栏位置示意」标尺文字');
+
+  // #matteBgPreview moved into #viewPopover and triggers drawEditor()
+  const vpStart = html.indexOf('id="viewPopover"');
+  const vpEnd = html.indexOf('</div>', html.indexOf('id="matteBgPreview"'));
+  const bgIdx = html.indexOf('id="matteBgPreview"');
+  const mbStart = html.indexOf('id="matteBar"');
+  assert.ok(vpStart > 0 && bgIdx > vpStart && bgIdx < mbStart && vpEnd > bgIdx,
+    '#matteBgPreview 应从 #matteBar 移入 #viewPopover');
+  assert.ok(mainJs.includes('applyCanvasBgClass();') && mainJs.includes('drawEditor();') && mainJs.includes('deskboy_calibrator_bg'),
+    '画布底图切换应持久化并触发 drawEditor() 重绘');
+  assert.ok(stateJs.includes("style === 'theme'") && stateJs.includes("theme === 'light'"),
+    'calibrator/state.js 应支持跟随深浅色主题的画布底图渲染');
+});
+
+// 35. 回归测试（Dev.18 安卓深度修复：拖拽防上飞、防卡动画、设置实时可见、尺寸统一、隐藏圆环/角色助手、动作删除与ZIP导入导出）
+await test('回归测试：安卓物理防上飞与防卡死、设置实时预览、尺寸同步、隐藏圆环/角色助手及皮肤ZIP导入导出', async () => {
+  const physJs = fs.readFileSync(path.join(root, 'src/js/pet/physics.js'), 'utf8');
+  const petMain = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
+  const bridgeJs = fs.readFileSync(path.join(root, 'src/js/bridge.js'), 'utf8');
+  const storeJs = fs.readFileSync(path.join(root, 'src/js/panel/store.js'), 'utf8');
+  const lookJs = fs.readFileSync(path.join(root, 'src/js/panel/page_look.js'), 'utf8');
+  const actJs = fs.readFileSync(path.join(root, 'src/js/panel/page_actions.js'), 'utf8');
+  const setupJs = fs.readFileSync(path.join(root, 'src/js/panel/page_setup.js'), 'utf8');
+  const helpJs = fs.readFileSync(path.join(root, 'src/js/panel/page_help.js'), 'utf8');
+
+  const charStoreKt = fs.readFileSync(path.join(root, 'android/app/src/main/java/com/dazhuang/pet/CharacterStore.kt'), 'utf8');
+  const petBridgeKt = fs.readFileSync(path.join(root, 'android/app/src/main/java/com/dazhuang/pet/PetBridge.kt'), 'utf8');
+  const overlayKt = fs.readFileSync(path.join(root, 'android/app/src/main/java/com/dazhuang/pet/PetOverlayService.kt'), 'utf8');
+  const mainKt = fs.readFileSync(path.join(root, 'android/app/src/main/java/com/dazhuang/pet/MainActivity.kt'), 'utf8');
+  const panelKt = fs.readFileSync(path.join(root, 'android/app/src/main/java/com/dazhuang/pet/PanelActivity.kt'), 'utf8');
+
+  // Physics downward-drag fix & anti-stuck watchdogs
+  assert.ok(physJs.includes('downwardIntoFloor') && physJs.includes('else if (vyy > 0) {'),
+    'physics.js 向下拖拽触底时不得反转为向上抛飞');
+  assert.ok(physJs.includes('p.vy >= 0') && physJs.includes('> 5.0'),
+    'physics.js 应包含触底停稳与抛飞超时保护');
+  assert.ok(petMain.includes('throwFly') && petMain.includes('throwLand') && petMain.includes('!busy'),
+    'pet/main.js 应包含非物理状态下的卡死触发动作自愈守卫');
+
+  // Android pet stays visible while Settings is open + /petchar/ mounted
+  assert.ok(!mainKt.includes('PetOverlayService.onPanelOpen(true)') && !panelKt.includes('PetOverlayService.onPanelOpen(true)'),
+    'MainActivity 与 PanelActivity 打开设置页时不得隐藏悬浮桌宠');
+  assert.ok(overlayKt.includes('"/petchar/"') && mainKt.includes('"/petchar/"') && panelKt.includes('"/petchar/"'),
+    '安卓端各 WebView 均需挂载 /petchar/ 本地角色资源路径');
+
+  // Unified size sync between Home and Settings
+  assert.ok(mainKt.includes('iniSet(next, charSec, "size", value)') && mainKt.includes('iniRemove(next, charSec, "scale")'),
+    'MainActivity 首页大小滑块应统一读写当前角色的 size 键并清理旧 scale');
+  assert.ok(storeJs.includes("'character', 'size', 'scale'") && storeJs.includes('size: charSnap.size'),
+    'panel/store.js 在安卓端必须持久化并同步当前角色的 size');
+
+  // Mobile-tailored UI: hide ring menu & calibrator, enable action delete & ZIP import/export
+  assert.ok(storeJs.includes("!(bridge.isAndroid() && k === 'calibrator')") && storeJs.includes("bridge.isAndroid() ? 'look' : 'calibrator'"),
+    'panel/store.js 在安卓端应隐藏角色助手页面');
+  assert.ok(setupJs.includes("const mobile = bridge.isAndroid()") && setupJs.includes("const ringView = mobile ? null : renderRing()"),
+    'panel/page_setup.js 在安卓端应隐藏圆环菜单配置');
+  assert.ok(actJs.includes('const canDelete = bridge.isDesktop() || bridge.isAndroid()'),
+    'panel/page_actions.js 在安卓端应开放动作删除按钮');
+  assert.ok(lookJs.includes('btn-imp-zip') && lookJs.includes('btn-exp-zip'),
+    'panel/page_look.js 在安卓端应提供角色/皮肤包 ZIP 导入导出按钮');
+  assert.ok(bridgeJs.includes('runAndroidAsync') && bridgeJs.includes('exportCharacterZip'),
+    'bridge.js 应打通安卓端异步角色与 ZIP 导入导出桥接');
+  assert.ok(charStoreKt.includes('importCharacterZip') && charStoreKt.includes('exportCharacterZip') && charStoreKt.includes('deleteCharacterAction'),
+    'CharacterStore.kt 应实现本地角色存储、动作删除及 ZIP 导入导出');
+  assert.ok(petBridgeKt.includes('char_protocol_base') && petBridgeKt.includes('importCharacterZip'),
+    'PetBridge.kt 应暴露 /petchar/ 协议基址与角色管理接口');
+  assert.ok(helpJs.includes('bridge.isAndroid()') && helpJs.includes('桌面界限示意'),
+    'panel/page_help.js 应同步更新安卓端专属帮助与桌面端角色助手说明');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);

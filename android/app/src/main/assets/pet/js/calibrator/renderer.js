@@ -128,7 +128,8 @@ export function editorK() { return CS.editorView ? CS.editorView.k : CS.zoom; }
 
 export function applyCanvasBgClass() {
   const c = $('editCanvas');
-  c.classList.remove('checker', 'bg-dark', 'bg-white', 'bg-black', 'bg-magenta');
+  if (!c) return;
+  c.classList.remove('checker', 'bg-theme', 'bg-dark', 'bg-white', 'bg-black', 'bg-magenta');
   c.classList.add(CS.matteBgStyle === 'checker' ? 'checker' : `bg-${CS.matteBgStyle}`);
 }
 
@@ -160,7 +161,7 @@ export async function drawEditor() {
   CS.editorView = computeEditorView(mf, f, CS.zoom, act);
   const v = CS.editorView;
   const ctx = c.getContext('2d');
-  drawInfiniteChecker(ctx, vp.vw, vp.vh, CS.editorCam.panX, CS.editorCam.panY, vp.dpr, CS.matteBgStyle);
+  drawInfiniteChecker(ctx, vp.vw, vp.vh, CS.editorCam.panX, CS.editorCam.panY, vp.dpr, CS.matteBgStyle, CS.theme);
   // Subtle infinite-canvas world crosshair at anchor origin (0,0)
   ctx.save();
   ctx.setTransform(vp.dpr, 0, 0, vp.dpr, 0, 0);
@@ -207,7 +208,7 @@ export async function drawEditor() {
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.font = `bold ${Math.round(11 * v.dpr)}px sans-serif`;
-      const tbLabel = `任务栏高度 ${Math.round(realTaskbarLogicalH)}px`;
+      const tbLabel = '桌面界限示意';
       const tw = ctx.measureText(tbLabel).width;
       const lx = Math.max(8 * v.dpr, c.width - tw - 14 * v.dpr);
       const ly = taskbarBottomY - 6 * v.dpr;
@@ -228,6 +229,19 @@ export async function drawEditor() {
   ctx.restore();
 
   drawCrosshair(ctx, cax, cay, '#00f0ff', `锚点 (${ax}, ${ay})`);
+  {
+    ctx.save();
+    ctx.font = `bold ${Math.round(11 * v.dpr)}px sans-serif`;
+    const barHint = '任务栏位置示意';
+    const tw = ctx.measureText(barHint).width;
+    const lx = Math.max(8 * v.dpr, c.width - tw - 14 * v.dpr);
+    const ly = Math.min(c.height - 6 * v.dpr, cay + 15 * v.dpr);
+    ctx.fillStyle = 'rgba(0,0,0,0.68)';
+    ctx.fillRect(lx - 4 * v.dpr, ly - 11 * v.dpr, tw + 8 * v.dpr, 15 * v.dpr);
+    ctx.fillStyle = '#00f0ff';
+    ctx.fillText(barHint, lx, ly);
+    ctx.restore();
+  }
   const gp = effectiveGrabPoint(act);
   if (gp) {
     const [cgx, cgy] = imgToCanvasPt(gp.x, gp.y);
@@ -387,15 +401,16 @@ export async function drawSeatPreview() {
   ctx.setTransform(vp.dpr, 0, 0, vp.dpr, 0, 0);
   ctx.imageSmoothingEnabled = CS.previewFit || CS.previewZoom < 2;
   const ax = ox + cv.anchorX * scale, ay = oy + cv.anchorY * scale;
-  ctx.fillStyle = '#1b1e25';
+  const isLightTheme = CS.theme === 'light';
+  ctx.fillStyle = isLightTheme ? '#e8eef6' : '#1b1e25';
   ctx.fillRect(0, 0, rawPW, rawPH);
   // 模拟真实系统任务栏（读取主屏实际逻辑高度），顶边严格贴合落坐基准线 ay，与当前角色真实桌面尺寸 1:1 比例联动
   const taskbarH = taskbarWorldH * scale;
   if (taskbarH > 1 && ay < rawPH) {
     ctx.save();
-    ctx.fillStyle = 'rgba(28, 32, 42, 0.92)';
+    ctx.fillStyle = isLightTheme ? 'rgba(241, 245, 249, 0.94)' : 'rgba(28, 32, 42, 0.92)';
     ctx.fillRect(0, ay, rawPW, taskbarH);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.fillStyle = isLightTheme ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.14)';
     ctx.fillRect(0, ay, rawPW, Math.max(1, 1));
     // 居中 Windows 11 简洁图标占位
     const iconSz = clamp(taskbarH * 0.44, 4, 34);

@@ -84,6 +84,7 @@ export const CS = {
   matteOpen: false,
   compareOriginal: false,
   matteBgStyle: 'checker',
+  theme: 'dark',
   brushSize: 18,
   curStroke: null,
   lastHoverPt: null,
@@ -237,19 +238,21 @@ export function syncViewportCanvasSize(canvas, container, cam) {
   return { vw, vh, dpr };
 }
 
-export function drawInfiniteChecker(ctx, vw, vh, panX, panY, dpr, style) {
+export function drawInfiniteChecker(ctx, vw, vh, panX, panY, dpr, style, theme = CS.theme) {
+  const isLight = theme === 'light';
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   if (style === 'white') { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, vw, vh); ctx.restore(); return; }
   if (style === 'black') { ctx.fillStyle = '#000000'; ctx.fillRect(0, 0, vw, vh); ctx.restore(); return; }
   if (style === 'magenta') { ctx.fillStyle = '#ff00ff'; ctx.fillRect(0, 0, vw, vh); ctx.restore(); return; }
   if (style === 'dark') { ctx.fillStyle = '#1c1f26'; ctx.fillRect(0, 0, vw, vh); ctx.restore(); return; }
+  if (style === 'theme') { ctx.fillStyle = isLight ? '#f1f5f9' : '#1c1f26'; ctx.fillRect(0, 0, vw, vh); ctx.restore(); return; }
   const cell = 16;
-  ctx.fillStyle = '#1c2028';
+  ctx.fillStyle = isLight ? '#e9edf5' : '#1c2028';
   ctx.fillRect(0, 0, vw, vh);
   const ox = ((vw * 0.5 + panX) % (cell * 2) + cell * 2) % (cell * 2);
   const oy = ((vh * 0.5 + panY) % (cell * 2) + cell * 2) % (cell * 2);
-  ctx.fillStyle = '#252a34';
+  ctx.fillStyle = isLight ? '#f8fafc' : '#252a34';
   for (let y = oy - cell * 2; y < vh; y += cell) {
     const row = Math.round((y - oy) / cell);
     for (let x = ox - cell * 2 + (row & 1 ? cell : 0); x < vw; x += cell * 2) {

@@ -385,9 +385,12 @@ export function onPointerDown(e) {
   if (fromPeek) exitPeek(true);
   S.dragFromPeek = fromPeek;
   S.lastTouchX = e.clientX; // 安卓无光标：以最后触摸点判左右
-  const rt0 = !bridge.isDesktop() ? bridge.getRawTouch() : null;
-  const ptX0 = (rt0 && Number.isFinite(rt0.x)) ? rt0.x : e.screenX;
-  const ptY0 = (rt0 && Number.isFinite(rt0.y)) ? rt0.y : e.screenY;
+  const rt0Raw = !bridge.isDesktop() ? bridge.getRawTouch() : null;
+  const rt0Fresh = !!(rt0Raw && rt0Raw.down !== false && Number.isFinite(rt0Raw.x) && Number.isFinite(rt0Raw.y)
+    && (!rt0Raw.ts || Math.abs(Date.now() - rt0Raw.ts) < 300));
+  const rt0 = rt0Fresh ? rt0Raw : null;
+  const ptX0 = rt0 ? rt0.x : e.screenX;
+  const ptY0 = rt0 ? rt0.y : e.screenY;
   startHold(e.clientX, e.clientY, ptX0, ptY0);
   S.cfg.stat.touch = (S.cfg.stat.touch || 0) + 1;
   S.dirty = true;
@@ -478,6 +481,10 @@ export function onPointerMove(e) {
     && e.pointerId !== S.dragPointerId) return;
   // 移动端优先用原生 rawTouch，但只在帧间隔内合并窗口更新，避免每条 touchmove 阻塞动画
   const rt = (!bridge.isDesktop() && S.dragGrab && S.dragGrab.useRawTouch) ? bridge.getRawTouch() : null;
+  if (rt && rt.down === false && S.dragging) {
+    onPointerUp();
+    return;
+  }
   const curX = (rt && Number.isFinite(rt.x)) ? rt.x : (Number.isFinite(e.screenX) ? e.screenX : e.clientX);
   const curY = (rt && Number.isFinite(rt.y)) ? rt.y : (Number.isFinite(e.screenY) ? e.screenY : e.clientY);
   // 按住判定用屏幕坐标：桌面端真正拖动后才会移动窗口，避免 clientX/Y 相对变化误取消按住
@@ -630,7 +637,14 @@ export function onPointerUp(e) {
   const speed = Math.hypot(vx, vy);
   const s = currentScale();
   const flyAct = engine.resolveBinding('throwFly');
-  const willThrow = !!(wasMoved && flyAct && speed > THROW_MIN * s);
+  const layUp = layoutNow();
+  const monUp = monitorAt(S.x + layUp.W * s * 0.5, S.y + seatAnchorY(layUp, s) - 1);
+  const floorUp = seatBottomY(
+    { x: monUp.work_x, y: monUp.work_y, w: monUp.work_w, h: monUp.work_h }, layUp, s
+  );
+  // 贴近底边向下拖拽松手：不反向抛飞上天，直接平稳落位
+  const downwardIntoFloor = (S.y >= floorUp - 2) && vy > 0 && vy >= Math.abs(vx) * 0.65;
+  const willThrow = !!(wasMoved && flyAct && speed > THROW_MIN * s && !downwardIntoFloor);
   // 先切回松手后的目标动作（零淡入），再收起旋转补边与缩窗，彻底杜绝松手瞬间旧抓取图右下角闪现/裁切
   if (willThrow) {
     engine.setAction(flyAct, now(), { dwell: 1e9, dur: 0 });
@@ -757,6 +771,14 @@ export async function relayoutViewport() {
   S.dragging = false;
   engine.dragging = false;
   engine.resetDragPendulum();
+  const stuckActs = new Set([
+    engine.resolveBinding('drag'),
+    engine.resolveBinding('throwFly'),
+    engine.resolveBinding('throwLand')
+  ].filter(Boolean));
+  if (!S.remind && stuckActs.has(engine.act)) {
+    engine.setAction(pickUserLoopAction(S.dragPrev), now(), { dwell: 2.5, dur: 0 });
+  }
   syncDragSpinPad(false);
   await bridge.setWindowRect(S.x, S.y, l.W, l.H);
   persist();
@@ -812,18 +834,20 @@ export function startThrow(vx, vy) {
   );
   let y = S.y;
   let vyy = clamp(vy, -maxV, maxV);
-  // 坐在最大化窗口 / 任务栏上时桌宠本来就贴着着地线，原来的落地判定（y >= floor）
-  // 会在松手的第一帧就命中，直接跳到落地翻滚，看不到“松手飞出”。
-  // 这里把起点对齐到着地线并补一个上抛初速，保证先有完整的抛飞弧线再落地翻滚。
+  // 贴着底边纯横向快速甩出时，给一个轻盈弧线；向下拖入底边绝不反向弹飞上天
   if (y >= floor - 1 && vyy > -THROW_MIN * 0.5 * s) {
     y = floor;
-    vyy = -Math.max(THROW_MIN * s, Math.abs(vy) * 0.55);
+    if (vyy <= THROW_MIN * 0.35 * s && Math.abs(vx) > THROW_MIN * 0.6 * s) {
+      vyy = -Math.min(maxV * 0.55, Math.max(THROW_MIN * 0.85 * s, Math.abs(vx) * 0.38));
+    } else if (vyy > 0) {
+      vyy = 0;
+    }
   }
   S.phys = {
     phase: 'fly', x: S.x, y,
     vx: clamp(vx, -maxV, maxV),
     vy: vyy,
-    last: t, t0: t, touch: t
+    last: t, t0: t, startedAt: t, touch: t
   };
   engine.phys = true;
   const flyAct = engine.resolveBinding('throwFly');
@@ -895,12 +919,12 @@ export function updatePhysics(t) {
   );
   if (p.y >= floor && !canFallThrough) {
     p.y = floor;
-    if (p.vy > 0) {
+    if (p.vy >= 0) {
       if (p.phase === 'fly') {
         const imp = p.vy;
         p.phase = 'land';
         p.t0 = t;
-        p.vy = -Math.min(imp, 700 * s) * 0.55;
+        p.vy = imp > 120 * s ? -Math.min(imp, 700 * s) * 0.55 : 0;
         p.vx *= 0.62;
         p.touch = t;
         const [fx, fy] = engine.feetPoint();
@@ -924,14 +948,21 @@ export function updatePhysics(t) {
   engine.squashK = p.phase === 'land'
     ? 1 - 0.10 * Math.exp(-(t - p.touch) * 9) : 1;
   if (p.phase === 'land') {
+    if (p.y >= floor - 1 && Math.abs(p.vy) < 12 * s) p.vy = 0;
     if (p.vy === 0) {
       p.vx *= Math.exp(-dt * 6);
       if (Math.abs(p.vx) < 25 * s) p.vx = 0;
     }
-    // 只在真正落地静止后收尾，超时不在半空瞬移到 floor（M15）
-    if (t - p.t0 > TUMBLE_HOLD && p.y >= floor - 1 && p.vy === 0 && !canFallThrough) {
+    // 落地静止后收尾，或超时兜底收尾（防移动端帧率抖动/屏幕变化导致永久卡在落地翻滚）
+    if ((t - p.t0 > TUMBLE_HOLD && p.y >= floor - 1 && p.vy === 0 && !canFallThrough)
+      || (t - p.t0 > TUMBLE_HOLD + 2.5)) {
       finishThrow();
+      return;
     }
+  } else if (t - (p.startedAt || p.t0 || t) > 5.0) {
+    // 抛飞超时兜底：防止任何边界异常导致永久卡在抛起状态
+    finishThrow();
+    return;
   }
 }
 

@@ -413,7 +413,7 @@ if ($('inJson')) $('inJson').onchange = async e => {
   }
 };
 
-$('btnPickImgs').onclick = () => $('inImgs').click();
+if ($('btnPickImgs')) $('btnPickImgs').onclick = () => $('inImgs').click();
 $('inImgs').onchange = async e => {
   const files = e.target.files;
   await appendPickedImageFiles(files);
