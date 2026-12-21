@@ -44,7 +44,7 @@ export function openActionEditorModal(existingAct) {
         </select>
       </div>
       <div class="form-field">
-        <label for="act-dur">默认帧间隔（秒）</label>
+        <label for="act-dur">默认帧间隔（秒，控制多帧快慢）</label>
         <input class="input left" id="act-dur" type="number" step="0.02" min="0.02" max="5"
           value="${existingAct ? (existingAct.frameDur || 0.24) : 0.24}">
       </div>
@@ -283,6 +283,118 @@ export function renderCalibrator() {
   };
 }
 
+function openActionTimingModal(actId) {
+  const meta = PS.activeChar.actionMap.get(actId);
+  const label = actionLabelFor(PS.activeChar, actId);
+  const durMap = PS.charState.action_dur || {};
+  const dwellMap = PS.charState.action_dwell || {};
+  const weightMap = PS.charState.action_weight || {};
+  const curDur = Number.isFinite(durMap[actId]) ? durMap[actId] : '';
+  const curDwell = Array.isArray(dwellMap[actId]) ? dwellMap[actId] : null;
+  const curDwellLo = curDwell ? curDwell[0] : '';
+  const curDwellHi = curDwell ? curDwell[1] : '';
+  const curWeight = Number.isFinite(weightMap[actId]) ? weightMap[actId] : '';
+  const defDur = meta && Number.isFinite(meta.frameDur) ? meta.frameDur : 0.24;
+  const defDwell = meta && Array.isArray(meta.dwell) && meta.dwell.length >= 2 ? meta.dwell : [8, 20];
+  const fCount = meta && Array.isArray(meta.frames) ? meta.frames.length : 1;
+
+  openModalDialog({
+    title: `播放节奏：${label}`,
+    bodyHtml: `
+      <div class="hint" style="margin-bottom:10px">覆盖仅写入本地配置，不改动原装素材。留空表示使用默认参数。</div>
+      <div class="form-grid">
+        <div class="form-field">
+          <label for="tm-dur">帧间隔（秒，控制多帧动画快慢${fCount <= 1 ? '，当前单帧不生效' : ''}）</label>
+          <input class="input left" id="tm-dur" type="number" step="0.02" min="0.02" max="5"
+            value="${curDur}" placeholder="默认 ${defDur}">
+        </div>
+        <div class="form-field">
+          <label for="tm-weight">随机权重（默认 1，顺序模式不生效）</label>
+          <input class="input left" id="tm-weight" type="number" step="0.1" min="0.1" max="10"
+            value="${curWeight}" placeholder="1">
+        </div>
+        <div class="form-field">
+          <label for="tm-dwell-lo">停留最短（秒，桌面自动切换间隔）</label>
+          <input class="input left" id="tm-dwell-lo" type="number" step="0.5" min="1" max="120"
+            value="${curDwellLo}" placeholder="默认 ${defDwell[0]}">
+        </div>
+        <div class="form-field">
+          <label for="tm-dwell-hi">停留最长（秒，桌面自动切换间隔）</label>
+          <input class="input left" id="tm-dwell-hi" type="number" step="0.5" min="1" max="120"
+            value="${curDwellHi}" placeholder="默认 ${defDwell[1]}">
+        </div>
+      </div>`,
+    footHtml: `
+      <button type="button" class="btn ghost" id="tm-reset">恢复默认</button>
+      <button type="button" class="btn ghost" id="tm-cancel">取消</button>
+      <button type="button" class="btn primary" id="tm-save">保存</button>`,
+    onMount(dlg) {
+      dlg.querySelector('#tm-cancel').addEventListener('click', () => dlg.close('cancel'));
+      dlg.querySelector('#tm-reset').addEventListener('click', async () => {
+        const nextDur = { ...(PS.charState.action_dur || {}) };
+        const nextDwell = { ...(PS.charState.action_dwell || {}) };
+        const nextWeight = { ...(PS.charState.action_weight || {}) };
+        delete nextDur[actId];
+        delete nextDwell[actId];
+        delete nextWeight[actId];
+        PS.charState = setActiveCharState(PS.cfg, PS.activeChar, {
+          action_dur: nextDur, action_dwell: nextDwell, action_weight: nextWeight
+        });
+        await saveNow();
+        dlg.close('ok');
+        await render();
+        toast('已恢复默认播放节奏');
+      });
+      dlg.querySelector('#tm-save').addEventListener('click', async () => {
+        const durRaw = dlg.querySelector('#tm-dur').value.trim();
+        const loRaw = dlg.querySelector('#tm-dwell-lo').value.trim();
+        const hiRaw = dlg.querySelector('#tm-dwell-hi').value.trim();
+        const wRaw = dlg.querySelector('#tm-weight').value.trim();
+
+        const nextDur = { ...(PS.charState.action_dur || {}) };
+        if (durRaw === '') {
+          delete nextDur[actId];
+        } else {
+          const v = parseFloat(durRaw);
+          if (!Number.isFinite(v) || v < 0.02 || v > 5) { toast('帧间隔需在 0.02 ~ 5 秒之间'); return; }
+          nextDur[actId] = Number(v.toFixed(3));
+        }
+
+        const nextDwell = { ...(PS.charState.action_dwell || {}) };
+        if (loRaw === '' && hiRaw === '') {
+          delete nextDwell[actId];
+        } else {
+          const lo = loRaw === '' ? defDwell[0] : parseFloat(loRaw);
+          const hi = hiRaw === '' ? Math.max(lo, defDwell[1]) : parseFloat(hiRaw);
+          if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo < 1 || hi > 120) {
+            toast('停留时长需在 1 ~ 120 秒之间'); return;
+          }
+          const loC = Number(lo.toFixed(1));
+          const hiC = Number(Math.max(loC, hi).toFixed(1));
+          nextDwell[actId] = [loC, hiC];
+        }
+
+        const nextWeight = { ...(PS.charState.action_weight || {}) };
+        if (wRaw === '') {
+          delete nextWeight[actId];
+        } else {
+          const w = parseFloat(wRaw);
+          if (!Number.isFinite(w) || w < 0.1 || w > 10) { toast('随机权重需在 0.1 ~ 10 之间'); return; }
+          nextWeight[actId] = Number(w.toFixed(2));
+        }
+
+        PS.charState = setActiveCharState(PS.cfg, PS.activeChar, {
+          action_dur: nextDur, action_dwell: nextDwell, action_weight: nextWeight
+        });
+        await saveNow();
+        dlg.close('ok');
+        await render();
+        toast('播放节奏已保存');
+      });
+    }
+  });
+}
+
 export function renderActions() {
   const bMap = actionBindingsMap(PS.activeChar);
   const canEdit = bridge.isDesktop(); // 桌面端支持完整编辑与新建动作
@@ -309,6 +421,14 @@ export function renderActions() {
           const fCount = meta && meta.frames ? meta.frames.length : 1;
           const binds = bMap.get(k) || [];
           const trig = isTriggerAction(PS.activeChar, k);
+          const ovDur = (PS.charState.action_dur || {})[k];
+          const ovDwell = (PS.charState.action_dwell || {})[k];
+          const ovWeight = (PS.charState.action_weight || {})[k];
+          const timingChips = [
+            Number.isFinite(ovDur) ? `<span class="chip subtle">帧${ovDur}s</span>` : '',
+            Array.isArray(ovDwell) ? `<span class="chip subtle">停${ovDwell[0]}-${ovDwell[1]}s</span>` : '',
+            (Number.isFinite(ovWeight) && Math.abs(ovWeight - 1) > 1e-6) ? `<span class="chip subtle">×${ovWeight}</span>` : '',
+          ].filter(Boolean).join(' ');
           return `
           <div class="list-item" data-key="${esc(k)}">
             <span class="grip">≡</span>
@@ -317,10 +437,12 @@ export function renderActions() {
               ${esc(actionLabelFor(PS.activeChar, k))}
               ${fCount > 1 ? `<span class="chip subtle">${fCount}帧</span>` : ''}
               ${trig ? '<span class="chip">触发</span>' : ''}
+              ${timingChips}
               ${binds.map(b => `<span class="chip bind">${esc(b.label)}</span>`).join(' ')}
             </label>
             <div class="action-btns">
               <button class="btn ghost sm" data-preview="${esc(k)}">预览</button>
+              <button class="btn ghost sm" data-timing-act="${esc(k)}">调速</button>
               ${canEdit ? `<button class="btn ghost sm" data-edit-act="${esc(k)}">编辑</button>` : ''}
               ${canDelete ? `<button class="btn danger sm" data-del-act="${esc(k)}">删</button>` : ''}
             </div>
@@ -335,6 +457,9 @@ export function renderActions() {
       const calBtn = scope.querySelector('#btn-open-cal');
       if (calBtn) calBtn.addEventListener('click', () => bridge.openCalibrator(PS.activeChar.id));
 
+      scope.querySelectorAll('[data-timing-act]').forEach(el => {
+        el.addEventListener('click', () => openActionTimingModal(el.dataset.timingAct));
+      });
       scope.querySelectorAll('[data-edit-act]').forEach(el => {
         el.addEventListener('click', () => {
           const meta = PS.activeChar.actionMap.get(el.dataset.editAct);

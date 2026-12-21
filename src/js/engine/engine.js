@@ -9,6 +9,7 @@ import { BUILTIN_DAZHUANG, resolveAssetUrls, inferLegacyRefSize } from '../chara
 import { loadMediaFrames } from '../anim_decoder.js';
 import { buildClosedMap, buildClosedGroupsMap, resolveBlinkGroupTiming } from '../eyes.js';
 import { computeAutoFit } from '../matting.js';
+import { computeFrameLayout, projectNormPoint, computeEffectMetrics } from '../shared/frame_layout.js';
 
 import {
   SWITCH_FADE, LEG_PERIOD, LEG_SWING, FX_DUR, HAND_TAP_DUR,
@@ -164,6 +165,9 @@ export class Engine {
     this.prevAct = 'glance';
     this.actT0 = 0;
     this.dwellUntil = 0;
+    this.actionDwellOverrides = Object.create(null);
+    this.actionDurOverrides = Object.create(null);
+    this.actionWeightOverrides = Object.create(null);
     this.blinkT0 = 0;
     this.blinkDur = 0.26;
     this.blinkGroupStates = new Map();
@@ -455,28 +459,22 @@ export class Engine {
         const isProxy = !!(fe.noLegacyRef || fe.proxySize === 768);
         const hasExplicitScale = !!(act.userEdited || (ovPose && ovPose.userEdited)
           || (frameOv && Number.isFinite(frameOv.s)));
-        if (!isProxy && !hasExplicitScale) {
-          const maxDrawW = CW * 2.5;
-          const maxDrawH = CH * 2.5;
-          if (iw * s > maxDrawW || ih * s > maxDrawH) {
-            const clampK = Math.min(maxDrawW / Math.max(1, iw * s), maxDrawH / Math.max(1, ih * s));
-            s = Math.max(0.01, s * clampK);
-          }
-        }
         const rot = (skinPose && Number.isFinite(Number(skinPose.rot))) ? Number(skinPose.rot) : (fe.rot || 0);
         const flipX = skinPose && 'flipX' in skinPose ? !!skinPose.flipX : !!fe.flipX;
         const flipY = skinPose && 'flipY' in skinPose ? !!skinPose.flipY : !!fe.flipY;
-        const dw = iw * s;
-        const dh = ih * s;
-        const dx = Math.round(anchorX - ax * s);
-        const dy = Math.round(anchorY - ay * s);
-        const isHiRes = !isProxy && s < 0.75 && Math.max(iw, ih) > 640;
-        const effW = isHiRes ? dw : iw;
-        const effH = isHiRes ? dh : ih;
-        const effS = isHiRes ? 1.0 : s;
-        rawCW = Math.max(rawCW, Math.min(effW, CW * 1.15));
-        rawCH = Math.max(rawCH, Math.min(effH, CH * 1.15));
-        return { idx, fe, iw, ih, s, effS, effW, effH, dw, dh, dx, dy, ax, ay, rot, flipX, flipY };
+        const lay = computeFrameLayout({
+          iw, ih, CW, CH, anchorX, anchorY, headTopY, feetY,
+          s, ax, ay, rot, flipX, flipY, isProxy, hasExplicitScale
+        });
+        rawCW = Math.max(rawCW, Math.min(lay.effW, CW * 1.15));
+        rawCH = Math.max(rawCH, Math.min(lay.effH, CH * 1.15));
+        return {
+          idx, fe, iw, ih,
+          s: lay.s, effS: lay.effS, effW: lay.effW, effH: lay.effH,
+          dw: lay.dw, dh: lay.dh, dx: lay.dx, dy: lay.dy,
+          ax: lay.ax, ay: lay.ay, rot: lay.rot, flipX: lay.flipX, flipY: lay.flipY,
+          isProxy: lay.isProxy, isHiRes: lay.isHiRes
+        };
       });
       return { act, resolvedFrames, closedImg };
     });
@@ -606,7 +604,7 @@ export class Engine {
           });
         }
 
-        const tr = { dx, dy, s, effS, rawOffX, rawOffY, rawCW, rawCH, iw, ih, ax, ay, rot, flipX, flipY };
+        const tr = { dx, dy, s, effS, rawOffX, rawOffY, rawCW, rawCH, CW, CH, headTopY, feetY, iw, ih, ax, ay, rot, flipX, flipY };
         compiledFrames.push({
           idx,
           sourceFrameIdx: Number.isInteger(fe.sourceFrameIdx) ? fe.sourceFrameIdx : idx,
@@ -776,32 +774,23 @@ export class Engine {
   _mapNormPt(key, nx, ny) {
     const tr = this.poseTransform.get(key);
     if (!tr) return [nx, ny];
-    const es = tr.effS ?? tr.s;
-    const rawW = Math.max(1, tr.rawCW || this.CW);
-    const rawH = Math.max(1, tr.rawCH || this.CH);
-    const effOffX = Math.abs(tr.rawOffX || 0) > rawW * 0.65 ? 0 : (tr.rawOffX || 0);
-    const effOffY = Math.abs(tr.rawOffY || 0) > rawH * 0.65 ? 0 : (tr.rawOffY || 0);
-    const rx = nx * rawW - effOffX;
-    const ry = ny * rawH - effOffY;
-    const ox = (tr.dx + rx * es) / Math.max(1, this.CW);
-    const oy = (tr.dy + ry * es) / Math.max(1, this.CH);
-    // 若高清图替换导致归一化坐标飞出画布，回落至角色实际锚点与头脚高度范围
-    if (ox < -0.15 || ox > 1.15 || oy < -0.15 || oy > 1.15) {
-      const top = clamp((this.headTopY || 0) / Math.max(1, this.CH), 0.05, 0.5);
-      const bot = clamp((this.feetY || this.CH) / Math.max(1, this.CH), 0.5, 0.98);
-      return [clamp(nx, 0.08, 0.92), top + clamp(ny, 0, 1) * (bot - top)];
-    }
-    return [ox, oy];
+    return projectNormPoint({
+      ...tr,
+      CW: this.CW,
+      CH: this.CH,
+      headTopY: this.headTopY,
+      feetY: this.feetY,
+    }, nx, ny);
   }
 
   // 特效显示缩放系数：严格跟随角色在屏幕上的实际显示高度，与素材原始分辨率解耦
   effectScale() {
-    const dpr = this.dpr || 1;
-    const bodyFrac = clamp(((this.feetY || this.CH * 0.9) - (this.headTopY || this.CH * 0.14)) / Math.max(1, this.CH), 0.25, 1.0);
-    const bodyPx = this.petH * bodyFrac;
-    const refPx = 480; // 标准大壮 (feetY 605 - headTopY 125)
-    const es = bodyPx > 1 ? bodyPx / refPx : this.petH / 712;
-    return clamp(es, 0.08 * dpr, 8 * dpr);
+    return computeEffectMetrics({
+      CW: this.CW,
+      CH: this.CH,
+      headTopY: this.headTopY,
+      feetY: this.feetY,
+    }, this.petH, this.dpr || 1).baseScale;
   }
 
   _mapNormBox(key, [x0, y0, x1, y1]) {
@@ -1349,14 +1338,16 @@ export class Engine {
 
     // seq/durs/total 按动作缓存，避免 30fps 每帧分配数组（轻微#2）
     if (!this._frameSeqCache) this._frameSeqCache = new Map();
-    const cacheKey = `${this.act}|${mode}|${frames.length}`;
+    const durOv = this.actionDurOverrides && Number(this.actionDurOverrides[this.act]);
+    const durKey = (Number.isFinite(durOv) && durOv > 0) ? durOv.toFixed(3) : '';
+    const cacheKey = `${this.act}|${mode}|${frames.length}|${durKey}`;
     let cached = this._frameSeqCache.get(cacheKey);
     if (!cached || cached.frames !== frames) {
       const seq = frames.map((_, i) => i);
       if (mode === 'pingpong' && frames.length >= 2) {
         for (let i = frames.length - 2; i >= 1; i--) seq.push(i);
       }
-      const durs = seq.map(i => Math.max(0.02, frames[i].dur || (meta && meta.frameDur) || 0.24));
+      const durs = seq.map(i => Math.max(0.02, (durKey ? durOv : (frames[i].dur || (meta && meta.frameDur) || 0.24))));
       cached = { frames, seq, durs, total: durs.reduce((a, b) => a + b, 0) };
       this._frameSeqCache.set(cacheKey, cached);
     }
@@ -1412,16 +1403,22 @@ export class Engine {
   setAction(key, now = nowSec(), opts = {}) {
     if (!this.hasAction(key)) return false;
     const meta = this.getActionMeta(key);
-    const dwellRange = (meta && meta.dwell) || DWELL;
+    const dwellOv = this.actionDwellOverrides && this.actionDwellOverrides[key];
+    const hasDwellOv = Array.isArray(dwellOv) && dwellOv.length >= 2
+      && Number.isFinite(dwellOv[0]) && Number.isFinite(dwellOv[1]) && dwellOv[0] > 0;
+    const dwellRange = hasDwellOv ? dwellOv : ((meta && meta.dwell) || DWELL);
     const isOne = meta && meta.category === 'oneshot';
-    const dflt = Math.max(3.5, rand(dwellRange[0], dwellRange[1]) * (isOne ? 0.4 : 1));
+    const dflt = hasDwellOv
+      ? Math.max(1.0, rand(dwellRange[0], Math.max(dwellRange[0], dwellRange[1])))
+      : Math.max(3.5, rand(dwellRange[0], dwellRange[1]) * (isOne ? 0.4 : 1));
     let dwell = opts.dwell !== undefined ? opts.dwell : dflt;
     // 投掷动作停留保底：至少播完一整轮并留出飞袜过场，否则短 dwell
     // （如切回时给的 2.5s）会在抛掷帧/飞行途中被自动切换打断，表现为扔不出袜子。
     // 1e9 量级的事件锁定 dwell 不受影响。
     if (meta && this.getEffectiveProjectile(meta) && dwell < 3600) {
       const fr = this.actionFrames.get(key) || [];
-      const cycle = fr.reduce((a, f) => a + Math.max(0.05, f.dur || meta.frameDur || 0.45), 0);
+      const durOv = this.actionDurOverrides && Number(this.actionDurOverrides[key]);
+      const cycle = fr.reduce((a, f) => a + Math.max(0.05, (Number.isFinite(durOv) && durOv > 0) ? durOv : (f.dur || meta.frameDur || 0.45)), 0);
       // 对齐到整轮边界+飞行余量：末轮不播半截就被切走
       dwell = Math.max(cycle, Math.ceil(Math.max(0.1, dwell - 0.7) / cycle) * cycle) + 0.7;
     }
@@ -1471,6 +1468,28 @@ export class Engine {
       const i = poolAll.indexOf(this.act);
       return poolAll[(i + 1) % poolAll.length];
     }
+    const wMap = this.actionWeightOverrides || {};
+    const hasCustomWeight = poolAll.some(k => {
+      const w = Number(wMap[k]);
+      return Number.isFinite(w) && w > 0 && Math.abs(w - 1) > 1e-6;
+    });
+    if (hasCustomWeight) {
+      const recent = this.history.slice(-Math.min(3, poolAll.length - 1));
+      let cands = poolAll.filter(k => k !== this.act && !recent.includes(k));
+      if (!cands.length) cands = poolAll.filter(k => k !== this.act);
+      if (!cands.length) cands = poolAll;
+      const weights = cands.map(k => {
+        const w = Number(wMap[k]);
+        return (Number.isFinite(w) && w > 0) ? w : 1;
+      });
+      const sum = weights.reduce((a, b) => a + b, 0);
+      let r = Math.random() * sum;
+      for (let i = 0; i < cands.length; i++) {
+        r -= weights[i];
+        if (r <= 0) return cands[i];
+      }
+      return cands[cands.length - 1];
+    }
     // 随机模式公平轮播（洗牌袋）：勾选的动作每轮各播一次再重新洗牌，
     // 保证覆盖。旧逻辑按 poseDiff 取最小+小噪声，姿势差异大的动作
     // （被拎起/飞出/翻滚/举牌/扔袜子等）几乎永远落选，oneshot 也被
@@ -1495,11 +1514,23 @@ export class Engine {
     return this.shuffleBag.splice(idx, 1)[0];
   }
 
-  setLoop(loop, order, seqMode) {
+  setLoop(loop, order, seqMode, playbackOverrides) {
     const prev = new Set(this.loopOrder);
     this.loopOrder = loop.slice();
     this.actionOrder = order.slice();
     this.seqMode = !!seqMode;
+    if (playbackOverrides && typeof playbackOverrides === 'object') {
+      if (playbackOverrides.dwell && typeof playbackOverrides.dwell === 'object') {
+        this.actionDwellOverrides = { ...playbackOverrides.dwell };
+      }
+      if (playbackOverrides.dur && typeof playbackOverrides.dur === 'object') {
+        this.actionDurOverrides = { ...playbackOverrides.dur };
+        if (this._frameSeqCache) this._frameSeqCache.clear();
+      }
+      if (playbackOverrides.weight && typeof playbackOverrides.weight === 'object') {
+        this.actionWeightOverrides = { ...playbackOverrides.weight };
+      }
+    }
     // 新勾选的动作立即入袋（排在袋首附近尽快播到），取消勾选的移出袋
     this.shuffleBag = this.shuffleBag.filter(k => this.loopOrder.includes(k));
     const fresh = this.loopOrder.filter(k => !prev.has(k) && k !== this.act && !this.shuffleBag.includes(k));
