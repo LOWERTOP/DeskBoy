@@ -476,6 +476,19 @@ export async function applyConfig(cfg, initial) {
     if (canvas && canvas.style && canvas.style.visibility === 'hidden') {
       canvas.style.visibility = '';
     }
+    S.maskForce = true;
+    S.lastMaskKey = '';
+    if (bridge.isDesktop() && !S.hidden && engine._stageRendered) {
+      const m = engine.hitMask(144, 216);
+      if (m && m.data && m.data.some(v => v)) {
+        S.lastMask = new Uint8Array(m.data);
+        S.lastMaskAct = engine.act;
+        S.lastMaskScale = engine.scale;
+        S.lastMaskKey = engine._stageMaskKey || '';
+        S.maskForce = false;
+        bridge.setHitMask(m.w, m.h, m.data);
+      }
+    }
     S.reloading = false;
   } else if (canvas && canvas.style && canvas.style.visibility === 'hidden') {
     canvas.style.visibility = '';
@@ -1257,7 +1270,9 @@ export function tickInner() {
   if (!S.hidden && (highRate || S.maskForce || (t - S.lastRenderAt >= 1 / 30 && engine.needsRender(t)))) {
     S.lastRenderAt = t;
     engine.render(t);
-    rendered = true;
+    if (!engine._dragPadDeferred && !engine._reloadResizeDeferred && engine._stageRendered) {
+      rendered = true;
+    }
   }
 
   // 陪伴统计与跨天清零（每 30 秒检查一次 Date 字符串即可，不必每帧格式化日期）
@@ -1282,7 +1297,9 @@ export function tickInner() {
     || engine.act !== S.lastMaskAct
     || engine.scale !== S.lastMaskScale
     || (frameMaskChanged && (!curMaskKey ? (dynamicMask && t - S.maskAt > 0.2) : true));
-  if (bridge.isDesktop() && !S.hidden && !S.dragging && maskDue && rendered) {
+  if (bridge.isDesktop() && !S.hidden && !S.dragging && !S.reloading
+    && !engine._reloadResizeDeferred && !engine._dragPadDeferred
+    && engine._stageRendered && maskDue && rendered) {
     S.maskForce = false;
     S.maskAt = t;
     S.lastMaskAct = engine.act;

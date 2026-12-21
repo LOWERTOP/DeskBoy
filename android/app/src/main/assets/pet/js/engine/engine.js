@@ -1981,6 +1981,10 @@ export class Engine {
   }
 
   hitMask(cols = 144, rows = 216) {
+    if (!this._stageRendered) {
+      if (this._lastMaskObj) return this._lastMaskObj;
+      return { w: cols, h: rows, data: new Uint8Array(cols * rows) };
+    }
     const ckey = this._stageMaskKey ? `${this._stageMaskKey}:${cols}x${rows}` : '';
     if (ckey && this.hitMaskCache.has(ckey)) {
       const obj = { w: cols, h: rows, data: this.hitMaskCache.get(ckey) };

@@ -288,9 +288,18 @@ export function save(opts = {}) {
     'autostart', 'backlight', 'music_peak', 'right_click',
     'key_log', 'pin_topmost', 'beta_update',
     'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_enabled', 'shot_key',
-    'summon_menu', 'instances', 'proxy_mode', 'proxy_url'];
+    'summon_menu', 'instances', 'proxy_mode', 'proxy_url', 'char_order'];
   const pet = {};
   for (const k of keep) pet[k] = Array.isArray(PS.cfg.pet[k]) ? PS.cfg.pet[k].slice() : PS.cfg.pet[k];
+  const charSnap = PS.charState ? {
+    ...PS.charState,
+    loop: PS.charState.loop.slice(),
+    action_order: PS.charState.action_order.slice(),
+    variant_order: Array.isArray(PS.charState.variant_order) ? PS.charState.variant_order.slice() : undefined
+  } : null;
+  if (charSnap && Array.isArray(charSnap.variant_order) && charSnap.variant_order.length) {
+    pet.variant_order = charSnap.variant_order.slice();
+  }
   const patch = { pet };
   if (includeReminders) {
     patch.reminders = (PS.cfg.reminders || []).map(r => ({ ...r }));
@@ -299,7 +308,6 @@ export function save(opts = {}) {
   if (includeRing) {
     patch.ring = (PS.cfg.ring || []).map(it => ({ kind: it.kind, path: it.path, name: it.name || '' }));
   }
-  const charSnap = PS.charState ? { ...PS.charState, loop: PS.charState.loop.slice(), action_order: PS.charState.action_order.slice() } : null;
   const charSpecSnap = PS.activeChar;
   PS.savePending = true;
   const reqId = 'save' + (++PS.saveReqSeq) + '-' + Date.now();
@@ -312,7 +320,7 @@ export function save(opts = {}) {
         const fresh = loadConfig(freshText, []);
         const charChanged = (patch.pet.character || 'dazhuang') !== (fresh.pet.character || 'dazhuang');
         for (const k of Object.keys(patch.pet)) {
-          if (charChanged && ['size', 'scale', 'hip', 'loop', 'action_order', 'skin', 'sock_black', 'action'].includes(k)) {
+          if (charChanged && ['size', 'scale', 'hip', 'loop', 'action_order', 'variant_order', 'skin', 'sock_black', 'action'].includes(k)) {
             continue;
           }
           if (k in fresh.pet) fresh.pet[k] = Array.isArray(patch.pet[k]) ? patch.pet[k].slice() : patch.pet[k];
@@ -325,6 +333,7 @@ export function save(opts = {}) {
             hip: charSnap.hip,
             loop: charSnap.loop,
             action_order: charSnap.action_order,
+            variant_order: charSnap.variant_order,
             variant: charSnap.variant,
             sock_black: charSnap.sock_black
           });
