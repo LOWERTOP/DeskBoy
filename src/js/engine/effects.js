@@ -2,6 +2,7 @@
 
 import { clamp, ease } from '../shared/math.js';
 import { FONT_STACK, BUBBLE_LIFE, FX_DUR, SIGN_PHRASES, SIGN_PHRASE_DUR } from './constants.js';
+import { resolveFxConfig } from '../shared/frame_layout.js';
 
 class EffectsMixin {
   _wrapText(ctx, text, maxw) {
@@ -23,19 +24,21 @@ class EffectsMixin {
 
   // ---------- 犯困 Z ----------
   _drawZzz(ctx, now, cfg) {
-    const origin = (cfg && Array.isArray(cfg.origin)) ? cfg.origin : [0.60, 0.16];
+    const rc = resolveFxConfig({ zzz: cfg }, 'zzz');
+    if (!rc || rc.enabled === false) return;
+    const origin = rc.origin;
     const [mx, my] = this._mapNormPt(this.act, origin[0], origin[1]);
     const bx = this.W * mx;
     const by = this.headroom + this.petH * my;
-    const k = Math.max(0.6 * (this.dpr || 1), this.effectScale() * 1.5);
-    const period = 2.6;
+    const k = Math.max(0.6 * (this.dpr || 1), this.effectScale() * 1.5 * rc.scale);
+    const period = 2.6 / rc.speed;
     ctx.save();
     for (let i = 0; i < 3; i++) {
       const p = ((now / period) + i / 3) % 1;
       const alpha = p < 0.15 ? p / 0.15 : (p > 0.7 ? (1 - p) / 0.3 : 1);
       if (alpha <= 0.01) continue;
       const px = Math.round((12 + 22 * p + 6 * Math.sin(p * 6.0 + i)) * k);
-      const size = Math.round((13 + 15 * p) * k);
+      const size = Math.round((13 + 15 * p) * k * rc.fontScale);
       ctx.globalAlpha = clamp(alpha * 0.92, 0, 1);
       ctx.font = `800 ${size}px ${FONT_STACK}`;
       ctx.textAlign = 'center';
@@ -102,10 +105,12 @@ class EffectsMixin {
   }
 
   _drawDizzy(ctx, now, intensity, cfg) {
+    const rc = resolveFxConfig({ dizzy: cfg }, 'dizzy');
+    if (!rc || rc.enabled === false) return;
     const es = this.effectScale();
-    const k = es * 1.35;
-    const origin = (cfg && cfg.origin) || [0.5, 0.14];
-    let [mx, my] = (cfg && cfg.origin)
+    const k = es * 1.35 * rc.scale;
+    const origin = rc.origin;
+    let [mx, my] = rc.hasCustomOrigin
       ? this._mapNormPt(this.act, origin[0], origin[1])
       : origin;
     // 防 rawOff/768px 代理偏移把头晕星星推离角色：约束在当前动作真实绘制头部范围内
@@ -130,8 +135,8 @@ class EffectsMixin {
     }
     const cx = this.W * mx;
     const cy = Math.max(8 * k, this.headroom + this.petH * my);
-    const orbit = Math.max(10 * (this.dpr || 1), 44 * es);
-    const speed = 2.6;
+    const orbit = Math.max(10 * (this.dpr || 1), 44 * es * rc.scale);
+    const speed = 2.6 * rc.speed;
     const minY = -(this.spinPadT || 0) + 2;
     const maxY = this.H + (this.spinPadB || 0) - 2;
     ctx.save();
@@ -149,7 +154,7 @@ class EffectsMixin {
       const twinkle = 0.7 + 0.3 * Math.sin(a * 2.3 + i);
       ctx.globalAlpha = clamp(intensity * twinkle, 0, 1);
       ctx.fillStyle = 'rgb(255,214,88)';
-      this._starPath(ctx, x, y, (3.4 + 1.2 * Math.sin(a * 3)) * k);
+      this._starPath(ctx, x, y, (3.4 + 1.2 * Math.sin(a * 3)) * k * rc.fontScale);
     }
     ctx.restore();
   }
@@ -201,13 +206,18 @@ class EffectsMixin {
 
   _drawBubbles(ctx, now) {
     if (!this.bubbles.length) return;
-    this.bubbles = this.bubbles.filter(b => now - b.t0 < BUBBLE_LIFE);
-    const size = Math.max(16 * (this.dpr || 1), 46 * this.effectScale());
+    const rc = this._fxCfg ? this._fxCfg('typingBubbles', this.resolveBinding('typing') || this.act) : resolveFxConfig(null, 'typingBubbles');
+    if (rc && rc.enabled === false) { this.bubbles = []; return; }
+    const life = BUBBLE_LIFE / (rc ? rc.speed : 1);
+    const scaleMul = rc ? rc.scale : 1;
+    const fontMul = rc ? rc.fontScale : 1;
+    this.bubbles = this.bubbles.filter(b => now - b.t0 < life);
+    const size = Math.max(16 * (this.dpr || 1), 46 * this.effectScale() * scaleMul);
     for (const b of this.bubbles) {
-      const p = (now - b.t0) / BUBBLE_LIFE;
+      const p = (now - b.t0) / life;
       const alpha = Math.min(1, p / 0.12) * (1 - Math.pow(p, 1.6));
       const symbol = [...b.ch].every(c => c.charCodeAt(0) > 127);
-      const px = Math.max(9, Math.round(size * (symbol ? 0.72 : 0.60)));
+      const px = Math.max(9, Math.round(size * (symbol ? 0.72 : 0.60) * fontMul));
       ctx.save();
       ctx.globalAlpha = clamp(alpha, 0, 1);
       ctx.font = `600 ${px}px ${FONT_STACK}`;
@@ -242,12 +252,18 @@ class EffectsMixin {
 
   _drawNotes(ctx, now) {
     if (!this.notes.length) return;
-    this.notes = this.notes.filter(n => now - n.t0 < n.life);
+    const rc = this._fxCfg ? this._fxCfg('notes', this.resolveBinding('music') || this.act) : resolveFxConfig(null, 'notes');
+    if (rc && rc.enabled === false) { this.notes = []; return; }
+    const scaleMul = rc ? rc.scale : 1;
+    const fontMul = rc ? rc.fontScale : 1;
+    const speedMul = rc ? rc.speed : 1;
+    this.notes = this.notes.filter(n => now - n.t0 < (n.life / speedMul));
     for (const n of this.notes) {
-      const p = (now - n.t0) / n.life;
+      const life = n.life / speedMul;
+      const p = (now - n.t0) / life;
       const alpha = p < 0.15 ? p / 0.15 : 1 - (p - 0.15) / 0.85;
-      const es = this.effectScale();
-      const px = Math.max(12 * (this.dpr || 1), 44 * es * (1 + 0.15 * Math.sin(p * Math.PI * 3)));
+      const es = this.effectScale() * scaleMul;
+      const px = Math.max(12 * (this.dpr || 1), 44 * es * fontMul * (1 + 0.15 * Math.sin(p * Math.PI * 3)));
       const margin = px * 0.6 + 2;
       const nx = clamp(n.x + Math.sin(p * Math.PI * 3.2) * 6 * es, margin, Math.max(margin, this.W - margin));
       const ny = clamp(n.y - p * 46 * es, margin, Math.max(margin, this.H - margin));
@@ -264,14 +280,18 @@ class EffectsMixin {
 
   _drawFx(ctx, now) {
     if (!this.fx.length) return;
-    this.fx = this.fx.filter(f => now - f.t0 < FX_DUR);
-    const k = this.effectScale() * 1.5;
+    const dustCfg = this._fxCfg ? this._fxCfg('dust', this.act) : resolveFxConfig(null, 'dust');
+    const dustDur = FX_DUR / (dustCfg ? dustCfg.speed : 1);
+    const baseK = this.effectScale() * 1.5;
+    this.fx = this.fx.filter(f => now - f.t0 < (f.kind === 'star' ? FX_DUR : dustDur));
     for (const f of this.fx) {
-      const t = clamp((now - f.t0) / FX_DUR, 0, 1);
+      const dur = f.kind === 'star' ? FX_DUR : dustDur;
+      const t = clamp((now - f.t0) / dur, 0, 1);
       const fade = Math.pow(1 - t, 1.5);
       ctx.save();
       ctx.globalAlpha = fade;
       if (f.kind === 'star') {
+        const k = baseK;
         ctx.fillStyle = 'rgb(255,226,120)';
         for (let i = 0; i < 6; i++) {
           const ang = -Math.PI / 2 + (i * Math.PI) / 3;
@@ -279,14 +299,17 @@ class EffectsMixin {
           this._starPath(ctx, f.x + Math.cos(ang) * rad, f.y + Math.sin(ang) * rad,
             (5 - 3 * t) * k);
         }
-      } else {
+      } else if (dustCfg && dustCfg.enabled !== false) {
+        const k = baseK * dustCfg.scale;
+        const ox = dustCfg.offset[0] * this.effectScale();
+        const oy = dustCfg.offset[1] * this.effectScale();
         ctx.fillStyle = 'rgb(206,209,215)';
         ctx.globalAlpha = fade * 0.92;
         for (let i = 0; i < 9; i++) {
           const side = i % 2 ? -1 : 1;
           const rad = (7 + 26 * t) * k * (0.55 + 0.65 * (i / 9));
-          const cx = f.x + side * rad;
-          const cy = f.y + 7 * k - 9 * t * k - (i % 3) * 2.5 * k;
+          const cx = f.x + ox + side * rad;
+          const cy = f.y + oy + 7 * k - 9 * t * k - (i % 3) * 2.5 * k;
           const rr = (4 + 5.5 * t) * k;
           ctx.beginPath();
           ctx.ellipse(cx, cy, rr, rr, 0, 0, Math.PI * 2);

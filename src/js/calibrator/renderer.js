@@ -5,6 +5,7 @@ import { sourceToCanvas } from '../matting.js';
 import { groupEyeBoxes, resolveBlinkGroupTiming, synthClosed, synthClosedGroupPatch } from '../eyes.js';
 import { applyMicroRegionToCanvas } from '../shared/micro_motion.js';
 import { computeFrameLayout } from '../shared/frame_layout.js';
+import { drawFxOverlay } from './fx_ui.js';
 import { CS, clamp, drawInfiniteChecker, editedAssets, effectiveFrameParams, effectiveGrabPoint, frameMatteMap, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, refreshLivePetScale, resolvePreviewCharScale, sessionChars, syncViewportCanvasSize , $ } from './state.js';
 import { assetRootFor, getActionMedia } from './media.js';
 import { buildExportManifest, resetHistory, syncCanvasInputs, updateSaveUI } from './history.js';
@@ -276,6 +277,7 @@ export async function drawEditor() {
     ctx.restore();
   }
   drawMicroOverlays(ctx, mf);
+  drawFxOverlay(ctx);
 }
 
 // 选区 OBB 工具：统一将微动归一化框 / 眼睛像素框转为画布像素中心矩形 { cx, cy, w, h, deg }

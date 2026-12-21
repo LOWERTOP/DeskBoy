@@ -1014,6 +1014,7 @@
           <button id="modeGrab" title="拖动绿色拎起抓点">抓点</button>
           <button id="modeEyes" title="在画布上拖出左右眼睛范围（支持超出图片边界）">眼睛</button>
           <button id="modeMicro" title="在画布上拖出微动区域（支持超出图片边界）">微动</button>
+          <button id="modeFx" title="预览并拖动调整内置特效位置与参数">特效</button>
         </div>
         <div class="tb-group">
           <button id="btnReplaceImg" title="替换或变更当前动作当前帧的图片（支持 PNG/WebP/JPG/GIF）">替换图片</button>
@@ -1065,6 +1066,35 @@
       </div>
     </div>
 
+    <div class="subbar" id="fxPanel" style="display:none;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 10px;">
+      <div class="field">
+        <span>特效</span>
+        <select id="fxSelect">
+          <option value="zzz">犯困 Zzz</option>
+          <option value="dizzy">头晕星星</option>
+          <option value="typingBubbles">打字气泡</option>
+          <option value="notes">音乐符号</option>
+          <option value="dust">落地灰尘</option>
+        </select>
+      </div>
+      <label class="field" title="启用或关闭该特效">
+        <input type="checkbox" id="fxEnabled" checked> 启用
+      </label>
+      <div class="field">
+        <span>缩放</span>
+        <input type="number" id="fxScale" min="0.2" max="4" step="0.05" value="1" style="width:62px">
+      </div>
+      <div class="field">
+        <span>速度</span>
+        <input type="number" id="fxSpeed" min="0.2" max="4" step="0.05" value="1" style="width:62px">
+      </div>
+      <div class="field" id="fxFontScaleWrap">
+        <span>字号</span>
+        <input type="number" id="fxFontScale" min="0.4" max="3" step="0.05" value="1" style="width:62px">
+      </div>
+      <button id="btnFxReset" title="清除当前动作下该特效的自定义参数">恢复默认</button>
+      <span class="tag" style="opacity:.8">直接在画布拖动圆点调整位置</span>
+    </div>
     <div class="matte-bar" id="matteBar" hidden>
       <span class="tag matte" id="matteStatusBadge">预览中</span>
       <div class="field">

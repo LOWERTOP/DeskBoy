@@ -157,3 +157,79 @@ export function computeEffectMetrics(layout, petH, dpr = 1, override = null) {
     offset,
   };
 }
+
+/**
+ * 5 个纯叠加层内置特效的默认参数（与 engine/constants.js 及 effects.js 历史硬编码一致）。
+ */
+export const FX_DEFAULTS = {
+  zzz: { enabled: true, origin: [0.60, 0.16], scale: 1.0, speed: 1.0, fontScale: 1.0 },
+  dizzy: { enabled: true, origin: [0.50, 0.14], scale: 1.0, speed: 1.0, fontScale: 1.0 },
+  typingBubbles: { enabled: true, origin: [0.50, 0.58], scale: 1.0, speed: 1.0, fontScale: 1.0 },
+  notes: {
+    enabled: true,
+    spots: [
+      [0.250, 0.200], [0.195, 0.100], [0.325, 0.045],
+      [0.675, 0.045], [0.805, 0.100], [0.750, 0.200],
+    ],
+    scale: 1.0,
+    speed: 1.0,
+    fontScale: 1.0,
+  },
+  dust: { enabled: true, offset: [0, 0], scale: 1.0, speed: 1.0 },
+};
+
+/**
+ * 解析并校验指定特效配置（向后兼容旧版仅含 enabled/origin/spots 的结构）。
+ * 缺失字段严格回落到 FX_DEFAULTS。
+ */
+export function resolveFxConfig(effects, fxId) {
+  const def = FX_DEFAULTS[fxId];
+  if (!def) return null;
+  const raw = (effects && typeof effects === 'object' && effects[fxId] && typeof effects[fxId] === 'object')
+    ? effects[fxId]
+    : null;
+  const enabled = raw && raw.enabled === false ? false : true;
+  const scale = raw && Number.isFinite(Number(raw.scale)) && Number(raw.scale) > 0
+    ? clampNum(Number(raw.scale), 0.2, 4.0)
+    : def.scale;
+  const speed = raw && Number.isFinite(Number(raw.speed)) && Number(raw.speed) > 0
+    ? clampNum(Number(raw.speed), 0.2, 4.0)
+    : def.speed;
+
+  if (fxId === 'dust') {
+    const offRaw = raw && Array.isArray(raw.offset) && raw.offset.length >= 2
+      ? raw.offset : def.offset;
+    const ox = Number.isFinite(Number(offRaw[0])) ? clampNum(Number(offRaw[0]), -400, 400) : def.offset[0];
+    const oy = Number.isFinite(Number(offRaw[1])) ? clampNum(Number(offRaw[1]), -400, 400) : def.offset[1];
+    return { enabled, offset: [ox, oy], scale, speed, hasCustomOffset: !!(raw && Array.isArray(raw.offset)) };
+  }
+
+  const fontScale = raw && Number.isFinite(Number(raw.fontScale)) && Number(raw.fontScale) > 0
+    ? clampNum(Number(raw.fontScale), 0.4, 3.0)
+    : def.fontScale;
+
+  if (fxId === 'notes') {
+    const validSpots = raw && Array.isArray(raw.spots)
+      ? raw.spots
+        .filter(pt => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+        .map(pt => [clampNum(Number(pt[0]), 0, 1), clampNum(Number(pt[1]), 0, 1)])
+      : [];
+    const hasCustomSpots = validSpots.length > 0;
+    return {
+      enabled,
+      spots: hasCustomSpots ? validSpots : def.spots.map(p => [p[0], p[1]]),
+      hasCustomSpots,
+      scale,
+      speed,
+      fontScale,
+    };
+  }
+
+  const hasCustomOrigin = !!(raw && Array.isArray(raw.origin) && raw.origin.length >= 2
+    && Number.isFinite(Number(raw.origin[0])) && Number.isFinite(Number(raw.origin[1])));
+  const origin = hasCustomOrigin
+    ? [clampNum(Number(raw.origin[0]), 0, 1), clampNum(Number(raw.origin[1]), 0, 1)]
+    : [def.origin[0], def.origin[1]];
+
+  return { enabled, origin, hasCustomOrigin, scale, speed, fontScale };
+}

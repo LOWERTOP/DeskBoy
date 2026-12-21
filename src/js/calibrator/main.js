@@ -4,6 +4,7 @@ import { decodeBlobMedia } from '../anim_decoder.js';
 import { sourceToCanvas, computeOpaqueBounds, computeAutoFit, analyzeBackground, removeBackground, canvasToPngBytes } from '../matting.js';
 import { normDeg } from '../shared/math.js';
 import { MAX_EYE_BOXES, MAX_EYE_GROUPS, eyeBoxGroup, nextAutoEyeGroup } from '../eyes.js';
+import { bindFxPanelControls, endFxDrag, handleFxPointerDown, handleFxPointerMove, isFxDragging } from './fx_ui.js';
 import { CS, IMAGE_EXT_RE, assetKey, clamp, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, ensureWritableFrameParams, frameKey, frameMatteMap, hexToRgb, isMultiVariantSpec, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, rgbToHex, sanitizeId, sessionChars, setBlobMapUrl, setToast, setWritableGrabPoint, syncSkinFramesDelete, variantOverride , $ , refreshLivePetScale } from './state.js';
 import { buildSpecFromVirtualFiles } from './importer.js';
 import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, applyMatteToFrame, blobUrlFromBytes, bumpMattePreview, canvasToRuntimeProxyBytes, ensureExpandedGifFrames, ensurePngExt, ensureWebpExt, getActionMedia, getMatteConfigForFrame, getRawActionMedia, loadMatteStateForCurrentFrame, normalizeToRuntimeProxy, normalizeUploadedStaticProxy, syncMatteControlsUI, syncMatteStatusBadge, transcodeBytesToWebp } from './media.js';
@@ -105,6 +106,18 @@ export async function applyPointClick(px, py, isDown, ev = null) {
   const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
 
+  // 特效编辑模式：直接在画布拖动特效锚点（由 canvas pointer 事件走 handleFxPointer*）
+  if (CS.editMode === 'fx' && ev) {
+    const c = $('editCanvas');
+    const r = c.getBoundingClientRect();
+    const sx = (c.width || 1) / Math.max(1, r.width);
+    const sy = (c.height || 1) / Math.max(1, r.height);
+    const cx = (ev.clientX - r.left) * sx;
+    const cy = (ev.clientY - r.top) * sy;
+    if (isDown) handleFxPointerDown(cx, cy);
+    else if (isFxDragging()) handleFxPointerMove(cx, cy);
+    return;
+  }
   // 微动区域 / 眼睛范围：支持拖框新建、选中、平移、8角缩放、顶部旋转手柄
   if (CS.editMode === 'micro' || CS.editMode === 'eyes') {
     const media = await getActionMedia(CS.curSpec, CS.curVariant, act);
@@ -385,6 +398,7 @@ $('editCanvas').addEventListener('pointermove', async ev => {
 });
 
 window.addEventListener('pointerup', ev => {
+  if (isFxDragging()) { endFxDrag(); return; }
   if (CS.editorPanDrag && ev.pointerId === CS.editorPanDrag.id) {
     CS.editorPanDrag = null;
     const ec = $('editCanvas');
@@ -1753,6 +1767,8 @@ $('modeAnchor').onclick = () => setEditMode('anchor');
 $('modeGrab').onclick = () => setEditMode('grab');
 $('modeMicro').onclick = () => setEditMode('micro');
 $('modeEyes').onclick = () => setEditMode('eyes');
+if ($('modeFx')) $('modeFx').onclick = () => setEditMode('fx');
+bindFxPanelControls();
 if ($('inBoxAngle')) {
   $('inBoxAngle').addEventListener('input', () => setActiveBoxAngle($('inBoxAngle').value));
   $('inBoxAngle').addEventListener('change', () => setActiveBoxAngle($('inBoxAngle').value));

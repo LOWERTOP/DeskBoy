@@ -1711,5 +1711,56 @@ await test('config.js action_dur / action_dwell / action_weight 读写往返与�
   assert.ok(!emptyOut.includes('action_weight ='));
 });
 
+// Phase B2: shared/frame_layout.js FX_DEFAULTS / resolveFxConfig 全 5 项叠加特效单测
+await test('Phase B2: resolveFxConfig 默认值/边界限幅/旧配置兼容与 Character Assistant fx 模式校验', async () => {
+  const fl = await import('../src/js/shared/frame_layout.js');
+  for (const id of ['zzz', 'dizzy', 'typingBubbles', 'notes', 'dust']) {
+    const def = fl.resolveFxConfig(null, id);
+    assert.ok(def, `missing default for ${id}`);
+    assert.equal(def.enabled, true);
+    assert.equal(def.scale, 1.0);
+    assert.equal(def.speed, 1.0);
+  }
+
+  // 旧版仅含 origin / spots / enabled 的配置向后兼容
+  const legacyZzz = fl.resolveFxConfig({ zzz: { origin: [0.42, 0.22] } }, 'zzz');
+  assert.deepEqual(legacyZzz.origin, [0.42, 0.22]);
+  assert.equal(legacyZzz.hasCustomOrigin, true);
+  assert.equal(legacyZzz.scale, 1.0);
+  assert.equal(legacyZzz.speed, 1.0);
+  assert.equal(legacyZzz.fontScale, 1.0);
+
+  const legacyNotes = fl.resolveFxConfig({ notes: { spots: [[0.2, 0.3], [0.8, 0.3]] } }, 'notes');
+  assert.equal(legacyNotes.hasCustomSpots, true);
+  assert.deepEqual(legacyNotes.spots, [[0.2, 0.3], [0.8, 0.3]]);
+
+  // 边界限幅与非法值回落
+  const clamped = fl.resolveFxConfig({
+    dizzy: { enabled: false, origin: [-2, 5], scale: 99, speed: 0.01, fontScale: 9 },
+    dust: { offset: [999, -999], scale: 0.05, speed: 12 },
+    notes: { spots: [] },
+  }, 'dizzy');
+  assert.equal(clamped.enabled, false);
+  assert.deepEqual(clamped.origin, [0, 1]);
+  assert.equal(clamped.scale, 4.0);
+  assert.equal(clamped.speed, 0.2);
+  assert.equal(clamped.fontScale, 3.0);
+
+  const dust = fl.resolveFxConfig({ dust: { offset: [999, -999], scale: 0.05, speed: 12 } }, 'dust');
+  assert.deepEqual(dust.offset, [400, -400]);
+  assert.equal(dust.scale, 0.2);
+  assert.equal(dust.speed, 4.0);
+
+  const emptyNotes = fl.resolveFxConfig({ notes: { spots: [] } }, 'notes');
+  assert.equal(emptyNotes.hasCustomSpots, false);
+  assert.equal(emptyNotes.spots.length, fl.FX_DEFAULTS.notes.spots.length);
+
+  // 静态核查 calibrator.html 中 #modeFx 与 #fxPanel
+  const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
+  assert.ok(html.includes('id="modeFx"'), '缺少 #modeFx 按钮');
+  assert.ok(html.includes('id="fxPanel"'), '缺少 #fxPanel 面板');
+  assert.ok(html.includes('id="fxSelect"') && html.includes('id="btnFxReset"'), '缺少特效选择器或重置按钮');
+});
+
 console.log(`\n共通过 ${passed} 项验证。`);
 if (process.exitCode) process.exit(process.exitCode);

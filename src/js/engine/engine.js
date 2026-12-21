@@ -9,7 +9,7 @@ import { BUILTIN_DAZHUANG, resolveAssetUrls, inferLegacyRefSize } from '../chara
 import { loadMediaFrames } from '../anim_decoder.js';
 import { buildClosedMap, buildClosedGroupsMap, resolveBlinkGroupTiming } from '../eyes.js';
 import { computeAutoFit } from '../matting.js';
-import { computeFrameLayout, projectNormPoint, computeEffectMetrics } from '../shared/frame_layout.js';
+import { computeFrameLayout, projectNormPoint, computeEffectMetrics, resolveFxConfig } from '../shared/frame_layout.js';
 
 import {
   SWITCH_FADE, LEG_PERIOD, LEG_SWING, FX_DUR, HAND_TAP_DUR,
@@ -791,6 +791,16 @@ export class Engine {
       headTopY: this.headTopY,
       feetY: this.feetY,
     }, this.petH, this.dpr || 1).baseScale;
+  }
+
+  _fxCfg(fxId, actId = this.act) {
+    const meta = this.getActionMeta(actId);
+    const actEffects = meta && meta.effects;
+    if (actEffects && actEffects[fxId]) {
+      return resolveFxConfig(actEffects, fxId);
+    }
+    const charEffects = this.charSpec && this.charSpec.effects;
+    return resolveFxConfig(charEffects, fxId);
   }
 
   _mapNormBox(key, [x0, y0, x1, y1]) {
@@ -1579,16 +1589,15 @@ export class Engine {
   addBubble(ch, now = nowSec()) {
     const typingId = this.resolveBinding('typing');
     if (!typingId || !this.hasAction(typingId)) return false;
-    const meta = this.getActionMeta(typingId);
-    const bCfg = meta && meta.effects && meta.effects.typingBubbles;
+    const bCfg = this._fxCfg('typingBubbles', typingId);
     if (bCfg && bCfg.enabled === false) return false;
     if (this.bubbles.length >= MAX_BUBBLES) this.bubbles.shift();
     this.keyTimes.push(now);
     if (this.keyTimes.length > 60) this.keyTimes.shift();
     const [row, frac] = keyPos(ch);
-    const size = Math.max(16 * (this.dpr || 1), 46 * this.effectScale());
+    const size = Math.max(16 * (this.dpr || 1), 46 * this.effectScale() * (bCfg ? bCfg.scale : 1));
     let mx, my;
-    if (bCfg && Array.isArray(bCfg.origin)) {
+    if (bCfg && bCfg.hasCustomOrigin) {
       mx = clamp(bCfg.origin[0] + (frac - 0.5) * 0.36, 0.1, 0.9);
       my = clamp(bCfg.origin[1] + 0.03 * row, 0.1, 0.85);
     } else {
@@ -1607,10 +1616,11 @@ export class Engine {
 
   addNote(now = nowSec()) {
     const musicId = this.resolveBinding('music') || this.act;
-    const meta = this.getActionMeta(musicId);
-    const spots = (meta && meta.effects && meta.effects.notes && meta.effects.notes.spots) || NOTE_SPOTS;
+    const nCfg = this._fxCfg('notes', musicId);
+    if (nCfg && nCfg.enabled === false) return;
+    const spots = (nCfg && nCfg.hasCustomSpots) ? nCfg.spots : NOTE_SPOTS;
     const spot = spots[Math.floor(Math.random() * spots.length)];
-    const [mx, my] = meta && meta.effects && meta.effects.notes && meta.effects.notes.spots
+    const [mx, my] = (nCfg && nCfg.hasCustomSpots)
       ? this._mapNormPt(musicId, spot[0], spot[1])
       : spot;
     this.notes.push({
@@ -1623,6 +1633,10 @@ export class Engine {
   }
 
   addFx(kind, x, y, now = nowSec()) {
+    if (kind === 'dust') {
+      const dCfg = this._fxCfg('dust', this.act);
+      if (dCfg && dCfg.enabled === false) return;
+    }
     this.fx.push({ kind, x, y, t0: now });
     this._dirty = true;
   }
