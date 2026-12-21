@@ -67,6 +67,9 @@ export function renderSourceSelectors() {
   if ($('btnDeleteVariant')) {
     $('btnDeleteVariant').style.display = (canModify && vars.length > 1) ? 'inline-block' : 'none';
   }
+  if ($('btnRenameVariant')) {
+    $('btnRenameVariant').style.display = canModify ? 'inline-block' : 'none';
+  }
   if ($('btnDeleteActTop')) {
     $('btnDeleteActTop').style.display = (CS.curSpec && CS.curSpec.actions && CS.curSpec.actions.length > 1) ? 'inline-block' : 'none';
   }

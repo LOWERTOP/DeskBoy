@@ -930,16 +930,17 @@
   <div class="field">
     <span>形象来源</span>
     <select id="charSelect" style="min-width:165px"></select>
-    <button id="btnRenameChar" title="重命名当前自定义角色">重命名</button>
     <button id="btnNewChar" class="primary" title="新建自定义角色（选择至少一张初始图片，自动附带基础 3 动作）">新增角色</button>
     <button id="btnDeleteChar" class="danger" title="删除当前自定义角色">删除角色</button>
+    <button id="btnRenameChar" title="修改当前自定义角色名称">修改角色名称</button>
     <button id="btnResetBuiltin" class="danger" title="清除已保存的自定义覆盖，恢复原装大壮默认参数与素材">恢复原装默认</button>
   </div>
   <div class="field">
-    <span>变体</span>
+    <span>皮肤</span>
     <select id="varSelect" style="min-width:105px"></select>
-    <button id="btnNewVariant" class="primary" title="为当前角色新增一套皮肤变体（独立目录与参数覆盖）">新增变体</button>
-    <button id="btnDeleteVariant" class="danger" title="删除当前变体（至少保留一套）">删除变体</button>
+    <button id="btnNewVariant" class="primary" title="为当前角色新增一套皮肤（独立目录与参数覆盖）">新增皮肤</button>
+    <button id="btnDeleteVariant" class="danger" title="删除当前皮肤（至少保留一套）">删除皮肤</button>
+    <button id="btnRenameVariant" title="修改当前皮肤名称">修改皮肤名称</button>
   </div>
   <div class="field" style="flex:1;min-width:240px">
     <span>在线 URL</span>
@@ -1232,7 +1233,7 @@
       <div class="export-actions">
         <button id="btnSaveTauri" class="ok">保存热生效</button>
         <button id="btnExportZip" title="导出完整角色包 (.zip)">导出 ZIP</button>
-        <label class="chk-inline" title="不勾选：只导出当前变体；勾选：导出全部变体"><input type="checkbox" id="chkExportAllVariants">全变体</label>
+        <label class="chk-inline" title="不勾选：只导出当前皮肤；勾选：导出全部皮肤"><input type="checkbox" id="chkExportAllVariants">全部皮肤</label>
         <button id="btnDownload" class="primary" title="下载 character.json">下载 JSON</button>
         <button id="btnOpenJsonModal" title="查看、复制或粘贴导入 character.json / POSE_LAYOUT 文本">JSON 文本…</button>
         <button id="btnResetAll" title="恢复本角色初始参数">重置</button>
@@ -1377,7 +1378,7 @@
       </div>
       <div class="guide-step"><b>3. 眨眼、微动与保存导出</b><br>
         • 添加眨眼选区时每满 2 个自动切换到下一个眼组（适合多角色同框异步眨眼），调整眨眼间隔不会误增微动选区；帧工具栏支持 <b>‹ / ›</b> 快速切换帧，点击 <b>同步</b> 前会弹出确认框防误触。<br>
-        • 点击工具栏 <b>保存</b>（或开启自动保存）即可实时落盘并热更新到桌宠；点击 <b>导出 ZIP</b> 可选择是否勾选「全变体」，支持设置默认导出路径。
+        • 点击工具栏 <b>保存</b>（或开启自动保存）即可实时落盘并热更新到桌宠；点击 <b>导出 ZIP</b> 可选择是否勾选「全部皮肤」，支持设置默认导出路径。
       </div>
       <div class="guide-step"><b>快捷键</b>：方向键微调 1px · Shift+方向键微调 5px · Ctrl+Z/Y 撤销重做 · Ctrl+S 保存 · 滚轮缩放视图 · 空格+拖动平移画布</div>
     </div>
@@ -1390,7 +1391,7 @@
 <div class="modal-mask" id="renameModal" hidden>
   <div class="modal-box" style="width:min(400px,100%)">
     <div class="modal-head">
-      <span>重命名角色</span>
+      <span>修改角色名称</span>
       <button id="btnRenameCloseX">✕</button>
     </div>
     <div class="modal-body">
@@ -1400,7 +1401,7 @@
     </div>
     <div class="modal-foot">
       <button id="btnRenameCancel">取消</button>
-      <button class="primary" id="btnRenameOk">确认重命名</button>
+      <button class="primary" id="btnRenameOk">确认修改</button>
     </div>
   </div>
 </div>
@@ -1426,17 +1427,35 @@
 <div class="modal-mask" id="newVariantModal" hidden>
   <div class="modal-box" style="width:min(400px,100%)">
     <div class="modal-head">
-      <span>新增变体</span>
+      <span>新增皮肤</span>
       <button id="btnNewVariantCloseX">✕</button>
     </div>
     <div class="modal-body">
-      <div style="margin-bottom:6px;color:var(--muted)">请输入新变体（皮肤）显示名称。新变体将使用独立目录并继承当前动作作为初始基准，替换图片或调整锚点/眨眼/微动时不会影响其他变体：</div>
+      <div style="margin-bottom:6px;color:var(--muted)">请输入新皮肤显示名称。新皮肤将使用独立目录并继承当前动作作为初始基准，替换图片或调整锚点/眨眼/微动时不会影响其他皮肤：</div>
       <input type="text" id="newVariantInput" style="width:100%;padding:7px 10px" placeholder="例如：夏日·泳装">
       <div class="err-hint" id="newVariantErr"></div>
     </div>
     <div class="modal-foot">
       <button id="btnNewVariantCancel">取消</button>
-      <button class="primary" id="btnNewVariantOk">创建变体</button>
+      <button class="primary" id="btnNewVariantOk">创建皮肤</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="renameVariantModal" hidden>
+  <div class="modal-box" style="width:min(400px,100%)">
+    <div class="modal-head">
+      <span>修改皮肤名称</span>
+      <button id="btnRenameVariantCloseX">✕</button>
+    </div>
+    <div class="modal-body">
+      <div style="margin-bottom:6px;color:var(--muted)">请输入当前皮肤的新显示名称（不能与该角色已有皮肤重名）：</div>
+      <input type="text" id="renameVariantInput" style="width:100%;padding:7px 10px" placeholder="例如：夏日·泳装">
+      <div class="err-hint" id="renameVariantErr"></div>
+    </div>
+    <div class="modal-foot">
+      <button id="btnRenameVariantCancel">取消</button>
+      <button class="primary" id="btnRenameVariantOk">确认修改</button>
     </div>
   </div>
 </div>
