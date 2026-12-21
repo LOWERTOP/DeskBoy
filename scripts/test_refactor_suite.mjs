@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.12');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.13');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -959,6 +959,104 @@ await test('回归测试：多帧 WebP 预览跟随显示尺寸、文案改名�
     && ktBridge.includes('FileOutputStream(part, isPartial)'),
     'PetBridge.kt 必须支持 .meta 归属校验与 HTTP Range 断点续传'
   );
+});
+
+// 24. 回归测试（默认角色新建动作多帧 WebP + importer 补导 readRawBytes + 眼组参数绑定与同组同步眨眼）
+await test('回归测试：默认角色多帧 WebP 解码、importer 导入 readRawBytes 与眼组参数/动画绑定', async () => {
+  // 1) importer.js 必须导入 readRawBytes 且无 ReferenceError
+  const impSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/importer.js'), 'utf8');
+  assert.ok(impSrc.includes('readRawBytes,') || impSrc.includes('readRawBytes }'),
+    'calibrator/importer.js 必须从 ./state.js 导入 readRawBytes');
+
+  // 2) 默认角色新建动作与覆盖素材不得被 staticOnly 拍平成单帧
+  const mediaSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/media.js'), 'utf8');
+  assert.ok(mediaSrc.includes('isBundledAsset') && mediaSrc.includes('const frameStaticOnly = staticOnly && isBundledAsset;'),
+    'calibrator/media.js 仅应对内置打包 assets/ 静态图启用 staticOnly');
+  const engSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
+  assert.ok(engSrc.includes('const frameStaticOnly = staticOnly && isBundledAsset;'),
+    'engine.js 仅应对内置打包 assets/ 静态图启用 staticOnly，确保默认角色新增多帧 WebP 正常播放');
+
+  // 3) 眼组参数按组绑定与同组同步眨眼
+  const { resolveBlinkGroupTiming, groupEyeBoxes } = await import('../src/js/eyes.js');
+  const blinkCfg = {
+    gap: [2, 6],
+    dur: [0.12, 0.30],
+    groups: {
+      '0': { gap: [1.5, 3.0], dur: [0.10, 0.20] },
+      '1': { gap: [4.0, 8.0], dur: [0.25, 0.45] }
+    }
+  };
+  assert.deepEqual(resolveBlinkGroupTiming(blinkCfg, 0), { gap: [1.5, 3.0], dur: [0.10, 0.20] }, '组 0 应读取绑定参数');
+  assert.deepEqual(resolveBlinkGroupTiming(blinkCfg, 1), { gap: [4.0, 8.0], dur: [0.25, 0.45] }, '组 1 应读取独立绑定参数');
+  assert.deepEqual(resolveBlinkGroupTiming(blinkCfg, 2), { gap: [2, 6], dur: [0.12, 0.30] }, '未单独配置的组应回退到默认参数');
+  // 同一组内多只眼睛合并在同一个 bucket 中，共享同一张闭眼贴片与计时器
+  const grouped = groupEyeBoxes([[10, 10, 20, 20, 0, 1], [30, 10, 40, 20, 0, 1], [50, 10, 60, 20, 0, 0]]);
+  assert.equal(grouped.length, 2, '应按组归并成 2 组');
+  assert.equal(grouped[1].group, 1);
+  assert.equal(grouped[1].boxes.length, 2, '组 1 的两只眼睛必须绑定在同一组内同步眨眼');
+
+  const geoSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/geometry.js'), 'utf8');
+  assert.ok(geoSrc.includes('activeEyeGroup') && geoSrc.includes('nextGroups[String(activeGrp)]'),
+    'calibrator/geometry.js 必须按选中眼组读写 blink.groups');
+  const calMainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  assert.ok(calMainSrc.includes('syncMicroInputs();') && calMainSrc.includes('eyeGroupSelect'),
+    'calibrator/main.js 切换眼组下拉框后必须调用 syncMicroInputs 刷新绑定数值');
+  const renSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/renderer.js'), 'utf8');
+  assert.ok(renSrc.includes('resolveBlinkGroupTiming(bl,pItem.group'),
+    'calibrator/renderer.js 预览必须按每组绑定参数驱动该组全体眼睛同步眨眼');
+  assert.ok(engSrc.includes('resolveBlinkGroupTiming(bCfg, g.group'),
+    'engine.js 运行时必须按每组绑定参数驱动该组全体眼睛同步眨眼');
+});
+
+
+await test('回归测试：截图选区 8 方向缩放手柄、边框调整与边界约束平移', async () => {
+  const {
+    normalizeSelection,
+    selectionHandles,
+    hitSelectionHandle,
+    selectionCursor,
+    applySelectionDrag
+  } = await import('../src/js/shared/shot_selection.js');
+
+  const box = { x0: 100, y0: 80, x1: 400, y1: 300 };
+  assert.strictEqual(selectionHandles(box).length, 8, '必须生成 8 个控制点');
+  assert.strictEqual(hitSelectionHandle(100, 80, box, 10), 'nw');
+  assert.strictEqual(hitSelectionHandle(400, 80, box, 10), 'ne');
+  assert.strictEqual(hitSelectionHandle(100, 300, box, 10), 'sw');
+  assert.strictEqual(hitSelectionHandle(400, 300, box, 10), 'se');
+  assert.strictEqual(hitSelectionHandle(250, 80, box, 10), 'n');
+  assert.strictEqual(hitSelectionHandle(250, 300, box, 10), 's');
+  assert.strictEqual(hitSelectionHandle(100, 190, box, 10), 'w');
+  assert.strictEqual(hitSelectionHandle(400, 190, box, 10), 'e');
+  assert.strictEqual(hitSelectionHandle(250, 190, box, 10), 'move');
+  assert.strictEqual(hitSelectionHandle(20, 20, box, 10), null);
+  assert.strictEqual(selectionCursor('se'), 'nwse-resize');
+  assert.strictEqual(selectionCursor('move'), 'move');
+
+  // 拖拽右下角扩大选区
+  const resized = normalizeSelection(
+    applySelectionDrag({ mode: 'se', orig: box, startX: 400, startY: 300 }, 520, 360, 1920, 1080)
+  );
+  assert.deepStrictEqual(resized, { x0: 100, y0: 80, x1: 520, y1: 360 });
+
+  // 拖拽左边框越过右边框时自动翻转规范化
+  const flipped = normalizeSelection(
+    applySelectionDrag({ mode: 'w', orig: box, startX: 100, startY: 190 }, 500, 190, 1920, 1080)
+  );
+  assert.deepStrictEqual(flipped, { x0: 400, y0: 80, x1: 500, y1: 300 });
+
+  // 平移选区贴边时保持原始宽高不压缩
+  const moved = applySelectionDrag({ mode: 'move', orig: box, startX: 200, startY: 150 }, 1900, 1050, 1920, 1080);
+  assert.strictEqual(moved.x1 - moved.x0, 300, '平移贴右边应保持原宽 300');
+  assert.strictEqual(moved.y1 - moved.y0, 220, '平移贴底边应保持原高 220');
+  assert.strictEqual(moved.x1, 1920);
+  assert.strictEqual(moved.y1, 1080);
+
+  const shotSrc = fs.readFileSync(path.join(root, 'src/js/shot.js'), 'utf8');
+  assert.ok(shotSrc.includes('hitSelectionHandle') && shotSrc.includes('applySelectionDrag'),
+    'shot.js 必须接入选区手柄命中与拖拽调整逻辑');
+  assert.ok(shotSrc.includes('shaftBack') && shotSrc.includes('if (dist > shaftBack)'),
+    'shot.js 箭头线段终点必须回缩至箭头底边内侧，避免圆帽遮挡尖端');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);

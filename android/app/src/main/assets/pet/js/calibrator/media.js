@@ -53,11 +53,9 @@ export async function getRawActionMedia(spec, variantId, act) {
     const key = `${spec.id}|${variantId}|${spec.rev || 0}|${urls[0] || f.file}`;
     let media = mediaCache.get(key);
     if (!media) {
-      const hasOverride = !!(spec && (
-        (spec.overrideFiles instanceof Set && spec.overrideFiles.has(effFile))
-        || (spec.rawFileMap instanceof Map && spec.rawFileMap.has(effFile))
-      ));
-      const frameStaticOnly = staticOnly && !hasOverride;
+      const firstUrl = String((urls && urls[0]) || '');
+      const isBundledAsset = /^(?:\.\.\/src\/)?assets\//i.test(firstUrl);
+      const frameStaticOnly = staticOnly && isBundledAsset;
       media = await loadMediaFrames(urls, effFile, { staticOnly: frameStaticOnly });
       if (media) mediaCache.set(key, media);
     }

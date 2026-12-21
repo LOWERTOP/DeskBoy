@@ -1,5 +1,12 @@
 // 截图编辑器：整屏抓图 → 框选 + 简单标注（矩形/箭头/画笔/文字/马赛克）→ 保存 PNG / 复制
 import { bridge } from './bridge.js';
+import {
+  normalizeSelection,
+  selectionHandles,
+  hitSelectionHandle,
+  selectionCursor,
+  applySelectionDrag
+} from './shared/shot_selection.js';
 
 const view = document.getElementById('view');
 const ctx = view.getContext('2d');
@@ -172,6 +179,14 @@ function clampPt(p) {
   return [Math.max(0, Math.min(shot.w, p[0])), Math.max(0, Math.min(shot.h, p[1]))];
 }
 
+function uiScale() {
+  return (dpr || 1) / Math.max(0.25, view._k || 1);
+}
+
+function hitRadius() {
+  return Math.max(8, 10 * uiScale());
+}
+
 // 马赛克结果缓存：redraw 每帧重算 getImageData+逐像素循环会卡（M13）
 const mosaicCache = new WeakMap();
 function mosaicCanvas(s, isPreview = false) {
@@ -226,12 +241,22 @@ function drawShape(c, s, ox = 0, oy = 0, isPreview = false) {
   if (s.type === 'rect') {
     c.strokeRect(s.x0, s.y0, s.x1 - s.x0, s.y1 - s.y0);
   } else if (s.type === 'arrow') {
-    const ang = Math.atan2(s.y1 - s.y0, s.x1 - s.x0);
+    const dx = s.x1 - s.x0;
+    const dy = s.y1 - s.y0;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1) { c.restore(); return; }
+    const ang = Math.atan2(dy, dx);
     const head = Math.max(10, s.size * 4) * k;
-    c.beginPath();
-    c.moveTo(s.x0, s.y0);
-    c.lineTo(s.x1, s.y1);
-    c.stroke();
+    // 线段终点回缩到箭头底边内侧，避免粗线圆帽盖住箭头尖端
+    const shaftBack = head * Math.cos(0.45) * 0.85;
+    if (dist > shaftBack) {
+      const sx = s.x1 - shaftBack * Math.cos(ang);
+      const sy = s.y1 - shaftBack * Math.sin(ang);
+      c.beginPath();
+      c.moveTo(s.x0, s.y0);
+      c.lineTo(sx, sy);
+      c.stroke();
+    }
     c.beginPath();
     c.moveTo(s.x1, s.y1);
     c.lineTo(s.x1 - head * Math.cos(ang - 0.45), s.y1 - head * Math.sin(ang - 0.45));
@@ -275,21 +300,54 @@ function redraw() {
   ctx.fill('evenodd');
   ctx.restore();
   if (sel) {
+    const sc = uiScale();
     ctx.save();
     ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 2 * dpr;
-    ctx.setLineDash([6 * dpr, 4 * dpr]);
+    ctx.lineWidth = 2 * sc;
+    ctx.setLineDash([6 * sc, 4 * sc]);
     ctx.strokeRect(sel.x0, sel.y0, sel.x1 - sel.x0, sel.y1 - sel.y0);
     ctx.restore();
+    const r = normSel();
+    if (r) {
+      if (tool === 'select') {
+        const hs = Math.max(4, 4.5 * sc);
+        ctx.save();
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#0284c7';
+        ctx.lineWidth = Math.max(1.5, 1.8 * sc);
+        for (const h of selectionHandles(r)) {
+          ctx.fillRect(h.x - hs, h.y - hs, hs * 2, hs * 2);
+          ctx.strokeRect(h.x - hs, h.y - hs, hs * 2, hs * 2);
+        }
+        ctx.restore();
+      }
+      // 实时显示选区宽高（物理像素）
+      const label = `${r.x1 - r.x0} × ${r.y1 - r.y0}`;
+      const fs = Math.round(12 * sc);
+      ctx.save();
+      ctx.font = `600 ${fs}px ${FONT}`;
+      const tw = ctx.measureText(label).width;
+      const padX = Math.round(7 * sc);
+      const padY = Math.round(4 * sc);
+      const bw = Math.round(tw + padX * 2);
+      const bh = Math.round(fs + padY * 2);
+      const bx = Math.max(4, Math.min(view.width - bw - 4, r.x0));
+      const by = r.y0 >= bh + 6 * sc ? Math.round(r.y0 - bh - 6 * sc) : Math.round(r.y0 + 6 * sc);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+      ctx.lineWidth = Math.max(1, sc);
+      ctx.strokeRect(bx, by, bw, bh);
+      ctx.fillStyle = '#f8fafc';
+      ctx.textBaseline = 'top';
+      ctx.fillText(label, bx + padX, by + padY);
+      ctx.restore();
+    }
   }
 }
 
 function normSel() {
-  if (!sel) return null;
-  const x0 = Math.min(sel.x0, sel.x1), y0 = Math.min(sel.y0, sel.y1);
-  const x1 = Math.max(sel.x0, sel.x1), y1 = Math.max(sel.y0, sel.y1);
-  if (x1 - x0 < 4 || y1 - y0 < 4) return null;
-  return { x0: Math.round(x0), y0: Math.round(y0), x1: Math.round(x1), y1: Math.round(y1) };
+  return normalizeSelection(sel, 4);
 }
 
 function compose() {
@@ -365,8 +423,16 @@ view.addEventListener('pointerdown', async ev => {
   view.setPointerCapture(ev.pointerId);
   const p = clampPt(toImg(ev));
   if (tool === 'select') {
-    selDrag = { x0: p[0], y0: p[1] };
-    sel = { x0: p[0], y0: p[1], x1: p[0], y1: p[1] };
+    const hit = hitSelectionHandle(p[0], p[1], sel, hitRadius());
+    if (hit) {
+      const orig = normSel();
+      selDrag = { mode: hit, orig, startX: p[0], startY: p[1] };
+      view.style.cursor = selectionCursor(hit);
+    } else {
+      selDrag = { mode: 'new', x0: p[0], y0: p[1] };
+      sel = { x0: p[0], y0: p[1], x1: p[0], y1: p[1] };
+      view.style.cursor = 'crosshair';
+    }
   } else if (tool === 'text') {
     const curDpr = dpr;
     const text = await askTextInline();
@@ -383,10 +449,16 @@ view.addEventListener('pointerdown', async ev => {
 });
 
 view.addEventListener('pointermove', ev => {
-  if (!base || (!selDrag && !shape)) return;
+  if (!base) return;
   const p = clampPt(toImg(ev));
+  if (!selDrag && !shape) {
+    view.style.cursor = tool === 'select'
+      ? selectionCursor(hitSelectionHandle(p[0], p[1], sel, hitRadius()))
+      : 'crosshair';
+    return;
+  }
   if (selDrag) {
-    sel = { x0: selDrag.x0, y0: selDrag.y0, x1: p[0], y1: p[1] };
+    sel = applySelectionDrag(selDrag, p[0], p[1], shot.w, shot.h);
     scheduleRedraw();
   } else if (shape) {
     if (shape.type === 'pen') {
@@ -404,7 +476,7 @@ view.addEventListener('pointermove', ev => {
 function finishPointer() {
   if (selDrag) {
     selDrag = null;
-    if (!normSel()) sel = null;
+    sel = normSel();
     redraw();
   }
   if (shape) {
@@ -420,6 +492,8 @@ document.querySelectorAll('#tools button').forEach(btn => {
   btn.addEventListener('click', () => {
     tool = btn.dataset.tool;
     document.querySelectorAll('#tools button').forEach(b => b.classList.toggle('active', b === btn));
+    if (tool !== 'select') view.style.cursor = 'crosshair';
+    redraw();
   });
 });
 document.getElementById('color').addEventListener('input', e => { color = e.target.value; });

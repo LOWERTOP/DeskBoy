@@ -1,7 +1,7 @@
 // 角色助手：OBB 旋转框几何计算、命中测试与微动/眼眶覆盖层绘制
 import { EYE_FIXED, EYE_FIXED_BY_SKIN, MICRO_MOTION, MICRO_MOTION_BY_SKIN } from '../config.js';
 import { normDeg } from '../shared/math.js';
-import { eyeBoxGroup } from '../eyes.js';
+import { MAX_EYE_GROUPS, eyeBoxGroup, resolveBlinkGroupTiming } from '../eyes.js';
 import { CS, clamp, isBuiltinDazhuang, isFirstVariant, isLegacySharedEdit, legacySharedApplies, variantOverride , $ } from './state.js';
 import { markDirtyAndScheduleAutoSave, updateExportBox } from './history.js';
 import { canvasToImgPt, drawEditor, drawPreviews, editorK, imgToCanvasPt } from './renderer.js';
@@ -436,13 +436,26 @@ export function syncMicroInputs() {
   if ($('chkBlinkPreview')) $('chkBlinkPreview').checked = CS.blinkPreviewOn;
   if ($('blinkSrcLabel')) $('blinkSrcLabel').textContent = b.mode === 'frame' && b.closedFile
     ? `自定义：${String(b.closedFile).split('/').pop()}` : '默认眨眼素材';
-  const gap = Array.isArray(b.gap) ? b.gap : [2, 6];
-  const dur = Array.isArray(b.dur) ? b.dur : [0.12, 0.30];
+  syncBoxAngleUI();
+  const activeGrp = activeEyeGroup(act);
+  const { gap, dur } = resolveBlinkGroupTiming(b, activeGrp, [2, 6], [0.12, 0.30]);
   $('blinkGapMin').value = gap[0];
   $('blinkGapMax').value = gap[1];
   $('blinkDurMin').value = dur[0];
   $('blinkDurMax').value = dur[1];
-  syncBoxAngleUI();
+}
+
+export function activeEyeGroup(act) {
+  if (act && CS.selectedBox && CS.selectedBox.kind === 'eye') {
+    const fixed = effectiveEyeFixedList(act, CS.curFrameIdx);
+    const box = Array.isArray(fixed) ? fixed[CS.selectedBox.index] : null;
+    if (box) return eyeBoxGroup(box);
+  }
+  if ($('eyeGroupSelect')) {
+    const raw = Number($('eyeGroupSelect').value);
+    if (Number.isFinite(raw)) return Math.max(0, Math.min(MAX_EYE_GROUPS - 1, Math.round(raw)));
+  }
+  return 0;
 }
 
 export function applyMicroInputs() {
@@ -462,22 +475,31 @@ export function applyMicroInputs() {
   const fixed = effectiveEyeFixedList(act, CS.curFrameIdx);
   const ov = variantOverride(act, true);
   const prevBlink = ov.blink && typeof ov.blink === 'object' ? ov.blink : {};
+  const gMin = Math.max(0.3, Number($('blinkGapMin').value) || 2);
+  const gMax = Math.max(gMin, Number($('blinkGapMax').value) || 6);
+  const dMin = Math.max(0.05, Number($('blinkDurMin').value) || 0.12);
+  const dMax = Math.max(dMin, Number($('blinkDurMax').value) || 0.30);
+  const gapPair = [gMin, gMax];
+  const durPair = [dMin, dMax];
+  const activeGrp = activeEyeGroup(act);
+  const nextGroups = { ...(prevBlink.groups && typeof prevBlink.groups === 'object' ? prevBlink.groups : {}) };
+  nextGroups[String(activeGrp)] = { gap: gapPair, dur: durPair };
   if ($('chkBlinkOn').checked && (prevBlink.mode === 'frame' || effectiveBlinkCfg(act).mode === 'frame')) {
     const curB = effectiveBlinkCfg(act);
     ov.blink = { ...prevBlink, mode: 'frame', closedFile: prevBlink.closedFile || curB.closedFile,
       userEdited: true, preview: CS.blinkPreviewOn,
-      gap: [Math.max(0.3, Number($('blinkGapMin').value) || 2), Math.max(0.4, Number($('blinkGapMax').value) || 6)],
-      dur: [Math.max(0.05, Number($('blinkDurMin').value) || 0.12), Math.max(0.06, Number($('blinkDurMax').value) || 0.30)] };
+      gap: gapPair, dur: durPair, groups: nextGroups };
   } else if ($('chkBlinkOn').checked && fixed && fixed.length >= 1) {
     ensureEditableEyeList(act, CS.curFrameIdx);
+    const keepTopGap = activeGrp === 0 || !Array.isArray(prevBlink.gap) ? gapPair : prevBlink.gap;
+    const keepTopDur = activeGrp === 0 || !Array.isArray(prevBlink.dur) ? durPair : prevBlink.dur;
     ov.blink = {
       ...ov.blink,
       mode: 'auto', source: prevBlink.source || 'default', preview: CS.blinkPreviewOn,
       userEdited: true,
-      gap: [Math.max(0.3, Number($('blinkGapMin').value) || 2),
-        Math.max(0.4, Number($('blinkGapMax').value) || 6)],
-      dur: [Math.max(0.05, Number($('blinkDurMin').value) || 0.12),
-        Math.max(0.06, Number($('blinkDurMax').value) || 0.30)]
+      gap: keepTopGap,
+      dur: keepTopDur,
+      groups: nextGroups
     };
   } else {
     ov.blink = { ...prevBlink, mode: 'off', userEdited: true, gap: null, dur: null };
