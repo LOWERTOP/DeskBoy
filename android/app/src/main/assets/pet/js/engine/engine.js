@@ -58,6 +58,7 @@ export class Engine {
     this._origCanvas = null;
     this._onDragSpinPadSync = null;
     this._dragPadDeferred = false;
+    this._reloadResizeDeferred = false;
     this.alwaysSpinPad = false;
     this.charSpec = BUILTIN_DAZHUANG;
     this.charId = BUILTIN_DAZHUANG.id;
@@ -530,6 +531,9 @@ export class Engine {
       }
     }
 
+    if (Number.isFinite(opts.targetHip)) {
+      this.hip = this._mapHip(opts.targetHip);
+    }
     // 按角色基准画布尺寸约束缩放范围（单边保持在 [PET_MIN_RENDER_PX=120px, PET_MAX_RENDER_PX=768px]）
     const baseMaxDimCanvas = this._origCanvas
       ? { width: this._origCanvas.W, height: this._origCanvas.H }
@@ -542,7 +546,8 @@ export class Engine {
         effectiveMaxScaleForCanvas(baseMaxDimCanvas, PET_MAX_RENDER_PX)
       )
     );
-    this.scale = clamp(this.scale, this.minScale, Math.min(SCALE_MAX, this.maxScale));
+    const desiredScale = Number.isFinite(opts.targetScale) ? opts.targetScale : this.scale;
+    this.scale = clamp(desiredScale, this.minScale, Math.min(SCALE_MAX, this.maxScale));
 
     const drawTransformed = (ctx2, src, sw, sh, rf) => {
       const { iw, ih, s, ax, ay, rot, flipX, flipY } = rf;
@@ -635,7 +640,7 @@ export class Engine {
     this.hitMaskCache.clear();
     this._stageMaskKey = '';
     this._lastMaskObj = null;
-    this.resize();
+    this.resize(false, !!opts.deferResize);
     this._dirty = true;
     const firstLoopAct = () => {
       const enabled = (this.loopOrder || []).filter(k => this.hasAction(k));
@@ -681,10 +686,15 @@ export class Engine {
           const sameDims = this.charSpec && job.charSpec && job.charSpec.canvas
             && baseW === (job.charSpec.canvas.width || baseW)
             && baseH === (job.charSpec.canvas.height || baseH);
-          const snapshot = sameDims ? this._snapshotPet() : null;
+          const targetSc = job.opts && Number.isFinite(job.opts.targetScale) ? job.opts.targetScale : this.scale;
+          const sameScale = Math.abs(targetSc - this.scale) <= 1e-4;
+          const snapshot = (sameDims && sameScale && !(job.opts && job.opts.deferResize))
+            ? this._snapshotPet() : null;
           await this.load(job.charSpec, job.variantId, { ...job.opts, keepStyle: true });
           if (snapshot && !this._pendingReload) {
             this.blend = { snap: snapshot, t0: nowSec(), dur: 0.3 };
+          } else {
+            this.blend = null;
           }
         }
         return true;
@@ -867,7 +877,7 @@ export class Engine {
     return true;
   }
 
-  resize(preserveFx = false) {
+  resize(preserveFx = false, deferCanvas = false) {
     const oldDpr = this.dpr || 1;
     const oldHeadroom = this.headroom || 0;
     // 画布后备尺寸按「窗口真实物理缩放」winScale 算，CSS 尺寸再按 WebView 的
@@ -908,10 +918,18 @@ export class Engine {
     const totalH = this.H + this.spinPadT + this.spinPadB;
     const totalWc = Wc + sp.padLc + sp.padRc;
     const totalHc = this.Hc + sp.padTc + sp.padBc;
-    this.canvas.width = Math.max(1, totalW);
-    this.canvas.height = Math.max(1, totalH);
-    this.canvas.style.width = (totalWc * cssK).toFixed(2) + 'px';
-    this.canvas.style.height = (totalHc * cssK).toFixed(2) + 'px';
+    if (deferCanvas || this._reloadResizeDeferred) {
+      this._reloadResizeDeferred = true;
+      // 角色切换等待原生窗口同步改尺寸/位置后再提交画布，杜绝旧窗口尺寸下瞬间放大/缩小/移位闪动
+      if (this.ctx && this.canvas && this.canvas.width > 0 && this.canvas.height > 0) {
+        this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      }
+    } else {
+      this.canvas.width = Math.max(1, totalW);
+      this.canvas.height = Math.max(1, totalH);
+      this.canvas.style.width = (totalWc * cssK).toFixed(2) + 'px';
+      this.canvas.style.height = (totalHc * cssK).toFixed(2) + 'px';
+    }
     this.stage = makeCanvas(W, petH);
     this.stageCtx = this.stage.getContext('2d', { willReadFrequently: true });
     this.stageCtx.imageSmoothingQuality = 'high';
@@ -1167,6 +1185,25 @@ export class Engine {
     this.ctx.imageSmoothingQuality = 'high';
     this._dirty = true;
     // canvas.width/height 赋值会同步清空位图：立即重绘一帧，消除扩窗落定瞬间的 1 帧透明闪烁
+    this.render(nowSec);
+  }
+
+  commitReloadCanvas(nowSec = performance.now() / 1000) {
+    if (!this._reloadResizeDeferred) return;
+    this._reloadResizeDeferred = false;
+    const dpr = this.dpr || 1;
+    const webDpr = this._webDpr || dpr;
+    const cssK = dpr / webDpr;
+    const totalW = this.W + this.spinPadL + this.spinPadR;
+    const totalH = this.H + this.spinPadT + this.spinPadB;
+    const totalWc = this.Wc + this.spinPadLc + this.spinPadRc;
+    const totalHc = this.Hc + this.spinPadTc + this.spinPadBc;
+    if (this.canvas.width !== Math.max(1, totalW)) this.canvas.width = Math.max(1, totalW);
+    if (this.canvas.height !== Math.max(1, totalH)) this.canvas.height = Math.max(1, totalH);
+    this.canvas.style.width = (totalWc * cssK).toFixed(2) + 'px';
+    this.canvas.style.height = (totalHc * cssK).toFixed(2) + 'px';
+    this.ctx.imageSmoothingQuality = 'high';
+    this._dirty = true;
     this.render(nowSec);
   }
 
@@ -1443,14 +1480,16 @@ export class Engine {
 
   // ---------- 气泡 / 音符 / 特效 ----------
   addBubble(ch, now = nowSec()) {
+    const typingId = this.resolveBinding('typing');
+    if (!typingId || !this.hasAction(typingId)) return false;
+    const meta = this.getActionMeta(typingId);
+    const bCfg = meta && meta.effects && meta.effects.typingBubbles;
+    if (bCfg && bCfg.enabled === false) return false;
     if (this.bubbles.length >= MAX_BUBBLES) this.bubbles.shift();
     this.keyTimes.push(now);
     if (this.keyTimes.length > 60) this.keyTimes.shift();
     const [row, frac] = keyPos(ch);
     const size = Math.max(16 * (this.dpr || 1), 46 * this.effectScale());
-    const typingId = this.resolveBinding('typing') || this.act;
-    const meta = this.getActionMeta(typingId);
-    const bCfg = meta && meta.effects && meta.effects.typingBubbles;
     let mx, my;
     if (bCfg && Array.isArray(bCfg.origin)) {
       mx = clamp(bCfg.origin[0] + (frac - 0.5) * 0.36, 0.1, 0.9);
@@ -1564,7 +1603,7 @@ export class Engine {
 
   // ---------- 每帧合成 ----------
   render(now) {
-    if (this._dragPadDeferred) return;
+    if (this._dragPadDeferred || this._reloadResizeDeferred) return;
     this._dirty = false;
     this._lastPeekTilt = this.peekTilt || 0;
     this._lastThrowMirror = !!this.throwMirror;

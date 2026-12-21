@@ -242,22 +242,31 @@ export async function applyConfig(cfg, initial) {
   const oldLay = layoutNow();
   const oldScale = firstLoad ? (S.coordScale || 1) : currentScale();
   S.cfg = cfg;
-  engine.setLoop(cs.loop, cs.action_order, pet.seq);
-  engine.setHip(cs.hip);
-  if (firstLoad || Math.abs(engine.scale - cs.scale) > 1e-4) {
-    engine.setScale(cs.scale);
-  }
-
   const needReload = !engine.actionFrames.size
     || engine.charId !== charSpec.id
     || engine.variantId !== cs.variant
     || engine.charRev !== (charSpec.rev || 0);
 
+  engine.setLoop(cs.loop, cs.action_order, pet.seq);
+  // 切换角色/皮肤时不提前把新角色的 hip/scale 套到旧角色画布上，避免异步加载期间瞬间放大/缩小/错位
+  if (!needReload) {
+    engine.setHip(cs.hip);
+    if (firstLoad || Math.abs(engine.scale - cs.scale) > 1e-4) {
+      engine.setScale(cs.scale);
+    }
+  }
+
   if (needReload) {
+    S.reloading = true;
+    S.slide = null;
     S.maskForce = true;
     const prev = engine.act;
     try {
-      const applied = await engine.reloadCharacter(charSpec, cs.variant);
+      const applied = await engine.reloadCharacter(charSpec, cs.variant, {
+        targetScale: cs.scale,
+        targetHip: cs.hip,
+        deferResize: !firstLoad
+      });
       if (applied !== false) {
         clearFatal();
         if (engine.hasAction(prev) && (isInUserLoop(prev) || S.dragging || S.phys || S.remind || S.hoverPreview)) {
@@ -269,11 +278,13 @@ export async function applyConfig(cfg, initial) {
           engine.prevAct = def;
           engine.dwellUntil = now() + 2.5;
         }
-        // 不再每次 reload 把 hip 重置回 specHip 覆盖用户自定义锚点（M8）：
-        // cs.hip 无保存值时 getActiveCharState 已默认 spec 值；
-        // engine.load 会把 hip 设回 canvas 比例，这里重新套用保存值
-        engine.setHip(cs.hip);
-        engine.setScale(cs.scale);
+        // 切换角色刚落定期间屏蔽自由落体翻滚：不同角色高度/锚点差不得误判为“窗口消失掉落”
+        S.noFallUntil = now() + 0.6;
+        engine.bubbles = [];
+        if (!engine.resolveBinding('typing')) {
+          S.typingActive = false;
+          S.typingUntil = 0;
+        }
         const rep = engine.loadReport;
         if (rep && (rep.missingActions.length || rep.missingFrames.length)) {
           log('asset missing: ' + JSON.stringify(rep));
@@ -319,8 +330,15 @@ export async function applyConfig(cfg, initial) {
     const newLay = layoutNow();
     if (newLay.W !== oldLay.W || newLay.H !== oldLay.H
       || Math.abs(newLay.anchorY - oldLay.anchorY) > 0.01) {
-      applyResizeKeepAnchor(oldLay, oldScale);
+      const rectP = applyResizeKeepAnchor(oldLay, oldScale);
+      if (needReload && rectP && typeof rectP.then === 'function') {
+        await rectP.catch(() => {});
+      }
     }
+  }
+  if (needReload) {
+    S.reloading = false;
+    if (engine._reloadResizeDeferred) engine.commitReloadCanvas();
   }
   if (needReload && !firstLoad) {
     if (!Number.isFinite(S.x) || !Number.isFinite(S.y)

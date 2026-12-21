@@ -15,16 +15,18 @@ export function onKey(p) {
   S.lastKey = t;
   S.cfg.stat.keys = (S.cfg.stat.keys || 0) + 1;
   S.dirty = true;
-  engine.addBubble(p.ch, t);
+  const typingAct = engine.resolveBinding('typing');
+  // 角色未配置「敲键盘」动作时仅计按键统计，不触发飘动键盘按键动画或打断当前动作
+  if (!typingAct || !engine.hasAction(typingAct)) return;
   S.typingUntil = t + TYPING_HOLD;
   S.shyActive = false;
-  const typingAct = engine.resolveBinding('typing');
-  if (!S.phys && !S.remind && !S.dragging && !S.peek && !S.show && !S.hoverPreview && typingAct && engine.hasAction(typingAct)) {
+  if (!S.phys && !S.remind && !S.dragging && !S.peek && !S.show && !S.hoverPreview) {
     S.typingActive = true;
     if (engine.act !== typingAct) {
       // 淡化过渡期（如刚切完其它动作）也直接抢占到打字动作，不能把按键反馈吞掉
       engine.setAction(typingAct, t, { dwell: 1e9 });
     }
+    engine.addBubble(p.ch, t);
     // 先切到敲键盘动作再触发眨眼：从无眨眼动作敲键时不把眨眼耗在切换淡化期
     if (engine.act === typingAct) engine.tryBlink(t);
   }
