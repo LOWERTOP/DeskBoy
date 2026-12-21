@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.18');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.19');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -848,7 +848,7 @@ await test('回归测试：切换角色延迟提交画布防移位闪动/防翻�
   const mainSrc = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
   assert.ok(mainSrc.includes('if (!needReload)') && mainSrc.includes('deferResize: !firstLoad'),
     'pet/main.js 切换角色不得在 reloadCharacter 前提前套用新角色 scale/hip，且需启用 deferResize');
-  assert.ok(mainSrc.includes('S.noFallUntil = now() + 0.6') && mainSrc.includes('engine.commitReloadCanvas()'),
+  assert.ok(mainSrc.includes('S.noFallUntil = Math.max(S.noFallUntil || 0, now() + 3.0)') && mainSrc.includes('engine.commitReloadCanvas()'),
     'pet/main.js 切换角色后须等待窗口落位再 commitReloadCanvas 并屏蔽误触发自由落体');
   const seatSrc = fs.readFileSync(path.join(root, 'src/js/pet/seat.js'), 'utf8');
   assert.ok(seatSrc.includes('S.reloading') && seatSrc.includes('S.noFallUntil'),
@@ -1269,11 +1269,11 @@ await test('回归测试：切换角色直接落位，绝不触发自由落体�
   const petState = fs.readFileSync(path.join(root, 'src/js/pet/state.js'), 'utf8');
 
   assert.ok(petState.includes('skipNextSeatFall: false'), 'pet/state.js 必须初始化 skipNextSeatFall 状态');
-  assert.ok(petMain.includes('S.skipNextSeatFall = true;') && petMain.includes('S.noFallUntil = Math.max(S.noFallUntil || 0, now() + 2.0);'),
+  assert.ok(petMain.includes('S.skipNextSeatFall = true;') && petMain.includes('S.noFallUntil = Math.max(S.noFallUntil || 0, now() + 3.0);'),
     'pet/main.js 切换角色完成重载后必须设置 skipNextSeatFall 并延长 noFallUntil');
-  assert.ok(petSeat.includes("const wasOnTaskbar = !!(S.attached && S.attached.kind === 'taskbar');")
+  assert.ok(petSeat.includes("const wasOnWindow = !!(S.attached && S.attached.kind === 'window');")
     && petSeat.includes('const skipFall = !!S.skipNextSeatFall;')
-    && petSeat.includes('!wasOnTaskbar && !skipFall && now() >= (S.noFallUntil || 0)'),
+    && petSeat.includes('wasOnWindow && !wasOnTaskbar && !skipFall && now() >= (S.noFallUntil || 0)'),
     'pet/seat.js 必须在已在任务栏或刚切换角色后彻底屏蔽自由落体/落地动画并直接落位');
   assert.ok(petSeat.includes('if (cross || skipFall)'),
     'pet/seat.js 刚切换角色后的首次落座应直接 moveWindow 落位，不播滑行或翻滚');
@@ -1386,6 +1386,30 @@ await test('回归测试：安卓物理防上飞与防卡死、设置实时预�
     'PetBridge.kt 应暴露 /petchar/ 协议基址与角色管理接口');
   assert.ok(helpJs.includes('bridge.isAndroid()') && helpJs.includes('桌面界限示意'),
     'panel/page_help.js 应同步更新安卓端专属帮助与桌面端角色助手说明');
+});
+
+// 36. 回归测试（Dev.19 切换角色/皮肤立即阻断后台轮播与过渡、以真实锚点 (anchorX, anchorY) 直切落位后再激活循环，杜绝位置闪动与误跌落着地）
+await test('回归测试：切换角色/皮肤阻断后台动作与轮询竞态、真实锚点对齐防位移、仅窗口掉落才触发自由落体', async () => {
+  const petMain = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
+  const petSeat = fs.readFileSync(path.join(root, 'src/js/pet/seat.js'), 'utf8');
+  const petGeo = fs.readFileSync(path.join(root, 'src/js/pet/geometry.js'), 'utf8');
+  const engJs = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
+
+  assert.ok(petMain.includes('const busy = S.reloading || engine.blend'), 'tickInner busy 必须包含 S.reloading，阻断重载期间后台切动作');
+  assert.ok(petMain.includes('if (l && !S.reloading && !S.dragging') && petMain.includes('if (S.ready && !S.reloading && !S.dragging'),
+    'getLayout 轮询与失位召回必须跳过 S.reloading 期间，防止位置来回闪动');
+  assert.ok(!petMain.includes('engine.squashK = 0;'), '重载清物理态时不得将 squashK 置 0 压扁角色');
+  assert.ok(petMain.includes('noBlend: !firstLoad') && engJs.includes('const useBlend = !(job.opts && job.opts.noBlend);'),
+    '切换角色/皮肤必须禁用旧图拉伸 blend 过渡');
+  assert.ok(engJs.includes('anchorX: padL + (this.anchorX / Math.max(1, this.CW)) * this.Wc')
+    && petGeo.includes('oldLay.anchorX * oldScale'),
+    'engine.layout() 与 applyResizeKeepAnchor() 必须按真实 anchorX/anchorY 对齐，防止不对称补边导致横向位移');
+  assert.ok(petMain.includes("if (!S.attached) S.attached = { kind: 'taskbar' };"),
+    '启动落座后应初始化 S.attached 为 taskbar，防止首次切角色误判掉落');
+  assert.ok(petSeat.includes("const wasOnWindow = !!(S.attached && S.attached.kind === 'window');") && petSeat.includes('ty - S.y > 24 * s'),
+    '仅当原本确实坐在普通窗口上且落差显著时才触发自由落体与着地动画');
+  assert.ok(engJs.includes("m.category !== 'trigger'"),
+    'pickNext 回退池不得包含 trigger 类触发动作（如跌落/着地/挣扎）');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);

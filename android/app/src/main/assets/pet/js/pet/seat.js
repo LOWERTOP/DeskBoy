@@ -178,18 +178,18 @@ export function applySeat() {
   const wkMax = Math.max(wkMin, wk.x + wk.w - baseW - padL);
   tx = clamp(tx, wkMin, wkMax);
   S.seatApplied = { id: rect.is_taskbar ? 0 : (rect.id || 0), x: rect.x };
-  const wasOnTaskbar = !!(S.attached && S.attached.kind === 'taskbar');
+  const wasOnWindow = !!(S.attached && S.attached.kind === 'window');
+  const wasOnTaskbar = !wasOnWindow;
   const skipFall = !!S.skipNextSeatFall;
   S.skipNextSeatFall = false;
   // 头顶放不下而落回任务栏时不能记成「坐在窗口上」，否则后续跟随位移判定全错
   S.attached = seatedWindow ? { kind: 'window', id: rect.id || 0 } : { kind: 'taskbar' };
 
-  // 窗口最大化时窗口顶边在屏幕外，桌宠只能落回地面：这里走自由落体 + 落地翻滚，
-  // 不再用匀速平移，视觉上和"松手抛出"一致。
-  // 但若原本就在任务栏上（如切换角色/缩放/改锚点造成的高度差）或刚切换完角色（skipFall / noFallUntil），
-  // 必须直接落位，绝不触发自由落体与落地翻滚动画。
+  // 仅当桌宠原本确实坐在普通窗口上（wasOnWindow）且窗口关闭/最大化导致落回任务栏时，
+  // 才走自由落体 + 落地翻滚；在任务栏上、刚启动（S.attached 为空）或刚切换角色/皮肤时，
+  // 绝不触发自由落体与落地翻滚动画。
   const flyAct = engine.resolveBinding('throwFly');
-  if (!cross && !wasOnTaskbar && !skipFall && now() >= (S.noFallUntil || 0) && ty - S.y > 12 * s && Math.abs(ty - bottom) < 2 && flyAct && engine.hasAction(flyAct)) {
+  if (!cross && wasOnWindow && !wasOnTaskbar && !skipFall && now() >= (S.noFallUntil || 0) && ty - S.y > 24 * s && Math.abs(ty - bottom) < 2 && flyAct && engine.hasAction(flyAct)) {
     S.slide = null;
     S.x = Math.round(tx);
     S.phys = {
