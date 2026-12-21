@@ -175,21 +175,14 @@ export async function boot() {
   }
   if (!S.attached) S.attached = { kind: 'taskbar' };
   S.ready = true;
-  setInterval(async () => {
-    try {
-      const l = await bridge.getLayout();
-      updateLayoutMeta(l);
-      // peek/show/ring/hidden 期间不采纳轮询位置，防演出位置被改写（M9）
-      if (l && !S.reloading && !S.dragging && !S.slide && !S.phys && !S.peek && !S.show
-        && !S.ring && !S.hidden && !isRectBusy()) {
-        const lx = Math.round(l.x), ly = Math.round(l.y);
-        if (Math.abs(lx - S.x) > 1 || Math.abs(ly - S.y) > 1) {
-          S.x = lx;
-          S.y = ly;
-        }
-      }
-    } catch (e) { /* ignore */ }
-  }, 3000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || S.hidden) {
+      stopLayoutPoll();
+    } else {
+      refreshLayoutNow();
+    }
+  });
+  scheduleLayoutPoll();
   wakeTick();
   await bridge.showPet(true);
   log('boot: shown');
@@ -775,6 +768,7 @@ export function bindEvents() {
     if (p && p.label && p.label !== LABEL) return;
     S.autoHidden = false;
     S.hidden = true;
+    stopLayoutPoll();
   });
   // 单实例第二进程/托盘叫回等外部 show：同步前端 hidden 状态，
   // 否则之后热键第一次按会反转（M1）。无 label 时按主宠处理并广播同步。
@@ -783,6 +777,7 @@ export function bindEvents() {
     S.autoHidden = false;
     if (IS_MAIN) setHidden(false);
     else { S.hidden = false; bridge.showPet(true).catch(() => {}); }
+    refreshLayoutNow();
   });
 }
 
@@ -796,7 +791,12 @@ export async function onPanelCmd(p) {
   if (p.cmd === 'hidden-sync') {
     if (!IS_MAIN) {
       S.hidden = !!p.hidden;
-      if (!p.hidden) S.autoHidden = false;
+      if (p.hidden) {
+        stopLayoutPoll();
+      } else {
+        S.autoHidden = false;
+        refreshLayoutNow();
+      }
     }
     return;
   }
@@ -1359,3 +1359,60 @@ export async function persistOnce() {
 }
 
 boot().catch(showFatal);
+
+const LAYOUT_POLL_ACTIVE_MS = 3000;
+const LAYOUT_POLL_IDLE_MS = 10000;
+let layoutPollTimer = 0;
+let layoutPollInFlight = false;
+
+function isLayoutPollPaused() {
+  return !!(S.hidden || (typeof document !== 'undefined' && document.hidden));
+}
+
+function isLayoutPollActive() {
+  return !!(S.dragging || S.slide || S.phys || S.peek || S.show || S.ring || isRectBusy());
+}
+
+export function stopLayoutPoll() {
+  if (layoutPollTimer) {
+    clearTimeout(layoutPollTimer);
+    layoutPollTimer = 0;
+  }
+}
+
+async function syncLayoutOnce() {
+  if (layoutPollInFlight || isLayoutPollPaused()) return;
+  layoutPollInFlight = true;
+  try {
+    const l = await bridge.getLayout();
+    updateLayoutMeta(l);
+    // peek/show/ring/hidden 期间不采纳轮询位置，防演出位置被改写（M9）
+    if (l && !S.reloading && !S.dragging && !S.slide && !S.phys && !S.peek && !S.show
+      && !S.ring && !S.hidden && !isRectBusy()) {
+      const lx = Math.round(l.x), ly = Math.round(l.y);
+      if (Math.abs(lx - S.x) > 1 || Math.abs(ly - S.y) > 1) {
+        S.x = lx;
+        S.y = ly;
+      }
+    }
+  } catch (e) { /* ignore */ }
+  finally {
+    layoutPollInFlight = false;
+  }
+}
+
+function scheduleLayoutPoll() {
+  stopLayoutPoll();
+  if (isLayoutPollPaused()) return;
+  const delay = isLayoutPollActive() ? LAYOUT_POLL_ACTIVE_MS : LAYOUT_POLL_IDLE_MS;
+  layoutPollTimer = setTimeout(async () => {
+    layoutPollTimer = 0;
+    await syncLayoutOnce();
+    scheduleLayoutPoll();
+  }, delay);
+}
+
+export function refreshLayoutNow() {
+  if (isLayoutPollPaused()) return;
+  syncLayoutOnce().finally(() => scheduleLayoutPoll());
+}

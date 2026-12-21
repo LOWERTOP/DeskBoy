@@ -3,11 +3,12 @@ import { bridge } from '../bridge.js';
 import { SCALE_MIN, SCALE_MAX } from '../config.js';
 import { canvas, engine, INST, IS_MAIN, HOVER_DELAY, SHY_HOLD, SLIDE_DUR, S, now, clamp, pushWindowRect } from './state.js';
 import { monitorAt, headLine, seatAnchorY, seatBottomY } from './geometry.js';
-import { isLoopAction, wakeTick } from './main.js';
+import { isLoopAction, refreshLayoutNow, stopLayoutPoll, wakeTick } from './main.js';
 
 export function setHidden(hidden) {
   S.hidden = hidden;
-  if (!hidden) wakeTick();
+  if (hidden) stopLayoutPoll();
+  else { wakeTick(); refreshLayoutNow(); }
   if (IS_MAIN) {
     bridge.setPetsHidden(hidden);
     // 同步额外大壮的 hidden 状态（它们只记状态、不再各自 show/hide 竞态）
