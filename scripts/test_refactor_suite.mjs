@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.07');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.08');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -544,6 +544,186 @@ await test('回归测试：WebP 编码质量与导入/抠图/导出 ZIP manifest
   const calMainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
   const appendBody = calMainSrc.slice(calMainSrc.indexOf('export async function appendPickedImageFiles'), calMainSrc.indexOf('export async function getRawSampleForCurrentFrame'));
   assert.ok(appendBody.includes('transcodeBytesToWebp'), 'appendPickedImageFiles 必须将追加静态图压缩为 WebP');
+});
+
+// 18. 回归测试（多眼分组异步眨眼 + 单眼侧脸兼容 + 微动流畅度升级）
+await test('回归测试：多眼分组异步眨眼、单眼侧脸兼容与微动 60 步亚像素流畅度', async () => {
+  const mathMod = await import('../src/js/shared/math.js');
+  const eyesMod = await import('../src/js/eyes.js');
+  const mmMod = await import('../src/js/engine/micro_motion.js');
+  const { Engine } = await import('../src/js/engine/engine.js');
+
+  // 1) normBox 保留可选第 6 项眼组索引，组 0 省略保持向后兼容
+  assert.deepEqual(mathMod.normBox(null, [10, 20, 50, 40]), [10, 20, 50, 40]);
+  assert.deepEqual(mathMod.normBox(null, [10, 20, 50, 40, 12]), [10, 20, 50, 40, 12]);
+  assert.deepEqual(mathMod.normBox(null, [10, 20, 50, 40, 12, 0]), [10, 20, 50, 40, 12]);
+  assert.deepEqual(mathMod.normBox(null, [10, 20, 50, 40, 0, 2]), [10, 20, 50, 40, 0, 2]);
+  assert.deepEqual(mathMod.normBox(null, [10, 20, 50, 40, -8.5, 9]), [10, 20, 50, 40, -8.5, 3]);
+
+  // 2) eyes.js 常量与分组函数（兼容单眼/侧脸、双角色 4 眼、多组最多 8 眼）
+  assert.equal(eyesMod.MAX_EYE_BOXES, 8);
+  assert.equal(eyesMod.MAX_EYE_GROUPS, 4);
+  assert.equal(eyesMod.eyeBoxGroup([10, 10, 30, 30]), 0);
+  assert.equal(eyesMod.eyeBoxGroup([10, 10, 30, 30, 5, 1]), 1);
+  assert.equal(eyesMod.eyeBoxGroup([10, 10, 30, 30, 0, -2]), 0);
+  const singleEye = eyesMod.groupEyeBoxes([[100, 120, 140, 150, 10]]);
+  assert.equal(singleEye.length, 1);
+  assert.equal(singleEye[0].group, 0);
+  assert.equal(singleEye[0].boxes.length, 1);
+  const dualChar = eyesMod.groupEyeBoxes([
+    [10, 10, 30, 25],
+    [40, 10, 60, 25],
+    [110, 15, 130, 30, 0, 1],
+    [140, 15, 160, 30, -5, 1]
+  ]);
+  assert.equal(dualChar.length, 2);
+  assert.equal(dualChar[0].group, 0);
+  assert.equal(dualChar[0].boxes.length, 2);
+  assert.equal(dualChar[1].group, 1);
+  assert.equal(dualChar[1].boxes.length, 2);
+
+  // 3) 微动量化步数与引擎多组独立异步眨眼状态机
+  assert.ok(mmMod.MICRO_QUANT_STEPS >= 60, `MICRO_QUANT_STEPS 应 >= 60，实际 ${mmMod.MICRO_QUANT_STEPS}`);
+  assert.ok(mmMod.LEG_SWING_STEPS >= 48, `LEG_SWING_STEPS 应 >= 48，实际 ${mmMod.LEG_SWING_STEPS}`);
+
+  const mkMockCanvas = (w = 128, h = 128) => {
+    const ops = [];
+    const ctxObj = {
+      globalAlpha: 1,
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: 'high',
+      clearRect() {},
+      drawImage(src) { ops.push({ src, alpha: this.globalAlpha }); },
+      save() {},
+      restore() {},
+      translate() {},
+      rotate() {},
+      scale() {},
+      setTransform() {},
+      getImageData(_x, _y, cw, ch) { return { width: cw, height: ch, data: new Uint8ClampedArray(cw * ch * 4) }; },
+      createImageData(cw, ch) { return { width: cw, height: ch, data: new Uint8ClampedArray(cw * ch * 4) }; },
+      putImageData() {}
+    };
+    return { width: w, height: h, _ops: ops, _ctx: ctxObj, getContext() { return ctxObj; } };
+  };
+  const baseImg = mkMockCanvas(128, 128);
+  const patchG0 = mkMockCanvas(128, 128);
+  const patchG1 = mkMockCanvas(128, 128);
+  const viewCanvas = mkMockCanvas(256, 256);
+  const eng = new Engine(viewCanvas);
+  eng.scale = 1;
+  eng.dpr = 1;
+  eng.winScale = 1;
+  eng._webDpr = 1;
+  eng.W = 128;
+  eng.petH = 128;
+  eng.headroom = 0;
+  eng.act = 'idle';
+  eng.actT0 = 10;
+  eng.charSpec = {
+    id: 'dual_test',
+    actionMap: new Map([
+      ['idle', {
+        id: 'idle',
+        blink: { mode: 'auto', gap: [2, 4], dur: [0.15, 0.25] },
+        effects: {
+          microMotion: { enabled: true, mode: 'sway', amp: 6, period: 3, box: [0.2, 0.5, 0.8, 0.9] }
+        }
+      }]
+    ])
+  };
+  eng.actionFrames = new Map([
+    ['idle', [{
+      idx: 0,
+      canvas: baseImg,
+      closedCanvas: null,
+      closedGroups: [
+        { group: 0, canvas: patchG0 },
+        { group: 1, canvas: patchG1 }
+      ],
+      ax: 64, ay: 100, s: 1, w: 128, h: 128
+    }]]
+  ]);
+  eng.stage = mkMockCanvas(128, 128);
+  eng.stageCtx = eng.stage.getContext('2d');
+  eng.blinkBuf = mkMockCanvas(128, 128);
+  eng.blinkBufCtx = eng.blinkBuf.getContext('2d');
+  eng._sc = (_k, src) => src;
+  assert.equal(eng.hasActiveMicroMotion(), true, '含启用的微动配置时 hasActiveMicroMotion() 必须返回 true');
+
+  // 独立分组异步眨眼：仅组 0 闭眼时只叠加 patchG0，不叠加 patchG1
+  eng.blinkGroupStates.set(0, { blinkT0: 19.9, blinkDur: 0.2, nextBlink: 25 });
+  eng.blinkGroupStates.set(1, { blinkT0: 0, blinkDur: 0.2, nextBlink: 25 });
+  assert.equal(eng.needsRender(20.0), true);
+  eng.render(20.0);
+  assert.ok(eng.blinkBuf._ops.some(o => o.src === baseImg), '异步眨眼合成应先绘制底图');
+  assert.ok(eng.blinkBuf._ops.some(o => o.src === patchG0), '组 0 闭眼时应叠加组 0 补丁');
+  assert.ok(!eng.blinkBuf._ops.some(o => o.src === patchG1), '组 1 睁眼时不得叠加组 1 补丁');
+
+  // 双组同时闭眼重叠时，两组补丁同时叠加且互不覆盖
+  eng.blinkBuf._ops.length = 0;
+  eng.blinkGroupStates.set(1, { blinkT0: 19.92, blinkDur: 0.2, nextBlink: 25 });
+  eng.render(20.01);
+  assert.ok(eng.blinkBuf._ops.some(o => o.src === patchG0) && eng.blinkBuf._ops.some(o => o.src === patchG1),
+    '双组同时闭眼时必须同时叠加 patchG0 与 patchG1');
+  assert.equal(eng.tryBlink(30), true, '多眼组动作 tryBlink() 应返回 true');
+  assert.ok(eng.blinkGroupStates.get(1).blinkT0 > eng.blinkGroupStates.get(0).blinkT0, 'tryBlink() 多眼组应错峰启动 blinkT0');
+
+  // 关闭微动后 hasActiveMicroMotion() 应返回 false
+  eng.charSpec.actionMap.get('idle').effects.microMotion.enabled = false;
+  assert.equal(eng.hasActiveMicroMotion(), false, '关闭微动后 hasActiveMicroMotion() 必须返回 false');
+
+  // 4) 源码守卫：角色助手、引擎与主循环协同一致
+  const calHtml = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
+  assert.ok(calHtml.includes('id="eyeGroupSelect"'), 'calibrator.html 必须包含眼组选择器 #eyeGroupSelect');
+  const calMain = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  assert.ok(!calMain.includes('if (list.length >= 2) list.shift()'), 'main.js 不得再限制眼睛选区最多 2 个');
+  assert.ok(calMain.includes('MAX_EYE_BOXES'), 'main.js 必须使用 MAX_EYE_BOXES 上限');
+  assert.ok(calMain.includes('eyeGroupSelect'), 'main.js 必须绑定 #eyeGroupSelect 事件');
+  const calGeo = fs.readFileSync(path.join(root, 'src/js/calibrator/geometry.js'), 'utf8');
+  assert.ok(calGeo.includes('fixed.length >= 1'), 'geometry.js 必须兼容单眼/侧脸（fixed.length >= 1）');
+  assert.ok(!calGeo.includes('fixed.length >= 2'), 'geometry.js 不得残留 fixed.length >= 2 限制');
+  const calRen = fs.readFileSync(path.join(root, 'src/js/calibrator/renderer.js'), 'utf8');
+  assert.ok(calRen.includes('synthClosedGroupPatch'), 'renderer.js 必须支持多眼组异步眨眼预览');
+  const calImp = fs.readFileSync(path.join(root, 'src/js/calibrator/importer.js'), 'utf8');
+  assert.ok(calImp.includes('box.length >= 6'), 'importer.js remapPixelBoxWithMeta 必须保留第 6 项眼组索引');
+  const petMain = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
+  assert.ok(petMain.includes('hasActiveMicroMotion'), 'pet/main.js isHighRateTick 必须接入 hasActiveMicroMotion()');
+  const mmSrc = fs.readFileSync(path.join(root, 'src/js/engine/micro_motion.js'), 'utf8');
+  const microOneBody = mmSrc.slice(mmSrc.indexOf('_microMotionOne('));
+  assert.ok(!microOneBody.includes('dx = Math.round('), '_microMotionOne 不得对 dx 做 Math.round 整数截断');
+});
+
+// 19. 回归测试（桌宠大小 768px 单边上限 + 4% 下限 + 对数滑杆与精确数值输入）
+await test('回归测试：2K/高分角色单边 768px 封顶、4% 下限与设置面板对数缩放滑杆', async () => {
+  const cfgMod = await import('../src/js/config.js');
+  const { Engine } = await import('../src/js/engine/engine.js');
+  assert.equal(cfgMod.SCALE_MIN, 0.04, 'SCALE_MIN 应下调至 0.04（4%）');
+  assert.equal(cfgMod.PET_MAX_RENDER_PX, 768, 'PET_MAX_RENDER_PX 应为 768px');
+  // 2K 角色（2048×2048）最大缩放应自动封顶为 768/2048 = 0.375
+  assert.equal(cfgMod.effectiveMaxScaleForCanvas({ width: 2048, height: 2048 }), 768 / 2048);
+  // 768 代理角色最大缩放为 1.0（100% 即 768px）
+  assert.equal(cfgMod.effectiveMaxScaleForCanvas({ width: 768, height: 768 }), 1.0);
+  // 原装大壮（460×560）最大缩放为 768/560 ≈ 1.371
+  assert.ok(Math.abs(cfgMod.effectiveMaxScaleForCanvas({ width: 460, height: 560 }) - 768 / 560) < 1e-6);
+
+  const c = globalThis.document.createElement('canvas');
+  c.width = 256; c.height = 256;
+  const eng = new Engine(c);
+  eng.maxScale = cfgMod.effectiveMaxScaleForCanvas({ width: 2048, height: 2048 });
+  eng.setScale(0.04);
+  assert.equal(eng.scale, 0.04, '应允许缩至 4%');
+  eng.setScale(2.0);
+  assert.equal(eng.scale, 768 / 2048, '2K 角色放大不得超过 768px 单边上限');
+
+  // 源码守卫：pet/main.js 与 pet/seat.js 无硬编码 0.15，panel/store.js 含对数滑杆与数字输入框
+  const petMain = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
+  assert.ok(!petMain.includes(', 0.15, 4'), 'pet/main.js 不得残留硬编码 0.15 下限');
+  const petSeat = fs.readFileSync(path.join(root, 'src/js/pet/seat.js'), 'utf8');
+  assert.ok(!petSeat.includes(', 0.15, 4'), 'pet/seat.js 不得残留硬编码 0.15 下限');
+  const storeSrc = fs.readFileSync(path.join(root, 'src/js/panel/store.js'), 'utf8');
+  assert.ok(storeSrc.includes('scaleToSliderPos') && storeSrc.includes('type="number"'),
+    'panel/store.js 必须使用对数滑杆并提供百分比数值输入框');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);

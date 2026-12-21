@@ -2,7 +2,7 @@
 import { normalizeManifest, resolveAssetUrls } from '../character.js';
 import { loadMediaFrames } from '../anim_decoder.js';
 import { sourceToCanvas } from '../matting.js';
-import { synthClosed } from '../eyes.js';
+import { groupEyeBoxes, synthClosed, synthClosedGroupPatch } from '../eyes.js';
 import { applyMicroRegionToCanvas } from '../shared/micro_motion.js';
 import { CS, clamp, drawInfiniteChecker, editedAssets, effectiveFrameParams, effectiveGrabPoint, frameMatteMap, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, sessionChars, syncViewportCanvasSize , $ } from './state.js';
 import { assetRootFor, getActionMedia } from './media.js';
@@ -423,9 +423,9 @@ export async function drawSeatPreview() {
     let drawSrc=mf.source;
     const bl=effectiveBlinkCfg(act);
     const effEyes=effectiveEyeFixedList(act,cur.idx);
-    // 眨眼预览默认开启，用户可取消勾选「预览眨眼」关闭
-    if (CS.blinkPreviewOn && CS.animOn && (tSec % 2.6) >= 2.2) {
-      if (bl.mode==='frame' && bl.closedFile) {
+    // 眨眼预览默认开启，用户可取消勾选「预览眨眼」关闭；多组眼框按组交错预览异步眨眼
+    if (CS.blinkPreviewOn && CS.animOn) {
+      if (bl.mode==='frame' && bl.closedFile && (tSec % 2.6) >= 2.2) {
         const bKey=`closed|${CS.curSpec.id}|${CS.curVariant}|${bl.closedFile}`;
         if (CS.previewBlinkCache.key!==bKey) {
           const urls=resolveAssetUrls(CS.curSpec,CS.curVariant,bl.closedFile,{assetRoot:assetRootFor(CS.curSpec),baseUrl:CS.curSpec.baseUrl});
@@ -435,13 +435,40 @@ export async function drawSeatPreview() {
         }
         if (CS.previewBlinkCache.canvas) drawSrc=CS.previewBlinkCache.canvas;
       } else if (bl.mode==='auto' && Array.isArray(effEyes) && effEyes.length>=1) {
-        const bKey=`${CS.curSpec.id}|${CS.curVariant}|${CS.curActId}|${cur.idx}|${JSON.stringify(effEyes)}`;
-        if (CS.previewBlinkCache.key!==bKey) {
-          const copy=sourceToCanvas(mf.source);
-          const refined=['glance','doze','phone','blank','surprise','huglegs','sniff','sitgrieve','scratch','footup','liechin','liehead','lieknee'].includes(CS.curActId) && (!act.frames||act.frames.length<=1);
-          CS.previewBlinkCache={key:bKey,canvas:synthClosed(copy,effEyes,true,refined)||null};
+        const groups=groupEyeBoxes(effEyes);
+        if (groups.length>=2) {
+          const bKey=`groups|${CS.curSpec.id}|${CS.curVariant}|${CS.curActId}|${cur.idx}|${JSON.stringify(effEyes)}`;
+          if (CS.previewBlinkCache.key!==bKey) {
+            const copy=sourceToCanvas(mf.source);
+            const refined=['glance','doze','phone','blank','surprise','huglegs','sniff','sitgrieve','scratch','footup','liechin','liehead','lieknee'].includes(CS.curActId) && (!act.frames||act.frames.length<=1);
+            const patches=[];
+            for (const g of groups) {
+              const patch=synthClosedGroupPatch(copy,g.boxes,true,refined);
+              if (patch) patches.push({group:g.group,canvas:patch});
+            }
+            CS.previewBlinkCache={key:bKey,canvas:null,groups:patches};
+          }
+          const patches=CS.previewBlinkCache.groups||[];
+          const active=patches.filter((_,gIdx)=>{
+            const period=2.6+gIdx*0.47;
+            const phase=(tSec+gIdx*1.15)%period;
+            return phase>=period-0.36;
+          });
+          if (active.length) {
+            const comp=sourceToCanvas(mf.source);
+            const cctx=comp.getContext('2d');
+            for (const p of active) cctx.drawImage(p.canvas,0,0);
+            drawSrc=comp;
+          }
+        } else if ((tSec % 2.6) >= 2.2) {
+          const bKey=`${CS.curSpec.id}|${CS.curVariant}|${CS.curActId}|${cur.idx}|${JSON.stringify(effEyes)}`;
+          if (CS.previewBlinkCache.key!==bKey) {
+            const copy=sourceToCanvas(mf.source);
+            const refined=['glance','doze','phone','blank','surprise','huglegs','sniff','sitgrieve','scratch','footup','liechin','liehead','lieknee'].includes(CS.curActId) && (!act.frames||act.frames.length<=1);
+            CS.previewBlinkCache={key:bKey,canvas:synthClosed(copy,effEyes,true,refined)||null};
+          }
+          if (CS.previewBlinkCache.canvas) drawSrc=CS.previewBlinkCache.canvas;
         }
-        if (CS.previewBlinkCache.canvas) drawSrc=CS.previewBlinkCache.canvas;
       }
     }
     const fs=Number.isFinite(f.s)?f.s:1;

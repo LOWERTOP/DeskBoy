@@ -1,6 +1,7 @@
 // 角色助手：OBB 旋转框几何计算、命中测试与微动/眼眶覆盖层绘制
 import { EYE_FIXED, EYE_FIXED_BY_SKIN, MICRO_MOTION, MICRO_MOTION_BY_SKIN } from '../config.js';
 import { normDeg } from '../shared/math.js';
+import { eyeBoxGroup } from '../eyes.js';
 import { CS, clamp, isBuiltinDazhuang, isFirstVariant, isLegacySharedEdit, legacySharedApplies, variantOverride , $ } from './state.js';
 import { markDirtyAndScheduleAutoSave, updateExportBox } from './history.js';
 import { canvasToImgPt, drawEditor, drawPreviews, editorK, imgToCanvasPt } from './renderer.js';
@@ -207,8 +208,13 @@ export function writeBoxOBB(act, mf, target, obb) {
   } else if (target.kind === 'eye') {
     const list = ensureEditableEyeList(act, CS.curFrameIdx);
     if (target.index < 0 || target.index >= list.length) return;
+    const grp = eyeBoxGroup(list[target.index]);
     const rect = [Math.round(clamp(x0, minX, maxX)), Math.round(clamp(y0, minY, maxY)), Math.round(clamp(x1, minX, maxX)), Math.round(clamp(y1, minY, maxY))];
-    if (Math.abs(deg) >= 0.1) rect.push(deg);
+    if (grp > 0) {
+      rect.push(Math.abs(deg) >= 0.1 ? deg : 0, grp);
+    } else if (Math.abs(deg) >= 0.1) {
+      rect.push(deg);
+    }
     list[target.index] = rect;
   }
 }
@@ -218,12 +224,17 @@ export const MICRO_MODE_CN = { sway: '左右摆', nod: '上下点头', rotate: '
 export function listVisibleBoxes(act, mf) {
   const out = [];
   if (!act || !mf) return out;
+  const EYE_GROUP_COLORS = ['#f472b6', '#38bdf8', '#a78bfa', '#34d399'];
   const fixed = effectiveEyeFixedList(act, CS.curFrameIdx);
   if (Array.isArray(fixed)) {
+    const hasMultiGroup = fixed.some(b => eyeBoxGroup(b) > 0);
     fixed.forEach((b, idx) => {
       const target = { kind: 'eye', index: idx };
       const obb = getSelectedBoxOBB(act, mf, target);
-      if (obb) out.push({ target, obb, color: '#f472b6', label: `眼 ${idx + 1}` });
+      const grp = eyeBoxGroup(b);
+      const color = EYE_GROUP_COLORS[grp % EYE_GROUP_COLORS.length];
+      const label = hasMultiGroup ? `眼${idx + 1}·组${grp + 1}` : `眼 ${idx + 1}`;
+      if (obb) out.push({ target, obb, color, label });
     });
   }
   const mm = effectiveMicroMotionCfg(act, CS.curFrameIdx);
@@ -396,6 +407,16 @@ export function syncBoxAngleUI() {
   }
   if ($('btnBoxAngle0')) $('btnBoxAngle0').disabled = !hasTarget;
   if ($('btnDelSelBox')) $('btnDelSelBox').style.display = (CS.selectedBox && hasTarget) ? 'inline-block' : 'none';
+  const showEyeGroup = !!(act && ((CS.selectedBox && CS.selectedBox.kind === 'eye') || CS.editMode === 'eyes'));
+  if ($('eyeGroupLabel')) $('eyeGroupLabel').style.display = showEyeGroup ? 'inline-block' : 'none';
+  if ($('eyeGroupSelect')) {
+    $('eyeGroupSelect').style.display = showEyeGroup ? 'inline-block' : 'none';
+    if (showEyeGroup && CS.selectedBox && CS.selectedBox.kind === 'eye') {
+      const fixed = effectiveEyeFixedList(act, CS.curFrameIdx);
+      const b = Array.isArray(fixed) ? fixed[CS.selectedBox.index] : null;
+      if (b) $('eyeGroupSelect').value = String(eyeBoxGroup(b));
+    }
+  }
 }
 
 // 把当前动作的微动 / 眨眼参数同步到工具栏控件
@@ -411,7 +432,7 @@ export function syncMicroInputs() {
   $('microPeriod').value = Number.isFinite(selReg.period) ? selReg.period : 3;
   const b = effectiveBlinkCfg(act);
   const fixed = effectiveEyeFixedList(act, CS.curFrameIdx);
-  $('chkBlinkOn').checked = (b.mode === 'auto' && Array.isArray(fixed) && fixed.length >= 2) || b.mode === 'frame';
+  $('chkBlinkOn').checked = (b.mode === 'auto' && Array.isArray(fixed) && fixed.length >= 1) || b.mode === 'frame';
   if ($('chkBlinkPreview')) $('chkBlinkPreview').checked = CS.blinkPreviewOn;
   if ($('blinkSrcLabel')) $('blinkSrcLabel').textContent = b.mode === 'frame' && b.closedFile
     ? `自定义：${String(b.closedFile).split('/').pop()}` : '默认眨眼素材';
@@ -447,7 +468,7 @@ export function applyMicroInputs() {
       userEdited: true, preview: CS.blinkPreviewOn,
       gap: [Math.max(0.3, Number($('blinkGapMin').value) || 2), Math.max(0.4, Number($('blinkGapMax').value) || 6)],
       dur: [Math.max(0.05, Number($('blinkDurMin').value) || 0.12), Math.max(0.06, Number($('blinkDurMax').value) || 0.30)] };
-  } else if ($('chkBlinkOn').checked && fixed && fixed.length >= 2) {
+  } else if ($('chkBlinkOn').checked && fixed && fixed.length >= 1) {
     ensureEditableEyeList(act, CS.curFrameIdx);
     ov.blink = {
       ...ov.blink,

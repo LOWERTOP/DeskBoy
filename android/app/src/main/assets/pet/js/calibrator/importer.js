@@ -243,7 +243,10 @@ export function remapPixelBoxWithMeta(box, meta, conv) {
     Math.round(clamp(Math.max(x0, x1), 0, RUNTIME_PROXY_SIZE)),
     Math.round(clamp(Math.max(y0, y1), 0, RUNTIME_PROXY_SIZE))
   ];
-  if (box.length >= 5 && Number.isFinite(Number(box[4]))) out.push(Number(box[4]));
+  const hasDeg = box.length >= 5 && Number.isFinite(Number(box[4]));
+  const grp = box.length >= 6 && Number.isFinite(Number(box[5])) ? Math.max(0, Math.min(3, Math.round(Number(box[5])))) : 0;
+  if (grp > 0) out.push(hasDeg ? Number(box[4]) : 0, grp);
+  else if (hasDeg) out.push(Number(box[4]));
   return out;
 }
 

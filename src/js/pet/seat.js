@@ -1,5 +1,6 @@
 // 桌宠窗口定位、任务栏/窗口吸附落座、多实例状态上报与隐藏控制
 import { bridge } from '../bridge.js';
+import { SCALE_MIN, SCALE_MAX } from '../config.js';
 import { canvas, engine, INST, IS_MAIN, HOVER_DELAY, SHY_HOLD, SLIDE_DUR, S, now, clamp, pushWindowRect } from './state.js';
 import { monitorAt, headLine, seatAnchorY, seatBottomY } from './geometry.js';
 import { isLoopAction, wakeTick } from './main.js';
@@ -38,7 +39,7 @@ export function recordInstState(p) {
   const next = {
     variant: typeof p.variant === 'string' ? p.variant : '',
     action: typeof p.action === 'string' ? p.action : '',
-    scale: Number.isFinite(p.scale) ? clamp(p.scale, 0.15, 4) : undefined,
+    scale: Number.isFinite(p.scale) ? clamp(p.scale, SCALE_MIN, SCALE_MAX) : undefined,
     x: Number.isFinite(p.x) ? Math.round(p.x) : undefined,
     y: Number.isFinite(p.y) ? Math.round(p.y) : undefined
   };

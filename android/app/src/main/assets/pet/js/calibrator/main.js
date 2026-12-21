@@ -3,6 +3,7 @@ import { bridge } from '../bridge.js';
 import { decodeBlobMedia } from '../anim_decoder.js';
 import { sourceToCanvas, computeOpaqueBounds, computeAutoFit, analyzeBackground, removeBackground, canvasToPngBytes } from '../matting.js';
 import { normDeg } from '../shared/math.js';
+import { MAX_EYE_BOXES, MAX_EYE_GROUPS, eyeBoxGroup } from '../eyes.js';
 import { CS, IMAGE_EXT_RE, assetKey, clamp, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, ensureWritableFrameParams, frameKey, frameMatteMap, hexToRgb, isMultiVariantSpec, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, rgbToHex, sanitizeId, sessionChars, setToast, setWritableGrabPoint, syncSkinFramesDelete, variantOverride , $ } from './state.js';
 import { buildSpecFromVirtualFiles } from './importer.js';
 import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, applyMatteToFrame, blobUrlFromBytes, bumpMattePreview, canvasToRuntimeProxyBytes, ensureExpandedGifFrames, ensurePngExt, ensureWebpExt, getActionMedia, getMatteConfigForFrame, getRawActionMedia, loadMatteStateForCurrentFrame, normalizeToRuntimeProxy, syncMatteControlsUI, syncMatteStatusBadge, transcodeBytesToWebp } from './media.js';
@@ -498,15 +499,20 @@ export async function finishBoxCreate(drag) {
     setToast(`已添加微动选区 ${slot.regions.length}，可继续拖框添加或拖动角点缩放/旋转`);
   } else {
     const list = ensureEditableEyeList(act, CS.curFrameIdx);
-    const rect = boxAngle
-      ? [Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1), boxAngle]
-      : [Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1)];
-    if (list.length >= 2) list.shift();
+    if (list.length >= MAX_EYE_BOXES) {
+      setToast(`眼睛选区最多 ${MAX_EYE_BOXES} 个`, true);
+      drawEditor();
+      return;
+    }
+    const rawGrp = $('eyeGroupSelect') ? Number($('eyeGroupSelect').value) : 0;
+    const grp = Number.isFinite(rawGrp) ? Math.max(0, Math.min(MAX_EYE_GROUPS - 1, Math.round(rawGrp))) : 0;
+    const rect = [Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1)];
+    if (grp > 0) rect.push(boxAngle || 0, grp);
+    else if (boxAngle) rect.push(boxAngle);
     list.push(rect);
+    CS.selectedBox = { kind: 'eye', index: list.length - 1 };
     CS.previewBlinkCache = { key: '', canvas: null };
-    setToast(list.length >= 2
-      ? '已设置两只眼睛的范围，可直接拖动缩放/旋转校准角度'
-      : '已设置第 1 只眼睛，请再拖出第 2 只');
+    setToast(`已添加眼 ${list.length}（组 ${grp + 1}），单眼/侧脸已生效；可继续拖框添加更多眼睛或切换眼组实现异步眨眼`);
   }
   syncMicroInputs();
   updateExportBox();
@@ -1591,8 +1597,10 @@ export function setActiveBoxAngle(degVal) {
   } else if (target.kind === 'eye') {
     const list = ensureEditableEyeList(act, CS.curFrameIdx);
     if (!list || !list[target.index]) return;
+    const grp = eyeBoxGroup(list[target.index]);
     const b = list[target.index].slice(0, 4);
-    if (Math.abs(deg) >= 0.1) b.push(deg);
+    if (grp > 0) b.push(Math.abs(deg) >= 0.1 ? deg : 0, grp);
+    else if (Math.abs(deg) >= 0.1) b.push(deg);
     list[target.index] = b;
     CS.previewBlinkCache = { key: '', canvas: null };
   }
@@ -1641,6 +1649,29 @@ if ($('inBoxAngle')) {
   $('inBoxAngle').addEventListener('change', () => setActiveBoxAngle($('inBoxAngle').value));
 }
 if ($('btnBoxAngle0')) $('btnBoxAngle0').onclick = () => setActiveBoxAngle(0);
+if ($('eyeGroupSelect')) {
+  $('eyeGroupSelect').onchange = () => {
+    const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
+    if (!act || !CS.selectedBox || CS.selectedBox.kind !== 'eye') return;
+    const list = ensureEditableEyeList(act, CS.curFrameIdx);
+    if (!Array.isArray(list) || !list[CS.selectedBox.index]) return;
+    const rawGrp = Number($('eyeGroupSelect').value);
+    const grp = Number.isFinite(rawGrp) ? Math.max(0, Math.min(MAX_EYE_GROUPS - 1, Math.round(rawGrp))) : 0;
+    const prev = list[CS.selectedBox.index];
+    const deg = prev.length >= 5 && Number.isFinite(Number(prev[4])) ? Number(prev[4]) : 0;
+    const next = prev.slice(0, 4);
+    if (grp > 0) next.push(Math.abs(deg) >= 0.1 ? deg : 0, grp);
+    else if (Math.abs(deg) >= 0.1) next.push(deg);
+    list[CS.selectedBox.index] = next;
+    act.userEdited = true;
+    CS.previewBlinkCache = { key: '', canvas: null };
+    syncBoxAngleUI();
+    updateExportBox();
+    drawEditor();
+    drawPreviews();
+    markDirtyAndScheduleAutoSave({ historyKey: 'eye_group' });
+  };
+}
 if ($('btnDelSelBox')) $('btnDelSelBox').onclick = () => deleteSelectedBox();
 if ($('btnUndo')) $('btnUndo').onclick = () => performUndo();
 if ($('btnRedo')) $('btnRedo').onclick = () => performRedo();
