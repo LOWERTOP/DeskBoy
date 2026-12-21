@@ -1,6 +1,6 @@
 // 角色助手集中状态与变体/帧参数访问器
 import {
-  DEFAULT_SKIN, POSE_LAYOUT, POSE_LAYOUT_BY_SKIN, STRUGGLE_GRAB_BY_SKIN,
+  DEFAULT_SKIN, SCALE_MIN, DEFAULT_SIZE, POSE_LAYOUT, POSE_LAYOUT_BY_SKIN, STRUGGLE_GRAB_BY_SKIN,
   loadConfig, getActiveCharState
 } from '../config.js';
 import { CharacterRegistry } from '../character.js';
@@ -118,8 +118,11 @@ export async function refreshLivePetScale() {
       const text = await t.core.invoke('load_config');
       const cfg = loadConfig(typeof text === 'string' ? text : '', []);
       const st = getActiveCharState(cfg, { id: cfg.pet.character || 'dazhuang' });
+      const rawSize = Number(st && st.size !== undefined ? st.size : cfg.pet.size);
+      if (Number.isFinite(rawSize) && rawSize > 0) CS.livePetSize = rawSize;
+      else if (!Number.isFinite(CS.livePetSize)) CS.livePetSize = DEFAULT_SIZE;
       const raw = Number(st && st.scale !== undefined ? st.scale : cfg.pet.scale);
-      if (Number.isFinite(raw) && raw > 0.05 && raw <= 5) {
+      if (Number.isFinite(raw) && raw >= SCALE_MIN && raw <= 5) {
         CS.livePetScale = raw;
         return;
       }

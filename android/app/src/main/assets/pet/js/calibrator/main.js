@@ -585,7 +585,11 @@ export function setBodyScale(val, { syncNumberInput = true } = {}) {
   const v = clamp(Math.round(val * 100) / 100, 0.01, 20);
   const act = CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
-  ensureWritableFrameParams(act, CS.curFrameIdx).s = v;
+  // 多帧动作（含拆帧后的多帧 WebP / GIF）调体型 s 时统一同步到本动作全部帧，避免预览仅当前帧变化
+  const frameCount = Math.max(1, Array.isArray(act.frames) ? act.frames.length : 1);
+  for (let i = 0; i < frameCount; i++) {
+    ensureWritableFrameParams(act, i).s = v;
+  }
   if (syncNumberInput) $('inS').value = v.toFixed(2);
   $('inSRange').value = clamp(v, 0.02, 8);
   refreshListRow(CS.curActId); scheduleDraw(); markDirtyAndScheduleAutoSave({ historyKey: 'body_s' });

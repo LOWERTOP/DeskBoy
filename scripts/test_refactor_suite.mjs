@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.11');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.12');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -922,6 +922,43 @@ await test('回归测试：多帧 WebP 识别与保帧导入、设置页保持�
   const engSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
   assert.ok(!engSrc.includes('eff.hugSway?.enabled') && engSrc.includes('const sway = 0;'),
     'engine.js 不得执行 hugSway 整体晃动');
+});
+
+// 23. 回归测试（多帧 WebP 预览跟随显示尺寸 + 文案改名 + 桌面/安卓更新下载断点续传）
+await test('回归测试：多帧 WebP 预览跟随显示尺寸、文案改名与桌面/安卓更新断点续传', async () => {
+  const mediaSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/media.js'), 'utf8');
+  assert.ok(mediaSrc.includes('sourceFrameIdx: i'), 'calibrator/media.js 必须为多帧展开项保留 sourceFrameIdx');
+  const renSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/renderer.js'), 'utf8');
+  assert.ok(renSrc.includes('picked.item.sourceFrameIdx'), 'calibrator/renderer.js 预览必须按 sourceFrameIdx 解析多帧参数');
+  assert.ok(renSrc.includes('const winTaskbarLogicalH = 40;'), '模拟任务栏预览逻辑高度应与 Dev.11 40px 标尺对齐');
+  const calMainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  assert.ok(calMainSrc.includes('for (let i = 0; i < frameCount; i++)') && calMainSrc.includes('ensureWritableFrameParams(act, i).s = v'),
+    'calibrator/main.js setBodyScale 必须同步更新本动作全部帧的显示尺寸');
+  const calHtml = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
+  assert.ok(calHtml.includes('<span class="prop-label">显示尺寸</span>') && !calHtml.includes('>体型 s<'),
+    'calibrator.html 必须将「体型 s」改名为「显示尺寸」');
+  const actPageSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_actions.js'), 'utf8');
+  assert.ok(actPageSrc.includes('显示尺寸（0.01 ~ 20）'), 'page_actions.js 应同步改名为「显示尺寸」');
+
+  // 桌面端 Rust 与安卓端 Kotlin 断点续传守卫
+  const rustUpdater = fs.readFileSync(path.join(root, 'src-tauri/src/updater.rs'), 'utf8');
+  assert.ok(
+    rustUpdater.includes('reqwest::header::RANGE')
+    && rustUpdater.includes('StatusCode::PARTIAL_CONTENT')
+    && rustUpdater.includes('StatusCode::RANGE_NOT_SATISFIABLE')
+    && rustUpdater.includes('parse_content_range_total')
+    && rustUpdater.includes('sha256_file(&part_path)'),
+    'updater.rs 必须支持 HTTP Range 断点续传、206 追加、416 重置与整文件 SHA256 校验'
+  );
+  const ktBridge = fs.readFileSync(path.join(root, 'android/app/src/main/java/com/dazhuang/pet/PetBridge.kt'), 'utf8');
+  assert.ok(
+    ktBridge.includes('update.apk.part.meta')
+    && ktBridge.includes('setRequestProperty("Range", "bytes=$existing-")')
+    && ktBridge.includes('c.responseCode == 206')
+    && ktBridge.includes('c.responseCode == 416')
+    && ktBridge.includes('FileOutputStream(part, isPartial)'),
+    'PetBridge.kt 必须支持 .meta 归属校验与 HTTP Range 断点续传'
+  );
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);

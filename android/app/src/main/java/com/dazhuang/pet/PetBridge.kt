@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -30,7 +31,7 @@ class PetBridge(
 ) {
 
     companion object {
-        const val VERSION = "3.0.0-0-Dev.11"
+        const val VERSION = "3.0.0-0-Dev.12"
         // 在线更新地址固定内置，不再暴露给用户配置
         const val UPDATE_URL = "https://kejiruanku.cc.cd/dazhuang/latest.json"
 
@@ -348,10 +349,10 @@ class PetBridge(
         val context = appCtx
         CoroutineScope(Dispatchers.IO).launch {
             val part = File(context.filesDir, "update.apk.part")
+            val metaFile = File(context.filesDir, "update.apk.part.meta")
             val final = File(context.filesDir, "update.apk")
             var conn: HttpURLConnection? = null
             try {
-                part.delete()
                 final.delete()
                 // 优先用 checkUpdate 已选定的资产（与提示版本一致）；
                 // 无缓存（未先检查）才重新解析，且必须复检确实比当前新。
@@ -369,51 +370,95 @@ class PetBridge(
                 val sha = optCleanString(info, "sha256")
                 if (apkUrl.isBlank()) throw Exception("更新清单缺少下载地址")
 
-                // 直连失败自动切 CDN 加速地址重试
-                var picked: HttpURLConnection? = null
-                var lastErr: Exception? = null
-                for (u in betaCandidates(apkUrl)) {
-                    try {
-                        val c = openHttp(u).apply {
-                            connectTimeout = 20000
-                            readTimeout = 120000
-                            setRequestProperty("User-Agent", "DeskBoy")
-                        }
-                        if (c.responseCode in 200..299) { picked = c; break }
-                        lastErr = Exception("下载失败：HTTP " + c.responseCode)
-                        c.disconnect()
-                    }
-                    catch (e: ProxyConfigException) { throw e }
-                    catch (e: Exception) { lastErr = e }
+                // 断点续传：通过 .meta 校验 .part 归属（版本/SHA/大小一致才续传，防跨版本混包）
+                val expectedMeta = "$version\n$sha\n$total"
+                val sameMeta = metaFile.exists() && runCatching { metaFile.readText() }.getOrNull() == expectedMeta
+                if (!sameMeta) {
+                    part.delete()
+                    metaFile.delete()
                 }
-                conn = picked ?: throw (lastErr ?: Exception("下载失败"))
-                conn.inputStream.use { input ->
-                    part.outputStream().use { output ->
-                        val buf = ByteArray(64 * 1024)
-                        var got = 0L
-                        var last = 0L
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            got += n
-                            if (got > 512L * 1024 * 1024 || (total > 0 && got > total)) {
-                                throw Exception("更新包大小超出清单声明，已中止")
+                var existing = if (part.exists()) part.length() else 0L
+                if (total > 0 && existing > total) {
+                    part.delete()
+                    metaFile.delete()
+                    existing = 0L
+                }
+
+                val alreadyComplete = total > 0 && existing == total
+                if (!alreadyComplete) {
+                    // 直连失败自动切 CDN 加速地址重试，并携带 Range 头续传
+                    var picked: HttpURLConnection? = null
+                    var isPartial = false
+                    var lastErr: Exception? = null
+                    for (u in betaCandidates(apkUrl)) {
+                        try {
+                            var c = openHttp(u).apply {
+                                connectTimeout = 20000
+                                readTimeout = 120000
+                                setRequestProperty("User-Agent", "DeskBoy")
+                                if (existing > 0) setRequestProperty("Range", "bytes=$existing-")
                             }
-                            output.write(buf, 0, n)
-                            if (got - last > 128 * 1024) {
-                                last = got
-                                val pct = if (total > 0) got * 100 / total else 0
-                                emitSelf("update-progress",
-                                    "{\"received\":$got,\"total\":${if (total > 0) total else got},\"pct\":$pct}")
+                            if (c.responseCode == 416 && existing > 0) {
+                                c.disconnect()
+                                part.delete()
+                                metaFile.delete()
+                                existing = 0L
+                                c = openHttp(u).apply {
+                                    connectTimeout = 20000
+                                    readTimeout = 120000
+                                    setRequestProperty("User-Agent", "DeskBoy")
+                                }
+                            }
+                            if (c.responseCode in 200..299) {
+                                isPartial = (c.responseCode == 206 && existing > 0)
+                                picked = c
+                                break
+                            }
+                            lastErr = Exception("下载失败：HTTP " + c.responseCode)
+                            c.disconnect()
+                        }
+                        catch (e: ProxyConfigException) { throw e }
+                        catch (e: Exception) { lastErr = e }
+                    }
+                    conn = picked ?: throw (lastErr ?: Exception("下载失败"))
+                    metaFile.writeText(expectedMeta)
+                    var got = if (isPartial) existing else 0L
+                    if (got > 0) {
+                        val pct = if (total > 0) got * 100 / total else 0
+                        emitSelf("update-progress",
+                            "{\"received\":$got,\"total\":${if (total > 0) total else got},\"pct\":$pct}")
+                    }
+                    conn.inputStream.use { input ->
+                        FileOutputStream(part, isPartial).use { output ->
+                            val buf = ByteArray(64 * 1024)
+                            var last = got
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                got += n
+                                if (got > 512L * 1024 * 1024 || (total > 0 && got > total)) {
+                                    part.delete()
+                                    metaFile.delete()
+                                    throw Exception("更新包大小超出清单声明，已中止")
+                                }
+                                output.write(buf, 0, n)
+                                if (got - last > 128 * 1024) {
+                                    last = got
+                                    val pct = if (total > 0) got * 100 / total else 0
+                                    emitSelf("update-progress",
+                                        "{\"received\":$got,\"total\":${if (total > 0) total else got},\"pct\":$pct}")
+                                }
                             }
                         }
                     }
                 }
 
                 if (total > 0 && part.length() < total) {
-                    throw Exception("下载不完整（${part.length()}/$total 字节），请重试")
+                    throw Exception("下载中断（已下载 ${part.length()}/$total 字节），重试将自动断点续传")
                 }
                 if (part.length() <= 0L) {
+                    part.delete()
+                    metaFile.delete()
                     throw Exception("下载结果为空文件，请重试")
                 }
                 if (sha.isNotBlank()) {
@@ -428,10 +473,13 @@ class PetBridge(
                     }
                     val hex = digest.digest().joinToString("") { "%02x".format(it) }
                     if (!hex.equals(sha, ignoreCase = true)) {
+                        part.delete()
+                        metaFile.delete()
                         throw Exception("SHA256 校验失败")
                     }
                 }
 
+                metaFile.delete()
                 if (!part.renameTo(final)) {
                     part.copyTo(final, overwrite = true)
                     part.delete()
@@ -440,7 +488,7 @@ class PetBridge(
                     "{\"received\":${final.length()},\"total\":${final.length()},\"pct\":100}")
                 emitSelf("download-done", JSONObject().put("path", final.absolutePath).toString())
             } catch (e: Exception) {
-                part.delete()
+                // 保留 .part 与 .meta 以便网络中断后重试自动断点续传（校验失败与超界已在前文清理）
                 final.delete()
                 emitSelf("download-failed",
                     "{\"msg\":${JSONObject.quote(e.message ?: "未知错误")}}")

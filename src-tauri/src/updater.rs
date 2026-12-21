@@ -309,13 +309,30 @@ fn asset_ext_from_url(url: &str) -> &'static str {
     }
 }
 
+fn sha256_file(path: &std::path::Path) -> Result<String, String> {
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn parse_content_range_total(header_val: &str) -> Option<u64> {
+    let total_part = header_val.rsplit('/').next()?.trim();
+    if total_part == "*" {
+        return None;
+    }
+    total_part.parse::<u64>().ok()
+}
+
 fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBuf, String> {
     let client = strict_https_client(Duration::from_secs(600))?;
-    let mut resp = client.get(url).send().map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("下载失败：{}", resp.status()));
-    }
-    let total = resp.content_length().unwrap_or(info.size);
     let ext = asset_ext_from_url(&info.url);
     let dir = std::env::temp_dir().join("dazhuang-update");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -332,27 +349,95 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
         })
         .collect();
     let path = dir.join(format!("DaZhuang-{}.{}", safe_ver, ext));
-    let mut file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
-    let mut hasher = Sha256::new();
+    let part_path = dir.join(format!("DaZhuang-{}.{}.part", safe_ver, ext));
+
+    // 断点续传：复用同版本 .part 临时文件；若已下满且校验通过直接完成
+    let mut existing = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    if info.size > 0 && existing > info.size {
+        let _ = std::fs::remove_file(&part_path);
+        existing = 0;
+    }
+    if info.size > 0 && existing == info.size {
+        let ok = if info.sha256.is_empty() {
+            true
+        } else {
+            sha256_file(&part_path)
+                .map(|d| d.eq_ignore_ascii_case(&info.sha256))
+                .unwrap_or(false)
+        };
+        if ok {
+            let _ = app.emit_to(
+                "panel",
+                "update-progress",
+                Progress {
+                    received: existing,
+                    total: existing,
+                },
+            );
+            let _ = std::fs::remove_file(&path);
+            std::fs::rename(&part_path, &path).map_err(|e| e.to_string())?;
+            return Ok(path);
+        }
+        let _ = std::fs::remove_file(&part_path);
+        existing = 0;
+    }
+
+    let mut req = client.get(url);
+    if existing > 0 {
+        req = req.header(reqwest::header::RANGE, format!("bytes={}-", existing));
+    }
+    let mut resp = req.send().map_err(|e| e.to_string())?;
+    if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && existing > 0 {
+        let _ = std::fs::remove_file(&part_path);
+        existing = 0;
+        resp = client.get(url).send().map_err(|e| e.to_string())?;
+    }
+    if !resp.status().is_success() {
+        return Err(format!("下载失败：{}", resp.status()));
+    }
+
+    let is_partial = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT && existing > 0;
+    let total = if is_partial {
+        resp.headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_content_range_total)
+            .or_else(|| resp.content_length().map(|len| existing.saturating_add(len)))
+            .unwrap_or(info.size)
+    } else {
+        resp.content_length().unwrap_or(info.size)
+    };
+    let mut received: u64 = if is_partial { existing } else { 0 };
+    let mut file = if is_partial {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&part_path)
+            .map_err(|e| e.to_string())?
+    } else {
+        std::fs::File::create(&part_path).map_err(|e| e.to_string())?
+    };
+    if received > 0 {
+        let _ = app.emit_to("panel", "update-progress", Progress { received, total });
+    }
+
     let mut buf = vec![0u8; 64 * 1024];
-    let mut received: u64 = 0;
     let mut last_emit = Instant::now();
     loop {
         let n = match resp.read(&mut buf) {
             Ok(n) => n,
             Err(e) => {
+                // 网络中断时保留 .part 文件，便于切镜像或再次点击时断点续传
                 drop(file);
-                let _ = std::fs::remove_file(&path);
                 return Err(e.to_string());
             }
         };
         if n == 0 {
             break;
         }
-        hasher.update(&buf[..n]);
         if let Err(e) = file.write_all(&buf[..n]) {
             drop(file);
-            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(&part_path);
             return Err(e.to_string());
         }
         received += n as u64;
@@ -364,20 +449,25 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
     drop(file);
     let _ = app.emit_to("panel", "update-progress", Progress { received, total });
     if received == 0 {
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&part_path);
         return Err("下载文件为空，请重试".into());
     }
-    // 连接中途断开时 read 返回 0 也会走到这里：已知总长却没收满即截断，
-    // 无 SHA256 的清单靠这条兜底，避免拿残缺安装包去安装。
+    // 连接中途断开时 read 返回 0 也会走到这里：保留 .part 供下次续传
     if total > 0 && received < total {
-        let _ = std::fs::remove_file(&path);
-        return Err(format!("下载不完整（{}/{} 字节），请重试", received, total));
+        return Err(format!(
+            "下载中断（已下载 {}/{} 字节），重试将自动断点续传",
+            received, total
+        ));
     }
-    let digest = hex::encode(hasher.finalize());
-    if !info.sha256.is_empty() && !digest.eq_ignore_ascii_case(&info.sha256) {
-        let _ = std::fs::remove_file(&path);
-        return Err("安装包校验失败（SHA256 不匹配）".into());
+    if !info.sha256.is_empty() {
+        let digest = sha256_file(&part_path)?;
+        if !digest.eq_ignore_ascii_case(&info.sha256) {
+            let _ = std::fs::remove_file(&part_path);
+            return Err("安装包校验失败（SHA256 不匹配）".into());
+        }
     }
+    let _ = std::fs::remove_file(&path);
+    std::fs::rename(&part_path, &path).map_err(|e| e.to_string())?;
     // 由 lib.rs:download_update 在记录 verified_installer_path 后用规范化长路径统一发 download-done
     Ok(path)
 }
