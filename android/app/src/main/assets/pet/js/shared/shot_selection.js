@@ -267,3 +267,48 @@ export function computeToolbarPosition(selRectCss, barSize, monRectCss, avoidPt 
   }
   return best;
 }
+
+/**
+ * 多屏截图时动态选择工具栏/提示框所属的目标显示器（CSS 坐标）：
+ * - 有选区时：优先选择包含当前光标（avoidPt，若有）的显示器，其次按选区与显示器重叠面积最大挑选；
+ * - 无选区时：优先选择包含当前光标（avoidPt）的显示器；
+ * - 兜底返回 fallbackMon。
+ */
+export function pickActiveMonitorRect(monitors, selRectCss, avoidPt, fallbackMon) {
+  const valid = Array.isArray(monitors)
+    ? monitors.filter(m => m && Number.isFinite(m.left) && Number.isFinite(m.top) && m.width > 0 && m.height > 0)
+    : [];
+  if (!valid.length) return fallbackMon;
+
+  const containsPt = (m, pt) => (
+    pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)
+    && pt.x >= m.left && pt.x < m.left + m.width
+    && pt.y >= m.top && pt.y < m.top + m.height
+  );
+
+  if (!selRectCss || selRectCss.width <= 0 || selRectCss.height <= 0) {
+    const byPt = valid.find(m => containsPt(m, avoidPt));
+    return byPt || fallbackMon || valid[0];
+  }
+
+  let best = null;
+  let bestArea = -1;
+  for (const m of valid) {
+    const ix = Math.max(0, Math.min(selRectCss.right, m.left + m.width) - Math.max(selRectCss.left, m.left));
+    const iy = Math.max(0, Math.min(selRectCss.bottom, m.top + m.height) - Math.max(selRectCss.top, m.top));
+    const area = ix * iy;
+    if (area > bestArea) {
+      bestArea = area;
+      best = m;
+    }
+  }
+  if (avoidPt && Number.isFinite(avoidPt.x) && Number.isFinite(avoidPt.y)) {
+    const byPt = valid.find(m => containsPt(m, avoidPt));
+    if (byPt) {
+      const ix = Math.max(0, Math.min(selRectCss.right, byPt.left + byPt.width) - Math.max(selRectCss.left, byPt.left));
+      const iy = Math.max(0, Math.min(selRectCss.bottom, byPt.top + byPt.height) - Math.max(selRectCss.top, byPt.top));
+      if (ix * iy > 0) return byPt;
+    }
+  }
+  return (best && bestArea > 0) ? best : (fallbackMon || valid[0]);
+}

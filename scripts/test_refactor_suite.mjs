@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.42');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.43');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -2222,4 +2222,39 @@ test('Dev.42: 微动/特效默认作用于动作所有帧（移除 blink.frameKe
   // 4) 新增提醒牌（board）选区时默认 alwaysOn: true，其他模式不变
   assert.ok(mainSrc.includes("newMode === 'board' ? true :"),
     'finishBoxCreate 新增提醒牌 (board) 选区必须默认 alwaysOn: true');
+});
+
+
+test('Dev.43: 多屏截图工具框随选区动态跨显示器切换（含负坐标副屏）', async () => {
+  const ssMod = await import('../src/js/shared/shot_selection.js');
+  const rsSrc = fs.readFileSync(path.join(root, 'src-tauri/src/lib.rs'), 'utf8');
+  assert.ok(rsSrc.includes('fn take_shot_data(window: WebviewWindow, state: State<AppState>)') && rsSrc.includes('"monitors": monitors'),
+    'lib.rs take_shot_data 必须返回全部显示器矩形列表 monitors');
+  const shotSrc = fs.readFileSync(path.join(root, 'src/js/shot.js'), 'utf8');
+  assert.ok(shotSrc.includes('pickActiveMonitorRect') && shotSrc.includes('activeMonCssRect(sr, avoidPt)'),
+    'shot.js positionUI 必须按当前选区与光标动态选择所在显示器');
+
+  const monLeft = { left: 0, top: 0, width: 1920, height: 1080 };
+  const monRight = { left: 1920, top: 0, width: 1920, height: 1080 };
+  const mons = [monLeft, monRight];
+  const bar = { width: 500, height: 42 };
+
+  const selRight = { left: 2100, top: 200, right: 2600, bottom: 500, width: 500, height: 300 };
+  const m1 = ssMod.pickActiveMonitorRect(mons, selRight, null, monLeft);
+  assert.equal(m1.left, 1920, '选区在右屏时应切换到右屏');
+  const p1 = ssMod.computeToolbarPosition(selRight, bar, m1, null, 10);
+  assert.ok(p1.left >= 1920 && p1.left + bar.width <= 3840, '工具栏应留在右屏内');
+
+  const selLeft = { left: 300, top: 200, right: 800, bottom: 500, width: 500, height: 300 };
+  const m2 = ssMod.pickActiveMonitorRect(mons, selLeft, null, monRight);
+  assert.equal(m2.left, 0, '选区拖回左屏时应切回左屏');
+  const p2 = ssMod.computeToolbarPosition(selLeft, bar, m2, null, 10);
+  assert.ok(p2.left >= 0 && p2.left + bar.width <= 1920, '工具栏应留在左屏内');
+
+  const m3 = ssMod.pickActiveMonitorRect(mons, null, { x: 2500, y: 400 }, monLeft);
+  assert.equal(m3.left, 1920, '无选区时应跟随光标所在右屏');
+
+  const selSpan = { left: 1700, top: 200, right: 2300, bottom: 500, width: 600, height: 300 };
+  assert.equal(ssMod.pickActiveMonitorRect(mons, selSpan, { x: 2200, y: 350 }, monLeft).left, 1920);
+  assert.equal(ssMod.pickActiveMonitorRect(mons, selSpan, { x: 1800, y: 350 }, monRight).left, 0);
 });
