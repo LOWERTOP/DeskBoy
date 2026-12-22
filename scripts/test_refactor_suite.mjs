@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.44');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.45');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -2288,4 +2288,59 @@ test('Dev.44: 截图底部提示(#tip/#toast)避让工具栏不遮挡与原装�
   const signAct = ch.actions.find(a => a.id === 'sign');
   assert.ok(signAct && signAct.effects && signAct.effects.microMotion && signAct.effects.microMotion.regions.length > 0,
     'sign 动作必须保留显式 microMotion.regions');
+});
+
+
+test('Dev.45: BUILTIN_SKIN_OVERRIDES 与 src/assets/character.json 严格一致防漏同步', async () => {
+  const chJson = JSON.parse(fs.readFileSync(path.join(root, 'src/assets/character.json'), 'utf8'));
+  const charJsSrc = fs.readFileSync(path.join(root, 'src/js/character.js'), 'utf8');
+  const androidCharJsSrc = fs.readFileSync(path.join(root, 'android/app/src/main/assets/pet/js/character.js'), 'utf8');
+  assert.equal(charJsSrc, androidCharJsSrc, 'android 镜像 character.js 必须与 src/js/character.js 完全一致');
+
+  const mOv = charJsSrc.match(/const BUILTIN_SKIN_OVERRIDES = \{([\s\S]*?)\n\};/);
+  assert.ok(mOv, 'character.js 必须包含 BUILTIN_SKIN_OVERRIDES');
+  const jsOverrides = {};
+  for (const line of mOv[1].split(/\r?\n/)) {
+    const lm = line.match(/^\s*([a-zA-Z0-9_]+):\s*(\{.*\}),?\s*$/);
+    if (lm) jsOverrides[lm[1]] = JSON.parse(lm[2]);
+  }
+
+  const sortDeep = (v) => {
+    if (Array.isArray(v)) return v.map(sortDeep);
+    if (v && typeof v === 'object') {
+      const out = {};
+      for (const k of Object.keys(v).sort()) out[k] = sortDeep(v[k]);
+      return out;
+    }
+    return v;
+  };
+
+  for (const act of chJson.actions) {
+    const jsonOv = act.skinOverrides || null;
+    const jsOv = jsOverrides[act.id] || null;
+    assert.deepEqual(
+      sortDeep(jsOv),
+      sortDeep(jsonOv),
+      `动作 ${act.id} 的 BUILTIN_SKIN_OVERRIDES 与 src/assets/character.json skinOverrides 不一致`
+    );
+  }
+
+  const mFx = charJsSrc.match(/const BUILTIN_FX_REGIONS = \{([\s\S]*?)\n\};/);
+  assert.ok(mFx, 'character.js 必须包含 BUILTIN_FX_REGIONS');
+  const jsFxRegions = {};
+  for (const line of mFx[1].split(/\r?\n/)) {
+    const lm = line.match(/^\s*([a-zA-Z0-9_]+):\s*(\[.*\]),?\s*$/);
+    if (lm) jsFxRegions[lm[1]] = JSON.parse(lm[2]);
+  }
+  for (const act of chJson.actions) {
+    const jsonRegions = act.effects && act.effects.microMotion && Array.isArray(act.effects.microMotion.regions)
+      ? act.effects.microMotion.regions
+      : null;
+    const jsRegions = jsFxRegions[act.id] || null;
+    assert.deepEqual(
+      sortDeep(jsRegions),
+      sortDeep(jsonRegions),
+      `动作 ${act.id} 的 BUILTIN_FX_REGIONS 与 src/assets/character.json effects.microMotion.regions 不一致`
+    );
+  }
 });
