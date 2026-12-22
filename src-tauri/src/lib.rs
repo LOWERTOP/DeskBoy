@@ -1233,15 +1233,17 @@ async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) ->
     let est_w = saved_w.unwrap_or(780.0).max(680.0);
     let est_h = saved_h.unwrap_or(760.0).max(520.0);
     let target_mon = if has_saved_pos {
-        let sx = saved_x.unwrap();
-        let sy = saved_y.unwrap();
-        all_mons.iter().find(|m| {
-            let cx = sx + est_w * m.scale * 0.5;
-            let cy = sy + est_h * m.scale * 0.5;
-            cx >= m.x && cx < m.x + m.w && cy >= m.y && cy < m.y + m.h
-        }).or_else(|| all_mons.iter().find(|m| {
-            sx >= m.x - 16.0 && sx < m.x + m.w + 16.0 && sy >= m.y - 16.0 && sy < m.y + m.h + 16.0
-        }))
+        if let (Some(sx), Some(sy)) = (saved_x, saved_y) {
+            all_mons.iter().find(|m| {
+                let cx = sx + est_w * m.scale * 0.5;
+                let cy = sy + est_h * m.scale * 0.5;
+                cx >= m.x && cx < m.x + m.w && cy >= m.y && cy < m.y + m.h
+            }).or_else(|| all_mons.iter().find(|m| {
+                sx >= m.x - 16.0 && sx < m.x + m.w + 16.0 && sy >= m.y - 16.0 && sy < m.y + m.h + 16.0
+            }))
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -1652,7 +1654,9 @@ async fn create_character(
     };
     let mut paths = Vec::new();
     for fp in fps {
-        paths.push(fp.into_path().map_err(|e| e.to_string())?);
+        let pb = fp.into_path().map_err(|e| e.to_string())?;
+        characters::allow_picked_action_path(&pb);
+        paths.push(pb);
     }
     let chars_dir = state.chars_dir().clone();
     let entry = tauri::async_runtime::spawn_blocking(move || {
@@ -3350,8 +3354,7 @@ fn spawn_follow(app: AppHandle) {
             // 之后用户切到任何新窗口都会再误报一次 gone，把新窗口误判为
             // 「掉落后不自动跳过去」的目标，吸附跟随就此卡死
             prev_fg_id = fg_id;
-            let (rect, work, is_taskbar) = if gone {
-                let pm = pet_mr.as_ref().unwrap();
+            let (rect, work, is_taskbar) = if let (true, Some(pm)) = (gone, pet_mr.as_ref()) {
                 let work = WorkRect { x: pm.work_x, y: pm.work_y, w: pm.work_w, h: pm.work_h };
                 ((pm.work_x, pm.work_y + pm.work_h, pm.work_w, 2.0), work, true)
             } else if let Some(info) = fg {

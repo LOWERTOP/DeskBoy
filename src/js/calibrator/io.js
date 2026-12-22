@@ -10,6 +10,7 @@ import { CS, GITHUB_ASSETS_BASE, assetKey, buildUniqueVariantId, collectUsedChar
 import { buildSpecFromVirtualFiles } from './importer.js';
 import { STATIC_COMPRESSIBLE_EXT_RE, assetRootFor, canvasToRuntimeProxyBytes, ensureWebpExt, getActionMedia, isWebpBytes, isAnimatedWebpBytes, transcodeBytesToWebp } from './media.js';
 import { buildExportManifest, canAutoSaveNow, isDirty, markDirtyAndScheduleAutoSave, performRedo, performUndo, saveAllChanges, syncCanvasInputs, updateExportBox, updateSaveUI } from './history.js';
+import { validateRemoteCharacterUrl, fetchRemoteCharacterPackage, installRemoteCharacterPackage } from '../shared/remote_import.js';
 import { loadCharacterSpec, scheduleDraw } from './renderer.js';
 import { canModifyCurCharMeta, refreshListRow, renderActionList, renderSourceSelectors, selectAction, syncInputs } from './actions_ui.js';
 import { appendPickedImageFiles, deleteSelectedBox } from './main.js';
@@ -629,20 +630,55 @@ wrap.addEventListener('drop', async e => {
 });
 
 export async function loadFromRemoteUrl(url) {
-  const clean = String(url || '').trim();
-  if (!clean) return setToast('请输入远程 character.json 地址', true);
+  let clean;
   try {
-    setToast('正在在线加载…');
-    const resp = await fetch(clean);
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const json = await resp.json();
-    const baseUrl = new URL('.', clean).href;
-    const spec = normalizeManifest(json, { id: json.id || 'online_char', baseUrl });
-    if (!spec.actions.length) throw new Error('清单中缺少动作');
-    loadCharacterSpec(spec, `${spec.name}（在线）`, spec.id);
-    setToast(`已在线加载「${spec.name}」（${spec.actions.length} 个动作）`);
+    clean = validateRemoteCharacterUrl(url);
   } catch (err) {
-    setToast('在线加载失败：' + err.message, true);
+    setToast(err.message, true);
+    return;
+  }
+  const btn = $('btnLoadUrl');
+  if (btn) btn.disabled = true;
+  try {
+    const pkg = await fetchRemoteCharacterPackage(clean, {
+      onProgress: msg => setToast(msg)
+    });
+    const spec = normalizeManifest(pkg.manifest, {
+      id: pkg.manifest.id || 'online_char',
+      baseUrl: pkg.baseUrl
+    });
+    if (!spec.actions.length) throw new Error('清单中缺少动作');
+    spec.rawFileMap = pkg.rawFileMap;
+    spec.sourceUrl = clean;
+
+    if (bridge.isDesktop && bridge.isDesktop() && typeof bridge.saveCharacterAsset === 'function') {
+      await registry.refresh();
+      const existingIds = new Set(registry.list().map(c => c.id));
+      const installed = await installRemoteCharacterPackage(pkg, {
+        bridge,
+        existingIds,
+        onProgress: msg => setToast(msg)
+      });
+      await registry.refresh();
+      const installedSpec = registry.get(installed.id);
+      if (installedSpec) {
+        loadCharacterSpec(installedSpec, null, installed.id);
+      } else {
+        spec.id = installed.id;
+        spec.name = installed.name;
+        spec.installed = true;
+        loadCharacterSpec(spec, `${installed.name}（在线）`, installed.id);
+      }
+      const extra = installed.notice ? ` · ${installed.notice}` : '';
+      setToast(`已在线加载并保存到角色列表「${installed.name}」（${spec.actions.length} 个动作，${installed.assetCount} 个素材）${extra}`);
+    } else {
+      loadCharacterSpec(spec, `${spec.name}（在线）`, spec.id);
+      setToast(`已在线加载「${spec.name}」（${spec.actions.length} 个动作）`);
+    }
+  } catch (err) {
+    setToast('在线加载失败：' + (err && err.message ? err.message : err), true);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 

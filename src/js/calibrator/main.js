@@ -1218,18 +1218,34 @@ $('btnSyncFrames').onclick = () => {
     setToast('当前动作仅 1 帧，无需同步');
     return;
   }
-  const f = effectiveFrameParams(act, CS.curFrameIdx);
+  const srcIdx = CS.curFrameIdx;
+  const f = effectiveFrameParams(act, srcIdx);
+  const syncAx = Number.isFinite(Number(f.ax)) ? Math.round(Number(f.ax)) : null;
+  const syncAy = Number.isFinite(Number(f.ay)) ? Math.round(Number(f.ay)) : null;
+  const syncS = (Number.isFinite(Number(f.s)) && Number(f.s) > 0) ? Number(f.s) : null;
+  if (syncAx === null && syncAy === null && syncS === null) {
+    setToast('当前帧暂无有效锚点或尺寸可同步', true);
+    return;
+  }
+  const axTxt = syncAx !== null ? syncAx : '—';
+  const ayTxt = syncAy !== null ? syncAy : '—';
+  const sTxt = syncS !== null ? syncS : '—';
   openConfirmDialog({
     title: '确认同步到全部帧',
-    html: `将把当前帧（第 <b>${CS.curFrameIdx + 1}</b> 帧）的锚点 <b>(${f.ax}, ${f.ay})</b> 与显示尺寸 <b>${f.s}</b> 同步到「<b>${escHtml(act.label || act.id)}</b>」的全部 <b>${act.frames.length}</b> 帧。<br>此操作会覆盖其他帧原有的定位参数，确定继续吗？`,
-    onConfirm: () => {
+    html: `将把当前帧（第 <b>${srcIdx + 1}</b> 帧）的锚点 <b>(${axTxt}, ${ayTxt})</b> 与显示尺寸 <b>${sTxt}</b> 同步到「<b>${escHtml(act.label || act.id)}</b>」的全部 <b>${act.frames.length}</b> 帧。<br>此操作会覆盖其他帧原有的定位参数，确定继续吗？`,
+    onConfirm: async () => {
       for (let i = 0; i < act.frames.length; i++) {
         const slot = ensureWritableFrameParams(act, i);
-        slot.ax = f.ax; slot.ay = f.ay; slot.s = f.s;
+        if (syncAx !== null) slot.ax = syncAx;
+        if (syncAy !== null) slot.ay = syncAy;
+        if (syncS !== null) slot.s = syncS;
       }
       markDirtyAndScheduleAutoSave();
+      refreshListRow(CS.curActId);
+      await syncInputs();
+      await drawEditor();
       drawPreviews();
-      setToast('已把当前帧定位同步到本动作全部帧');
+      setToast('已把当前帧锚点与显示尺寸同步到本动作全部帧');
     }
   });
 };

@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.45');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.46');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -2343,4 +2343,104 @@ test('Dev.45: BUILTIN_SKIN_OVERRIDES 与 src/assets/character.json 严格一致�
       `动作 ${act.id} 的 BUILTIN_FX_REGIONS 与 src/assets/character.json effects.microMotion.regions 不一致`
     );
   }
+});
+
+
+test('Dev.46: LRU 缓存逐条淘汰、腮红渐变复用与 lib.rs 零 unwrap 加固', async () => {
+  const engSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
+  const mmSrc = fs.readFileSync(path.join(root, 'src/js/engine/micro_motion.js'), 'utf8');
+  const libRs = fs.readFileSync(path.join(root, 'src-tauri/src/lib.rs'), 'utf8');
+
+  assert.ok(!engSrc.includes('if (this.hitMaskCache.size >= 64) this.hitMaskCache.clear();'),
+    'hitMaskCache 不应整表 clear()');
+  assert.ok(engSrc.includes('this.hitMaskCache.keys().next().value'),
+    'hitMaskCache 应使用 LRU 逐条淘汰最旧键');
+
+  assert.ok(!mmSrc.includes('if (this.legSwingCache.size >= 128) this.legSwingCache.clear();'),
+    'legSwingCache 不应整表 clear()');
+  assert.ok(mmSrc.includes('this.legSwingCache.keys().next().value'),
+    'legSwingCache 应使用 LRU 逐条淘汰最旧键');
+
+  assert.ok(mmSrc.includes('this._blushSprite'),
+    '_blush 应复用离屏径向渐变精灵而非每帧 createRadialGradient');
+
+  const unwrapMatches = libRs.match(/\.unwrap\(\)/g) || [];
+  assert.equal(unwrapMatches.length, 0, `lib.rs 不应残留 .unwrap()，实际发现 ${unwrapMatches.length} 处`);
+});
+
+
+test('Dev.46: 在线 URL 角色导入链路与外观页「导入 URL」按钮校验', async () => {
+  const ri = await import('../src/js/shared/remote_import.js');
+  assert.equal(ri.validateRemoteCharacterUrl(' https://example.com/a/character.json '), 'https://example.com/a/character.json');
+  assert.equal(ri.validateRemoteCharacterUrl('http://127.0.0.1:8080/pack.zip'), 'http://127.0.0.1:8080/pack.zip');
+  assert.throws(() => ri.validateRemoteCharacterUrl(''), /请输入在线角色 URL/);
+  assert.throws(() => ri.validateRemoteCharacterUrl('file:///tmp/a.json'), /仅支持 http/);
+  assert.throws(() => ri.validateRemoteCharacterUrl('javascript:alert(1)'), /仅支持 http/);
+
+  const paths = ri.collectCharacterAssetPaths({
+    avatar: 'avatar.webp',
+    variants: [{ id: 's1', dir: 'skins/s1' }],
+    actions: [{
+      id: 'idle',
+      frames: [{ file: 'idle.webp' }, { file: 'https://cdn.example.com/abs.webp' }, { file: '../evil.webp' }],
+      blink: { closedFile: 'idle_c.webp' },
+      projectile: { file: 'proj.webp' }
+    }]
+  });
+  assert.ok(paths.includes('avatar.webp'));
+  assert.ok(paths.includes('idle.webp'));
+  assert.ok(paths.includes('skins/s1/idle.webp'));
+  assert.ok(paths.includes('idle_c.webp'));
+  assert.ok(paths.includes('proj.webp'));
+  assert.ok(!paths.some(p => p.includes('evil.webp') || p.includes('https://')));
+
+  const id1 = ri.allocateSafeCharId('dazhuang', new Set(['dazhuang']));
+  assert.ok(id1 !== 'dazhuang' && id1.startsWith('online_'));
+  const id2 = ri.allocateSafeCharId('hero', new Set(['hero', 'hero_2']));
+  assert.equal(id2, 'hero_3');
+
+  const ioSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/io.js'), 'utf8');
+  assert.ok(ioSrc.includes('fetchRemoteCharacterPackage') && ioSrc.includes('installRemoteCharacterPackage'),
+    'calibrator/io.js loadFromRemoteUrl 必须复用远程包抓取与安装链路');
+  assert.ok(ioSrc.includes('spec.rawFileMap = pkg.rawFileMap'),
+    'calibrator/io.js loadFromRemoteUrl 必须填充 rawFileMap 以支持手动保存');
+
+  const lookSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_look.js'), 'utf8');
+  const dZipIdx = lookSrc.indexOf('id="btn-imp-zip">导入 ZIP</button>');
+  const dUrlIdx = lookSrc.indexOf('id="btn-imp-url">导入 URL</button>');
+  assert.ok(dZipIdx > 0 && dUrlIdx > dZipIdx && dUrlIdx - dZipIdx < 120,
+    '外观页桌面端「导入 ZIP」紧后面必须新增「导入 URL」按钮');
+  assert.ok(lookSrc.includes('validateRemoteCharacterUrl') && lookSrc.includes('installRemoteCharacterPackage'),
+    '外观页「导入 URL」必须复用统一 URL 导入校验与安装链路');
+});
+
+test('Dev.46 回归：create_character 注册白名单路径与 #btnSyncFrames 同步锚点并刷新编辑器', () => {
+  const libRs = fs.readFileSync(path.join(root, 'src-tauri/src/lib.rs'), 'utf8');
+  const createStart = libRs.indexOf('async fn create_character(');
+  const pickStart = libRs.indexOf('async fn pick_action_files(');
+  assert.ok(createStart > 0 && pickStart > createStart, '应能定位 create_character 函数边界');
+  const createBody = libRs.slice(createStart, pickStart);
+  assert.ok(
+    createBody.includes('characters::allow_picked_action_path(&pb);'),
+    'create_character 必须调用 characters::allow_picked_action_path(&pb) 注册通过文件选择器选中的图片'
+  );
+
+  const mainJs = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  const syncStart = mainJs.indexOf("$('btnSyncFrames').onclick = () => {");
+  assert.ok(syncStart > 0, '应能定位 #btnSyncFrames 处理函数');
+  const syncBody = mainJs.slice(syncStart, syncStart + 1800);
+  assert.ok(
+    syncBody.includes('const syncAx = Number.isFinite(Number(f.ax)) ? Math.round(Number(f.ax)) : null;')
+      && syncBody.includes('const syncAy = Number.isFinite(Number(f.ay)) ? Math.round(Number(f.ay)) : null;')
+      && syncBody.includes('if (syncAx !== null) slot.ax = syncAx;')
+      && syncBody.includes('if (syncAy !== null) slot.ay = syncAy;'),
+    '#btnSyncFrames 必须校验并同步有限数值锚点 ax/ay（避免写入 undefined/NaN）'
+  );
+  assert.ok(
+    syncBody.includes('refreshListRow(CS.curActId);')
+      && syncBody.includes('await syncInputs();')
+      && syncBody.includes('await drawEditor();')
+      && syncBody.includes('drawPreviews();'),
+    '#btnSyncFrames 确认同步后必须刷新列表行、输入框、编辑器画布与预览'
+  );
 });

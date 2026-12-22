@@ -2,7 +2,8 @@
 import { bridge } from '../bridge.js';
 import { getActiveCharState, setActiveCharState } from '../config.js';
 import { resolveAssetUrls, resolveAvatarUrls } from '../character.js';
-import { PS, esc, openModalDialog, syncActiveChar, reload, toast, saveNow, render, scaleRow, bindScaleRow } from './store.js';
+import { PS, esc, openModalDialog, askText, syncActiveChar, reload, toast, saveNow, render, scaleRow, bindScaleRow } from './store.js';
+import { validateRemoteCharacterUrl, fetchRemoteCharacterPackage, installRemoteCharacterPackage } from '../shared/remote_import.js';
 
 // ---------------- 外观 ----------------
 function sortBySavedOrder(list, order, getId) {
@@ -115,6 +116,7 @@ export function renderLook() {
         <div class="btn-row" style="margin-top:10px">
           <button class="btn primary" id="btn-imp-dir">导入文件夹</button>
           <button class="btn" id="btn-imp-zip">导入 ZIP</button>
+          <button class="btn" id="btn-imp-url">导入 URL</button>
           <button class="btn" id="btn-new-char">新建角色</button>
           <button class="btn ghost" id="btn-cal">角色助手</button>
           <button class="btn ghost" id="btn-char-dir">打开目录</button>
@@ -123,6 +125,7 @@ export function renderLook() {
         <div class="hint">支持标准角色包（含 character.json）或纯 PNG / GIF / WebP 图片文件夹自动识别导入，重名将自动避让。</div>` : (bridge.isAndroid() ? `
         <div class="btn-row" style="margin-top:10px">
           <button class="btn primary" id="btn-imp-zip">导入角色 / 皮肤包 (ZIP)</button>
+          <button class="btn" id="btn-imp-url">导入 URL</button>
           <button class="btn" id="btn-exp-zip">导出当前角色 (ZIP)</button>
           ${!PS.activeChar.builtin ? '<button class="btn" id="btn-rename-char">重命名角色</button><button class="btn danger" id="btn-del-char">删除当前角色</button>' : ''}
           ${PS.activeChar.builtin && PS.activeChar.hasOverride ? '<button class="btn ghost" id="btn-reset-builtin">恢复原装默认</button>' : ''}
@@ -224,6 +227,43 @@ export function renderLook() {
           const entry = await bridge.importCharacterZip();
           if (entry) await switchToImported(entry);
         } catch (err) { toast('导入失败：' + (err && err.message ? err.message : err), 3200); }
+      });
+
+      const impUrl = scope.querySelector('#btn-imp-url');
+      if (impUrl) impUrl.addEventListener('click', async () => {
+        if (impUrl.disabled) return;
+        const rawUrl = await askText({
+          title: '从在线 URL 导入角色',
+          label: '支持在线 character.json 或 .zip / .deskboy 角色包（需 http:// 或 https://）',
+          placeholder: 'https://example.com/character.json 或 .zip',
+          value: ''
+        });
+        if (rawUrl === null) return;
+        let cleanUrl;
+        try {
+          cleanUrl = validateRemoteCharacterUrl(rawUrl);
+        } catch (err) {
+          toast(err.message, 3200);
+          return;
+        }
+        impUrl.disabled = true;
+        try {
+          const pkg = await fetchRemoteCharacterPackage(cleanUrl, {
+            onProgress: msg => toast(msg, 1800)
+          });
+          await PS.registry.refresh();
+          const existingIds = new Set(PS.registry.list().map(c => c.id));
+          const entry = await installRemoteCharacterPackage(pkg, {
+            bridge,
+            existingIds,
+            onProgress: msg => toast(msg, 1800)
+          });
+          await switchToImported(entry);
+        } catch (err) {
+          toast('URL 导入失败：' + (err && err.message ? err.message : err), 4200);
+        } finally {
+          impUrl.disabled = false;
+        }
       });
 
       const expZip = scope.querySelector('#btn-exp-zip');
