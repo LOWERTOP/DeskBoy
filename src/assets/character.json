@@ -391,7 +391,36 @@
           ],
           "enabled": true,
           "mode": "sway",
-          "period": 3.6
+          "period": 3.6,
+          "regions": [
+            {
+              "enabled": true,
+              "mode": "sway",
+              "amp": 4,
+              "period": 3.6,
+              "angle": -1.2,
+              "box": [
+                0.16,
+                0.79,
+                0.909,
+                0.99
+              ]
+            },
+            {
+              "enabled": true,
+              "mode": "zzz",
+              "alwaysOn": true,
+              "amp": 6,
+              "period": 2.6,
+              "angle": 0,
+              "box": [
+                0.52,
+                0.04,
+                0.78,
+                0.28
+              ]
+            }
+          ]
         },
         "zzz": {
           "enabled": true,
@@ -703,7 +732,36 @@
           ],
           "enabled": true,
           "mode": "sway",
-          "period": 4.2
+          "period": 4.2,
+          "regions": [
+            {
+              "enabled": true,
+              "mode": "sway",
+              "amp": 3,
+              "period": 4.2,
+              "angle": -0.6,
+              "box": [
+                0.16,
+                0.792,
+                0.894,
+                0.99
+              ]
+            },
+            {
+              "enabled": true,
+              "mode": "zzz",
+              "alwaysOn": true,
+              "amp": 6,
+              "period": 2.8,
+              "angle": 0,
+              "box": [
+                0.52,
+                0.04,
+                0.78,
+                0.28
+              ]
+            }
+          ]
         },
         "zzz": {
           "enabled": true,
@@ -5589,7 +5647,36 @@
           ],
           "enabled": true,
           "mode": "sway",
-          "period": 2.4
+          "period": 2.4,
+          "regions": [
+            {
+              "enabled": true,
+              "mode": "sway",
+              "amp": 4.5,
+              "period": 2.4,
+              "angle": 5.2,
+              "box": [
+                0.103,
+                0.784,
+                0.667,
+                0.969
+              ]
+            },
+            {
+              "enabled": true,
+              "mode": "typingBubbles",
+              "alwaysOn": false,
+              "amp": 6,
+              "period": 1.2,
+              "angle": 0,
+              "box": [
+                0.1,
+                0.42,
+                0.9,
+                0.66
+              ]
+            }
+          ]
         },
         "sweat": {
           "enabled": true
@@ -6028,7 +6115,36 @@
           ],
           "enabled": true,
           "mode": "sway",
-          "period": 3
+          "period": 3,
+          "regions": [
+            {
+              "enabled": true,
+              "mode": "sway",
+              "amp": 4.5,
+              "period": 3,
+              "angle": 0,
+              "box": [
+                0.2,
+                0.8,
+                0.88,
+                0.99
+              ]
+            },
+            {
+              "enabled": true,
+              "mode": "scratch",
+              "alwaysOn": true,
+              "amp": 4,
+              "period": 1.6,
+              "angle": 0,
+              "box": [
+                0.3,
+                0.095,
+                0.475,
+                0.215
+              ]
+            }
+          ]
         },
         "shyScratch": {
           "box": [
@@ -6363,7 +6479,36 @@
           ],
           "enabled": true,
           "mode": "sway",
-          "period": 3
+          "period": 3,
+          "regions": [
+            {
+              "enabled": true,
+              "mode": "sway",
+              "amp": 4.5,
+              "period": 3,
+              "angle": 0,
+              "box": [
+                0.16,
+                0.79,
+                0.86,
+                0.99
+              ]
+            },
+            {
+              "enabled": true,
+              "mode": "board",
+              "alwaysOn": false,
+              "amp": 6,
+              "period": 3.0,
+              "angle": 0,
+              "box": [
+                0.08,
+                -0.26,
+                0.92,
+                0.06
+              ]
+            }
+          ]
         }
       },
       "userEdited": true,
@@ -7215,6 +7360,25 @@
               0.2
             ]
           ]
+        },
+        "microMotion": {
+          "enabled": true,
+          "regions": [
+            {
+              "enabled": true,
+              "mode": "notes",
+              "alwaysOn": false,
+              "amp": 6,
+              "period": 2.1,
+              "angle": 0,
+              "box": [
+                0.12,
+                -0.04,
+                0.88,
+                0.28
+              ]
+            }
+          ]
         }
       },
       "userEdited": true,
@@ -7297,7 +7461,26 @@
             0.14
           ]
         },
-        "legSwing": false
+        "legSwing": false,
+        "microMotion": {
+          "enabled": true,
+          "regions": [
+            {
+              "enabled": true,
+              "mode": "dizzy",
+              "alwaysOn": false,
+              "amp": 6,
+              "period": 2.4,
+              "angle": 0,
+              "box": [
+                0.48,
+                0.04,
+                0.88,
+                0.24
+              ]
+            }
+          ]
+        }
       },
       "userEdited": true,
       "skinOverrides": {
@@ -7644,7 +7827,36 @@
           ],
           "enabled": true,
           "mode": "nod",
-          "period": 3
+          "period": 3,
+          "regions": [
+            {
+              "enabled": true,
+              "mode": "nod",
+              "amp": 6,
+              "period": 3,
+              "angle": 0,
+              "box": [
+                0.002,
+                0.004,
+                0.386,
+                1
+              ]
+            },
+            {
+              "enabled": true,
+              "mode": "dust",
+              "alwaysOn": false,
+              "amp": 6,
+              "period": 1.0,
+              "angle": 0,
+              "box": [
+                0.15,
+                0.78,
+                0.85,
+                1.04
+              ]
+            }
+          ]
         }
       },
       "userEdited": true,
@@ -7922,5 +8134,5 @@
       "dir": "summer/S_barefoot"
     }
   ],
-  "version": "3.0.0-0-Dev.38"
+  "version": "3.0.0-0-Dev.39"
 }

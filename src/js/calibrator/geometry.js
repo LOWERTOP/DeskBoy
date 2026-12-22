@@ -439,6 +439,11 @@ export function syncMicroInputs() {
   $('microMode').value = selReg.mode || 'sway';
   $('microAmp').value = Number.isFinite(selReg.amp) ? selReg.amp : 6;
   $('microPeriod').value = Number.isFinite(selReg.period) ? selReg.period : 3;
+  if ($('chkMicroAlwaysOn')) {
+    $('chkMicroAlwaysOn').checked = typeof selReg.alwaysOn === 'boolean'
+      ? selReg.alwaysOn
+      : (selReg.mode === 'zzz' || selReg.mode === 'scratch');
+  }
   const b = effectiveBlinkCfg(act);
   const fixed = effectiveEyeFixedList(act, CS.curFrameIdx);
   $('chkBlinkOn').checked = (b.mode === 'auto' && Array.isArray(fixed) && fixed.length >= 1) || b.mode === 'frame';
@@ -480,6 +485,7 @@ export function applyMicroInputs(scope = 'all') {
     reg.mode = $('microMode').value;
     reg.amp = Math.max(0.5, Number($('microAmp').value) || 6);
     reg.period = Math.max(0.4, Number($('microPeriod').value) || 3);
+    if ($('chkMicroAlwaysOn')) reg.alwaysOn = !!$('chkMicroAlwaysOn').checked;
     slot.enabled = slot.regions.some(r => r.enabled !== false);
     syncMicroCompat(slot);
   }

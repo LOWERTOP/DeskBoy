@@ -1945,7 +1945,6 @@ export class Engine {
       this._legSwing(now, frame);
     }
     if (eff.handTap && eff.handTap.enabled) this._handTap(now, eff.handTap);
-    if (eff.shyScratch && eff.shyScratch.enabled) this._shyExtras(now, eff.shyScratch, frame);
     if (eff.blush && eff.blush.enabled) this._blush(now, eff.blush);
     const microCfg = this._effMicroCfg(meta, eff.microMotion, frame ? frame.idx : 0);
     if (microCfg && microCfg.enabled !== false
@@ -2035,25 +2034,13 @@ export class Engine {
     if (sweatTarget <= 0 && this.sweat < 0.01) this.sweat = 0;
     if (this.sweat > 0.02 || this.sweatDrops.length) this._drawSweat(ctx, now, eff.sweat);
 
-    // 渲染并入 micro 选框的叠加特效：外层已执行 ctx.translate(padL, padT)，此处严禁重复 translate；
-    // 统一复用 _mapImageNormBox(..., true) 与微动变形共享枢轴/翻转/旋转/锚点映射
+    // 仅渲染角色助手中明确配置的 micro 特效选框；移除全部内置硬编码旧版 FX 兜底
+    // 外层已执行 ctx.translate(padL, padT)，此处严禁重复 translate
     const _fxFrameIdx = frame ? frame.idx : 0;
     const _mFxCfg = this._effMicroCfg(meta, eff.microMotion, _fxFrameIdx);
     const _mFxRegs = (_mFxCfg && _mFxCfg.enabled !== false && Array.isArray(_mFxCfg.regions))
       ? _mFxCfg.regions.filter(r => r && r.enabled !== false && isMicroOverlayFxMode(r.mode) && Array.isArray(r.box) && r.box.length >= 4)
       : [];
-    const _mFxModes = new Set(_mFxRegs.map(r => r.mode));
-    if (!_mFxModes.has('dust')) {
-      this._drawFx(ctx, now);
-    } else if (Array.isArray(this.fx) && this.fx.length) {
-      const savedFx = this.fx;
-      this.fx = savedFx.filter(f => f && f.kind !== 'dust');
-      this._drawFx(ctx, now);
-      this.fx = savedFx;
-    }
-    if (!_mFxModes.has('notes')) this._drawNotes(ctx, now);
-    if (!_mFxModes.has('typingBubbles')) this._drawBubbles(ctx, now);
-    if (!_mFxModes.has('board')) this._drawBoard(ctx, now);
     if (_mFxRegs.length) {
       const phrases = (Array.isArray(this.signPhrases) && this.signPhrases.length) ? this.signPhrases : SIGN_PHRASES;
       const boardTxt = this.board && this.board.text
@@ -2065,12 +2052,15 @@ export class Engine {
       const hasNotes = Array.isArray(this.notes) && this.notes.length > 0;
       const hasBoard = Boolean((this.board && this.board.text) || this.act === 'sign');
       for (const r of _mFxRegs) {
-        let active = true;
-        if (r.mode === 'dizzy') active = hasDizzy;
-        else if (r.mode === 'typingBubbles') active = hasBubbles;
-        else if (r.mode === 'notes') active = hasNotes;
-        else if (r.mode === 'dust') active = hasDust;
-        else if (r.mode === 'board') active = hasBoard;
+        let active = r.alwaysOn === true;
+        if (!active) {
+          if (r.mode === 'zzz') active = true;
+          else if (r.mode === 'dizzy') active = hasDizzy;
+          else if (r.mode === 'typingBubbles') active = hasBubbles;
+          else if (r.mode === 'notes') active = hasNotes;
+          else if (r.mode === 'dust') active = hasDust;
+          else if (r.mode === 'board') active = hasBoard;
+        }
         if (!active) continue;
         const box = this._mapImageNormBox(this.act, _fxFrameIdx, r.box, true);
         drawMicroFxRegion(ctx, r, {
