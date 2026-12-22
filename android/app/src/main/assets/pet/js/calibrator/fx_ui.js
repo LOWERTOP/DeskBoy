@@ -331,9 +331,9 @@ export function syncFxPanel() {
 
   const toggleBtn = $('btnFxToggle');
   if (toggleBtn) {
-    const isOn = cfg.enabled !== false && status !== 'off';
-    toggleBtn.classList.toggle('is-on', isOn);
-    toggleBtn.classList.toggle('is-off', !isOn);
+    toggleBtn.classList.toggle('is-on', status === 'on');
+    toggleBtn.classList.toggle('is-off', status === 'off');
+    toggleBtn.classList.toggle('is-default', status === 'default');
     toggleBtn.textContent = status === 'off' ? '当前：已关闭' : (status === 'on' ? '当前：已启用' : '默认：未配置（点此启用）');
   }
 
@@ -466,7 +466,9 @@ export function handleFxPointerMove(px, py) {
       fontScale: cur.fontScale,
     };
   }
-  syncFxPanel();
+  // 拖拽过程中仅同步状态徽章（不重建胶囊 DOM），避免高频抖动
+  const badge = $('fxStateBadge');
+  if (badge) badge.textContent = getFxActionStatus(act, fxId) === 'off' ? '已关闭' : '已启用';
   markDirtyAndScheduleAutoSave({ historyKey: `fx_drag_${fxId}` });
   drawEditor();
   if (CS.previewTab === 'seat') drawSeatPreview();

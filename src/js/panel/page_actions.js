@@ -425,7 +425,7 @@ export function renderActions() {
           const ovDwell = (PS.charState.action_dwell || {})[k];
           const ovWeight = (PS.charState.action_weight || {})[k];
           const defDwell = meta && Array.isArray(meta.dwell) && meta.dwell.length >= 2 ? meta.dwell : [8, 20];
-          const defFrameDur = meta && meta.frames && meta.frames[0] && Number.isFinite(meta.frames[0].dur) ? meta.frames[0].dur : 0.24;
+          const defFrameDur = (meta && meta.frames && meta.frames[0] && Number.isFinite(meta.frames[0].dur)) ? meta.frames[0].dur : ((meta && Number.isFinite(meta.frameDur)) ? meta.frameDur : 0.24);
           const timingChips = [
             fCount > 1
               ? (Number.isFinite(ovDur) ? `<span class="chip bind">帧${ovDur}s</span>` : `<span class="chip subtle">帧${defFrameDur}s</span>`)

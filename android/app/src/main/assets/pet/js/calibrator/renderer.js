@@ -374,12 +374,12 @@ export async function drawSeatPreview() {
   // 从而拖动「体型 s」时人物（含多帧 WebP / GIF 全部帧）在预览中实时按真实比例变化。
   let cur = null;
   let allMedia = [];
+  const tSec = performance.now() / 1000;
   if (act) {
     allMedia = await getActionMedia(CS.curSpec, CS.curVariant, act);
     if (seq !== CS.seatRenderSeq) return;
   }
   if (act && allMedia.length) {
-    const tSec = performance.now() / 1000;
     const picked = pickAnimFrame(allMedia, act, tSec);
     if (picked && picked.item) {
       const paramIdx = Number.isInteger(picked.item.sourceFrameIdx) ? picked.item.sourceFrameIdx : picked.idx;
