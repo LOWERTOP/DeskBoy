@@ -2428,7 +2428,8 @@ test('Dev.46 回归：create_character 注册白名单路径与 #btnSyncFrames �
   const mainJs = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
   const syncStart = mainJs.indexOf("$('btnSyncFrames').onclick = ");
   assert.ok(syncStart > 0, '应能定位 #btnSyncFrames 处理函数');
-  const syncBody = mainJs.slice(syncStart, syncStart + 2800);
+  const syncEnd = mainJs.indexOf('export function allocUniqueActionFrameRel', syncStart);
+  const syncBody = mainJs.slice(syncStart, syncEnd > syncStart ? syncEnd : syncStart + 8000);
   assert.ok(
     syncBody.includes('const syncAx = Number.isFinite(Number(f.ax)) ? Math.round(Number(f.ax)) : null;')
       && syncBody.includes('const syncAy = Number.isFinite(Number(f.ay)) ? Math.round(Number(f.ay)) : null;')
@@ -2530,6 +2531,14 @@ test('锚点单帧编辑不扩散、点击同步一次性全帧一致 + 状态�
     '保留确认弹窗并说明同步后可单帧修改');
   assert.ok(actionsJs.includes('一次性同步到本动作所有帧') && actionsJs.includes('同步后仍可单帧修改'),
     '同步按钮说明必须写清一次性同步、之后可单帧修改');
+  // 多图序列帧（act.frames 多帧）同步按钮可点；仅单文件动图（cfgCount<=1）禁用
+  assert.ok(actionsJs.includes('const singleFileAnim = cfgCount <= 1;')
+    && actionsJs.includes('syncBtn.disabled = singleFileAnim;'),
+    '多图序列帧同步按钮必须可点，仅单文件动图禁用');
+  // 单文件动图展开为多帧后必须解除同步按钮禁用
+  const mediaJs = fs.readFileSync(path.join(root, 'src/js/calibrator/media.js'), 'utf8');
+  assert.ok(/act\.frames = newFrames;[\s\S]*?syncBtn\.disabled = false;/.test(mediaJs),
+    '动图展开为多帧后必须启用同步按钮');
 
   // 状态栏固定高度单行省略：换行不得挤压画布（正则容忍 CRLF）
   const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');

@@ -401,6 +401,13 @@ export async function ensureExpandedGifFrames(act, variantId, rawList) {
     sel.innerHTML = newFrames.map((_, i) => `<option value="${i}">帧 ${i + 1}/${newFrames.length}</option>`).join('');
     sel.value = String(clamp(CS.curFrameIdx, 0, newFrames.length - 1));
   }
+  // 展开后已是多帧动作：解除单文件动图时对「同步」按钮的禁用，
+  // 否则编辑第一帧锚点后无法点击同步到全部帧
+  const syncBtn = $('btnSyncFrames');
+  if (syncBtn && newFrames.length > 1) {
+    syncBtn.disabled = false;
+    syncBtn.title = '点击后把当前帧的 ax/ay/s 一次性同步到本动作所有帧（跨坐标系自动换算）；同步后仍可单帧修改';
+  }
   return await getRawActionMedia(CS.curSpec, variantId, act);
 }
 
