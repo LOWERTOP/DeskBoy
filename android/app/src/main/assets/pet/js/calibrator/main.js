@@ -9,7 +9,7 @@ import { CS, IMAGE_EXT_RE, assetKey, clamp, editedAssets, effectiveFrameDur, eff
 import { buildSpecFromVirtualFiles } from './importer.js';
 import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, applyMatteToFrame, blobUrlFromBytes, bumpMattePreview, canvasToRuntimeProxyBytes, ensureExpandedGifFrames, ensurePngExt, ensureWebpExt, getActionMedia, getMatteConfigForFrame, getRawActionMedia, loadMatteStateForCurrentFrame, normalizeToRuntimeProxy, normalizeUploadedStaticProxy, syncMatteControlsUI, syncMatteStatusBadge, transcodeBytesToWebp } from './media.js';
 import { MAX_PREVIEW_ZOOM, canAutoSaveNow, fitZoomToView, flushPendingDirtyWork, isDirty, markDirtyAndScheduleAutoSave, performRedo, performUndo, recordHistory, saveAllChanges, setZoom, updateExportBox, updateSaveUI } from './history.js';
-import { applyMicroInputs, effectiveBlinkCfg, effectiveEyeFixedList, effectiveMicroMotionCfg, ensureEditableEyeList, ensureEditableMicroCfg, hitTestBoxes, microRegionsOf, syncBoxAngleUI, syncMicroCompat, syncMicroInputs, toBoxLocal, writeBoxOBB } from './geometry.js';
+import { applyMicroInputs, effectiveBlinkCfg, effectiveEyeFixedList, effectiveMicroMotionCfg, ensureEditableEyeList, ensureEditableMicroCfg, hitTestBoxes, microRegionsOf, setMicroPerFrameMode, syncBoxAngleUI, syncMicroCompat, syncMicroInputs, toBoxLocal, writeBoxOBB } from './geometry.js';
 import { applyCanvasBgClass, canvasToImgPt, drawEditor, drawPreviews, drawSeatPreview, editorK, imgToCanvasPt, loadCharacterSpec, scheduleDraw } from './renderer.js';
 import { initSplitters, refreshActionPropsMediaUI, refreshFrameSelectorUI, refreshListRow, renderActionList, renderSourceSelectors, selectAction, setEditMode, syncInputs, wireActionPropsAndJsonUI } from './actions_ui.js';
 import { initExportDirPrefs, openConfirmDialog, saveFileWithDialog } from './io.js';
@@ -507,7 +507,7 @@ export async function finishBoxCreate(drag) {
     const prevReg = slot.regions[slot.regions.length - 1] || {};
     const newMode = uiMode || prevReg.mode || slot.mode || 'sway';
     slot.regions.push({ enabled: true, mode: newMode,
-      ...(isMicroTriggeredFxMode(newMode) ? { alwaysOn: $('chkMicroAlwaysOn') ? !!$('chkMicroAlwaysOn').checked : false } : {}),
+      ...(isMicroTriggeredFxMode(newMode) ? { alwaysOn: newMode === 'board' ? true : ($('chkMicroAlwaysOn') ? !!$('chkMicroAlwaysOn').checked : false) } : {}),
       amp: Number($('microAmp')?.value) || prevReg.amp || slot.amp || 6,
       period: Number($('microPeriod')?.value) || prevReg.period || slot.period || 3, angle: boxAngle,
       box: [Math.round((x0 / mf.w) * 1000) / 1000, Math.round((y0 / mf.h) * 1000) / 1000,
@@ -1832,6 +1832,21 @@ if ($('btnResetBuiltin')) {
 }
 for (const id of ['chkMicroOn', 'microMode', 'microAmp', 'microPeriod', 'chkMicroAlwaysOn']) {
   $(id).addEventListener('change', () => applyMicroInputs('micro'));
+}
+if ($('chkMicroPerFrame')) {
+  $('chkMicroPerFrame').addEventListener('change', () => {
+    const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
+    if (!act) return;
+    const enabled = !!$('chkMicroPerFrame').checked;
+    setMicroPerFrameMode(act, enabled, CS.curFrameIdx);
+    syncMicroInputs();
+    updateExportBox();
+    drawEditor();
+    drawPreviews();
+    recordHistory(enabled ? '切换微动为仅当前帧' : '微动应用到所有帧');
+    markDirtyAndScheduleAutoSave();
+    setToast(enabled ? '已开启：微动/特效仅作用于当前帧' : '已将当前帧微动/特效应用到本动作所有帧');
+  });
 }
 for (const id of ['chkBlinkOn', 'blinkGapMin', 'blinkGapMax', 'blinkDurMin', 'blinkDurMax']) {
   $(id).addEventListener('change', () => applyMicroInputs('blink'));
