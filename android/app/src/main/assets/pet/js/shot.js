@@ -9,7 +9,8 @@ import {
   shapeBounds,
   findTopHitShapeIndex,
   computeToolbarPosition,
-  pickActiveMonitorRect
+  pickActiveMonitorRect,
+  computeOverlayHintPosition
 } from './shared/shot_selection.js';
 
 const view = document.getElementById('view');
@@ -106,23 +107,41 @@ function positionUI(avoidPt = null) {
   const bar = document.getElementById('bar');
   const tip = document.getElementById('tip');
   const toastEl = document.getElementById('toast');
+  const avoidRects = [];
   if (bar) {
     const bw = bar.offsetWidth || 540;
     const bh = bar.offsetHeight || 42;
     const pos = computeToolbarPosition(sr, { width: bw, height: bh }, mon, avoidPt, 10);
     bar.style.left = pos.left + 'px';
     bar.style.top = pos.top + 'px';
+    avoidRects.push({ left: pos.left, top: pos.top, width: bw, height: bh });
     const pop = document.getElementById('sizePop');
-    if (pop) pop.classList.toggle('below', pos.top < mon.top + 84);
+    if (pop) {
+      const below = pos.top < mon.top + 84;
+      pop.classList.toggle('below', below);
+      if (!pop.hidden) {
+        const pr = pop.getBoundingClientRect();
+        if (pr.width > 0 && pr.height > 0) avoidRects.push({ left: pr.left, top: pr.top, width: pr.width, height: pr.height });
+      }
+    }
   }
   if (tip) {
-    tip.style.left = cx + 'px';
+    const tipPos = computeOverlayHintPosition(
+      { width: tip.offsetWidth || 320, height: tip.offsetHeight || 28 },
+      mon, avoidRects, 'bottom', 8
+    );
+    tip.style.left = tipPos.left + 'px';
     tip.style.bottom = 'auto';
-    tip.style.top = Math.round(mon.top + mon.height - 44) + 'px';
+    tip.style.top = tipPos.top + 'px';
+    tip.style.visibility = tipPos.hidden ? 'hidden' : '';
   }
   if (toastEl) {
-    toastEl.style.left = cx + 'px';
-    toastEl.style.top = Math.round(mon.top + 64) + 'px';
+    const toastPos = computeOverlayHintPosition(
+      { width: toastEl.offsetWidth || 200, height: toastEl.offsetHeight || 34 },
+      mon, avoidRects, 'top', 8
+    );
+    toastEl.style.left = toastPos.left + 'px';
+    toastEl.style.top = toastPos.top + 'px';
   }
 }
 
