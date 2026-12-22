@@ -7,6 +7,7 @@ import { CS, MAX_HISTORY, allocateUniqueCharMeta, assetKey, clamp, editedAssets,
 import { applyMatteToFrame, assetRootFor, blobUrlFromBytes, canvasToRuntimeProxyBytes, getActionMedia, syncMatteControlsUI } from './media.js';
 import { computeEditorView, drawEditor, drawPreviews } from './renderer.js';
 import { renderActionList, renderSourceSelectors, selectAction, syncInputs } from './actions_ui.js';
+import { syncFxPanel } from './fx_ui.js';
 
 // ---------------- 视图自由缩放 ----------------
 export const MAX_EDITOR_ZOOM = 64;
@@ -666,6 +667,7 @@ export async function restoreHistorySnapshot(snap) {
       $('frameSelect').value = String(CS.curFrameIdx);
     }
     await syncInputs();
+    syncFxPanel();
     syncMatteControlsUI();
     await drawEditor();
     drawPreviews();

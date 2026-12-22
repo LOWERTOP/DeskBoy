@@ -144,11 +144,16 @@ class MicroMotionMixin {
   }
 
   _shyExtras(now, cfg, frame) {
-    if (now >= this.scratchNext && now >= this.scratchT0 + SCRATCH_DUR) {
+    const sCfg = this._fxCfg ? this._fxCfg('scratch') : null;
+    if (sCfg && sCfg.enabled === false) return;
+    const sDur = (sCfg && Number.isFinite(sCfg.dur) && sCfg.dur > 0) ? sCfg.dur : SCRATCH_DUR;
+    const gMin = (sCfg && Number.isFinite(sCfg.gapMin)) ? sCfg.gapMin : SCRATCH_GAP[0];
+    const gMax = (sCfg && Number.isFinite(sCfg.gapMax)) ? Math.max(gMin, sCfg.gapMax) : Math.max(gMin, SCRATCH_GAP[1]);
+    if (now >= this.scratchNext && now >= this.scratchT0 + sDur) {
       this.scratchT0 = now;
-      this.scratchNext = now + SCRATCH_DUR + rand(SCRATCH_GAP[0], SCRATCH_GAP[1]);
+      this.scratchNext = now + sDur + rand(gMin, gMax);
     }
-    const p = this.scratchT0 > 0 ? (now - this.scratchT0) / SCRATCH_DUR : 2;
+    const p = this.scratchT0 > 0 ? (now - this.scratchT0) / sDur : 2;
     if (p >= 0 && p <= 1) {
       const env = Math.sin(Math.PI * p);
       const amp = Math.max(1.5 * (this.dpr || 1), 3 * this.effectScale()) * env;

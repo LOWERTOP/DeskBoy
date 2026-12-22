@@ -176,6 +176,8 @@ export const FX_DEFAULTS = {
     fontScale: 1.0,
   },
   dust: { enabled: true, offset: [0, 0], scale: 1.0, speed: 1.0 },
+  board: { enabled: true, origin: [0.50, 0.06], widthScale: 1.0, offsetY: 0, fontScale: 1.0 },
+  scratch: { enabled: true, gapMin: 1.8, gapMax: 3.2, dur: 1.0 },
 };
 
 /**
@@ -195,6 +197,38 @@ export function resolveFxConfig(effects, fxId) {
   const speed = raw && Number.isFinite(Number(raw.speed)) && Number(raw.speed) > 0
     ? clampNum(Number(raw.speed), 0.2, 4.0)
     : def.speed;
+
+  if (fxId === 'scratch') {
+    const gapMin = raw && Number.isFinite(Number(raw.gapMin))
+      ? clampNum(Number(raw.gapMin), 0.2, 20.0)
+      : def.gapMin;
+    const gapMaxRaw = raw && Number.isFinite(Number(raw.gapMax))
+      ? clampNum(Number(raw.gapMax), 0.2, 30.0)
+      : def.gapMax;
+    const gapMax = Math.max(gapMin, gapMaxRaw);
+    const dur = raw && Number.isFinite(Number(raw.dur)) && Number(raw.dur) > 0
+      ? clampNum(Number(raw.dur), 0.2, 5.0)
+      : def.dur;
+    return { enabled, gapMin, gapMax, dur };
+  }
+
+  if (fxId === 'board') {
+    const hasCustomOrigin = !!(raw && Array.isArray(raw.origin) && raw.origin.length >= 2
+      && Number.isFinite(Number(raw.origin[0])) && Number.isFinite(Number(raw.origin[1])));
+    const origin = hasCustomOrigin
+      ? [clampNum(Number(raw.origin[0]), 0, 1), clampNum(Number(raw.origin[1]), 0, 1)]
+      : [def.origin[0], def.origin[1]];
+    const widthScale = raw && Number.isFinite(Number(raw.widthScale)) && Number(raw.widthScale) > 0
+      ? clampNum(Number(raw.widthScale), 0.5, 2.5)
+      : def.widthScale;
+    const offsetY = raw && Number.isFinite(Number(raw.offsetY))
+      ? clampNum(Number(raw.offsetY), -200, 200)
+      : def.offsetY;
+    const fontScale = raw && Number.isFinite(Number(raw.fontScale)) && Number(raw.fontScale) > 0
+      ? clampNum(Number(raw.fontScale), 0.4, 3.0)
+      : def.fontScale;
+    return { enabled, origin, hasCustomOrigin, widthScale, offsetY, fontScale };
+  }
 
   if (fxId === 'dust') {
     const offRaw = raw && Array.isArray(raw.offset) && raw.offset.length >= 2

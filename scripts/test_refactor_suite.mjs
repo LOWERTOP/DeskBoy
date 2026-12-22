@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.34');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.35');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -1931,6 +1931,96 @@ test('Dev.34 Hotfix：drawSeatPreview tSec 运行时冒烟与 4 项 P1/P2 收口
   assert.ok(html.includes('max-height: calc(100% - 24px);') && html.includes('overflow-y: auto;'), '.fx-popover 缺少 max-height/overflow-y');
   assert.ok(mainSrc.includes("CS.editMode === 'fx') setEditMode('anchor')"), 'Escape 未支持退出 fx 模式');
   assert.ok(actSrc.includes('meta.frameDur'), 'page_actions.js defFrameDur 未兜底 meta.frameDur');
+});
+
+test('Phase B3：effects.board 与 effects.scratch 参数化、双画布冒烟与 Dev.34 P2 清理', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const { execFileSync } = await import('node:child_process');
+  const fl = await import(pathToFileURL(path.join(root, 'src/js/shared/frame_layout.js')).href);
+
+  // 1) board 默认值、自定义覆盖与边界限幅
+  const bDef = fl.resolveFxConfig(undefined, 'board');
+  assert.equal(bDef.enabled, true);
+  assert.equal(bDef.hasCustomOrigin, false);
+  assert.equal(bDef.widthScale, 1.0);
+  assert.equal(bDef.offsetY, 0);
+  assert.equal(bDef.fontScale, 1.0);
+
+  const bOv = fl.resolveFxConfig({
+    board: { enabled: false, origin: [1.8, -0.2], widthScale: 9, offsetY: -999, fontScale: 0.1 },
+  }, 'board');
+  assert.equal(bOv.enabled, false);
+  assert.equal(bOv.hasCustomOrigin, true);
+  assert.deepEqual(bOv.origin, [1, 0]);
+  assert.equal(bOv.widthScale, 2.5);
+  assert.equal(bOv.offsetY, -200);
+  assert.equal(bOv.fontScale, 0.4);
+
+  // 2) scratch 默认值、覆盖与 gapMin <= gapMax 约束
+  const sDef = fl.resolveFxConfig(undefined, 'scratch');
+  assert.equal(sDef.enabled, true);
+  assert.equal(sDef.gapMin, 1.8);
+  assert.equal(sDef.gapMax, 3.2);
+  assert.equal(sDef.dur, 1.0);
+
+  const sOv = fl.resolveFxConfig({
+    scratch: { enabled: true, gapMin: 5.0, gapMax: 2.0, dur: 9.0 },
+  }, 'scratch');
+  assert.equal(sOv.gapMin, 5.0);
+  assert.equal(sOv.gapMax, 5.0);
+  assert.equal(sOv.dur, 5.0);
+
+  // 3) 引擎接线与 P2 清理（CRLF 兼容正则）
+  const effSrc = fs.readFileSync(path.join(root, 'src/js/engine/effects.js'), 'utf8');
+  const mmSrc = fs.readFileSync(path.join(root, 'src/js/engine/micro_motion.js'), 'utf8');
+  const fxSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/fx_ui.js'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  const histSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/history.js'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
+
+  assert.ok(effSrc.includes("this._fxCfg('board')"), 'effects.js _drawBoard 未读取 _fxCfg(board)');
+  assert.ok(mmSrc.includes("this._fxCfg('scratch')"), 'micro_motion.js _shyExtras 未读取 _fxCfg(scratch)');
+  assert.ok(fxSrc.includes("'board'") && fxSrc.includes("'scratch'"), 'fx_ui.js 缺少 board/scratch');
+  assert.ok(html.includes('id="fxBoardParams"') && html.includes('id="fxScratchParams"') && html.includes('id="btnFxJumpMicro"'), 'calibrator.html 缺少 board/scratch 控件');
+  assert.ok(histSrc.includes('syncFxPanel();'), 'history.js restoreHistorySnapshot 未调用 syncFxPanel()');
+  // Escape 监听已移出 if (moreMenu) 代码块
+  assert.ok(/if\s*\(moreMenu\)[\s\S]*?\r?\n\s*\}\r?\n\s*document\.addEventListener\('keydown',\s*e\s*=>\s*\{\r?\n\s*if\s*\(e\.key === 'Escape' && CS\.editMode === 'fx'\)/.test(mainSrc), 'Escape 监听未移出 if (moreMenu)');
+
+  // 4) 独立子进程真实执行 drawSeatPreview() 渲染启用了 board 的动作（验证零 ReferenceError）
+  const smokeCode = `
+    const noop = () => {};
+    const makeCtx = () => ({
+      save: noop, restore: noop, setTransform: noop, clearRect: noop, fillRect: noop,
+      beginPath: noop, moveTo: noop, lineTo: noop, closePath: noop, stroke: noop, fill: noop,
+      arc: noop, ellipse: noop, roundRect: noop, translate: noop, rotate: noop, scale: noop,
+      drawImage: noop, strokeText: noop, fillText: noop, measureText: () => ({ width: 80 }),
+      setLineDash: noop, fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1, font: '',
+      textAlign: '', textBaseline: '', imageSmoothingEnabled: true,
+    });
+    const makeEl = () => ({
+      width: 380, height: 452, clientWidth: 380, clientHeight: 452,
+      scrollWidth: 380, scrollHeight: 452, scrollLeft: 0, scrollTop: 0,
+      style: {}, dataset: {}, innerHTML: '',
+      classList: { add: noop, remove: noop, toggle: noop },
+      getContext: makeCtx, getBoundingClientRect: () => ({ left: 0, top: 0, width: 380, height: 452 }),
+      querySelector: () => makeEl(), querySelectorAll: () => [], addEventListener: noop, appendChild: noop, removeChild: noop,
+    });
+    const els = new Map();
+    globalThis.document = { getElementById: id => { if (!els.has(id)) els.set(id, makeEl()); return els.get(id); }, createElement: makeEl, querySelector: () => null, querySelectorAll: () => [], addEventListener: noop, removeEventListener: noop };
+    globalThis.localStorage = { getItem: () => null, setItem: noop, removeItem: noop };
+    globalThis.location = { href: 'http://localhost/calibrator.html', search: '', pathname: '/calibrator.html' };
+    Object.defineProperty(globalThis, 'navigator', { value: { platform: 'Win32', userAgent: 'mock' }, configurable: true });
+    globalThis.Image = class MockImage { constructor() { this.naturalWidth = 100; this.naturalHeight = 100; this.width = 100; this.height = 100; this.complete = true; this.onload = null; this.onerror = null; } set src(_v) { if (this.onload) queueMicrotask(() => this.onload()); } };
+    globalThis.window = { devicePixelRatio: 1, addEventListener: noop, removeEventListener: noop, requestAnimationFrame: noop, cancelAnimationFrame: noop, localStorage: globalThis.localStorage };
+    const { CS } = await import(${JSON.stringify(pathToFileURL(path.join(root, 'src/js/calibrator/state.js')).href)});
+    const { drawSeatPreview } = await import(${JSON.stringify(pathToFileURL(path.join(root, 'src/js/calibrator/renderer.js')).href)});
+    const testAct = { id: 'sign', label: '举牌', frames: [{ file: 'sign.png', dur: 0.24 }], effects: { board: { enabled: true, origin: [0.5, 0.08], widthScale: 1.2, offsetY: -4, fontScale: 1.1 } } };
+    CS.curSpec = { id: 'mock', name: 'mock', canvas: { width: 472, height: 525, anchorX: 236, anchorY: 446 }, bindings: {}, actions: [testAct], actionMap: new Map([['sign', testAct]]), blobMap: new Map() };
+    CS.curActId = 'sign'; CS.curVariant = ''; CS.ghostOn = false; CS.animOn = false;
+    await drawSeatPreview();
+    process.exit(0);
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', smokeCode], { stdio: 'inherit' });
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);
