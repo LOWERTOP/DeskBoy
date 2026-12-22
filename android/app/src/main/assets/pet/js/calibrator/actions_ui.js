@@ -2,6 +2,7 @@
 import { bridge } from '../bridge.js';
 import { BUILTIN_DAZHUANG, BINDING_SLOTS, resolveAssetUrls } from '../character.js';
 import { computeAutoFit } from '../matting.js';
+import { resolveFrameCoordIdx } from '../shared/frame_layout.js';
 import { CS, assetKey, clamp, currentVariantLabel, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, effectiveProjectile, ensureWritableFrameParams, escHtml, frameMatteMap, isMultiVariantSpec, pendingRawBlobs, registry, sanitizeId, sessionChars, setBlobMapUrl, setToast, syncSkinFramesDelete, syncSkinFramesSwap, variantOverride , $ } from './state.js';
 import { assetRootFor, getActionMedia, getRawActionMedia, loadMatteStateForCurrentFrame, normalizeUploadedStaticProxy, syncMatteStatusBadge } from './media.js';
 import { fitZoomToView, markDirtyAndScheduleAutoSave, syncCanvasInputs, updateExportBox, updateSaveUI } from './history.js';
@@ -233,7 +234,9 @@ export function refreshFrameSelectorUI(act, rawCount = 0) {
   const fc = $('frameCtrl');
   const sel = $('frameSelect');
   const delBtn = $('btnDelFrame');
-  const count = Math.max(act ? act.frames.length : 0, rawCount || 0);
+  const syncBtn = $('btnSyncFrames');
+  const cfgCount = act && Array.isArray(act.frames) ? act.frames.length : 0;
+  const count = Math.max(cfgCount, rawCount || 0);
   if (act && count > 1) {
     fc.style.display = 'flex';
     sel.innerHTML = Array.from({ length: count }, (_, i) =>
@@ -241,10 +244,21 @@ export function refreshFrameSelectorUI(act, rawCount = 0) {
     CS.curFrameIdx = clamp(CS.curFrameIdx, 0, count - 1);
     sel.value = String(CS.curFrameIdx);
     if (delBtn) delBtn.style.display = 'inline-block';
+    if (syncBtn) {
+      const singleFileAnim = cfgCount <= 1;
+      syncBtn.disabled = singleFileAnim;
+      syncBtn.title = singleFileAnim
+        ? '单文件动图全部帧共用第 0 帧锚点与显示尺寸，无需同步'
+        : '把当前帧的 ax/ay/s 同步到本动作所有帧（跨坐标系自动换算）';
+    }
   } else {
     fc.style.display = 'none';
     CS.curFrameIdx = 0;
     if (delBtn) delBtn.style.display = 'none';
+    if (syncBtn) {
+      syncBtn.disabled = false;
+      syncBtn.title = '把当前帧的 ax/ay/s 同步到本动作所有帧（跨坐标系自动换算）';
+    }
   }
 }
 
@@ -306,9 +320,10 @@ export async function setEditMode(m) {
 export async function syncInputs() {
   const act = CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
-  const f = effectiveFrameParams(act, CS.curFrameIdx);
   const media = await getActionMedia(CS.curSpec, CS.curVariant, act);
   const mf = media[Math.min(CS.curFrameIdx, media.length - 1)];
+  const coordIdx = resolveFrameCoordIdx(media, CS.curFrameIdx, act.frames.length);
+  const f = effectiveFrameParams(act, coordIdx);
   if (mf) $('imgSizeBadge').textContent = `原图 ${mf.w}×${mf.h}`;
 
   if ((!Number.isFinite(f.ax) || !Number.isFinite(f.ay) || !Number.isFinite(f.s)) && mf) {

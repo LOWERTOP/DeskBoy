@@ -3,6 +3,7 @@ import { bridge } from '../bridge.js';
 import { decodeBlobMedia } from '../anim_decoder.js';
 import { sourceToCanvas, computeOpaqueBounds, computeAutoFit, analyzeBackground, removeBackground, canvasToPngBytes } from '../matting.js';
 import { normDeg } from '../shared/math.js';
+import { computeSyncedFrameParams, resolveFrameCoordIdx } from '../shared/frame_layout.js';
 import { MAX_EYE_BOXES, MAX_EYE_GROUPS, eyeBoxGroup, nextAutoEyeGroup } from '../eyes.js';
 import { isMicroFxMode, isMicroTriggeredFxMode } from '../shared/micro_fx.js';
 import { CS, IMAGE_EXT_RE, assetKey, clamp, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, ensureWritableFrameParams, frameKey, frameMatteMap, hexToRgb, isMultiVariantSpec, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, rgbToHex, sanitizeId, sessionChars, setBlobMapUrl, setToast, setWritableGrabPoint, syncSkinFramesDelete, variantOverride , $ , refreshLivePetScale } from './state.js';
@@ -266,7 +267,8 @@ export async function applyPointClick(px, py, isDown, ev = null) {
     const mf = media[Math.min(CS.curFrameIdx, media.length - 1)];
     if (mf && isDown) {
       const hit = hitTestBoxes(px, py, act, mf);
-      const f0 = effectiveFrameParams(act, CS.curFrameIdx);
+      const coordIdx = resolveFrameCoordIdx(media, CS.curFrameIdx, act.frames.length);
+      const f0 = effectiveFrameParams(act, coordIdx);
       const grab = effectiveGrabPoint(act);
       const near = (pt) => pt && Math.hypot(px - pt.x, py - pt.y) <= 12 / editorK();
       const anchorPt = (Number.isFinite(f0.ax) && Number.isFinite(f0.ay)) ? { x: f0.ax, y: f0.ay } : null;
@@ -299,7 +301,9 @@ export async function applyPointClick(px, py, isDown, ev = null) {
   if (CS.editMode === 'grab') {
     setWritableGrabPoint(act, { x: Math.round(px), y: Math.round(py) });
   } else {
-    const f = ensureWritableFrameParams(act, CS.curFrameIdx);
+    const dragMedia = await getActionMedia(CS.curSpec, CS.curVariant, act);
+    const coordIdx = resolveFrameCoordIdx(dragMedia, CS.curFrameIdx, act.frames.length);
+    const f = ensureWritableFrameParams(act, coordIdx);
     f.ax = Math.round(px);
     f.ay = Math.round(py);
   }
@@ -581,7 +585,7 @@ $('inAx').addEventListener('input', () => {
     const cur = effectiveGrabPoint(act) || { x: 0, y: 0 };
     setWritableGrabPoint(act, { x: v, y: cur.y });
   } else {
-    ensureWritableFrameParams(act, CS.curFrameIdx).ax = v;
+    ensureWritableFrameParams(act, act.frames.length <= 1 ? 0 : CS.curFrameIdx).ax = v;
   }
   refreshListRow(CS.curActId); scheduleDraw(); markDirtyAndScheduleAutoSave({ historyKey: 'in_ax' });
 });
@@ -597,7 +601,7 @@ $('inAy').addEventListener('input', () => {
     const cur = effectiveGrabPoint(act) || { x: 0, y: 0 };
     setWritableGrabPoint(act, { x: cur.x, y: v });
   } else {
-    ensureWritableFrameParams(act, CS.curFrameIdx).ay = v;
+    ensureWritableFrameParams(act, act.frames.length <= 1 ? 0 : CS.curFrameIdx).ay = v;
   }
   refreshListRow(CS.curActId); scheduleDraw(); markDirtyAndScheduleAutoSave({ historyKey: 'in_ay' });
 });
@@ -1211,15 +1215,25 @@ $('frameSelect').onchange = async () => {
   drawPreviews();
 };
 
-$('btnSyncFrames').onclick = () => {
+$('btnSyncFrames').onclick = async () => {
   const act = CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
   if (!Array.isArray(act.frames) || act.frames.length <= 1) {
-    setToast('当前动作仅 1 帧，无需同步');
+    setToast('单文件动图全部帧共用第 0 帧锚点与显示尺寸，无需同步');
     return;
   }
-  const srcIdx = CS.curFrameIdx;
+  const media = await getActionMedia(CS.curSpec, CS.curVariant, act);
+  const sizeByFrameIdx = new Map();
+  for (let mi = 0; mi < media.length; mi++) {
+    const item = media[mi];
+    const fi = Number.isInteger(item && item.sourceFrameIdx) ? item.sourceFrameIdx : mi;
+    if (!sizeByFrameIdx.has(fi) && item && item.w > 0 && item.h > 0) {
+      sizeByFrameIdx.set(fi, { w: item.w, h: item.h });
+    }
+  }
+  const srcIdx = resolveFrameCoordIdx(media, CS.curFrameIdx, act.frames.length);
   const f = effectiveFrameParams(act, srcIdx);
+  const srcSize = sizeByFrameIdx.get(srcIdx) || null;
   const syncAx = Number.isFinite(Number(f.ax)) ? Math.round(Number(f.ax)) : null;
   const syncAy = Number.isFinite(Number(f.ay)) ? Math.round(Number(f.ay)) : null;
   const syncS = (Number.isFinite(Number(f.s)) && Number(f.s) > 0) ? Number(f.s) : null;
@@ -1227,25 +1241,40 @@ $('btnSyncFrames').onclick = () => {
     setToast('当前帧暂无有效锚点或尺寸可同步', true);
     return;
   }
+  let convertedCount = 0;
+  for (let i = 0; i < act.frames.length; i++) {
+    if (i === srcIdx) continue;
+    const dstSize = sizeByFrameIdx.get(i) || srcSize;
+    if (computeSyncedFrameParams({ ax: syncAx, ay: syncAy, s: syncS }, srcSize, dstSize).converted) {
+      convertedCount++;
+    }
+  }
   const axTxt = syncAx !== null ? syncAx : '—';
   const ayTxt = syncAy !== null ? syncAy : '—';
   const sTxt = syncS !== null ? syncS : '—';
+  const convHint = convertedCount > 0
+    ? `<br>其中 <b>${convertedCount}</b> 帧画布尺寸/坐标系不同（如 refSize 与 768 代理图），将自动按比例换算并保持目标帧坐标系不变。`
+    : '';
   openConfirmDialog({
     title: '确认同步到全部帧',
-    html: `将把当前帧（第 <b>${srcIdx + 1}</b> 帧）的锚点 <b>(${axTxt}, ${ayTxt})</b> 与显示尺寸 <b>${sTxt}</b> 同步到「<b>${escHtml(act.label || act.id)}</b>」的全部 <b>${act.frames.length}</b> 帧。<br>此操作会覆盖其他帧原有的定位参数，确定继续吗？`,
+    html: `将把当前帧（第 <b>${srcIdx + 1}</b> 帧）的锚点 <b>(${axTxt}, ${ayTxt})</b> 与显示尺寸 <b>${sTxt}</b> 同步到「<b>${escHtml(act.label || act.id)}</b>」的全部 <b>${act.frames.length}</b> 帧。${convHint}<br>此操作会覆盖其他帧原有的定位参数，确定继续吗？`,
     onConfirm: async () => {
       for (let i = 0; i < act.frames.length; i++) {
         const slot = ensureWritableFrameParams(act, i);
-        if (syncAx !== null) slot.ax = syncAx;
-        if (syncAy !== null) slot.ay = syncAy;
-        if (syncS !== null) slot.s = syncS;
+        const dstSize = sizeByFrameIdx.get(i) || srcSize;
+        const synced = computeSyncedFrameParams({ ax: syncAx, ay: syncAy, s: syncS }, srcSize, dstSize);
+        if (synced.ax !== null) slot.ax = synced.ax;
+        if (synced.ay !== null) slot.ay = synced.ay;
+        if (synced.s !== null) slot.s = synced.s;
       }
       markDirtyAndScheduleAutoSave();
       refreshListRow(CS.curActId);
       await syncInputs();
       await drawEditor();
       drawPreviews();
-      setToast('已把当前帧锚点与显示尺寸同步到本动作全部帧');
+      setToast(convertedCount > 0
+        ? `已同步全部 ${act.frames.length} 帧（其中 ${convertedCount} 帧已跨坐标系换算）`
+        : '已把当前帧锚点与显示尺寸同步到本动作全部帧');
     }
   });
 };

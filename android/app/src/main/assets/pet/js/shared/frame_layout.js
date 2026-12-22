@@ -293,3 +293,42 @@ export function resolveFxConfig(effects, fxId) {
 
   return { enabled, origin, hasCustomOrigin, scale, speed, fontScale };
 }
+
+/**
+ * 将媒体帧索引解析为配置帧索引（sourceFrameIdx），避免单文件多帧 WebP/GIF 或混合动作错位。
+ */
+export function resolveFrameCoordIdx(mediaList, curFrameIdx, actFramesLen = 0) {
+  const idx = Math.max(0, Math.floor(Number(curFrameIdx) || 0));
+  if (Array.isArray(mediaList) && mediaList.length) {
+    const item = mediaList[Math.min(idx, mediaList.length - 1)];
+    if (item && Number.isInteger(item.sourceFrameIdx) && item.sourceFrameIdx >= 0) {
+      return item.sourceFrameIdx;
+    }
+  }
+  if (Number.isInteger(actFramesLen) && actFramesLen > 0) {
+    return Math.min(idx, actFramesLen - 1);
+  }
+  return idx;
+}
+
+/**
+ * 将源帧锚点 (ax, ay) 与显示缩放 s 换算到目标帧的有效坐标系（保留目标帧自身的 noLegacyRef/proxySize/refSize）。
+ * 同尺寸画布直接拷贝；跨坐标系（如 refSize:[426,517] 与 proxySize:768）按比例映射锚点并保持视觉高度一致。
+ */
+export function computeSyncedFrameParams(srcParams, srcSize, dstSize) {
+  const srcAx = Number.isFinite(Number(srcParams && srcParams.ax)) ? Number(srcParams.ax) : null;
+  const srcAy = Number.isFinite(Number(srcParams && srcParams.ay)) ? Number(srcParams.ay) : null;
+  const srcS = (srcParams && Number.isFinite(Number(srcParams.s)) && Number(srcParams.s) > 0)
+    ? Number(srcParams.s) : null;
+  const sw = srcSize && Number.isFinite(Number(srcSize.w)) ? Number(srcSize.w) : 0;
+  const sh = srcSize && Number.isFinite(Number(srcSize.h)) ? Number(srcSize.h) : 0;
+  const dw = dstSize && Number.isFinite(Number(dstSize.w)) ? Number(dstSize.w) : 0;
+  const dh = dstSize && Number.isFinite(Number(dstSize.h)) ? Number(dstSize.h) : 0;
+  const sameSize = !(sw > 0 && sh > 0 && dw > 0 && dh > 0) || (sw === dw && sh === dh);
+  return {
+    ax: srcAx !== null ? Math.round(sameSize ? srcAx : (srcAx / sw) * dw) : null,
+    ay: srcAy !== null ? Math.round(sameSize ? srcAy : (srcAy / sh) * dh) : null,
+    s: srcS !== null ? Math.round((sameSize ? srcS : srcS * (sh / dh)) * 10000) / 10000 : null,
+    converted: !sameSize
+  };
+}
