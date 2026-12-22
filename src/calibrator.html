@@ -430,19 +430,31 @@
   #editCanvas.panning { cursor: grabbing !important; }
   #editCanvas.eyedropper { cursor: copy; }
   #editCanvas.hole { cursor: cell; }
+  /* 状态栏固定单行高度：窗口变窄/信息变长时只省略文字，绝不换行挤压画布 */
   .statusbar {
-    min-height: 28px;
+    height: 28px;
+    flex: 0 0 28px;
     padding: 4px 14px;
     background: var(--panel);
     border-top: 1px solid var(--border);
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
     justify-content: space-between;
     gap: 4px 12px;
     font-size: 12px;
     color: var(--muted);
+    overflow: hidden;
+    white-space: nowrap;
   }
+  .statusbar > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #hoverInfo { flex: 0 1 auto; }
+  .statusbar > span:last-child { flex: 1 1 auto; text-align: right; }
 
   .preview-pane {
     background: var(--panel);
@@ -1170,7 +1182,7 @@
           <button id="btnPrevFrame" class="btn-step" title="上一帧">‹</button>
           <select id="frameSelect"></select>
           <button id="btnNextFrame" class="btn-step" title="下一帧">›</button>
-          <button id="btnSyncFrames" title="把当前帧的 ax/ay/s 同步到本动作所有帧">同步</button>
+          <button id="btnSyncFrames" title="点击后把当前帧的 ax/ay/s 一次性同步到本动作所有帧；同步后仍可单帧修改">同步</button>
         </div>
         <div class="tb-group">
           <button id="modeAnchor" class="active" title="拖动青色着地锚点（图不动，锚点跟鼠标动）">锚点</button>

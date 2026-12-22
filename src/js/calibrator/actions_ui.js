@@ -249,7 +249,7 @@ export function refreshFrameSelectorUI(act, rawCount = 0) {
       syncBtn.disabled = singleFileAnim;
       syncBtn.title = singleFileAnim
         ? '单文件动图全部帧共用第 0 帧锚点与显示尺寸，无需同步'
-        : '把当前帧的 ax/ay/s 同步到本动作所有帧（跨坐标系自动换算）';
+        : '点击后把当前帧的 ax/ay/s 一次性同步到本动作所有帧（跨坐标系自动换算）；同步后仍可单帧修改';
     }
   } else {
     fc.style.display = 'none';
@@ -257,7 +257,7 @@ export function refreshFrameSelectorUI(act, rawCount = 0) {
     if (delBtn) delBtn.style.display = 'none';
     if (syncBtn) {
       syncBtn.disabled = false;
-      syncBtn.title = '把当前帧的 ax/ay/s 同步到本动作所有帧（跨坐标系自动换算）';
+      syncBtn.title = '点击后把当前帧的 ax/ay/s 一次性同步到本动作所有帧（跨坐标系自动换算）；同步后仍可单帧修改';
     }
   }
 }

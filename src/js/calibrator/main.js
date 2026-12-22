@@ -3,7 +3,7 @@ import { bridge } from '../bridge.js';
 import { decodeBlobMedia } from '../anim_decoder.js';
 import { sourceToCanvas, computeOpaqueBounds, computeAutoFit, analyzeBackground, removeBackground, canvasToPngBytes } from '../matting.js';
 import { normDeg } from '../shared/math.js';
-import { computeSyncedFrameParams, resolveFrameCoordIdx } from '../shared/frame_layout.js';
+import { computeSyncedAnchorParams, computeSyncedFrameParams, resolveFrameCoordIdx } from '../shared/frame_layout.js';
 import { MAX_EYE_BOXES, MAX_EYE_GROUPS, eyeBoxGroup, nextAutoEyeGroup } from '../eyes.js';
 import { isMicroFxMode, isMicroTriggeredFxMode } from '../shared/micro_fx.js';
 import { CS, IMAGE_EXT_RE, assetKey, clamp, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, ensureWritableFrameParams, frameKey, frameMatteMap, hexToRgb, isMultiVariantSpec, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, rgbToHex, sanitizeId, sessionChars, setBlobMapUrl, setToast, setWritableGrabPoint, syncSkinFramesDelete, variantOverride , $ , refreshLivePetScale } from './state.js';
@@ -1257,15 +1257,17 @@ $('btnSyncFrames').onclick = async () => {
     : '';
   openConfirmDialog({
     title: '确认同步到全部帧',
-    html: `将把当前帧（第 <b>${srcIdx + 1}</b> 帧）的锚点 <b>(${axTxt}, ${ayTxt})</b> 与显示尺寸 <b>${sTxt}</b> 同步到「<b>${escHtml(act.label || act.id)}</b>」的全部 <b>${act.frames.length}</b> 帧。${convHint}<br>此操作会覆盖其他帧原有的定位参数，确定继续吗？`,
+    html: `将把当前帧（第 <b>${srcIdx + 1}</b> 帧）的锚点 <b>(${axTxt}, ${ayTxt})</b> 与显示尺寸 <b>${sTxt}</b> 同步到「<b>${escHtml(act.label || act.id)}</b>」的全部 <b>${act.frames.length}</b> 帧。${convHint}<br>只同步一次，覆盖其他帧定位参数；同步后各帧仍可单独修改，不会自动跟随。确定吗？`,
     onConfirm: async () => {
+      const dstSizes = act.frames.map((_, i) => sizeByFrameIdx.get(i) || srcSize);
+      const anchors = computeSyncedAnchorParams(syncAx, syncAy, srcSize, dstSizes);
       for (let i = 0; i < act.frames.length; i++) {
         const slot = ensureWritableFrameParams(act, i);
-        const dstSize = sizeByFrameIdx.get(i) || srcSize;
-        const synced = computeSyncedFrameParams({ ax: syncAx, ay: syncAy, s: syncS }, srcSize, dstSize);
+        const synced = anchors[i];
+        const syncedS = computeSyncedFrameParams({ s: syncS }, srcSize, dstSizes[i]).s;
         if (synced.ax !== null) slot.ax = synced.ax;
         if (synced.ay !== null) slot.ay = synced.ay;
-        if (synced.s !== null) slot.s = synced.s;
+        if (syncedS !== null) slot.s = syncedS;
       }
       markDirtyAndScheduleAutoSave();
       refreshListRow(CS.curActId);
