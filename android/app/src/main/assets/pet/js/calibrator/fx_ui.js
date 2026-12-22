@@ -1,6 +1,6 @@
 // 角色助手：内置纯叠加层特效（zzz / dizzy / typingBubbles / notes / dust）浮层编辑与双画布实时预览
 import { clamp } from '../shared/math.js';
-import { FX_DEFAULTS, resolveFxConfig } from '../shared/frame_layout.js';
+import { FX_DEFAULTS, notesGroupCentroid, resolveFxConfig } from '../shared/frame_layout.js';
 import { FONT_STACK, NOTE_COLORS, NOTE_GLYPHS } from '../engine/constants.js';
 import { CS, $ } from './state.js';
 import { markDirtyAndScheduleAutoSave } from './history.js';
@@ -21,8 +21,8 @@ const FX_FRAME_MIN_MS = 33; // ~30fps 预览节流，避免高频异步 drawEdit
 let _fxRaf = 0;
 let _fxLastTickMs = 0;
 let _fxFramePending = false;
-let _fxActiveNoteIdx = 0;
 let _fxDragging = false;
+let _fxDragStart = null;
 
 export function getSelectedFxId() {
   if (!CS.selectedFxId || !FX_DEFAULTS[CS.selectedFxId]) CS.selectedFxId = 'zzz';
@@ -67,7 +67,14 @@ export function getFxViewportTransform(editorView, editorCam, cv) {
   const ch = Math.max(1, (cv && cv.height) || 525);
   const anchorX = Number.isFinite(cv && cv.anchorX) ? Number(cv.anchorX) : cw * 0.5;
   const anchorY = Number.isFinite(cv && cv.anchorY) ? Number(cv.anchorY) : ch * 0.85;
-  const k = Math.max(0.05, (editorView && Number.isFinite(editorView.rawK)) ? editorView.rawK : ((editorView && Number.isFinite(editorView.k)) ? editorView.k : 1));
+  const rawK = (editorView && Number.isFinite(editorView.rawK))
+    ? editorView.rawK
+    : ((editorView && Number.isFinite(editorView.k))
+      ? editorView.k / Math.max(0.5, (editorView && Number.isFinite(editorView.dpr)) ? editorView.dpr : 1)
+      : 1);
+  const fs = (editorView && Number.isFinite(editorView.fs) && editorView.fs > 0) ? editorView.fs : 1;
+  // 角色画布缩放因子 = rawK / fs (= zoomVal)，与运行时 CW×CH 锚点空间严格 1:1 对齐
+  const k = Math.max(0.01, rawK / fs);
   const vw = (editorCam && Number.isFinite(editorCam.vw)) ? editorCam.vw : cw;
   const vh = (editorCam && Number.isFinite(editorCam.vh)) ? editorCam.vh : ch;
   const panX = (editorCam && Number.isFinite(editorCam.panX)) ? editorCam.panX : 0;
@@ -76,6 +83,8 @@ export function getFxViewportTransform(editorView, editorCam, cv) {
   const oy = (editorView && Number.isFinite(editorView.oy)) ? editorView.oy : (vh * 0.5 + panY);
   return {
     k,
+    rawK,
+    fs,
     cw,
     ch,
     anchorX,
@@ -94,15 +103,15 @@ export function fxNormToCanvasPt(nx, ny, editorView, editorCam, cv) {
 
 export function fxCanvasPtToNorm(px, py, editorView, editorCam, cv) {
   const t = getFxViewportTransform(editorView, editorCam, cv);
-  const nx = clamp((px - t.left) / (t.cw * t.k), 0, 1);
-  const ny = clamp((py - t.top) / (t.ch * t.k), 0, 1);
+  const nx = clamp((px - t.left) / (t.cw * t.k), -5, 5);
+  const ny = clamp((py - t.top) / (t.ch * t.k), -5, 5);
   return [Number(nx.toFixed(3)), Number(ny.toFixed(3))];
 }
 
 export function fxDustOffsetFromCanvasPt(px, py, editorView, editorCam, cv) {
   const t = getFxViewportTransform(editorView, editorCam, cv);
-  const dx = Math.round(clamp((px - t.ox) / t.k, -400, 400));
-  const dy = Math.round(clamp((py - t.oy) / t.k, -400, 400));
+  const dx = Math.round(clamp((px - t.ox) / t.k, -2000, 2000));
+  const dy = Math.round(clamp((py - t.oy) / t.k, -2000, 2000));
   return [dx, dy];
 }
 
@@ -214,8 +223,15 @@ export function renderFxEffect(ctx, fxId, cfg, now, transform, showHandles = fal
     if (showHandles) drawFxHandle(ctx, bx, by, FX_LABELS[fxId]);
   } else if (fxId === 'notes') {
     const life = 2.1 / cfg.speed;
+    const center = Array.isArray(cfg.origin) ? cfg.origin : notesGroupCentroid(cfg.spots);
+    const [gx, gy] = toPt(center[0], center[1]);
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     cfg.spots.forEach((sp, i) => {
       const [nx, ny] = toPt(sp[0], sp[1]);
+      if (nx < minX) minX = nx;
+      if (nx > maxX) maxX = nx;
+      if (ny < minY) minY = ny;
+      if (ny > maxY) maxY = ny;
       if (cfg.enabled) {
         const p = ((now / life) + i / cfg.spots.length) % 1;
         const alpha = p < 0.15 ? p / 0.15 : 1 - (p - 0.15) / 0.85;
@@ -228,8 +244,20 @@ export function renderFxEffect(ctx, fxId, cfg, now, transform, showHandles = fal
         ctx.textBaseline = 'middle';
         ctx.fillText(NOTE_GLYPHS[i % NOTE_GLYPHS.length], nx + Math.sin(p * Math.PI * 3.2) * 6 * es, ny - p * 46 * es);
       }
-      if (showHandles) drawFxHandle(ctx, nx, ny, i === activeNoteIdx ? `音符#${i + 1}` : `#${i + 1}`, i === activeNoteIdx);
     });
+    if (showHandles) {
+      if (Number.isFinite(minX) && Number.isFinite(maxX)) {
+        const pad = Math.max(14, 24 * k * cfg.scale);
+        ctx.save();
+        ctx.globalAlpha = 0.65;
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([5, 4]);
+        ctx.strokeRect(minX - pad, minY - pad, (maxX - minX) + pad * 2, (maxY - minY) + pad * 2);
+        ctx.restore();
+      }
+      drawFxHandle(ctx, gx, gy, FX_LABELS[fxId]);
+    }
   } else if (fxId === 'dust') {
     const fx = ox + cfg.offset[0] * k;
     const fy = oy + cfg.offset[1] * k;
@@ -279,7 +307,21 @@ export function renderFxEffect(ctx, fxId, cfg, now, transform, showHandles = fal
       ctx.textBaseline = 'middle';
       ctx.fillText(text, x + bw / 2, y + bh / 2);
     }
-    if (showHandles) drawFxHandle(ctx, bx, anchorY, FX_LABELS[fxId]);
+    if (showHandles) {
+      const refPx = Math.max(10, Math.round(24 * k * cfg.fontScale));
+      const refPad = Math.max(6, refPx * 0.65);
+      ctx.font = `600 ${refPx}px ${FONT_STACK}`;
+      const refW = Math.max(Math.max(48, 120 * k * cfg.widthScale), ctx.measureText('提醒：喝水休息').width + refPad * 2);
+      const refH = Math.round(refPx * 1.5 + refPad * 1.4);
+      ctx.save();
+      ctx.globalAlpha = 0.55;
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(bx - refW / 2, anchorY - refH, refW, refH);
+      ctx.restore();
+      drawFxHandle(ctx, bx, anchorY, FX_LABELS[fxId]);
+    }
   } else if (fxId === 'scratch' && showHandles) {
     ctx.globalAlpha = 0.9;
     ctx.font = `600 12px ${FONT_STACK}`;
@@ -306,7 +348,7 @@ export function drawFxOverlay(ctx) {
 
   ctx.save();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  renderFxEffect(ctx, fxId, cfg, now, vt, true, _fxActiveNoteIdx);
+  renderFxEffect(ctx, fxId, cfg, now, vt, true, 0);
   ctx.restore();
 }
 
@@ -356,7 +398,6 @@ export function syncFxPanel() {
     pillsWrap.querySelectorAll('[data-fx-id]').forEach(btn => {
       btn.addEventListener('click', () => {
         CS.selectedFxId = btn.dataset.fxId;
-        _fxActiveNoteIdx = 0;
         syncFxPanel();
         drawEditor();
         if (CS.previewTab === 'seat') drawSeatPreview();
@@ -374,11 +415,11 @@ export function syncFxPanel() {
     toggleBtn.classList.toggle('is-on', status === 'on');
     toggleBtn.classList.toggle('is-off', status === 'off');
     toggleBtn.classList.toggle('is-default', status === 'default');
-    toggleBtn.textContent = status === 'off' ? '当前：已关闭' : (status === 'on' ? '当前：已启用' : '默认：未配置（点此启用）');
+    toggleBtn.textContent = status === 'off' ? '已关闭（点击启用）' : (status === 'on' ? '已启用（点击关闭）' : '启用此特效');
   }
 
   const addBtn = $('btnFxAdd');
-  if (addBtn) addBtn.style.display = status === 'default' ? 'inline-flex' : 'none';
+  if (addBtn) addBtn.style.display = 'none';
 
   const resetBtn = $('btnFxReset');
   if (resetBtn) resetBtn.disabled = status === 'default';
@@ -446,65 +487,61 @@ export function isFxDragging() {
 
 export function endFxDrag() {
   _fxDragging = false;
+  _fxDragStart = null;
 }
 
 function buildEffectEntry(fxId, cur, enabled) {
   if (fxId === 'scratch') {
-    const gapMin = clamp(Number(cur.gapMin) || 1.8, 0.2, 20.0);
-    const gapMax = Math.max(gapMin, clamp(Number(cur.gapMax) || 3.2, 0.2, 30.0));
-    const dur = clamp(Number(cur.dur) || 1.0, 0.2, 5.0);
+    const gapMin = clamp(Number.isFinite(Number(cur.gapMin)) ? Number(cur.gapMin) : 1.8, 0.2, 60.0);
+    const gapMax = Math.max(gapMin, clamp(Number.isFinite(Number(cur.gapMax)) ? Number(cur.gapMax) : 3.2, 0.2, 120.0));
+    const dur = clamp(Number.isFinite(Number(cur.dur)) ? Number(cur.dur) : 1.0, 0.1, 10.0);
     return { enabled, gapMin, gapMax, dur };
   }
   if (fxId === 'board') {
     return {
       enabled,
       origin: cur.origin,
-      widthScale: clamp(Number(cur.widthScale) || 1.0, 0.5, 2.5),
-      offsetY: clamp(Number(cur.offsetY) || 0, -200, 200),
-      fontScale: clamp(Number(cur.fontScale) || 1.0, 0.4, 3.0),
+      widthScale: clamp(Number.isFinite(Number(cur.widthScale)) ? Number(cur.widthScale) : 1.0, 0.2, 5.0),
+      offsetY: clamp(Number.isFinite(Number(cur.offsetY)) ? Number(cur.offsetY) : 0, -2000, 2000),
+      fontScale: clamp(Number.isFinite(Number(cur.fontScale)) ? Number(cur.fontScale) : 1.0, 0.2, 6.0),
     };
   }
   const next = {
     enabled,
-    scale: cur.scale,
-    speed: cur.speed,
+    scale: clamp(Number.isFinite(Number(cur.scale)) ? Number(cur.scale) : 1.0, 0.1, 10.0),
+    speed: clamp(Number.isFinite(Number(cur.speed)) ? Number(cur.speed) : 1.0, 0.1, 8.0),
   };
   if (fxId === 'dust') {
     next.offset = cur.offset;
   } else if (fxId === 'notes') {
-    next.spots = cur.spots;
-    next.fontScale = cur.fontScale;
+    next.origin = cur.origin || notesGroupCentroid(cur.spots);
+    next.fontScale = clamp(Number.isFinite(Number(cur.fontScale)) ? Number(cur.fontScale) : 1.0, 0.2, 6.0);
   } else {
     next.origin = cur.origin;
-    next.fontScale = cur.fontScale;
+    next.fontScale = clamp(Number.isFinite(Number(cur.fontScale)) ? Number(cur.fontScale) : 1.0, 0.2, 6.0);
   }
   return next;
 }
 
-export function handleFxPointerDown(px, py) {
+function parseNumOr(val, fallback) {
+  const n = parseFloat(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export function handleFxPointerDown(px, py, ev = null) {
   if (CS.editMode !== 'fx') return false;
   const act = getActiveAction();
   const cv = CS.curSpec && CS.curSpec.canvas;
   if (!act || !cv) return false;
   const fxId = getSelectedFxId();
   if (fxId === 'scratch') return false;
-  const cfg = resolveFxConfig(act.effects, fxId);
-  if (fxId === 'notes') {
-    let bestIdx = 0;
-    let bestDist = Infinity;
-    cfg.spots.forEach((sp, i) => {
-      const [sx, sy] = fxNormToCanvasPt(sp[0], sp[1], CS.editorView, CS.editorCam, cv);
-      const d = Math.hypot(px - sx, py - sy);
-      if (d < bestDist) { bestDist = d; bestIdx = i; }
-    });
-    _fxActiveNoteIdx = bestIdx;
-  }
   _fxDragging = true;
-  handleFxPointerMove(px, py);
+  _fxDragStart = { px, py };
+  handleFxPointerMove(px, py, ev);
   return true;
 }
 
-export function handleFxPointerMove(px, py) {
+export function handleFxPointerMove(px, py, ev = null) {
   if (!_fxDragging || CS.editMode !== 'fx') return false;
   const act = getActiveAction();
   const cv = CS.curSpec && CS.curSpec.canvas;
@@ -514,26 +551,28 @@ export function handleFxPointerMove(px, py) {
   const cur = resolveFxConfig(effects, fxId);
 
   if (fxId === 'scratch') return false;
+  let tx = px, ty = py;
+  if (ev && ev.shiftKey && _fxDragStart) {
+    if (Math.abs(px - _fxDragStart.px) >= Math.abs(py - _fxDragStart.py)) ty = _fxDragStart.py;
+    else tx = _fxDragStart.px;
+  }
   if (fxId === 'board') {
-    const [nx, ny] = fxCanvasPtToNorm(px, py, CS.editorView, CS.editorCam, cv);
+    const [nx, ny] = fxCanvasPtToNorm(tx, ty, CS.editorView, CS.editorCam, cv);
     effects.board = { enabled: cur.enabled, origin: [nx, ny], widthScale: cur.widthScale, offsetY: cur.offsetY, fontScale: cur.fontScale };
   } else if (fxId === 'dust') {
-    const [dx, dy] = fxDustOffsetFromCanvasPt(px, py, CS.editorView, CS.editorCam, cv);
+    const [dx, dy] = fxDustOffsetFromCanvasPt(tx, ty, CS.editorView, CS.editorCam, cv);
     effects.dust = { enabled: cur.enabled, offset: [dx, dy], scale: cur.scale, speed: cur.speed };
   } else if (fxId === 'notes') {
-    const [nx, ny] = fxCanvasPtToNorm(px, py, CS.editorView, CS.editorCam, cv);
-    const nextSpots = cur.spots.map(p => [p[0], p[1]]);
-    const idx = Math.max(0, Math.min(nextSpots.length - 1, _fxActiveNoteIdx));
-    nextSpots[idx] = [nx, ny];
+    const [nx, ny] = fxCanvasPtToNorm(tx, ty, CS.editorView, CS.editorCam, cv);
     effects.notes = {
       enabled: cur.enabled,
-      spots: nextSpots,
+      origin: [nx, ny],
       scale: cur.scale,
       speed: cur.speed,
       fontScale: cur.fontScale,
     };
   } else {
-    const [nx, ny] = fxCanvasPtToNorm(px, py, CS.editorView, CS.editorCam, cv);
+    const [nx, ny] = fxCanvasPtToNorm(tx, ty, CS.editorView, CS.editorCam, cv);
     effects[fxId] = {
       enabled: cur.enabled,
       origin: [nx, ny],
@@ -552,7 +591,7 @@ export function handleFxPointerMove(px, py) {
 }
 
 export function bindFxPanelControls() {
-  const commitFx = (fxId, enabledOverride = null, historyKey = `fx_param_${fxId}`) => {
+  const commitFx = (fxId, enabledOverride = null, historyKey = `fx_param_${fxId}`, syncInputs = true) => {
     const act = getActiveAction();
     if (!act) return;
     const effects = ensureActionEffects(act);
@@ -561,25 +600,25 @@ export function bindFxPanelControls() {
     const merged = fxId === 'board'
       ? {
           ...cur,
-          widthScale: clamp(parseFloat($('fxBoardWidthScale')?.value) || 1, 0.5, 2.5),
-          offsetY: clamp(parseFloat($('fxBoardOffsetY')?.value) || 0, -200, 200),
-          fontScale: clamp(parseFloat($('fxBoardFontScale')?.value) || 1, 0.4, 3.0),
+          widthScale: clamp(parseNumOr($('fxBoardWidthScale')?.value, cur.widthScale || 1), 0.2, 5.0),
+          offsetY: clamp(parseNumOr($('fxBoardOffsetY')?.value, cur.offsetY || 0), -2000, 2000),
+          fontScale: clamp(parseNumOr($('fxBoardFontScale')?.value, cur.fontScale || 1), 0.2, 6.0),
         }
       : fxId === 'scratch'
         ? {
             ...cur,
-            gapMin: clamp(parseFloat($('fxScratchGapMin')?.value) || 1.8, 0.2, 20.0),
-            gapMax: clamp(parseFloat($('fxScratchGapMax')?.value) || 3.2, 0.2, 30.0),
-            dur: clamp(parseFloat($('fxScratchDur')?.value) || 1.0, 0.2, 5.0),
+            gapMin: clamp(parseNumOr($('fxScratchGapMin')?.value, cur.gapMin ?? 1.8), 0.2, 60.0),
+            gapMax: clamp(parseNumOr($('fxScratchGapMax')?.value, cur.gapMax ?? 3.2), 0.2, 120.0),
+            dur: clamp(parseNumOr($('fxScratchDur')?.value, cur.dur ?? 1.0), 0.1, 10.0),
           }
         : {
             ...cur,
-            scale: clamp(parseFloat($('fxScale')?.value) || 1, 0.2, 4.0),
-            speed: clamp(parseFloat($('fxSpeed')?.value) || 1, 0.2, 4.0),
-            fontScale: clamp(parseFloat($('fxFontScale')?.value) || 1, 0.4, 3.0),
+            scale: clamp(parseNumOr($('fxScale')?.value, cur.scale || 1), 0.1, 10.0),
+            speed: clamp(parseNumOr($('fxSpeed')?.value, cur.speed || 1), 0.1, 8.0),
+            fontScale: clamp(parseNumOr($('fxFontScale')?.value, cur.fontScale || 1), 0.2, 6.0),
           };
     effects[fxId] = buildEffectEntry(fxId, merged, nextEnabled);
-    syncFxPanel();
+    if (syncInputs) syncFxPanel();
     markDirtyAndScheduleAutoSave({ historyKey });
     drawEditor();
     if (CS.previewTab === 'seat') drawSeatPreview();
@@ -620,9 +659,19 @@ export function bindFxPanelControls() {
   for (const id of ['fxScale', 'fxSpeed', 'fxFontScale', 'fxBoardWidthScale', 'fxBoardOffsetY', 'fxBoardFontScale', 'fxScratchGapMin', 'fxScratchGapMax', 'fxScratchDur']) {
     const el = $(id);
     if (!el) continue;
-    const handler = () => commitFx(getSelectedFxId());
-    el.addEventListener('change', handler);
-    el.addEventListener('input', handler);
+    el.addEventListener('input', () => {
+      if (el.value.trim() === '' || !Number.isFinite(parseFloat(el.value))) return;
+      commitFx(getSelectedFxId(), null, `fx_param_${getSelectedFxId()}`, false);
+    });
+    el.addEventListener('change', () => commitFx(getSelectedFxId(), null, `fx_param_${getSelectedFxId()}`, true));
+    el.addEventListener('blur', () => commitFx(getSelectedFxId(), null, `fx_param_${getSelectedFxId()}`, true));
+    el.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        commitFx(getSelectedFxId(), null, `fx_param_${getSelectedFxId()}`, true);
+        el.blur();
+      }
+    });
   }
 
   if ($('btnFxReset')) {

@@ -1308,50 +1308,50 @@
         <div class="fx-pills" id="fxPills"></div>
         <div class="fx-state-row">
           <button id="btnFxToggle" class="fx-toggle-btn is-on" title="切换当前特效在此动作上是启用还是关闭">当前：已启用</button>
-          <button id="btnFxAdd" title="将此特效显式添加到当前动作">+ 添加到当前动作</button>
+          <button id="btnFxAdd" style="display:none" title="将此特效显式添加到当前动作">+ 添加到当前动作</button>
           <button id="btnFxReset" class="danger" title="移除当前动作下此特效的自定义配置并恢复默认">移除</button>
         </div>
         <div class="fx-params" id="fxCommonParams">
           <div class="field" id="fxScaleWrap">
             <span>缩放</span>
-            <input type="number" id="fxScale" min="0.2" max="4" step="0.05" value="1">
+            <input type="number" id="fxScale" min="0.1" max="10" step="0.05" value="1">
           </div>
           <div class="field" id="fxSpeedWrap">
             <span>速度</span>
-            <input type="number" id="fxSpeed" min="0.2" max="4" step="0.05" value="1">
+            <input type="number" id="fxSpeed" min="0.1" max="8" step="0.05" value="1">
           </div>
           <div class="field" id="fxFontScaleWrap">
             <span>字号</span>
-            <input type="number" id="fxFontScale" min="0.4" max="3" step="0.05" value="1">
+            <input type="number" id="fxFontScale" min="0.2" max="6" step="0.05" value="1">
           </div>
         </div>
         <div class="fx-params" id="fxBoardParams" style="display:none">
           <div class="field">
             <span>板宽</span>
-            <input type="number" id="fxBoardWidthScale" min="0.5" max="2.5" step="0.05" value="1">
+            <input type="number" id="fxBoardWidthScale" min="0.2" max="5" step="0.05" value="1">
           </div>
           <div class="field">
             <span>竖偏</span>
-            <input type="number" id="fxBoardOffsetY" min="-200" max="200" step="2" value="0">
+            <input type="number" id="fxBoardOffsetY" min="-2000" max="2000" step="2" value="0">
           </div>
           <div class="field">
             <span>字号</span>
-            <input type="number" id="fxBoardFontScale" min="0.4" max="3" step="0.05" value="1">
+            <input type="number" id="fxBoardFontScale" min="0.2" max="6" step="0.05" value="1">
           </div>
         </div>
         <div id="fxScratchParams" style="display:none;flex-direction:column;gap:6px">
           <div class="fx-params">
             <div class="field">
               <span>最短间隔</span>
-              <input type="number" id="fxScratchGapMin" min="0.2" max="20" step="0.1" value="1.8">
+              <input type="number" id="fxScratchGapMin" min="0.2" max="60" step="0.1" value="1.8">
             </div>
             <div class="field">
               <span>最长间隔</span>
-              <input type="number" id="fxScratchGapMax" min="0.2" max="30" step="0.1" value="3.2">
+              <input type="number" id="fxScratchGapMax" min="0.2" max="120" step="0.1" value="3.2">
             </div>
             <div class="field">
               <span>持续秒</span>
-              <input type="number" id="fxScratchDur" min="0.2" max="5" step="0.1" value="1.0">
+              <input type="number" id="fxScratchDur" min="0.1" max="10" step="0.1" value="1.0">
             </div>
           </div>
           <button type="button" id="btnFxJumpMicro" title="挠头位置/范围复用「微动」框选编辑器">去「微动」编辑选区</button>

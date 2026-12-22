@@ -1350,14 +1350,15 @@ export class Engine {
     if (!this._frameSeqCache) this._frameSeqCache = new Map();
     const durOv = this.actionDurOverrides && Number(this.actionDurOverrides[this.act]);
     const durKey = (Number.isFinite(durOv) && durOv > 0) ? durOv.toFixed(3) : '';
-    const cacheKey = `${this.act}|${mode}|${frames.length}|${durKey}`;
+    const gSpeed = (Number.isFinite(this.globalFrameSpeed) && this.globalFrameSpeed > 0) ? this.globalFrameSpeed : 1.0;
+    const cacheKey = `${this.act}|${mode}|${frames.length}|${durKey}|${gSpeed.toFixed(3)}`;
     let cached = this._frameSeqCache.get(cacheKey);
     if (!cached || cached.frames !== frames) {
       const seq = frames.map((_, i) => i);
       if (mode === 'pingpong' && frames.length >= 2) {
         for (let i = frames.length - 2; i >= 1; i--) seq.push(i);
       }
-      const durs = seq.map(i => Math.max(0.02, (durKey ? durOv : (frames[i].dur || (meta && meta.frameDur) || 0.24))));
+      const durs = seq.map(i => Math.max(0.02, (durKey ? durOv : (frames[i].dur || (meta && meta.frameDur) || 0.24)) / gSpeed));
       cached = { frames, seq, durs, total: durs.reduce((a, b) => a + b, 0) };
       this._frameSeqCache.set(cacheKey, cached);
     }
@@ -1416,9 +1417,12 @@ export class Engine {
     const dwellOv = this.actionDwellOverrides && this.actionDwellOverrides[key];
     const hasDwellOv = Array.isArray(dwellOv) && dwellOv.length >= 2
       && Number.isFinite(dwellOv[0]) && Number.isFinite(dwellOv[1]) && dwellOv[0] > 0;
-    const dwellRange = hasDwellOv ? dwellOv : ((meta && meta.dwell) || DWELL);
+    const hasGlobalSwitch = Number.isFinite(this.globalSwitchMin) && Number.isFinite(this.globalSwitchMax) && this.globalSwitchMin > 0;
+    const dwellRange = hasDwellOv
+      ? dwellOv
+      : (hasGlobalSwitch ? [this.globalSwitchMin, Math.max(this.globalSwitchMin, this.globalSwitchMax)] : ((meta && meta.dwell) || DWELL));
     const isOne = meta && meta.category === 'oneshot';
-    const dflt = hasDwellOv
+    const dflt = (hasDwellOv || hasGlobalSwitch)
       ? Math.max(1.0, rand(dwellRange[0], Math.max(dwellRange[0], dwellRange[1])))
       : Math.max(3.5, rand(dwellRange[0], dwellRange[1]) * (isOne ? 0.4 : 1));
     let dwell = opts.dwell !== undefined ? opts.dwell : dflt;
@@ -1540,6 +1544,26 @@ export class Engine {
       if (playbackOverrides.weight && typeof playbackOverrides.weight === 'object') {
         this.actionWeightOverrides = { ...playbackOverrides.weight };
       }
+      if (Number.isFinite(Number(playbackOverrides.switchMin)) && Number(playbackOverrides.switchMin) > 0) {
+        this.globalSwitchMin = Number(playbackOverrides.switchMin);
+      } else if (playbackOverrides.switchMin === null) {
+        this.globalSwitchMin = null;
+      }
+      if (Number.isFinite(Number(playbackOverrides.switchMax)) && Number(playbackOverrides.switchMax) > 0) {
+        this.globalSwitchMax = Number(playbackOverrides.switchMax);
+      } else if (playbackOverrides.switchMax === null) {
+        this.globalSwitchMax = null;
+      }
+      if (Number.isFinite(Number(playbackOverrides.frameSpeed)) && Number(playbackOverrides.frameSpeed) > 0) {
+        const nextSpeed = Number(playbackOverrides.frameSpeed);
+        if (nextSpeed !== this.globalFrameSpeed) {
+          this.globalFrameSpeed = nextSpeed;
+          if (this._frameSeqCache) this._frameSeqCache.clear();
+        }
+      }
+      if (Array.isArray(playbackOverrides.signPhrases)) {
+        this.signPhrases = playbackOverrides.signPhrases.filter(Boolean);
+      }
     }
     // 新勾选的动作立即入袋（排在袋首附近尽快播到），取消勾选的移出袋
     this.shuffleBag = this.shuffleBag.filter(k => this.loopOrder.includes(k));
@@ -1598,8 +1622,8 @@ export class Engine {
     const size = Math.max(16 * (this.dpr || 1), 46 * this.effectScale() * (bCfg ? bCfg.scale : 1));
     let mx, my;
     if (bCfg && bCfg.hasCustomOrigin) {
-      mx = clamp(bCfg.origin[0] + (frac - 0.5) * 0.36, 0.1, 0.9);
-      my = clamp(bCfg.origin[1] + 0.03 * row, 0.1, 0.85);
+      mx = bCfg.origin[0] + (frac - 0.5) * 0.36;
+      my = bCfg.origin[1] + 0.03 * row;
     } else {
       [mx, my] = this._mapNormPt(typingId, 0.10 + 0.80 * frac, 0.55 + 0.03 * row);
     }
@@ -1704,7 +1728,8 @@ export class Engine {
     const boardAct = this.resolveBinding ? this.resolveBinding('remindBoard') : null;
     if (!this.remind && (this.act === 'sign' || this.act === boardAct)
       && (this.charId === 'dazhuang' || this.act === 'sign')) {
-      const idx = Math.floor(Math.max(0, now - (this.actT0 || now)) / SIGN_PHRASE_DUR) % SIGN_PHRASES.length;
+      const _phrases = (Array.isArray(this.signPhrases) && this.signPhrases.length) ? this.signPhrases : SIGN_PHRASES;
+      const idx = Math.floor(Math.max(0, now - (this.actT0 || now)) / SIGN_PHRASE_DUR) % _phrases.length;
       if (idx !== (this._lastBoardIdx ?? -1)) return true;
     }
     if (Math.abs((this.peekTilt || 0) - (this._lastPeekTilt || 0)) > 0.0005) return true;

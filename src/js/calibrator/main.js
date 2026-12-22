@@ -112,8 +112,8 @@ export async function applyPointClick(px, py, isDown, ev = null) {
     const r = c.getBoundingClientRect();
     const cx = ev.clientX - r.left;
     const cy = ev.clientY - r.top;
-    if (isDown) handleFxPointerDown(cx, cy);
-    else if (isFxDragging()) handleFxPointerMove(cx, cy);
+    if (isDown) handleFxPointerDown(cx, cy, ev);
+    else if (isFxDragging()) handleFxPointerMove(cx, cy, ev);
     return;
   }
   // 微动区域 / 眼睛范围：支持拖框新建、选中、平移、8角缩放、顶部旋转手柄
@@ -160,8 +160,12 @@ export async function applyPointClick(px, py, isDown, ev = null) {
     }
     const { startOBB, target } = CS.boxInteract;
     if (CS.boxInteract.op === 'move') {
-      const dx = px - CS.boxInteract.startPx;
-      const dy = py - CS.boxInteract.startPy;
+      let dx = px - CS.boxInteract.startPx;
+      let dy = py - CS.boxInteract.startPy;
+      if (ev && ev.shiftKey) {
+        if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+        else dx = 0;
+      }
       if (Math.abs(dx) > 0.2 || Math.abs(dy) > 0.2) CS.boxInteract.changed = true;
       writeBoxOBB(act, mf, target, {
         ...startOBB,
@@ -411,7 +415,6 @@ function clearTransientPointerDrags(ev = null) {
   }
 }
 
-window.addEventListener('pointerup', ev => clearTransientPointerDrags(ev));
 window.addEventListener('pointercancel', ev => clearTransientPointerDrags(ev));
 window.addEventListener('lostpointercapture', ev => clearTransientPointerDrags(ev));
 
@@ -441,17 +444,16 @@ $('editCanvas').addEventListener('contextmenu', ev => {
   }
 });
 
-window.addEventListener('pointerup', async () => {
+export async function handleGlobalPointerUp(ev = null) {
   const wasDragging = CS.draggingPt;
   const hadStroke = !!CS.curStroke;
-  CS.draggingPt = false;
+  const inter = CS.boxInteract;
   CS.curStroke = null;
+  clearTransientPointerDrags(ev);
   if (hadStroke) {
     recordHistory('抠图涂抹');
   }
-  if (CS.boxInteract) {
-    const inter = CS.boxInteract;
-    CS.boxInteract = null;
+  if (inter) {
     if (inter.op === 'create') {
       await finishBoxCreate(inter);
     } else if (inter.changed) {
@@ -466,7 +468,9 @@ window.addEventListener('pointerup', async () => {
   if (wasDragging && ['anchor', 'grab'].includes(CS.editMode) && CS.autoSaveEnabled && canAutoSaveNow() && isDirty()) {
     saveAllChanges({ manual: false, silent: true });
   }
-});
+}
+
+window.addEventListener('pointerup', ev => { handleGlobalPointerUp(ev); });
 
 // 拖框结束：写入新建的微动区域 / 眼睛范围
 export async function finishBoxCreate(drag) {

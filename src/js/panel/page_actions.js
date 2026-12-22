@@ -405,9 +405,24 @@ export function renderActions() {
       const loop = new Set(PS.charState.loop);
       return `
       <div class="section">
+        <div class="section-title">全局切换间隔与播放速度</div>
+        <div class="form-grid" style="margin-bottom:8px">
+          <div class="form-field">
+            <label for="g-switch-min">切换最短（秒）</label>
+            <input class="input left" id="g-switch-min" type="number" min="1" max="120" step="1" value="${Number.isFinite(Number(PS.cfg.pet.switch_min)) ? PS.cfg.pet.switch_min : 8}">
+          </div>
+          <div class="form-field">
+            <label for="g-switch-max">切换最长（秒）</label>
+            <input class="input left" id="g-switch-max" type="number" min="1" max="180" step="1" value="${Number.isFinite(Number(PS.cfg.pet.switch_max)) ? PS.cfg.pet.switch_max : 20}">
+          </div>
+          <div class="form-field">
+            <label for="g-frame-speed">动画倍速（0.2 ~ 4.0）</label>
+            <input class="input left" id="g-frame-speed" type="number" min="0.2" max="4" step="0.1" value="${Number.isFinite(Number(PS.cfg.pet.frame_speed)) ? Number(PS.cfg.pet.frame_speed).toFixed(1) : '1.0'}">
+          </div>
+        </div>
         <div class="row"><div class="grow"><div class="label">顺序播放</div>
           <div class="desc">按下面的顺序依次播放（当前角色：${esc(PS.activeChar.name)}）</div></div>${switchHtml(!!PS.cfg.pet.seq, 'seq')}</div>
-        <div class="hint">勾选参与循环的动作，按住左侧把手可拖动排序；鼠标停留 0.6 秒（触屏长按）动作项可循环预览，移开恢复。</div>
+        <div class="hint">勾选参与循环的动作，按住左侧把手可拖动排序；每次切换动作在 [最短, 最长] 秒内随机停留。</div>
         ${bridge.isDesktop() ? `
         <div class="btn-row" style="margin-top:8px">
           ${canEdit ? '<button class="btn primary" id="btn-add-action">+ 添加动作</button>' : ''}
@@ -443,12 +458,10 @@ export function renderActions() {
               ${esc(actionLabelFor(PS.activeChar, k))}
               ${fCount > 1 ? `<span class="chip subtle">${fCount}帧</span>` : ''}
               ${trig ? '<span class="chip">触发</span>' : ''}
-              ${timingChips}
               ${binds.map(b => `<span class="chip bind">${esc(b.label)}</span>`).join(' ')}
             </label>
             <div class="action-btns">
               <button class="btn ghost sm" data-preview="${esc(k)}">预览</button>
-              <button class="btn ghost sm" data-timing-act="${esc(k)}">间隔/速度</button>
               ${canEdit ? `<button class="btn ghost sm" data-edit-act="${esc(k)}">编辑</button>` : ''}
               ${canDelete ? `<button class="btn danger sm" data-del-act="${esc(k)}">删</button>` : ''}
             </div>
@@ -458,6 +471,25 @@ export function renderActions() {
     },
     bind(scope) {
       bindSwitches(scope, (tag, val) => { PS.cfg.pet[tag] = val ? 1 : 0; scheduleSave(); });
+      const commitGlobalTiming = () => {
+        const minEl = scope.querySelector('#g-switch-min');
+        const maxEl = scope.querySelector('#g-switch-max');
+        const spdEl = scope.querySelector('#g-frame-speed');
+        const lo = Math.max(1, Math.min(120, parseFloat(minEl?.value) || 8));
+        const hi = Math.max(lo, Math.min(180, parseFloat(maxEl?.value) || Math.max(lo, 20)));
+        const spd = Math.max(0.2, Math.min(4.0, parseFloat(spdEl?.value) || 1.0));
+        PS.cfg.pet.switch_min = Number(lo.toFixed(1));
+        PS.cfg.pet.switch_max = Number(hi.toFixed(1));
+        PS.cfg.pet.frame_speed = Number(spd.toFixed(2));
+        if (minEl) minEl.value = String(PS.cfg.pet.switch_min);
+        if (maxEl) maxEl.value = String(PS.cfg.pet.switch_max);
+        if (spdEl) spdEl.value = String(PS.cfg.pet.frame_speed.toFixed(1));
+        scheduleSave();
+      };
+      ['#g-switch-min', '#g-switch-max', '#g-frame-speed'].forEach(sel => {
+        const el = scope.querySelector(sel);
+        if (el) el.addEventListener('change', commitGlobalTiming);
+      });
       const addBtn = scope.querySelector('#btn-add-action');
       if (addBtn) addBtn.addEventListener('click', () => openActionEditorModal(null));
       const calBtn = scope.querySelector('#btn-open-cal');

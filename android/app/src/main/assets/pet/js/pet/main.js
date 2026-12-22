@@ -287,7 +287,15 @@ export async function applyConfig(cfg, initial) {
     || engine.variantId !== cs.variant
     || engine.charRev !== (charSpec.rev || 0);
 
-  engine.setLoop(cs.loop, cs.action_order, pet.seq, { dur: cs.action_dur, dwell: cs.action_dwell, weight: cs.action_weight });
+  engine.setLoop(cs.loop, cs.action_order, pet.seq, {
+    dur: cs.action_dur,
+    dwell: cs.action_dwell,
+    weight: cs.action_weight,
+    switchMin: Number.isFinite(Number(pet.switch_min)) ? Number(pet.switch_min) : 8,
+    switchMax: Number.isFinite(Number(pet.switch_max)) ? Number(pet.switch_max) : 20,
+    frameSpeed: Number.isFinite(Number(pet.frame_speed)) ? Number(pet.frame_speed) : 1.0,
+    signPhrases: Array.isArray(pet.sign_phrases) ? pet.sign_phrases : [],
+  });
   // 切换角色/皮肤时不提前把新角色的 hip/scale 套到旧角色画布上，避免异步加载期间瞬间放大/缩小/错位
   let deferredLocalResize = false;
   if (!needReload) {

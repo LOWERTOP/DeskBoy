@@ -694,6 +694,15 @@ export function loadConfig(text, availableKeys) {
     if (!loop.length) loop = order.slice(0, 1);
   }
   cfg.pet.loop = loop;
+  const swMinRaw = parseFloat(pet.switch_min);
+  const swMaxRaw = parseFloat(pet.switch_max);
+  const fSpdRaw = parseFloat(pet.frame_speed);
+  cfg.pet.switch_min = Number.isFinite(swMinRaw) ? Math.max(1, Math.min(120, swMinRaw)) : 8;
+  cfg.pet.switch_max = Number.isFinite(swMaxRaw) ? Math.max(cfg.pet.switch_min, Math.min(180, swMaxRaw)) : Math.max(cfg.pet.switch_min, 20);
+  cfg.pet.frame_speed = Number.isFinite(fSpdRaw) ? Math.max(0.2, Math.min(4.0, fSpdRaw)) : 1.0;
+  cfg.pet.sign_phrases = (typeof pet.sign_phrases === 'string' && pet.sign_phrases.length > 0)
+    ? decodeIniText(pet.sign_phrases).split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+    : [];
 
   const st = ini.sections.stat || {};
   cfg.stat = {
@@ -936,6 +945,18 @@ export function serializeConfig(cfg) {
   push('follow', p.follow ? '1' : '0');
   push('pin', '0'); // 已合并入吸附窗口(follow)，旧字段保留兼容
   push('seq', p.seq ? '1' : '0');
+  if (Number.isFinite(Number(p.switch_min)) && Number(p.switch_min) > 0) {
+    const sm = Math.max(1, Math.min(120, Number(p.switch_min)));
+    push('switch_min', sm);
+    const sx = Number.isFinite(Number(p.switch_max)) ? Math.max(sm, Math.min(180, Number(p.switch_max))) : Math.max(sm, 20);
+    push('switch_max', sx);
+  }
+  if (Number.isFinite(Number(p.frame_speed)) && Number(p.frame_speed) > 0) {
+    push('frame_speed', Math.max(0.2, Math.min(4.0, Number(p.frame_speed))).toFixed(2));
+  }
+  if (Array.isArray(p.sign_phrases) && p.sign_phrases.length) {
+    lines.push(`sign_phrases = ${encodeIniText(p.sign_phrases.join('\n'))}`);
+  }
   push('loop', p.loop.join(','));
   push('action_order', p.action_order.join(','));
   push('hide_key', p.hide_key === undefined || p.hide_key === null ? 'Ctrl+Alt+H' : p.hide_key);
