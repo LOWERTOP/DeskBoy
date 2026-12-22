@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.39');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.40');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -286,22 +286,13 @@ await test('运行时冒烟：Engine 渲染管线（晃腿/微动/犯困Z/气泡
   eng.act = 'glance';
   const t = performance.now() / 1000;
   eng._legSwing(t, { src: fakeImg, idx: 0 });
-  eng._handTap(t, {});
-  eng._shyExtras(t, {}, { src: fakeImg, idx: 0 });
   eng._blush(t, {});
   eng._microMotion(t, { box: [0.3, 0.5, 0.7, 0.9], mode: 'sway', amp: 4, period: 2 }, { src: fakeImg, idx: 0 });
   const ctx = eng.stageCtx;
-  eng._drawZzz(ctx, t, {});
-  eng._drawDizzy(ctx, t, 1, {});
-  eng._drawSweat(ctx, t, {});
   eng.addBubble('a', t);
-  eng._drawBubbles(ctx, t);
   eng.addNote(t);
-  eng._drawNotes(ctx, t);
   eng.addFx('heart', 100, 100, t);
-  eng._drawFx(ctx, t);
   eng.setBoard('测试提醒', 5);
-  eng._drawBoard(ctx, t);
   eng.setOSD('vol', '50%', 0.5, 2);
   eng._drawOSD(ctx, t);
   eng.setPortal('in', 0.45);
@@ -1519,8 +1510,13 @@ await test('回归测试：store 透传角色/皮肤排序、切换角色后不�
 
   assert.ok(rsSrc.includes('for key in ["panel_w", "panel_h", "panel_x", "panel_y"]'),
     'lib.rs save_config 必须保留磁盘已有的 panel_w/h/x/y 防止被桌宠定时落盘抹掉');
-  assert.ok(rsSrc.includes('let target_mon_scale = if has_saved_pos'),
-    'lib.rs open_panel 必须按已保存位置所在显示器的缩放计算窗口尺寸');
+  assert.ok(
+    rsSrc.includes('let target_mon = if has_saved_pos') &&
+    rsSrc.includes('let target_mon_scale = target_mon.map(|m| m.scale).unwrap_or(cs);'),
+    'lib.rs open_panel 必须按已保存位置所在显示器的缩放计算窗口尺寸'
+  );
+  assert.ok(rsSrc.includes('pos.x > -10000 && pos.y > -10000') && rsSrc.includes('ix >= 100.0 && iy >= 40.0'),
+    'lib.rs open_panel/hide_panel 必须过滤最小化异常坐标并按工作区重叠判定多屏可见');
 });
 
 test('Dev.24: 角色助手新增/删除变体按钮位置、多变体目录隔离与设置页联动回退', async () => {
@@ -1897,7 +1893,7 @@ await test('Dev.38: 运行时 FX 无双重偏移且复用 _mapImageNormBox、触
   assert.ok(actSrc.includes('grid-template-columns:repeat(3,minmax(0,1fr))'), 'page_actions.js 全局切换间隔未改为单行三列');
 
   // 5) 标牌超宽跑马灯：短文本静态居中，长文本裁剪滚动
-  assert.ok(effSrc.includes('drawBoardTextMarquee('), 'effects.js _drawBoard 未接入 drawBoardTextMarquee');
+  assert.ok(typeof drawBoardTextMarquee === 'function', 'shared/micro_fx.js 必须导出 drawBoardTextMarquee');
   const ops = [];
   const mCtx = {
     measureText: (txt) => ({ width: txt.length * 10 }),
@@ -1998,4 +1994,76 @@ await test('Dev.39: 无 micro 选框零旧版特效、dazhuang 显式迁移、al
   drawOps = 0;
   eng.render(1.0);
   assert.ok(drawOps > 0, 'alwaysOn=true 时即使无设备/事件触发也必须播放特效');
+});
+
+// Dev.40 回归测试：alwaysOn 持久化与可见性门控、dazhuang 迁移不被 MICRO_MOTION_BY_SKIN 覆盖、移除打字形变与死代码
+await test('Dev.40: alwaysOn 保留且仅触发型 FX 可见、dazhuang 显式迁移生效、无打字形变、死代码清理', async () => {
+  const { MICRO_TRIGGERED_FX_MODES, isMicroTriggeredFxMode } = await import('../src/js/shared/micro_fx.js');
+  const geoSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/geometry.js'), 'utf8');
+  const mmSrc = fs.readFileSync(path.join(root, 'src/js/engine/micro_motion.js'), 'utf8');
+  const engSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
+  const effSrc = fs.readFileSync(path.join(root, 'src/js/engine/effects.js'), 'utf8');
+  const conSrc = fs.readFileSync(path.join(root, 'src/js/engine/constants.js'), 'utf8');
+  const charJson = JSON.parse(fs.readFileSync(path.join(root, 'src/assets/character.json'), 'utf8'));
+
+  assert.deepEqual(MICRO_TRIGGERED_FX_MODES, ['dizzy', 'typingBubbles', 'notes', 'dust', 'board']);
+  for (const m of ['dizzy', 'typingBubbles', 'notes', 'dust', 'board']) {
+    assert.equal(isMicroTriggeredFxMode(m), true, `${m} 应显示常开开关`);
+  }
+  for (const m of ['sway', 'nod', 'rotate', 'breath', 'scratch', 'zzz']) {
+    assert.equal(isMicroTriggeredFxMode(m), false, `${m} 不应显示常开开关`);
+  }
+  const mroBody = geoSrc.slice(geoSrc.indexOf('export function microRegionsOf('), geoSrc.indexOf('export function syncMicroCompat('));
+  assert.ok(mroBody.includes('out.alwaysOn = r.alwaysOn'), 'microRegionsOf 不得丢弃 alwaysOn');
+  assert.ok(geoSrc.includes("lbl.style.display = isTrig ? '' : 'none';"), 'syncMicroInputs/applyMicroInputs 必须控制常开开关显隐');
+  assert.ok(mmSrc.includes('} else if (Array.isArray(base.regions) && base.regions.length) {'),
+    '_effMicroCfg 必须优先保留显式 base.regions，防止内置皮肤覆盖 dazhuang 迁移后的特效选框');
+  const actMap = new Map(charJson.actions.map(a => [a.id, a]));
+  assert.equal(actMap.get('typing')?.effects?.handTap, undefined, 'typing 不得再包含手部形变 handTap');
+  assert.equal(actMap.get('typing')?.effects?.sweat, undefined, 'typing 不得再包含汗滴 sweat');
+  assert.ok(!conSrc.includes('DEFAULT_SHY_HAND_BOX'), 'constants.js 不得残留 DEFAULT_SHY_HAND_BOX');
+  assert.ok(!mmSrc.includes('_handTap('), 'micro_motion.js 不得残留 _handTap');
+  assert.ok(!mmSrc.includes('_shyExtras('), 'micro_motion.js 不得残留 _shyExtras');
+  for (const dead of ['_drawZzz(', '_drawDizzy(', '_drawSweat(', '_drawBubbles(', '_drawNotes(', '_drawFx(', '_drawBoard(']) {
+    assert.ok(!effSrc.includes(dead), `effects.js 不得残留死代码 ${dead}`);
+  }
+  assert.ok(!engSrc.includes('this._handTap('), 'engine.js 不得残留打字手部形变 _handTap');
+  assert.ok(!engSrc.includes('this._drawSweat('), 'engine.js 不得残留 _drawSweat');
+  assert.ok(!engSrc.includes('this._drawZzz('), 'engine.js 不得残留 _drawZzz');
+  assert.ok(!engSrc.includes('this._drawDizzy('), 'engine.js 不得残留 _drawDizzy');
+  assert.ok(effSrc.includes('_drawOSD('), 'effects.js 必须保留系统 _drawOSD');
+});
+
+// Dev.40 补充回归：amp / period 对全部 6 种叠加 FX 均实际生效（含 board 滚动速度与放宽上限）
+await test('Dev.40: micro FX 的 amp 与 period 均真实影响渲染尺寸/速度（含 board 跑马灯速度）', async () => {
+  const { drawMicroFxRegion } = await import('../src/js/shared/micro_fx.js');
+  const capture = (mode, reg, now = 1.23) => {
+    const fonts = [];
+    const texts = [];
+    const rects = [];
+    const ctx = {
+      globalAlpha: 1, font: '', fillStyle: '', strokeStyle: '', lineWidth: 1, textAlign: '', textBaseline: '',
+      save(){}, restore(){}, translate(){}, rotate(){}, beginPath(){}, closePath(){},
+      moveTo(){}, lineTo(){}, arc(){}, ellipse(_x, _y, rx){ rects.push(rx); },
+      rect(){}, roundRect(_x, _y, rw){ rects.push(rw); }, clip(){}, fill(){}, stroke(){},
+      fillText(t, x){ fonts.push(this.font); texts.push({ t, x }); },
+      strokeText(){}, measureText(s){ return { width: s.length * 14 }; }
+    };
+    drawMicroFxRegion(ctx, { enabled: true, mode, ...reg }, { x: 0, y: 0, w: 120, h: 80 }, now, { boardText: '这是一段很长很长的提醒标牌文案用于测试速度' });
+    return { fonts, texts, rects };
+  };
+  // zzz/notes/typingBubbles/board 字号随 amp 增大；dust 半径随 amp 增大
+  const z1 = capture('zzz', { amp: 6, period: 2 });
+  const z2 = capture('zzz', { amp: 24, period: 2 });
+  assert.notEqual(z1.fonts[0], z2.fonts[0], 'zzz amp 未影响字号');
+  const b1 = capture('typingBubbles', { amp: 6, period: 2 });
+  const b2 = capture('typingBubbles', { amp: 24, period: 2 });
+  assert.ok(b2.rects[0] > b1.rects[0], 'typingBubbles amp=24 应大于 amp=6');
+  const d1 = capture('dust', { amp: 6, period: 2 }, 0.5);
+  const d2 = capture('dust', { amp: 24, period: 2 }, 0.5);
+  assert.ok(d2.rects[0] > d1.rects[0], 'dust amp=24 应大于 amp=6');
+  // board 跑马灯偏移随 period 改变（period 越小滚得越快）
+  const bdFast = capture('board', { amp: 6, period: 1.0 }, 1.0);
+  const bdSlow = capture('board', { amp: 6, period: 4.0 }, 1.0);
+  assert.notEqual(bdFast.texts[0].x, bdSlow.texts[0].x, 'board period 未影响跑马灯滚动速度');
 });

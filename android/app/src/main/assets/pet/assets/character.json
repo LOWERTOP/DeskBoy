@@ -409,7 +409,6 @@
             {
               "enabled": true,
               "mode": "zzz",
-              "alwaysOn": true,
               "amp": 6,
               "period": 2.6,
               "angle": 0,
@@ -750,7 +749,6 @@
             {
               "enabled": true,
               "mode": "zzz",
-              "alwaysOn": true,
               "amp": 6,
               "period": 2.8,
               "angle": 0,
@@ -5620,21 +5618,6 @@
         "userEdited": true
       },
       "effects": {
-        "handTap": {
-          "boxL": [
-            0.205,
-            0.44,
-            0.44,
-            0.605
-          ],
-          "boxR": [
-            0.59,
-            0.43,
-            0.855,
-            0.605
-          ],
-          "enabled": true
-        },
         "legSwing": false,
         "microMotion": {
           "amp": 4.5,
@@ -5677,9 +5660,6 @@
               ]
             }
           ]
-        },
-        "sweat": {
-          "enabled": true
         },
         "typingBubbles": {
           "enabled": true
@@ -6133,7 +6113,6 @@
             {
               "enabled": true,
               "mode": "scratch",
-              "alwaysOn": true,
               "amp": 4,
               "period": 1.6,
               "angle": 0,
@@ -8134,5 +8113,5 @@
       "dir": "summer/S_barefoot"
     }
   ],
-  "version": "3.0.0-0-Dev.39"
+  "version": "3.0.0-0-Dev.40"
 }

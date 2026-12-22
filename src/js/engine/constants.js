@@ -8,7 +8,6 @@ export const FX_DUR = 0.55;
 export const HAND_TAP_DUR = 0.18;
 export const DEFAULT_HAND_BOX_L = [0.205, 0.44, 0.440, 0.605];
 export const DEFAULT_HAND_BOX_R = [0.590, 0.43, 0.855, 0.605];
-export const DEFAULT_SHY_HAND_BOX = [0.300, 0.095, 0.475, 0.215];
 export const DEFAULT_SHY_CHEEK = [[0.545, 0.325, 0.058], [0.695, 0.320, 0.050]];
 export const SCRATCH_GAP = [1.8, 3.2];
 export const SCRATCH_DUR = 1.0;

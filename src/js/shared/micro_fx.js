@@ -6,6 +6,7 @@ import { FONT_STACK, NOTE_COLORS, NOTE_GLYPHS } from '../engine/constants.js';
 
 export const MICRO_DEFORM_MODES = ['sway', 'nod', 'rotate', 'breath'];
 export const MICRO_OVERLAY_FX_MODES = ['zzz', 'dizzy', 'typingBubbles', 'notes', 'dust', 'board'];
+export const MICRO_TRIGGERED_FX_MODES = ['dizzy', 'typingBubbles', 'notes', 'dust', 'board'];
 export const MICRO_FX_MODES = [...MICRO_OVERLAY_FX_MODES, 'scratch'];
 export const ALL_MICRO_MODES = [...MICRO_DEFORM_MODES, ...MICRO_FX_MODES];
 
@@ -29,6 +30,10 @@ export function isMicroFxMode(mode) {
 
 export function isMicroOverlayFxMode(mode) {
   return MICRO_OVERLAY_FX_MODES.includes(mode);
+}
+
+export function isMicroTriggeredFxMode(mode) {
+  return MICRO_TRIGGERED_FX_MODES.includes(mode);
 }
 
 export function isMicroScratchMode(mode) {
@@ -104,7 +109,7 @@ export function drawMicroFxRegion(ctx, reg, rect, now, opts = {}) {
   const cx = x + w * 0.5;
   const cy = y + h * 0.5;
   const ampMul = clamp((Number.isFinite(Number(reg.amp)) && Number(reg.amp) > 0 ? Number(reg.amp) : 6) / 6, 0.25, 8.0);
-  const period = clamp(Number.isFinite(Number(reg.period)) && Number(reg.period) > 0 ? Number(reg.period) : 2.4, 0.3, 20.0);
+  const period = clamp(Number.isFinite(Number(reg.period)) && Number(reg.period) > 0 ? Number(reg.period) : 2.4, 0.3, 30.0);
   const deg = Number.isFinite(Number(reg.angle)) ? Number(reg.angle) : 0;
 
   ctx.save();
@@ -148,7 +153,7 @@ export function drawMicroFxRegion(ctx, reg, rect, now, opts = {}) {
     }
   } else if (mode === 'typingBubbles') {
     const sample = ['A', 'S', 'D', 'K'];
-    const size = Math.max(12, Math.min(w / 3.4, h * 0.46) * Math.min(ampMul, 2.2));
+    const size = Math.max(12, Math.min(w / 3.4, h * 0.46) * Math.min(ampMul, 6.0));
     const px = Math.max(8, Math.round(size * 0.58));
     sample.forEach((chGlyph, idx) => {
       const p = (((now / period) + idx * 0.25) % 1 + 1) % 1;
@@ -190,7 +195,7 @@ export function drawMicroFxRegion(ctx, reg, rect, now, opts = {}) {
     const t = (((now / period) % 1) + 1) % 1;
     const fade = Math.pow(1 - t, 1.45);
     const fy = y + h * 0.78;
-    const maxR = Math.max(4, h * 0.28 * Math.min(ampMul, 2.5));
+    const maxR = Math.max(4, h * 0.28 * Math.min(ampMul, 6.0));
     ctx.fillStyle = 'rgb(206,209,215)';
     ctx.globalAlpha = clamp(fade * 0.92, 0, 1);
     for (let i = 0; i < 9; i++) {
@@ -207,7 +212,7 @@ export function drawMicroFxRegion(ctx, reg, rect, now, opts = {}) {
     const text = (opts && typeof opts.boardText === 'string' && opts.boardText.trim())
       ? opts.boardText.trim()
       : '提醒：喝水休息';
-    const px = Math.max(10, Math.round(Math.min(h * 0.42, w * 0.16) * Math.min(ampMul, 2.5)));
+    const px = Math.max(10, Math.round(Math.min(h * 0.42, w * 0.16) * Math.min(ampMul, 6.0)));
     const pad = Math.max(6, px * 0.5);
     ctx.globalAlpha = 0.98;
     ctx.fillStyle = 'rgba(253,254,255,0.98)';
@@ -220,7 +225,7 @@ export function drawMicroFxRegion(ctx, reg, rect, now, opts = {}) {
     ctx.stroke();
     ctx.fillStyle = 'rgb(38,48,66)';
     ctx.font = `600 ${px}px ${FONT_STACK}`;
-    drawBoardTextMarquee(ctx, text, cx, cy, Math.max(12, w - pad * 2), Math.max(12, h - 4), now, { speed: 42 });
+    drawBoardTextMarquee(ctx, text, cx, cy, Math.max(12, w - pad * 2), Math.max(12, h - 4), now, { speed: Math.max(14, Math.round(132 / period)) });
   }
 
   ctx.restore();

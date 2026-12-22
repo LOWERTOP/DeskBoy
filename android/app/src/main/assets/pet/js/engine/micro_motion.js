@@ -8,7 +8,7 @@ import { clamp, makeCanvas, rand } from '../shared/math.js';
 import {
   LEG_PERIOD, LEG_SWING, HAND_TAP_DUR,
   DEFAULT_HAND_BOX_L, DEFAULT_HAND_BOX_R,
-  DEFAULT_SHY_HAND_BOX, DEFAULT_SHY_CHEEK, SCRATCH_GAP, SCRATCH_DUR,
+  DEFAULT_SHY_CHEEK,
 } from './constants.js';
 import { computeRotatedAABB, warpMicroRegionPixels } from '../shared/micro_motion.js';
 import { isMicroOverlayFxMode } from '../shared/micro_fx.js';
@@ -120,121 +120,6 @@ class MicroMotionMixin {
     ctx.drawImage(tile, bx0, y0);
   }
 
-  _handTap(now, cfg) {
-    if (now - this.handT0 >= HAND_TAP_DUR || now < this.handT0) return;
-    const p = (now - this.handT0) / HAND_TAP_DUR;
-    const amt = Math.sin(Math.PI * clamp(p, 0, 1));
-    const dy = Math.round(Math.max(1, 3 * this.effectScale()) * amt);
-    if (dy <= 0) return;
-    const boxL = (cfg && cfg.boxL) || DEFAULT_HAND_BOX_L;
-    const boxR = (cfg && cfg.boxR) || DEFAULT_HAND_BOX_R;
-    const box = this._mapNormBox(this.act, this.handSide > 0 ? boxR : boxL);
-    const x0 = Math.round(box[0] * this.W);
-    const x1 = Math.round(box[2] * this.W);
-    const y0 = Math.round(box[1] * this.petH);
-    const y1 = Math.min(Math.round(box[3] * this.petH), this.petH - dy);
-    if (x1 <= x0 || y1 <= y0 + dy) return;
-    const w = x1 - x0, h = y1 - y0;
-    const sx = this.scratchCtx;
-    sx.clearRect(0, 0, this.W, this.petH);
-    sx.drawImage(this.stage, 0, 0);
-    const ctx = this.stageCtx;
-    ctx.clearRect(x0, y0, w, h + dy);
-    ctx.drawImage(this.scratch, x0, y0, w, h, x0, y0 + dy, w, h);
-    ctx.drawImage(this.scratch, x0, y0, w, dy, x0, y0, w, dy);
-  }
-
-  _shyExtras(now, cfg, frame) {
-    const sCfg = this._fxCfg ? this._fxCfg('scratch') : null;
-    if (sCfg && sCfg.enabled === false) return;
-    const sDur = (sCfg && Number.isFinite(sCfg.dur) && sCfg.dur > 0) ? sCfg.dur : SCRATCH_DUR;
-    const gMin = (sCfg && Number.isFinite(sCfg.gapMin)) ? sCfg.gapMin : SCRATCH_GAP[0];
-    const gMax = (sCfg && Number.isFinite(sCfg.gapMax)) ? Math.max(gMin, sCfg.gapMax) : Math.max(gMin, SCRATCH_GAP[1]);
-    if (now >= this.scratchNext && now >= this.scratchT0 + sDur) {
-      this.scratchT0 = now;
-      this.scratchNext = now + sDur + rand(gMin, gMax);
-    }
-    const p = this.scratchT0 > 0 ? (now - this.scratchT0) / sDur : 2;
-    if (p >= 0 && p <= 1) {
-      const env = Math.sin(Math.PI * p);
-      const amp = Math.max(1.5 * (this.dpr || 1), 3 * this.effectScale()) * env;
-      const ph = now * Math.PI * 2 * 5;
-      const dx = Math.round(amp * Math.sin(ph) * 4) / 4;
-      const dy = Math.round(amp * 0.8 * (Math.cos(ph) - 1) * 4) / 4;
-      if (Math.abs(dx) >= 0.05 || Math.abs(dy) >= 0.05) {
-        const sbox = this._mapNormBox(this.act, (cfg && cfg.box) || DEFAULT_SHY_HAND_BOX);
-        const x0 = Math.max(0, Math.floor(sbox[0] * this.W));
-        const y0 = Math.max(0, Math.floor(sbox[1] * this.petH));
-        const x1 = Math.min(this.W, Math.floor(sbox[2] * this.W));
-        const y1 = Math.min(this.petH, Math.floor(sbox[3] * this.petH));
-        const w = x1 - x0, h = y1 - y0;
-        if (w >= 4 && h >= 4) {
-          const ctx = this.stageCtx;
-          const frameIdx = frame ? frame.idx : 0;
-          const useCache = !this.blinkT0 && !this.blend;
-          const cacheKey = `shy|${this.act}|${frameIdx}|${dx}|${dy}|${x0}|${y0}|${w}|${h}`;
-          if (useCache) {
-            const hit = this._lruGet(this.microCache, cacheKey);
-            if (hit && hit.tile) {
-              ctx.clearRect(x0, y0, w, h);
-              ctx.drawImage(hit.tile, x0, y0);
-              return;
-            }
-          }
-          const src = ctx.getImageData(x0, y0, w, h).data;
-          const out = new Uint8ClampedArray(src);
-          const wxArr = new Float32Array(w);
-          const wyArr = new Float32Array(h);
-          // 用完整 2π 汉宁窗让上下左右四条边界都平滑归零，消除右/下边缘接缝断层
-          for (let x = 0; x < w; x++) {
-            wxArr[x] = w > 1 ? (1 - Math.cos((x / (w - 1)) * Math.PI * 2)) * 0.5 : 0;
-          }
-          for (let y = 0; y < h; y++) {
-            wyArr[y] = h > 1 ? (1 - Math.cos((y / (h - 1)) * Math.PI * 2)) * 0.5 : 0;
-          }
-          for (let y = 0; y < h; y++) {
-            const wy = wyArr[y];
-            for (let x = 0; x < w; x++) {
-              const wgt = wy * wxArr[x];
-              const fx = clamp(x - dx * wgt, 0, w - 1);
-              const fy = clamp(y - dy * wgt, 0, h - 1);
-              const x0f = Math.floor(fx), y0f = Math.floor(fy);
-              const x1f = Math.min(w - 1, x0f + 1), y1f = Math.min(h - 1, y0f + 1);
-              const tx = fx - x0f, ty = fy - y0f;
-              const i00 = (y0f * w + x0f) * 4;
-              const i10 = (y0f * w + x1f) * 4;
-              const i01 = (y1f * w + x0f) * 4;
-              const i11 = (y1f * w + x1f) * 4;
-              const w00 = (1 - tx) * (1 - ty) * (src[i00 + 3] / 255);
-              const w10 = tx * (1 - ty) * (src[i10 + 3] / 255);
-              const w01 = (1 - tx) * ty * (src[i01 + 3] / 255);
-              const w11 = tx * ty * (src[i11 + 3] / 255);
-              const aSum = w00 + w10 + w01 + w11;
-              const di = (y * w + x) * 4;
-              if (aSum <= 1e-4) {
-                out[di] = out[di + 1] = out[di + 2] = out[di + 3] = 0;
-              } else {
-                out[di] = Math.round((src[i00] * w00 + src[i10] * w10 + src[i01] * w01 + src[i11] * w11) / aSum);
-                out[di + 1] = Math.round((src[i00 + 1] * w00 + src[i10 + 1] * w10 + src[i01 + 1] * w01 + src[i11 + 1] * w11) / aSum);
-                out[di + 2] = Math.round((src[i00 + 2] * w00 + src[i10 + 2] * w10 + src[i01 + 2] * w01 + src[i11 + 2] * w11) / aSum);
-                out[di + 3] = Math.round(clamp(aSum, 0, 1) * 255);
-              }
-            }
-          }
-          if (useCache) {
-            const tile = makeCanvas(w, h);
-            tile.getContext('2d').putImageData(new ImageData(out, w, h), 0, 0);
-            this._lruPut(this.microCache, cacheKey, { tile }, w * h * 4, 160, 32 * 1024 * 1024);
-            ctx.clearRect(x0, y0, w, h);
-            ctx.drawImage(tile, x0, y0);
-          } else {
-            ctx.putImageData(new ImageData(out, w, h), x0, y0);
-          }
-        }
-      }
-    }
-  }
-
   _blush(now, cfg) {
     const pulse = 0.55 + 0.45 * Math.sin(now * 1.9);
     const ctx = this.stageCtx;
@@ -279,6 +164,8 @@ class MicroMotionMixin {
         return (slot && typeof slot === 'object') ? slot : null;
       }
       effCfg = ovMicro;
+    } else if (Array.isArray(base.regions) && base.regions.length) {
+      effCfg = base;
     } else if (!userEdited || this.variantId !== legacyVar) {
       const fk = Array.isArray(base.frameKeys) ? base.frameKeys[frameIdx] : this.act;
       const bySkin = (this.charSpec && this.charSpec.builtin && this.charSpec.id === 'dazhuang'
