@@ -8,7 +8,8 @@ import {
   applySelectionDrag,
   shapeBounds,
   findTopHitShapeIndex,
-  computeToolbarPosition
+  computeToolbarPosition,
+  pickActiveMonitorRect
 } from './shared/shot_selection.js';
 
 const view = document.getElementById('view');
@@ -63,17 +64,26 @@ function logShot(msg) {
   } catch (e) { /* 忽略 */ }
 }
 
-function activeMonCssRect() {
+function activeMonCssRect(selRectCss = null, avoidPt = null) {
   if (!shot) return { left: 0, top: 0, width: window.innerWidth || 800, height: window.innerHeight || 600 };
   const r = view.getBoundingClientRect();
   const sx = (r.width || 1) / Math.max(1, shot.w);
   const sy = (r.height || 1) / Math.max(1, shot.h);
-  return {
+  const fallbackMon = {
     left: (shot.monX - shot.x) * sx,
     top: (shot.monY - shot.y) * sy,
     width: shot.monW * sx,
     height: shot.monH * sy
   };
+  const mons = Array.isArray(shot.monitors) && shot.monitors.length
+    ? shot.monitors.map(m => ({
+        left: (m.x - shot.x) * sx,
+        top: (m.y - shot.y) * sy,
+        width: m.w * sx,
+        height: m.h * sy
+      }))
+    : [fallbackMon];
+  return pickActiveMonitorRect(mons, selRectCss, avoidPt, fallbackMon);
 }
 
 function selCssRect() {
@@ -90,7 +100,8 @@ function selCssRect() {
 }
 
 function positionUI(avoidPt = null) {
-  const mon = activeMonCssRect();
+  const sr = selCssRect();
+  const mon = activeMonCssRect(sr, avoidPt);
   const cx = Math.round(mon.left + mon.width * 0.5);
   const bar = document.getElementById('bar');
   const tip = document.getElementById('tip');
@@ -98,7 +109,7 @@ function positionUI(avoidPt = null) {
   if (bar) {
     const bw = bar.offsetWidth || 540;
     const bh = bar.offsetHeight || 42;
-    const pos = computeToolbarPosition(selCssRect(), { width: bw, height: bh }, mon, avoidPt, 10);
+    const pos = computeToolbarPosition(sr, { width: bw, height: bh }, mon, avoidPt, 10);
     bar.style.left = pos.left + 'px';
     bar.style.top = pos.top + 'px';
     const pop = document.getElementById('sizePop');
@@ -219,7 +230,8 @@ async function loadShot() {
         monX: Number.isFinite(data.monX) ? data.monX : (data.x || 0),
         monY: Number.isFinite(data.monY) ? data.monY : (data.y || 0),
         monW: Number.isFinite(data.monW) ? data.monW : data.w,
-        monH: Number.isFinite(data.monH) ? data.monH : data.h
+        monH: Number.isFinite(data.monH) ? data.monH : data.h,
+        monitors: Array.isArray(data.monitors) ? data.monitors.filter(m => m && Number.isFinite(m.x) && Number.isFinite(m.y) && m.w > 0 && m.h > 0) : []
       };
       const protoBase = (bridge.info && bridge.info.shot_protocol_base) || 'http://petshot.localhost';
       const url = `${protoBase}/current.bmp?t=${Date.now()}`;

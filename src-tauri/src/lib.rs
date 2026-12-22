@@ -2385,12 +2385,17 @@ async fn start_shot(app: AppHandle, state: State<'_, AppState>) -> Result<bool, 
 }
 
 #[tauri::command]
-fn take_shot_data(state: State<AppState>) -> Option<serde_json::Value> {
+fn take_shot_data(window: WebviewWindow, state: State<AppState>) -> Option<serde_json::Value> {
+    let monitors: Vec<serde_json::Value> = collect_monitors_cached(&window, Some(&state))
+        .into_iter()
+        .map(|m| serde_json::json!({ "x": m.x, "y": m.y, "w": m.w, "h": m.h }))
+        .collect();
     state.shot.lock().ok().and_then(|s| {
         s.as_ref().map(|d| {
             serde_json::json!({
                 "seq": d.seq, "w": d.w, "h": d.h, "x": d.x, "y": d.y,
-                "monX": d.mon_x, "monY": d.mon_y, "monW": d.mon_w, "monH": d.mon_h
+                "monX": d.mon_x, "monY": d.mon_y, "monW": d.mon_w, "monH": d.mon_h,
+                "monitors": monitors
             })
         })
     })
