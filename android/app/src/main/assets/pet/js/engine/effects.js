@@ -344,6 +344,8 @@ class EffectsMixin {
   }
 
   _drawBoard(ctx, now) {
+    const bCfg = this._fxCfg ? this._fxCfg('board') : null;
+    if (bCfg && bCfg.enabled === false) return;
     let b = this.board;
     if (b && now - b.t0 > b.dur) { this.board = null; b = null; }
     if (!b) {
@@ -357,7 +359,10 @@ class EffectsMixin {
       this._lastBoardIdx = idx;
       b = { text: SIGN_PHRASES[idx], t0: now, dur: SIGN_PHRASE_DUR };
     }
-    let px = Math.round(clamp(34 * this.effectScale(), 12 * (this.dpr || 1), Math.max(26, 26 * (this.dpr || 1))));
+    const fontMul = (bCfg && Number.isFinite(bCfg.fontScale)) ? bCfg.fontScale : 1;
+    const widthMul = (bCfg && Number.isFinite(bCfg.widthScale)) ? bCfg.widthScale : 1;
+    const offsetYWorld = (bCfg && Number.isFinite(bCfg.offsetY)) ? bCfg.offsetY : 0;
+    let px = Math.round(clamp(34 * this.effectScale() * fontMul, 10 * (this.dpr || 1), Math.max(30, 30 * (this.dpr || 1) * Math.max(1, fontMul))));
     const minPx = Math.max(10, Math.round(px * 0.72));
     ctx.save();
     const headTop = this.headroom + Math.round(this.headTopY * (this.petH / this.CH));
@@ -377,7 +382,9 @@ class EffectsMixin {
     }
     const maxBoardW = Math.max(48, this.W - 8);
     const maxBoardH = Math.max(36, this.H - 8);
-    const boardH = Math.min(maxBoardH, grip ? Math.max(px * 1.55 + 16, grip.bottom - 4)
+    const customY = (bCfg && bCfg.hasCustomOrigin) ? (this.headroom + bCfg.origin[1] * this.petH) : null;
+    const anchorBottom = customY !== null ? customY : (grip ? grip.bottom : headTop);
+    const boardH = Math.min(maxBoardH, (grip || customY !== null) ? Math.max(px * 1.55 + 16, anchorBottom - 4)
       : Math.max(headTop, Math.round(this.petH * 0.42)));
     let pad = 8, lh = 20, maxLines = 1, lines = [''], innerMaxW = 28;
     for (;;) {
@@ -387,8 +394,8 @@ class EffectsMixin {
       maxLines = Math.max(1, Math.floor((boardH - pad * 1.6) / lh));
       innerMaxW = Math.max(28, maxBoardW - pad * 2);
       const prefWrapW = grip
-        ? Math.max(48, (grip.rx - grip.lx) * 1.25 - pad * 2)
-        : Math.min(300 * (this.dpr || 1), innerMaxW);
+        ? Math.max(48, (grip.rx - grip.lx) * 1.25 * widthMul - pad * 2)
+        : Math.min(300 * (this.dpr || 1) * widthMul, innerMaxW);
       const wrapW = Math.min(innerMaxW, prefWrapW);
       lines = this._wrapText(ctx, b.text, wrapW);
       if (lines.length <= maxLines || px <= minPx) break;
@@ -404,13 +411,14 @@ class EffectsMixin {
     }
     const tw = Math.max(...lines.map(l => ctx.measureText(l).width), 0);
     const baseW = grip
-      ? Math.min(maxBoardW, (grip.rx - grip.lx) * 1.25)
-      : Math.min(maxBoardW, 120 * Math.max(this.dpr || 1, this.effectScale()));
+      ? Math.min(maxBoardW, (grip.rx - grip.lx) * 1.25 * widthMul)
+      : Math.min(maxBoardW, 120 * widthMul * Math.max(this.dpr || 1, this.effectScale()));
     const bw = Math.min(maxBoardW, Math.max(baseW, tw + pad * 2));
     const bh = Math.min(maxBoardH, Math.round(lines.length * lh + pad * 1.6));
-    const cx = grip ? (grip.lx + grip.rx) / 2 : this.W / 2;
+    const cx = (bCfg && bCfg.hasCustomOrigin) ? (bCfg.origin[0] * this.W) : (grip ? (grip.lx + grip.rx) / 2 : this.W / 2);
     const x = clamp(cx - bw / 2, 4, Math.max(4, this.W - bw - 4));
-    const y = clamp(grip ? (grip.bottom - bh) : (headTop - 8 - bh), 4, Math.max(4, this.H - bh - 4));
+    const rawBottom = customY !== null ? customY : (grip ? grip.bottom : (headTop - 8));
+    const y = clamp(rawBottom - bh + offsetYWorld * (this.petH / this.CH), 4, Math.max(4, this.H - bh - 4));
     ctx.fillStyle = 'rgba(253,254,255,0.98)';
     ctx.strokeStyle = 'rgba(70,84,110,1)';
     ctx.lineWidth = Math.max(1, px * 0.14);
