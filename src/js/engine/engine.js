@@ -811,15 +811,17 @@ export class Engine {
   }
 
   // 自定义微动框按当前帧原图 (iw x ih) 归一化保存，直接用该帧 tr.iw / tr.ih 映射回主画布
-  _mapImageNormBox(key, frameIdx, [x0, y0, x1, y1]) {
+  _mapImageNormBox(key, frameIdx, [x0, y0, x1, y1], unclamped = false) {
     const frames = this.actionFrames.get(key);
     const tr = (frames && frames[frameIdx] && frames[frameIdx].transform) || this.poseTransform.get(key);
     const cw = Math.max(1, Number(this.CW) || 1);
     const ch = Math.max(1, Number(this.CH) || 1);
-    const bx0 = Number.isFinite(Number(x0)) ? clamp(Number(x0), 0, 1) : 0;
-    const by0 = Number.isFinite(Number(y0)) ? clamp(Number(y0), 0, 1) : 0;
-    const bx1 = Number.isFinite(Number(x1)) ? clamp(Number(x1), 0, 1) : 1;
-    const by1 = Number.isFinite(Number(y1)) ? clamp(Number(y1), 0, 1) : 1;
+    const lo = unclamped ? -5 : 0;
+    const hi = unclamped ? 5 : 1;
+    const bx0 = Number.isFinite(Number(x0)) ? clamp(Number(x0), lo, hi) : 0;
+    const by0 = Number.isFinite(Number(y0)) ? clamp(Number(y0), lo, hi) : 0;
+    const bx1 = Number.isFinite(Number(x1)) ? clamp(Number(x1), lo, hi) : 1;
+    const by1 = Number.isFinite(Number(y1)) ? clamp(Number(y1), lo, hi) : 1;
     if (!tr || !Number.isFinite(tr.iw) || tr.iw <= 0 || !Number.isFinite(tr.ih) || tr.ih <= 0
       || !Number.isFinite(tr.s) || tr.s <= 0) {
       return [Math.min(bx0, bx1), Math.min(by0, by1), Math.max(bx0, bx1), Math.max(by0, by1)];
@@ -836,10 +838,10 @@ export class Engine {
     });
     const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
     return [
-      clamp(Math.min(...xs), 0, 1),
-      clamp(Math.min(...ys), 0, 1),
-      clamp(Math.max(...xs), 0, 1),
-      clamp(Math.max(...ys), 0, 1)
+      clamp(Math.min(...xs), lo, hi),
+      clamp(Math.min(...ys), lo, hi),
+      clamp(Math.max(...xs), lo, hi),
+      clamp(Math.max(...ys), lo, hi)
     ];
   }
 
@@ -2033,40 +2035,50 @@ export class Engine {
     if (sweatTarget <= 0 && this.sweat < 0.01) this.sweat = 0;
     if (this.sweat > 0.02 || this.sweatDrops.length) this._drawSweat(ctx, now, eff.sweat);
 
-    this._drawFx(ctx, now);
-    this._drawNotes(ctx, now);
-    this._drawBubbles(ctx, now);
-    this._drawBoard(ctx, now);
-    // 渲染并入 micro 选框的叠加特效（与 #editCanvas / #seatCanvas 共享同一套选框矩形，零偏移）
-    const _mFxCfg = this._effMicroCfg(meta, eff.microMotion, frame ? frame.idx : 0);
+    // 渲染并入 micro 选框的叠加特效：外层已执行 ctx.translate(padL, padT)，此处严禁重复 translate；
+    // 统一复用 _mapImageNormBox(..., true) 与微动变形共享枢轴/翻转/旋转/锚点映射
+    const _fxFrameIdx = frame ? frame.idx : 0;
+    const _mFxCfg = this._effMicroCfg(meta, eff.microMotion, _fxFrameIdx);
     const _mFxRegs = (_mFxCfg && _mFxCfg.enabled !== false && Array.isArray(_mFxCfg.regions))
       ? _mFxCfg.regions.filter(r => r && r.enabled !== false && isMicroOverlayFxMode(r.mode) && Array.isArray(r.box) && r.box.length >= 4)
       : [];
+    const _mFxModes = new Set(_mFxRegs.map(r => r.mode));
+    if (!_mFxModes.has('dust')) {
+      this._drawFx(ctx, now);
+    } else if (Array.isArray(this.fx) && this.fx.length) {
+      const savedFx = this.fx;
+      this.fx = savedFx.filter(f => f && f.kind !== 'dust');
+      this._drawFx(ctx, now);
+      this.fx = savedFx;
+    }
+    if (!_mFxModes.has('notes')) this._drawNotes(ctx, now);
+    if (!_mFxModes.has('typingBubbles')) this._drawBubbles(ctx, now);
+    if (!_mFxModes.has('board')) this._drawBoard(ctx, now);
     if (_mFxRegs.length) {
-      const trFx = (frame && frame.transform) || this.poseTransform.get(this.act);
-      if (trFx && Number.isFinite(trFx.iw) && Number.isFinite(trFx.ih) && Number.isFinite(trFx.s)) {
-        const fxSX = W / Math.max(1, this.CW);
-        const fxSY = petH / Math.max(1, this.CH);
-        const frameX = trFx.dx * fxSX;
-        const frameY = headroom + trFx.dy * fxSY;
-        const frameW = trFx.iw * trFx.s * fxSX;
-        const frameH = trFx.ih * trFx.s * fxSY;
-        const phrases = (Array.isArray(this.signPhrases) && this.signPhrases.length) ? this.signPhrases : SIGN_PHRASES;
-        const boardTxt = this.board && this.board.text
-          ? this.board.text
-          : phrases[Math.floor(Math.max(0, now - (this.actT0 || now)) / SIGN_PHRASE_DUR) % phrases.length];
-        ctx.save();
-        ctx.translate(padL, padT);
-        for (const r of _mFxRegs) {
-          const b = r.box;
-          drawMicroFxRegion(ctx, r, {
-            x: frameX + b[0] * frameW,
-            y: frameY + b[1] * frameH,
-            w: (b[2] - b[0]) * frameW,
-            h: (b[3] - b[1]) * frameH,
-          }, now, { boardText: boardTxt });
-        }
-        ctx.restore();
+      const phrases = (Array.isArray(this.signPhrases) && this.signPhrases.length) ? this.signPhrases : SIGN_PHRASES;
+      const boardTxt = this.board && this.board.text
+        ? this.board.text
+        : phrases[Math.floor(Math.max(0, now - (this.actT0 || now)) / SIGN_PHRASE_DUR) % phrases.length];
+      const hasDust = Array.isArray(this.fx) && this.fx.some(f => f && f.kind === 'dust');
+      const hasDizzy = (Number(this.dizzy) > 0.02) || this.dragging;
+      const hasBubbles = Array.isArray(this.bubbles) && this.bubbles.length > 0;
+      const hasNotes = Array.isArray(this.notes) && this.notes.length > 0;
+      const hasBoard = Boolean((this.board && this.board.text) || this.act === 'sign');
+      for (const r of _mFxRegs) {
+        let active = true;
+        if (r.mode === 'dizzy') active = hasDizzy;
+        else if (r.mode === 'typingBubbles') active = hasBubbles;
+        else if (r.mode === 'notes') active = hasNotes;
+        else if (r.mode === 'dust') active = hasDust;
+        else if (r.mode === 'board') active = hasBoard;
+        if (!active) continue;
+        const box = this._mapImageNormBox(this.act, _fxFrameIdx, r.box, true);
+        drawMicroFxRegion(ctx, r, {
+          x: box[0] * W,
+          y: headroom + box[1] * petH,
+          w: (box[2] - box[0]) * W,
+          h: (box[3] - box[1]) * petH,
+        }, now, { boardText: boardTxt });
       }
     }
 

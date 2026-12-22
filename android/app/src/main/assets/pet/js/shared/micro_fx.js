@@ -58,6 +58,40 @@ function starPath(ctx, cx, cy, s) {
  *   - period 控制循环周期（秒），默认 2.0~3.0s
  *   - amp    控制视觉幅值/字号倍率（默认 6 对应 1.0×，范围无硬性小上限）
  */
+/**
+ * 绘制标牌文本：未超宽时静态居中，超宽时在裁剪矩形内平滑横向循环跑马灯滚动。
+ * 返回 true 表示正在滚动（需要持续重绘），false 表示静态显示。
+ */
+export function drawBoardTextMarquee(ctx, text, cx, cy, maxW, innerH, now = 0, opts = {}) {
+  const s = String(text == null ? '' : text);
+  if (!s) return false;
+  const safeMaxW = Math.max(8, Number(maxW) || 8);
+  const safeH = Math.max(8, Number(innerH) || 16);
+  const measured = ctx.measureText ? Number(ctx.measureText(s).width) : 0;
+  if (!Number.isFinite(measured) || measured <= safeMaxW) {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(s, cx, cy);
+    return false;
+  }
+  const gap = Math.max(24, safeMaxW * 0.28);
+  const span = measured + gap;
+  const speed = Math.max(16, Number(opts.speed) || 44);
+  const offset = (((Number(now) || 0) * speed) % span + span) % span;
+  const left = cx - safeMaxW * 0.5;
+  const top = cy - safeH * 0.5;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(left, top, safeMaxW, safeH);
+  if (ctx.clip) ctx.clip();
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(s, left - offset, cy);
+  ctx.fillText(s, left - offset + span, cy);
+  ctx.restore();
+  return true;
+}
+
 export function drawMicroFxRegion(ctx, reg, rect, now, opts = {}) {
   if (!reg || reg.enabled === false || !rect) return false;
   const mode = reg.mode;
@@ -186,9 +220,7 @@ export function drawMicroFxRegion(ctx, reg, rect, now, opts = {}) {
     ctx.stroke();
     ctx.fillStyle = 'rgb(38,48,66)';
     ctx.font = `600 ${px}px ${FONT_STACK}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, cx, cy, Math.max(12, w - pad * 2));
+    drawBoardTextMarquee(ctx, text, cx, cy, Math.max(12, w - pad * 2), Math.max(12, h - 4), now, { speed: 42 });
   }
 
   ctx.restore();
