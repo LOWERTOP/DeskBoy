@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.41');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.42');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -2134,4 +2134,92 @@ await test('Dev.41: isMicro* 全量导入检查、编辑器/运行态一致性�
   assert.equal(parsed.length, 2);
   assert.equal(parsed[0].alwaysOn, true, '触发型 FX 必须保留 alwaysOn');
   assert.equal('alwaysOn' in parsed[1], false, '非触发型 zzz 不得保留 alwaysOn');
+});
+
+
+test('Dev.42: 微动/特效默认作用于动作所有帧（移除 blink.frameKeys 误触发）及仅当前帧开关', async () => {
+  const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
+  assert.ok(html.includes('id="chkMicroPerFrame"'), 'calibrator.html 必须包含 #chkMicroPerFrame 复选框');
+
+  const geoSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/geometry.js'), 'utf8');
+  const ensureBlock = geoSrc.match(/export function ensureEditableMicroCfg\([\s\S]*?\n\}/)?.[0] || '';
+  assert.ok(ensureBlock && !ensureBlock.includes('blink.frameKeys'),
+    'ensureEditableMicroCfg 不得再把 act.blink.frameKeys 当作微动逐帧编辑开关');
+
+  const mainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  assert.ok(mainSrc.includes("chkMicroPerFrame") && mainSrc.includes('setMicroPerFrameMode'),
+    'calibrator/main.js 必须绑定 #chkMicroPerFrame 并调用 setMicroPerFrameMode');
+
+  // 运行期逻辑验证：提取 microRegionsOf / isMicroPerFrameMode / ensureEditableMicroCfg / setMicroPerFrameMode
+  const fxMod = await import('../src/js/shared/micro_fx.js');
+  const mockCS = { curFrameIdx: 0, curVariant: 'v1' };
+  const makeOv = (act, create = false) => {
+    act.skinOverrides = act.skinOverrides || {};
+    if (!act.skinOverrides.v1 && create) act.skinOverrides.v1 = {};
+    return act.skinOverrides.v1 || null;
+  };
+  const extractFn = name => {
+    const m = geoSrc.match(new RegExp(`export function ${name}\\([\\s\\S]*?\\n\\}`));
+    assert.ok(m, `未找到 ${name}`);
+    return m[0].replace(/^export\s+/, '');
+  };
+  const api = new Function(
+    'CS', 'variantOverride', 'isMicroTriggeredFxMode', 'isBuiltinDazhuang', 'currentFrameKey',
+    'MICRO_MOTION_BY_SKIN', 'MICRO_MOTION', 'legacySharedApplies', 'isLegacySharedEdit',
+    [
+      extractFn('effectiveMicroMotionCfg'),
+      extractFn('microRegionsOf'),
+      extractFn('isMicroPerFrameMode'),
+      extractFn('setMicroPerFrameMode'),
+      extractFn('ensureEditableMicroCfg'),
+      'return { effectiveMicroMotionCfg, microRegionsOf, isMicroPerFrameMode, setMicroPerFrameMode, ensureEditableMicroCfg };'
+    ].join('\n')
+  )(
+    mockCS, makeOv, fxMod.isMicroTriggeredFxMode, () => false, () => null,
+    {}, {}, () => true, () => false
+  );
+
+  // 多帧 + 带 blink.frameKeys 动作（模拟 music/sock）
+  const act = {
+    id: 'music',
+    frames: [{ file: 'm1.webp' }, { file: 'm2.webp' }, { file: 'm3.webp' }],
+    blink: { frameKeys: ['music', 'music2', 'music3'] },
+    effects: {
+      microMotion: {
+        enabled: true, mode: 'notes', amp: 6, period: 2.1, box: [0.1, 0, 0.9, 0.3],
+        regions: [{ enabled: true, mode: 'notes', amp: 6, period: 2.1, angle: 0, box: [0.1, 0, 0.9, 0.3], alwaysOn: false }]
+      }
+    }
+  };
+
+  // 1) 默认关闭“仅当前帧”：即使有 blink.frameKeys，编辑仍写入动作级（无 list），所有帧共享
+  assert.equal(api.isMicroPerFrameMode(act), false);
+  const s0 = api.ensureEditableMicroCfg(act, 0);
+  s0.regions.push({ enabled: true, mode: 'sway', amp: 5, period: 3, angle: 0, box: [0.2, 0.6, 0.8, 0.9] });
+  assert.equal(Array.isArray(act.skinOverrides.v1.microMotion.list), false, '默认编辑不得生成 ov.microMotion.list');
+  assert.equal(api.effectiveMicroMotionCfg(act, 0).regions.length, 2);
+  assert.equal(api.effectiveMicroMotionCfg(act, 1).regions.length, 2);
+  assert.equal(api.effectiveMicroMotionCfg(act, 2).regions.length, 2);
+
+  // 2) 开启“仅当前帧”：生成 list 快照；编辑第 1 帧不影响第 0、2 帧
+  const s1 = api.setMicroPerFrameMode(act, true, 1);
+  assert.equal(api.isMicroPerFrameMode(act), true);
+  assert.equal(Array.isArray(act.skinOverrides.v1.microMotion.list), true);
+  assert.equal(act.skinOverrides.v1.microMotion.list.length, 3);
+  s1.regions.push({ enabled: true, mode: 'dust', amp: 7, period: 1.0, angle: 0, box: [0.1, 0.7, 0.9, 1.0], alwaysOn: true });
+  assert.equal(api.effectiveMicroMotionCfg(act, 0).regions.length, 2, '第 0 帧不得被第 1 帧编辑影响');
+  assert.equal(api.effectiveMicroMotionCfg(act, 1).regions.length, 3, '第 1 帧应包含新增特效');
+  assert.equal(api.effectiveMicroMotionCfg(act, 2).regions.length, 2, '第 2 帧不得被第 1 帧编辑影响');
+
+  // 3) 切回关闭：将当前帧（第 1 帧）收敛回动作级并清除 list，所有帧共享
+  api.setMicroPerFrameMode(act, false, 1);
+  assert.equal(api.isMicroPerFrameMode(act), false);
+  assert.equal(Array.isArray(act.skinOverrides.v1.microMotion.list), false, '切回关闭必须清除 list');
+  assert.equal(api.effectiveMicroMotionCfg(act, 0).regions.length, 3);
+  assert.equal(api.effectiveMicroMotionCfg(act, 1).regions.length, 3);
+  assert.equal(api.effectiveMicroMotionCfg(act, 2).regions.length, 3);
+
+  // 4) 新增提醒牌（board）选区时默认 alwaysOn: true，其他模式不变
+  assert.ok(mainSrc.includes("newMode === 'board' ? true :"),
+    'finishBoxCreate 新增提醒牌 (board) 选区必须默认 alwaysOn: true');
 });

@@ -105,7 +105,23 @@ export function syncMicroCompat(slot) {
   }
   return slot;
 }
-export function ensureEditableMicroCfg(act, frameIdx = CS.curFrameIdx) {
+export function isMicroPerFrameMode(act) {
+  if (!act || !Array.isArray(act.frames) || act.frames.length <= 1) return false;
+  const ov = variantOverride(act);
+  const ovMicro = ov && ov.microMotion && typeof ov.microMotion === 'object' ? ov.microMotion : null;
+  if (ovMicro && Array.isArray(ovMicro.list)) return true;
+  const shared = act.effects && act.effects.microMotion;
+  if (shared && Array.isArray(shared.list)) return true;
+  return false;
+}
+
+export function setMicroPerFrameMode(act, enabled, frameIdx = CS.curFrameIdx) {
+  if (!act) return null;
+  act.userEdited = true;
+  return ensureEditableMicroCfg(act, frameIdx, !!enabled);
+}
+
+export function ensureEditableMicroCfg(act, frameIdx = CS.curFrameIdx, forcePerFrame = null) {
   const eff = effectiveMicroMotionCfg(act, frameIdx) || {};
   const ov = variantOverride(act, true);
   const next = {
@@ -117,19 +133,28 @@ export function ensureEditableMicroCfg(act, frameIdx = CS.curFrameIdx) {
     box: Array.isArray(eff.box) ? eff.box.slice() : [0.30, 0.55, 0.70, 0.98],
     regions: microRegionsOf(eff)
   };
-  const shared = act.effects && act.effects.microMotion;
-  const perFrame = (ov.microMotion && Array.isArray(ov.microMotion.list))
-    || (shared && Array.isArray(shared.list))
-    || (act.blink && Array.isArray(act.blink.frameKeys));
-  if (perFrame && act.frames.length > 1) {
+  const perFrame = (forcePerFrame === null)
+    ? isMicroPerFrameMode(act)
+    : (!!forcePerFrame && Array.isArray(act.frames) && act.frames.length > 1);
+  if (perFrame && Array.isArray(act.frames) && act.frames.length > 1) {
     const list = act.frames.map((_, i) => {
       if (i === frameIdx) return next;
       const e = effectiveMicroMotionCfg(act, i);
-      return e ? { ...e, box: Array.isArray(e.box) ? e.box.slice() : e.box } : null;
+      if (!e) return null;
+      return {
+        enabled: e.enabled !== undefined ? e.enabled : true,
+        mode: e.mode || 'sway',
+        amp: Number.isFinite(e.amp) ? e.amp : 6,
+        period: Number.isFinite(e.period) ? e.period : 3,
+        angle: Number.isFinite(Number(e.angle)) ? Number(e.angle) : 0,
+        box: Array.isArray(e.box) ? e.box.slice() : [0.30, 0.55, 0.70, 0.98],
+        regions: microRegionsOf(e)
+      };
     });
     ov.microMotion = { ...next, list };
     return list[frameIdx];
   }
+  delete next.list;
   ov.microMotion = next;
   return ov.microMotion;
 }
@@ -453,6 +478,13 @@ export function syncMicroInputs() {
     const lbl = $('chkMicroAlwaysOn').parentElement;
     if (lbl && lbl.style) lbl.style.display = isTrig ? '' : 'none';
     $('chkMicroAlwaysOn').checked = isTrig ? (selReg.alwaysOn === true) : false;
+  }
+  if ($('chkMicroPerFrame')) {
+    const isMulti = Array.isArray(act.frames) && act.frames.length > 1;
+    const lbl = $('chkMicroPerFrame').parentElement;
+    if (lbl && lbl.style) lbl.style.display = isMulti ? '' : 'none';
+    $('chkMicroPerFrame').disabled = !isMulti;
+    $('chkMicroPerFrame').checked = isMulti ? isMicroPerFrameMode(act) : false;
   }
   const b = effectiveBlinkCfg(act);
   const fixed = effectiveEyeFixedList(act, CS.curFrameIdx);
