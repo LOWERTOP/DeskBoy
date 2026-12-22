@@ -32,6 +32,8 @@ class MicroMotionMixin {
     const ctx = this.stageCtx;
     const hit = this.legSwingCache.get(cacheKey);
     if (hit) {
+      this.legSwingCache.delete(cacheKey);
+      this.legSwingCache.set(cacheKey, hit);
       ctx.clearRect(bx0, y0, bw, heff);
       ctx.drawImage(hit, bx0, y0);
       return;
@@ -114,7 +116,11 @@ class MicroMotionMixin {
     }
     const tile = makeCanvas(bw, heff);
     tile.getContext('2d').putImageData(new ImageData(out, bw, heff), 0, 0);
-    if (this.legSwingCache.size >= 128) this.legSwingCache.clear();
+    if (this.legSwingCache.has(cacheKey)) this.legSwingCache.delete(cacheKey);
+    else if (this.legSwingCache.size >= 128) {
+      const oldestKey = this.legSwingCache.keys().next().value;
+      if (oldestKey !== undefined) this.legSwingCache.delete(oldestKey);
+    }
     this.legSwingCache.set(cacheKey, tile);
     ctx.clearRect(bx0, y0, bw, heff);
     ctx.drawImage(tile, bx0, y0);
@@ -126,19 +132,25 @@ class MicroMotionMixin {
     const tr = this.poseTransform.get(this.act);
     const rk = tr ? (tr.rawCW * (tr.effS ?? tr.s) / this.CW) : 1;
     const cheeks = (cfg && cfg.cheeks) || DEFAULT_SHY_CHEEK;
+    if (!this._blushSprite) {
+      const sz = 64, half = sz / 2;
+      const spr = makeCanvas(sz, sz);
+      const sc = spr.getContext('2d');
+      const g = sc.createRadialGradient(half, half, 0, half, half, half);
+      g.addColorStop(0, 'rgba(255,120,130,1)');
+      g.addColorStop(1, 'rgba(255,120,130,0)');
+      sc.fillStyle = g;
+      sc.fillRect(0, 0, sz, sz);
+      this._blushSprite = spr;
+    }
     ctx.save();
     ctx.globalCompositeOperation = 'source-atop';
+    ctx.globalAlpha = 0.30 * pulse * 0.6;
     for (const [cxr, cyr, rr] of cheeks) {
       const [mx, my] = this._mapNormPt(this.act, cxr, cyr);
       const r = Math.max(3, rr * rk * this.W * (1 + 0.06 * pulse));
       const x = mx * this.W, y = my * this.petH;
-      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-      g.addColorStop(0, `rgba(255,120,130,${0.30 * pulse * 0.6})`);
-      g.addColorStop(1, 'rgba(255,120,130,0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.drawImage(this._blushSprite, x - r, y - r, r * 2, r * 2);
     }
     ctx.restore();
   }

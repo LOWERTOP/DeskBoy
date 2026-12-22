@@ -2069,7 +2069,10 @@ export class Engine {
     }
     const ckey = this._stageMaskKey ? `${this._stageMaskKey}:${cols}x${rows}` : '';
     if (ckey && this.hitMaskCache.has(ckey)) {
-      const obj = { w: cols, h: rows, data: this.hitMaskCache.get(ckey) };
+      const cached = this.hitMaskCache.get(ckey);
+      this.hitMaskCache.delete(ckey);
+      this.hitMaskCache.set(ckey, cached);
+      const obj = { w: cols, h: rows, data: cached };
       this._lastMaskObj = obj;
       return obj;
     }
@@ -2116,7 +2119,11 @@ export class Engine {
     // 严格仅按实际可见像素（alpha > 96）判定命中，不做向外膨胀，避免遮挡背后桌面与窗口
     for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3] > 96 ? 1 : 0;
     if (ckey) {
-      if (this.hitMaskCache.size >= 64) this.hitMaskCache.clear();
+      if (this.hitMaskCache.has(ckey)) this.hitMaskCache.delete(ckey);
+      else if (this.hitMaskCache.size >= 64) {
+        const oldestKey = this.hitMaskCache.keys().next().value;
+        if (oldestKey !== undefined) this.hitMaskCache.delete(oldestKey);
+      }
       this.hitMaskCache.set(ckey, m);
     }
     const obj = { w: cols, h: rows, data: m };
