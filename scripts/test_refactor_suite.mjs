@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.38');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.39');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -1869,12 +1869,14 @@ await test('Dev.38: 运行时 FX 无双重偏移且复用 _mapImageNormBox、触
   assert.ok(mappedFlip[0] > 0.5 && mappedFlip[1] < 0.5, `flipX + unclamped 映射异常: ${JSON.stringify(mappedFlip)}`);
   assert.ok(mappedFlip[0] < mappedFlip[2] && mappedFlip[1] < mappedFlip[3]);
 
-  // 2) 触发绑定守卫：dizzy / typingBubbles / notes / dust / board 均受事件门控且抑制重复旧版绘制
-  assert.ok(fxSection.includes("if (!_mFxModes.has('notes')) this._drawNotes(ctx, now);"));
-  assert.ok(fxSection.includes("if (!_mFxModes.has('typingBubbles')) this._drawBubbles(ctx, now);"));
-  assert.ok(fxSection.includes("if (!_mFxModes.has('board')) this._drawBoard(ctx, now);"));
-  assert.ok(fxSection.includes("if (r.mode === 'dizzy') active = hasDizzy;"));
-  assert.ok(fxSection.includes("if (r.mode === 'dust') active = hasDust;"));
+  // 2) Dev.39 已移除全部旧版内置 FX 兜底，仅保留 micro 选框 + alwaysOn 与事件门控
+  assert.ok(!fxSection.includes('this._drawNotes('), '不得残留旧版 _drawNotes 兜底');
+  assert.ok(!fxSection.includes('this._drawBubbles('), '不得残留旧版 _drawBubbles 兜底');
+  assert.ok(!fxSection.includes('this._drawBoard('), '不得残留旧版 _drawBoard 兜底');
+  assert.ok(!fxSection.includes('this._drawFx('), '不得残留旧版 _drawFx 兜底');
+  assert.ok(fxSection.includes('let active = r.alwaysOn === true;'));
+  assert.ok(fxSection.includes("else if (r.mode === 'dizzy') active = hasDizzy;"));
+  assert.ok(fxSection.includes("else if (r.mode === 'dust') active = hasDust;"));
 
   // 3) SIZE_MIN=10、DEFAULT_SIZE=35 及小尺寸 visibleNeed 不超过本体 72%
   assert.equal(cfgMod.SIZE_MIN, 10);
@@ -1914,4 +1916,86 @@ await test('Dev.38: 运行时 FX 无双重偏移且复用 _mapImageNormBox、触
   assert.equal(scrolledLong, true, '超宽文本应启用跑马灯滚动');
   assert.ok(ops.includes('clip'), '跑马灯滚动必须裁剪内框');
   assert.equal(ops.filter(o => typeof o === 'object').length, 2, '跑马灯应绘制首尾双副本实现无缝循环');
+});
+
+// Dev.39 回归测试：移除全部内置程序 FX 兜底、dazhuang 显式迁移至 microMotion.regions、常开开关 alwaysOn
+await test('Dev.39: 无 micro 选框零旧版特效、dazhuang 显式迁移、alwaysOn 常开开关端到端', async () => {
+  const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
+  const geoSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/geometry.js'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  const engSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
+  const charJson = JSON.parse(fs.readFileSync(path.join(root, 'src/assets/character.json'), 'utf8'));
+
+  // 1) UI 常开开关与事件绑定
+  assert.ok(html.includes('id="chkMicroAlwaysOn"') && html.includes('常开'), 'calibrator.html 缺少 常开 开关 #chkMicroAlwaysOn');
+  assert.ok(geoSrc.includes('chkMicroAlwaysOn') && geoSrc.includes('alwaysOn'), 'geometry.js 未同步/保存 alwaysOn');
+  assert.ok(mainSrc.includes("'chkMicroAlwaysOn'") && mainSrc.includes('alwaysOn:'), 'main.js 未绑定/写入 alwaysOn');
+
+  // 2) engine.js render() 不得残留旧版内置角色 FX 调用
+  const renderBody = engSrc.slice(engSrc.indexOf('render(now) {'), engSrc.indexOf('isThrowMirrorFrame('));
+  assert.ok(!renderBody.includes('this._shyExtras('), 'render() 不得残留 _shyExtras 兜底');
+  assert.ok(!renderBody.includes('this._drawFx('), 'render() 不得残留 _drawFx 兜底');
+  assert.ok(!renderBody.includes('this._drawNotes('), 'render() 不得残留 _drawNotes 兜底');
+  assert.ok(!renderBody.includes('this._drawBubbles('), 'render() 不得残留 _drawBubbles 兜底');
+  assert.ok(!renderBody.includes('this._drawBoard('), 'render() 不得残留 _drawBoard 兜底');
+
+  // 3) 内置 dazhuang character.json 已显式迁移为 microMotion.regions
+  const expectedModes = {
+    doze: 'zzz', sad: 'zzz', typing: 'typingBubbles', shy: 'scratch',
+    sign: 'board', music: 'notes', struggle: 'dizzy', tumble: 'dust'
+  };
+  const actMap = new Map(charJson.actions.map(a => [a.id, a]));
+  for (const [aid, mode] of Object.entries(expectedModes)) {
+    const regs = actMap.get(aid)?.effects?.microMotion?.regions || [];
+    assert.ok(regs.some(r => r.mode === mode && Array.isArray(r.box) && r.box.length === 4),
+      `dazhuang 动作 ${aid} 缺少显式迁移的 microMotion region mode=${mode}`);
+  }
+
+  // 4) 运行时验证：无 micro 选框零输出；alwaysOn=false 等触发；alwaysOn=true 忽略设备状态直接播放
+  const { Engine } = await import('../src/js/engine/engine.js');
+  let drawOps = 0;
+  const mkCanvas = (w = 128, h = 128) => {
+    const ctx = {
+      globalAlpha: 1, font: '', fillStyle: '', strokeStyle: '', lineWidth: 1, textAlign: '', textBaseline: '',
+      clearRect() {}, drawImage() {}, save() {}, restore() {}, translate() {}, rotate() {}, scale() {}, setTransform() {},
+      beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, arc() {}, ellipse() {}, rect() {}, roundRect() {}, clip() {},
+      fill() { drawOps++; }, stroke() {}, fillText() { drawOps++; }, strokeText() {}, measureText(s) { return { width: s.length * 8 }; },
+    };
+    return { width: w, height: h, getContext: () => ctx };
+  };
+  const baseImg = mkCanvas(128, 128);
+  const eng = new Engine(mkCanvas(128, 128));
+  eng.scale = 1; eng.dpr = 1; eng.winScale = 1; eng._webDpr = 1;
+  eng.W = 128; eng.petH = 128; eng.CW = 128; eng.CH = 128; eng.headroom = 0;
+  eng.anchorX = 64; eng.anchorY = 100;
+  eng.stage = mkCanvas(128, 128); eng.stageCtx = eng.stage.getContext('2d');
+  eng.blinkBuf = mkCanvas(128, 128); eng.blinkBufCtx = eng.blinkBuf.getContext('2d');
+  eng._sc = (_k, src) => src;
+  eng.act = 'idle'; eng.actT0 = 0;
+  eng.actionFrames = new Map([['idle', [{ idx: 0, canvas: baseImg, ax: 64, ay: 100, s: 1, w: 128, h: 128 }]]]);
+
+  // Case A: 无 micro 选框，即使 notes/bubbles/fx/board 全有数据也零绘制
+  eng.charSpec = { id: 't', actionMap: new Map([['idle', { id: 'idle', effects: {} }]]) };
+  eng.notes = [{ x: 60, y: 20, t0: 0, life: 5 }];
+  eng.bubbles = [{ ch: 'A', x: 60, y: 20, t0: 0 }];
+  eng.fx = [{ kind: 'dust', x: 60, y: 100, t0: 0 }];
+  eng.board = { text: '测试标牌', t0: 0, dur: 10 };
+  drawOps = 0;
+  eng.render(1.0);
+  assert.equal(drawOps, 0, '无 micro 选框时不应渲染任何内置旧版 FX');
+
+  // Case B: 有 notes micro 选框且 alwaysOn=false，无 notes 事件时不绘制
+  eng.notes = [];
+  eng.charSpec = { id: 't', actionMap: new Map([['idle', { id: 'idle', effects: {
+    microMotion: { enabled: true, regions: [{ enabled: true, mode: 'notes', alwaysOn: false, amp: 6, period: 2, box: [0.1, 0.1, 0.9, 0.5] }] }
+  } }]]) };
+  drawOps = 0;
+  eng.render(1.0);
+  assert.equal(drawOps, 0, 'alwaysOn=false 且无事件触发时不应播放 notes');
+
+  // Case C: alwaysOn=true，即使无 notes 事件也立即播放
+  eng.charSpec.actionMap.get('idle').effects.microMotion.regions[0].alwaysOn = true;
+  drawOps = 0;
+  eng.render(1.0);
+  assert.ok(drawOps > 0, 'alwaysOn=true 时即使无设备/事件触发也必须播放特效');
 });

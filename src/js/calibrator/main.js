@@ -507,6 +507,7 @@ export async function finishBoxCreate(drag) {
     const prevReg = slot.regions[slot.regions.length - 1] || {};
     const newMode = uiMode || prevReg.mode || slot.mode || 'sway';
     slot.regions.push({ enabled: true, mode: newMode,
+      alwaysOn: $('chkMicroAlwaysOn') ? !!$('chkMicroAlwaysOn').checked : (newMode === 'zzz' || newMode === 'scratch'),
       amp: Number($('microAmp')?.value) || prevReg.amp || slot.amp || 6,
       period: Number($('microPeriod')?.value) || prevReg.period || slot.period || 3, angle: boxAngle,
       box: [Math.round((x0 / mf.w) * 1000) / 1000, Math.round((y0 / mf.h) * 1000) / 1000,
@@ -1829,7 +1830,7 @@ if ($('btnResetBuiltin')) {
     });
   };
 }
-for (const id of ['chkMicroOn', 'microMode', 'microAmp', 'microPeriod']) {
+for (const id of ['chkMicroOn', 'microMode', 'microAmp', 'microPeriod', 'chkMicroAlwaysOn']) {
   $(id).addEventListener('change', () => applyMicroInputs('micro'));
 }
 for (const id of ['chkBlinkOn', 'blinkGapMin', 'blinkGapMax', 'blinkDurMin', 'blinkDurMax']) {
