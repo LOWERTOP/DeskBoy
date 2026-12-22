@@ -518,7 +518,7 @@ export const bridge = {
 
   charProtocolBase() {
     if (this.info && this.info.char_protocol_base) return this.info.char_protocol_base;
-    return /Win/i.test(navigator.platform || '') ? 'http://petchar.localhost' : 'petchar://localhost';
+    return /Win/i.test((typeof navigator !== 'undefined' && navigator.platform) || '') ? 'http://petchar.localhost' : 'petchar://localhost';
   },
 
   async listCharacters() {
