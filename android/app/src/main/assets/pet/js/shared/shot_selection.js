@@ -312,3 +312,62 @@ export function pickActiveMonitorRect(monitors, selRectCss, avoidPt, fallbackMon
   }
   return (best && bestArea > 0) ? best : (fallbackMon || valid[0]);
 }
+
+/**
+ * 计算截图提示条（#tip / #toast）在当前显示器内的安全避让位置，防止与工具栏（#bar / #sizePop）重叠：
+ * - preferred: 'bottom'（#tip）或 'top'（#toast）
+ * - avoidRects: 需要避让的 CSS 矩形数组（如 #bar、可见的 #sizePop）
+ * 返回 { left, top, hidden }（left 为中心 X 坐标，适配 CSS translateX(-50%)）
+ */
+export function computeOverlayHintPosition(hintSize, monRectCss, avoidRects = [], preferred = 'bottom', pad = 8) {
+  const hw = Math.max(40, Number(hintSize && hintSize.width) || 240);
+  const hh = Math.max(18, Number(hintSize && hintSize.height) || 28);
+  const cx = Math.round(monRectCss.left + monRectCss.width * 0.5);
+  const minY = monRectCss.top + 8;
+  const maxY = Math.max(minY, monRectCss.top + monRectCss.height - hh - 8);
+  const clampY = y => Math.round(Math.max(minY, Math.min(maxY, y)));
+
+  const bottomTop = clampY(monRectCss.top + monRectCss.height - hh - 12);
+  const topTop = clampY(monRectCss.top + 12);
+  const toastTop = clampY(monRectCss.top + 64);
+  const aboveBottomTop = clampY(monRectCss.top + monRectCss.height - hh - 64);
+
+  const candidatesY = preferred === 'top'
+    ? [toastTop, topTop, bottomTop, aboveBottomTop]
+    : [bottomTop, topTop, aboveBottomTop, toastTop];
+
+  const avoids = Array.isArray(avoidRects)
+    ? avoidRects.filter(r => r && Number.isFinite(r.left) && Number.isFinite(r.top) && r.width > 0 && r.height > 0)
+    : [];
+
+  const overlaps = (top) => {
+    const l = cx - hw * 0.5;
+    const r = cx + hw * 0.5;
+    const b = top + hh;
+    return avoids.some(a => !(r + pad <= a.left || l - pad >= a.left + a.width || b + pad <= a.top || top - pad >= a.top + a.height));
+  };
+
+  for (const ty of candidatesY) {
+    if (!overlaps(ty)) return { left: cx, top: ty, hidden: false };
+  }
+
+  // 若所有预设位均与工具栏重叠（极小屏），挑选最小纵向重叠距离的槽位
+  let bestY = candidatesY[0];
+  let bestArea = Infinity;
+  const l = cx - hw * 0.5;
+  const r = cx + hw * 0.5;
+  for (const ty of candidatesY) {
+    let area = 0;
+    const b = ty + hh;
+    for (const a of avoids) {
+      const ix = Math.max(0, Math.min(r, a.left + a.width) - Math.max(l, a.left));
+      const iy = Math.max(0, Math.min(b, a.top + a.height) - Math.max(ty, a.top));
+      area += ix * iy;
+    }
+    if (area < bestArea) {
+      bestArea = area;
+      bestY = ty;
+    }
+  }
+  return { left: cx, top: bestY, hidden: preferred === 'bottom' && bestArea > 0 && monRectCss.height < 180 };
+}

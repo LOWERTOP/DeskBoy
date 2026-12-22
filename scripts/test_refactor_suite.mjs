@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.43');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.44');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -2257,4 +2257,35 @@ test('Dev.43: 多屏截图工具框随选区动态跨显示器切换（含负坐
   const selSpan = { left: 1700, top: 200, right: 2300, bottom: 500, width: 600, height: 300 };
   assert.equal(ssMod.pickActiveMonitorRect(mons, selSpan, { x: 2200, y: 350 }, monLeft).left, 1920);
   assert.equal(ssMod.pickActiveMonitorRect(mons, selSpan, { x: 1800, y: 350 }, monRight).left, 0);
+});
+
+
+test('Dev.44: 截图底部提示(#tip/#toast)避让工具栏不遮挡与原装皮肤替换完整性', async () => {
+  const ssMod = await import('../src/js/shared/shot_selection.js');
+  const shotSrc = fs.readFileSync(path.join(root, 'src/js/shot.js'), 'utf8');
+  assert.ok(shotSrc.includes('computeOverlayHintPosition'), 'shot.js positionUI 必须调用 computeOverlayHintPosition 避让工具栏');
+
+  const mon = { left: 1920, top: 0, width: 1920, height: 1080 };
+  const tipSize = { width: 360, height: 28 };
+  const barAtBottom = [{ left: 2600, top: 1020, width: 540, height: 42 }];
+  const t1 = ssMod.computeOverlayHintPosition(tipSize, mon, barAtBottom, 'bottom', 8);
+  assert.equal(t1.hidden, false);
+  assert.ok(t1.top + tipSize.height <= 1020 || t1.top >= 1062, '工具栏在底部时 #tip 必须避让到不遮挡位置');
+
+  const barAtTop = [{ left: 2600, top: 12, width: 540, height: 42 }];
+  const t2 = ssMod.computeOverlayHintPosition({ width: 200, height: 34 }, mon, barAtTop, 'top', 8);
+  assert.ok(t2.top >= 62 || t2.top + 34 <= 12, '工具栏在顶部时 #toast 必须避让到不遮挡位置');
+
+  // 负坐标副屏正常居中
+  const negMon = { left: -1920, top: 0, width: 1920, height: 1080 };
+  const t3 = ssMod.computeOverlayHintPosition(tipSize, negMon, [], 'bottom', 8);
+  assert.equal(t3.left, -960);
+
+  // 原装 dazhuang character.json 必须保留内置 id/name 与显式 microMotion.regions 且无死字段
+  const ch = JSON.parse(fs.readFileSync(path.join(root, 'src/assets/character.json'), 'utf8'));
+  assert.equal(ch.id, 'dazhuang');
+  assert.equal(ch.name, '大壮');
+  const signAct = ch.actions.find(a => a.id === 'sign');
+  assert.ok(signAct && signAct.effects && signAct.effects.microMotion && signAct.effects.microMotion.regions.length > 0,
+    'sign 动作必须保留显式 microMotion.regions');
 });
