@@ -111,6 +111,17 @@ inAx.value = '999'; for (const fn of inAx._listeners.input || []) fn();
 assert.deepEqual(anchors(), [[111, 222], [999, 222], [111, 222]], '同步后单帧修改不扩散');
 CS.curFrameIdx = 0;
 
+// 跨坐标系同步后各帧 s 不同；调体型应等比缩放全部帧，不能把同一原始值写进全部帧
+const { ensureWritableFrameParams } = st;
+[0.5, 1, 0.25].forEach((s, i) => { ensureWritableFrameParams(act, i).s = s; });
+const inSRange = els.get('inSRange');
+inSRange.value = '1.00';
+for (const fn of inSRange._listeners.input || []) fn();
+assert.deepEqual(
+  act.frames.map((_, i) => effectiveFrameParams(act, i).s),
+  [1, 2, 0.5],
+  '调体型 s 应等比缩放全部帧并保留跨坐标系换算比例');
+
 // 保存导出再导入一致
 const hist = await import(pathToFileURL(path.join(root, 'src/js/calibrator/history.js')));
 const manifest = hist.buildExportManifest();

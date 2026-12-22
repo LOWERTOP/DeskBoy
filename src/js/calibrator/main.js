@@ -613,10 +613,18 @@ export function setBodyScale(val, { syncNumberInput = true } = {}) {
   const v = clamp(Math.round(val * 100) / 100, 0.01, 20);
   const act = CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
-  // 多帧动作（含拆帧后的多帧 WebP / GIF）调体型 s 时统一同步到本动作全部帧，避免预览仅当前帧变化
+  // 多帧动作（含拆帧后的多帧 WebP / GIF）调体型 s 时等比缩放本动作全部帧，避免预览仅当前帧变化；
+  // 跨坐标系帧的 s 本就不同，不能把同一原始值写进全部帧，否则会冲掉同步时的换算比例
   const frameCount = Math.max(1, Array.isArray(act.frames) ? act.frames.length : 1);
+  const curIdx = frameCount <= 1 ? 0 : clamp(CS.curFrameIdx || 0, 0, frameCount - 1);
+  const oldScales = Array.from({ length: frameCount }, (_, i) => effectiveFrameParams(act, i).s);
+  const curS = oldScales[curIdx];
+  const ratio = Number.isFinite(curS) && curS > 0 ? v / curS : null;
   for (let i = 0; i < frameCount; i++) {
-    ensureWritableFrameParams(act, i).s = v;
+    const oldS = oldScales[i];
+    ensureWritableFrameParams(act, i).s = ratio !== null && Number.isFinite(oldS) && oldS > 0
+      ? clamp(Math.round(oldS * ratio * 10000) / 10000, 0.01, 20)
+      : v;
   }
   if (syncNumberInput) $('inS').value = v.toFixed(2);
   $('inSRange').value = clamp(v, 0.02, 8);
