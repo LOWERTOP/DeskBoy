@@ -184,7 +184,7 @@ class MicroMotionMixin {
   }
 
   _microQuantizedStep(now, period) {
-    const p = Math.max(0.4, Number(period) > 0 ? Number(period) : 3);
+    const p = Math.max(0.3, Number(period) > 0 ? Number(period) : 3);
     const phase = ((now / p) % 1 + 1) % 1;
     return Math.round(phase * MICRO_QUANT_STEPS) % MICRO_QUANT_STEPS;
   }
@@ -243,7 +243,7 @@ class MicroMotionMixin {
     const mode = ['sway', 'nod', 'rotate', 'breath', 'scratch'].includes(effCfg.mode) ? effCfg.mode : 'sway';
     const rawAmp = Number(effCfg.amp) > 0 ? Number(effCfg.amp) : 6;
     const amp = Math.max(0.5 * (this.dpr || 1), rawAmp * this.effectScale());
-    const period = Math.max(0.4, Number(effCfg.period) > 0 ? Number(effCfg.period) : 3);
+    const period = Math.max(0.3, Number(effCfg.period) > 0 ? Number(effCfg.period) : 3);
     const qStep = this._microQuantizedStep(now, period);
     const ph = (qStep / MICRO_QUANT_STEPS) * Math.PI * 2;
     const s = Math.sin(ph);

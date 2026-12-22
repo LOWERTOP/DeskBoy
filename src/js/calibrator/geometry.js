@@ -1,7 +1,7 @@
 // 角色助手：OBB 旋转框几何计算、命中测试与微动/眼眶覆盖层绘制
 import { EYE_FIXED, EYE_FIXED_BY_SKIN, MICRO_MOTION, MICRO_MOTION_BY_SKIN } from '../config.js';
 import { normDeg } from '../shared/math.js';
-import { MICRO_MODE_LABELS, drawMicroFxRegion, isMicroOverlayFxMode, isMicroScratchMode } from '../shared/micro_fx.js';
+import { MICRO_MODE_LABELS, drawMicroFxRegion, isMicroOverlayFxMode, isMicroScratchMode, isMicroTriggeredFxMode } from '../shared/micro_fx.js';
 import { MAX_EYE_GROUPS, eyeBoxGroup, resolveBlinkGroupTiming } from '../eyes.js';
 import { CS, clamp, isBuiltinDazhuang, isFirstVariant, isLegacySharedEdit, legacySharedApplies, variantOverride , $ } from './state.js';
 import { markDirtyAndScheduleAutoSave, updateExportBox } from './history.js';
@@ -61,6 +61,9 @@ export function effectiveMicroMotionCfg(act, frameIdx = CS.curFrameIdx) {
     return ovMicro;
   }
   const mm = act && act.effects && act.effects.microMotion;
+  if (mm && Array.isArray(mm.regions) && mm.regions.length) {
+    return mm;
+  }
   if (isBuiltinDazhuang()) {
     const fk = currentFrameKey(act, frameIdx);
     const table = (fk && MICRO_MOTION_BY_SKIN[fk]) ? MICRO_MOTION_BY_SKIN[fk][CS.curVariant] : null;

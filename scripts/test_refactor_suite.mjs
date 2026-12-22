@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.40');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.41');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -2066,4 +2066,72 @@ await test('Dev.40: micro FX 的 amp 与 period 均真实影响渲染尺寸/速�
   const bdFast = capture('board', { amp: 6, period: 1.0 }, 1.0);
   const bdSlow = capture('board', { amp: 6, period: 4.0 }, 1.0);
   assert.notEqual(bdFast.texts[0].x, bdSlow.texts[0].x, 'board period 未影响跑马灯滚动速度');
+});
+
+
+await test('Dev.41: isMicro* 全量导入检查、编辑器/运行态一致性、zzzEnabled 与跨屏 DPI 中心点修复', async () => {
+  const geoSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/geometry.js'), 'utf8');
+  assert.ok(geoSrc.includes('isMicroTriggeredFxMode') && /import\s+\{[^}]*isMicroTriggeredFxMode[^}]*\}\s+from\s+['"]\.\.\/shared\/micro_fx\.js['"]/.test(geoSrc),
+    'calibrator/geometry.js 必须从 ../shared/micro_fx.js 导入 isMicroTriggeredFxMode');
+  assert.ok(geoSrc.includes('if (mm && Array.isArray(mm.regions) && mm.regions.length)'),
+    'calibrator/geometry.js effectiveMicroMotionCfg 必须优先返回 character.json 的显式 mm.regions');
+
+  const engSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
+  assert.ok(engSrc.includes("if (r.mode === 'zzz') active = this.zzzEnabled !== false;"),
+    'engine.js zzz 微动模式必须受 this.zzzEnabled 开关控制');
+  assert.ok(!engSrc.includes('eff.shyScratch') && !engSrc.includes('eff.zzz'),
+    'engine.js 不得残留旧版 eff.shyScratch 或 eff.zzz 检查');
+
+  const mmSrc = fs.readFileSync(path.join(root, 'src/js/engine/micro_motion.js'), 'utf8');
+  assert.ok(!mmSrc.includes('Math.max(0.4, Number('),
+    'engine/micro_motion.js 周期下限必须与 UI/micro_fx 对齐为 0.3');
+
+  const charJsSrc = fs.readFileSync(path.join(root, 'src/js/character.js'), 'utf8');
+  for (const k of ['effects.handTap', 'effects.sweat', 'effects.shyScratch', 'effects.zzz', 'effects.typingBubbles', 'effects.dizzy']) {
+    assert.ok(!charJsSrc.includes(k), `character.js 不得残留死字段 ${k}`);
+  }
+
+  const rsSrc = fs.readFileSync(path.join(root, 'src-tauri/src/lib.rs'), 'utf8');
+  assert.ok(rsSrc.includes('est_w * m.scale * 0.5') && rsSrc.includes('est_h * m.scale * 0.5'),
+    'lib.rs open_panel 必须使用逻辑尺寸 * m.scale 计算物理窗口中心点');
+
+  // 静态扫描全量 src/js/**/*.js，防止任何 isMicro* / MICRO_TRIGGERED_FX_MODES 漏导入
+  const syms = ['isMicroTriggeredFxMode', 'isMicroOverlayFxMode', 'isMicroFxMode', 'isMicroScratchMode', 'MICRO_TRIGGERED_FX_MODES', 'drawMicroFxRegion'];
+  const walk = d => {
+    const out = [];
+    for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, ent.name);
+      if (ent.isDirectory()) out.push(...walk(p));
+      else if (ent.name.endsWith('.js')) out.push(p);
+    }
+    return out;
+  };
+  for (const fp of walk(path.join(root, 'src/js'))) {
+    const s = fs.readFileSync(fp, 'utf8');
+    for (const sym of syms) {
+      if (!new RegExp(`\\b${sym}\\b`).test(s)) continue;
+      const ok = new RegExp(`import\\s+[^;]*\\b${sym}\\b`).test(s)
+        || new RegExp(`export\\s+(?:const|let|var|function)\\s+${sym}\\b`).test(s);
+      assert.ok(ok, `${path.relative(root, fp)} 使用了未导入/未声明的符号 ${sym}`);
+    }
+  }
+
+  // 验证 micro_fx.js 运行期导出与行为 + geometry.js 无 ReferenceError（通过最小 mock 验证）
+  const fxMod = await import('../src/js/shared/micro_fx.js');
+  assert.equal(fxMod.isMicroTriggeredFxMode('typingBubbles'), true);
+  assert.equal(fxMod.isMicroTriggeredFxMode('zzz'), false);
+  assert.equal(fxMod.isMicroTriggeredFxMode('scratch'), false);
+  // 验证 microRegionsOf 逻辑无未定义引用：将 geometry.js 的 microRegionsOf 抽取验证或直接动态执行
+  const fnMatch = geoSrc.match(/export function microRegionsOf\(cfg\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(fnMatch, '未找到 microRegionsOf');
+  const microRegionsOf = new Function('isMicroTriggeredFxMode', `return (${fnMatch[0].replace(/^export\s+/, '')})`)(fxMod.isMicroTriggeredFxMode);
+  const parsed = microRegionsOf({
+    regions: [
+      { mode: 'typingBubbles', alwaysOn: true, amp: 8, period: 1.2, box: [0.1, 0.4, 0.9, 0.6] },
+      { mode: 'zzz', alwaysOn: true, amp: 6, period: 2.6, box: [0.5, 0.05, 0.8, 0.3] },
+    ]
+  });
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].alwaysOn, true, '触发型 FX 必须保留 alwaysOn');
+  assert.equal('alwaysOn' in parsed[1], false, '非触发型 zzz 不得保留 alwaysOn');
 });

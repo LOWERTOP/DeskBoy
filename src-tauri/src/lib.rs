@@ -1235,10 +1235,13 @@ async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) ->
     let target_mon = if has_saved_pos {
         let sx = saved_x.unwrap();
         let sy = saved_y.unwrap();
-        let cx = sx + est_w * 0.5;
-        let cy = sy + est_h * 0.5;
-        all_mons.iter().find(|m| cx >= m.x && cx < m.x + m.w && cy >= m.y && cy < m.y + m.h)
-            .or_else(|| all_mons.iter().find(|m| sx >= m.x - 16.0 && sx < m.x + m.w + 16.0 && sy >= m.y - 16.0 && sy < m.y + m.h + 16.0))
+        all_mons.iter().find(|m| {
+            let cx = sx + est_w * m.scale * 0.5;
+            let cy = sy + est_h * m.scale * 0.5;
+            cx >= m.x && cx < m.x + m.w && cy >= m.y && cy < m.y + m.h
+        }).or_else(|| all_mons.iter().find(|m| {
+            sx >= m.x - 16.0 && sx < m.x + m.w + 16.0 && sy >= m.y - 16.0 && sy < m.y + m.h + 16.0
+        }))
     } else {
         None
     };
