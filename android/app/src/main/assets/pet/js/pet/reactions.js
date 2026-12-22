@@ -4,7 +4,7 @@ import { resolveAssetUrls } from '../character.js';
 import { engine, IS_MAIN, KEY_COOLDOWN, TYPING_HOLD, REMIND_SHOW, CLIP_EXPIRE, MUSIC_STOP, S, wall, now } from './state.js';
 import { currentScale } from './geometry.js';
 import { layoutNow } from './seat.js';
-import { pickUserLoopAction, tick } from './main.js';
+import { pickUserLoopAction } from './main.js';
 
 // ---------- 键盘 / 音量 / 听歌 / 剪贴板 ----------
 export function onKey(p) {

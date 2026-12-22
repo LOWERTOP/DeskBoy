@@ -2,9 +2,8 @@ import { rewriteManifestExportPaths } from './webp_utils.js';
 export { rewriteManifestExportPaths };
 // 角色助手：角色 CRUD、导出目录偏好（IndexedDB）与文件保存对话框
 import { bridge } from '../bridge.js';
-import { POSE_LAYOUT } from '../config.js';
 import { BUILTIN_DAZHUANG, normalizeManifest, resolveAssetUrls } from '../character.js';
-import { sourceToCanvas, canvasToPngBytes, buildZipBlob } from '../matting.js';
+import { sourceToCanvas, buildZipBlob } from '../matting.js';
 import { parseZipBlob } from '../shared/zip.js';
 import { CS, GITHUB_ASSETS_BASE, assetKey, buildUniqueVariantId, collectUsedCharNames, editedAssets, effectiveFrameFile, effectiveGrabPoint, effectiveProjectile, ensureWritableFrameParams, escHtml, frameKey, frameMatteMap, getVariantObj, isReservedName, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, sessionChars, setToast, setWritableGrabPoint , $, readRawBytes } from './state.js';
 import { buildSpecFromVirtualFiles } from './importer.js';
@@ -601,7 +600,6 @@ if ($('inJson')) $('inJson').onchange = async e => {
   }
 };
 
-if ($('btnPickImgs')) $('btnPickImgs').onclick = () => $('inImgs').click();
 $('inImgs').onchange = async e => {
   const files = e.target.files;
   await appendPickedImageFiles(files);

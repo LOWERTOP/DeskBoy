@@ -1,6 +1,6 @@
 // 圆环快捷菜单与拖拽旋转盘交互
 import { bridge } from '../bridge.js';
-import { engine, S, now, clamp, pushWindowRect, log , RING_DELAY, sleep } from './state.js';
+import { engine, S, now, clamp, pushWindowRect, log  } from './state.js';
 import { monitorAt, clampToVisibleMonitors } from './geometry.js';
 import { layoutNow, moveWindow } from './seat.js';
 import { clearDragRaf, cancelHold } from './physics.js';
@@ -8,7 +8,6 @@ import { pickUserLoopAction } from './main.js';
 
 // ---------- 圆环快捷菜单 ----------
 const RING_R = 112;
-const RING_R0 = RING_R * 0.44;
 
 export function ringItems() {
   const list = (S.cfg.ring || []).slice(0, 7).map(it => {

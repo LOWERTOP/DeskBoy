@@ -136,5 +136,14 @@ assert.deepEqual(
   [[111, 222], [999, 222], [111, 222]],
   '导出再导入后逐帧锚点不变');
 
+// 单帧（含删帧删到只剩一帧）时同步按钮应禁用，多帧时可用
+const { refreshFrameSelectorUI } = await import(pathToFileURL(path.join(root, 'src/js/calibrator/actions_ui.js')));
+refreshFrameSelectorUI({ frames: [act.frames[0]] });
+assert.equal(els.get('btnSyncFrames').disabled, true, '单帧时同步按钮应禁用');
+refreshFrameSelectorUI(act);
+assert.equal(els.get('btnSyncFrames').disabled, false, '多帧时同步按钮应可用');
+refreshFrameSelectorUI({ frames: [act.frames[0]] }, 3);
+assert.equal(els.get('btnSyncFrames').disabled, true, '单文件动图未展开时同步按钮应禁用');
+
 console.log('  [PASS] 多图序列帧点击同步真实路径（编辑→同步→确认→全帧一致→单帧可改→导出再导入）');
 process.exit(0);

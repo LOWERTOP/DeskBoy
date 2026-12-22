@@ -1,16 +1,19 @@
 {
   "name": "dazhuang",
   "private": true,
-  "version": "3.0.0-0-Dev.50",
+  "version": "3.0.0-0-Dev.51",
   "description": "大壮桌宠 · 全平台版（Windows / macOS / Android）",
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",
     "icons": "tauri icon scripts/icon.png",
-    "test": "node scripts/test_seat_toggle.mjs && node scripts/test_sync_frames.mjs && node scripts/test_refactor_suite.mjs"
+    "test": "node scripts/test_seat_toggle.mjs && node scripts/test_sync_frames.mjs && node scripts/test_dev51_fixes.mjs && node scripts/test_refactor_suite.mjs",
+    "lint": "eslint src/js"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.13.0"
+    "@tauri-apps/cli": "^2.13.0",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1"
   },
   "type": "module"
 }

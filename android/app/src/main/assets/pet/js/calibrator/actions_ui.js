@@ -256,8 +256,8 @@ export function refreshFrameSelectorUI(act, rawCount = 0) {
     CS.curFrameIdx = 0;
     if (delBtn) delBtn.style.display = 'none';
     if (syncBtn) {
-      syncBtn.disabled = false;
-      syncBtn.title = '点击后把当前帧的 ax/ay/s 一次性同步到本动作所有帧（跨坐标系自动换算）；同步后仍可单帧修改';
+      syncBtn.disabled = true;
+      syncBtn.title = '只有一帧，无需同步';
     }
   }
 }

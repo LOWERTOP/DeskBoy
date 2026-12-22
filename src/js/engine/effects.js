@@ -1,8 +1,7 @@
 // 渲染引擎特效与 HUD 覆盖层模块（犯困 Z / 传送门 / 晕眩 / 汗滴 / 打字气泡 / 音符 / 提醒牌 / OSD）
 
-import { clamp, ease } from '../shared/math.js';
-import { FONT_STACK, BUBBLE_LIFE, FX_DUR, SIGN_PHRASES, SIGN_PHRASE_DUR } from './constants.js';
-import { resolveFxConfig } from '../shared/frame_layout.js';
+import { clamp } from '../shared/math.js';
+import { FONT_STACK } from './constants.js';
 
 class EffectsMixin {
   _wrapText(ctx, text, maxw) {

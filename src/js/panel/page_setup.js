@@ -238,7 +238,7 @@ export function renderSetup() {
           PS.updateProgressVisible = false;
           const b0 = document.getElementById('up-progress');
           if (b0) b0.style.display = 'none';
-          const curIsDev = /-Dev/i.test(String(PS.version || ''));
+          const curIsDev = /-Dev/i.test(String(bridge.version() || ''));
           const crossHint = (bridge.isAndroid() && curIsDev !== !!PS.cfg.pet.beta_update)
             ? '（跨通道安装包将作为独立应用共存安装，如需同步角色请先导出备份）'
             : '';

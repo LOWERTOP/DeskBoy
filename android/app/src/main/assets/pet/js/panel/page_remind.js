@@ -1,6 +1,5 @@
 // 设置面板：提醒列表与定时规则
 import { bridge } from '../bridge.js';
-import { serializeConfig } from '../config.js';
 import { SIGN_PHRASES } from '../engine/constants.js';
 import { PS, esc, fmtDue, defaultTimeValue, toast, saveNow, render } from './store.js';
 
@@ -125,7 +124,6 @@ export function renderRemind() {
 export function briefly(scope, pageName) {
   // 占位：为提醒页预留滚动位置等行为
   if (pageName === 'remind') {
-    const ta = scope.querySelector('#rem-text');
     // 取消自动滚动跳转，保持当前视图位置
   }
 }

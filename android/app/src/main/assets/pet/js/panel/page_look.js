@@ -95,7 +95,6 @@ export function renderLook() {
   const variants = sortBySavedOrder(rawVariants, PS.charState && PS.charState.variant_order, v => v.id);
   return {
     html() {
-      const p = PS.cfg.pet;
       return `
       <div class="section">
         <div class="section-title">角色${chars.length > 1 ? '<span class="drag-hint">（可拖动调整顺序）</span>' : ''}</div>

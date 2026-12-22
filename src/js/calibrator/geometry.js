@@ -318,7 +318,6 @@ export function hitTestBoxes(px, py, act, mf) {
     const { target, obb } = items[i];
     const [lx, ly] = toBoxLocal(obb, px, py);
     const hw = obb.w * 0.5, hh = obb.h * 0.5;
-    const isSel = CS.selectedBox && target.kind === CS.selectedBox.kind && target.index === CS.selectedBox.index;
     const allowHandles = true; // 直接选取：任意模式下选框手柄均可命中
     if (allowHandles) {
       if (Math.hypot(lx, ly - (-hh - rotDist)) <= hr * 1.45) {

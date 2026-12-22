@@ -571,26 +571,31 @@ export async function normalizeUploadedStaticProxy(file) {
     };
   }
   try {
-    const tmpUrl = URL.createObjectURL(file);
-    let decoded = null;
-    try {
-      decoded = await decodeBlobMedia(tmpUrl, (file && file.name) || `img${rawExt}`);
-    } finally {
-      try { URL.revokeObjectURL(tmpUrl); } catch {}
-    }
+    // decodeBlobMedia 期望 Blob/File 本身（读 .size/.type/.arrayBuffer），不能传 URL 字符串
+    const decoded = await decodeBlobMedia(file, (file && file.name) || `img${rawExt}`);
     const frame = decoded && Array.isArray(decoded.frames) && decoded.frames[0];
-    if (frame && frame.img) {
-      const srcCanvas = sourceToCanvas(frame.img, frame.w || decoded.w, frame.h || decoded.h);
-      if (srcCanvas && srcCanvas.width > 0 && srcCanvas.height > 0) {
-        const sq = normalizeToRuntimeProxy(srcCanvas, RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD);
-        const out = await canvasToRuntimeProxyBytes(sq);
-        if (out && out.bytes && out.bytes.length) {
-          const outExt = `.${out.ext || 'webp'}`;
-          const mime = out.mime || (outExt === '.webp' ? 'image/webp' : 'image/png');
-          return { bytes: out.bytes, ext: outExt, url: blobUrlFromBytes(out.bytes, mime), normalized: true };
-        }
-      }
+    if (!frame || !frame.source) throw new Error('未能解码静态图片');
+    const srcCanvas = sourceToCanvas(frame.source);
+    if (!srcCanvas || !(srcCanvas.width > 0) || !(srcCanvas.height > 0)) {
+      throw new Error('静态图片画布为空');
     }
-  } catch {}
-  return { bytes: rawBytes, ext: rawExt, url: blobUrlFromBytes(rawBytes, (file && file.type) || ''), normalized: false };
+    // normalizeToRuntimeProxy 返回 {canvas, normalized}，编码时须传 .canvas
+    const sq = normalizeToRuntimeProxy(srcCanvas, RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD);
+    const out = await canvasToRuntimeProxyBytes(sq.canvas);
+    if (!out || !out.bytes || !out.bytes.length) throw new Error('静态图片代理编码失败');
+    const outExt = `.${out.ext || 'webp'}`;
+    const mime = out.mime || (outExt === '.webp' ? 'image/webp' : 'image/png');
+    return { bytes: out.bytes, ext: outExt, url: blobUrlFromBytes(out.bytes, mime), normalized: true };
+  } catch (err) {
+    // 不再静默吞错：留痕并打失败标记，调用方/测试可据此识别未归一化
+    try { console.warn('[DeskBoy] 静态图片归一化失败，已回退原图', err); } catch (_) {}
+    return {
+      bytes: rawBytes,
+      ext: rawExt,
+      url: blobUrlFromBytes(rawBytes, (file && file.type) || ''),
+      normalized: false,
+      normalizeFailed: true,
+      normalizeError: String((err && err.message) || err || 'normalize failed'),
+    };
+  }
 }
