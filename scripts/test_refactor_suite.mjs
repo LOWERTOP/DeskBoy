@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.35');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.36');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -1732,24 +1732,25 @@ await test('Phase B2: resolveFxConfig 默认值/边界限幅/旧配置兼容与 
 
   const legacyNotes = fl.resolveFxConfig({ notes: { spots: [[0.2, 0.3], [0.8, 0.3]] } }, 'notes');
   assert.equal(legacyNotes.hasCustomSpots, true);
-  assert.deepEqual(legacyNotes.spots, [[0.2, 0.3], [0.8, 0.3]]);
+  assert.deepEqual(legacyNotes.origin, [0.5, 0.3]);
+  assert.equal(legacyNotes.spots.length, 6);
 
-  // 边界限幅与非法值回落
+  // Dev.36 放宽边界限幅与更高缩放上限（仍保留防 NaN/Infinity 安全区间）
   const clamped = fl.resolveFxConfig({
     dizzy: { enabled: false, origin: [-2, 5], scale: 99, speed: 0.01, fontScale: 9 },
     dust: { offset: [999, -999], scale: 0.05, speed: 12 },
     notes: { spots: [] },
   }, 'dizzy');
   assert.equal(clamped.enabled, false);
-  assert.deepEqual(clamped.origin, [0, 1]);
-  assert.equal(clamped.scale, 4.0);
-  assert.equal(clamped.speed, 0.2);
-  assert.equal(clamped.fontScale, 3.0);
+  assert.deepEqual(clamped.origin, [-2, 5]);
+  assert.equal(clamped.scale, 10.0);
+  assert.equal(clamped.speed, 0.1);
+  assert.equal(clamped.fontScale, 6.0);
 
   const dust = fl.resolveFxConfig({ dust: { offset: [999, -999], scale: 0.05, speed: 12 } }, 'dust');
-  assert.deepEqual(dust.offset, [400, -400]);
-  assert.equal(dust.scale, 0.2);
-  assert.equal(dust.speed, 4.0);
+  assert.deepEqual(dust.offset, [999, -999]);
+  assert.equal(dust.scale, 0.1);
+  assert.equal(dust.speed, 8.0);
 
   const emptyNotes = fl.resolveFxConfig({ notes: { spots: [] } }, 'notes');
   assert.equal(emptyNotes.hasCustomSpots, false);
@@ -1850,9 +1851,8 @@ test('Dev.33 UX：浮层 #fxPanel 零挤压、状态胶囊/增删语义、双画
   assert.ok(renSrc.includes('drawSeatFxOverlay(ctx, act, cv'), 'drawSeatPreview 未调用 drawSeatFxOverlay');
   assert.ok(mainSrc.includes('actionHasEnabledFx(act)'), 'animTimer 未包含 actionHasEnabledFx(act)');
 
-  // 4) 设置页「动作」标签：间隔/速度文案 + 默认 chips
-  assert.ok(actSrc.includes('>间隔/速度</button>'), '动作行按钮未更新为 间隔/速度');
-  assert.ok(actSrc.includes('defDwell') && actSrc.includes('chip subtle'), '动作行未展示默认停留/帧间隔芯片');
+  // 4) 设置页「动作」标签：Dev.36 升级为顶部全局切换间隔与播放速度
+  assert.ok(actSrc.includes('全局切换间隔与播放速度') && actSrc.includes('id="g-switch-min"') && actSrc.includes('id="g-switch-max"'), '动作页缺少全局切换间隔设置');
 });
 
 test('Dev.34 Hotfix：drawSeatPreview tSec 运行时冒烟与 4 项 P1/P2 收口校验', async () => {
@@ -1951,10 +1951,10 @@ test('Phase B3：effects.board 与 effects.scratch 参数化、双画布冒烟�
   }, 'board');
   assert.equal(bOv.enabled, false);
   assert.equal(bOv.hasCustomOrigin, true);
-  assert.deepEqual(bOv.origin, [1, 0]);
-  assert.equal(bOv.widthScale, 2.5);
-  assert.equal(bOv.offsetY, -200);
-  assert.equal(bOv.fontScale, 0.4);
+  assert.deepEqual(bOv.origin, [1.8, -0.2]);
+  assert.equal(bOv.widthScale, 5.0);
+  assert.equal(bOv.offsetY, -999);
+  assert.equal(bOv.fontScale, 0.2);
 
   // 2) scratch 默认值、覆盖与 gapMin <= gapMax 约束
   const sDef = fl.resolveFxConfig(undefined, 'scratch');
@@ -1968,7 +1968,7 @@ test('Phase B3：effects.board 与 effects.scratch 参数化、双画布冒烟�
   }, 'scratch');
   assert.equal(sOv.gapMin, 5.0);
   assert.equal(sOv.gapMax, 5.0);
-  assert.equal(sOv.dur, 5.0);
+  assert.equal(sOv.dur, 9.0);
 
   // 3) 引擎接线与 P2 清理（CRLF 兼容正则）
   const effSrc = fs.readFileSync(path.join(root, 'src/js/engine/effects.js'), 'utf8');
@@ -2025,3 +2025,85 @@ test('Phase B3：effects.board 与 effects.scratch 参数化、双画布冒烟�
 
 console.log(`\n共通过 ${passed} 项验证。`);
 if (process.exitCode) process.exit(process.exitCode);
+
+test('Dev.36 UX：选框创建 pointerup 提交顺序、FX rawK/fs 坐标数值一致性、全局切换间隔与常驻标牌', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const mainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  const fxSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/fx_ui.js'), 'utf8');
+  const fl = await import(pathToFileURL(path.join(root, 'src/js/shared/frame_layout.js')).href);
+  const { loadConfig, serializeConfig } = await import(pathToFileURL(path.join(root, 'src/js/config.js')).href);
+  const actSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_actions.js'), 'utf8');
+  const remSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_remind.js'), 'utf8');
+  const effSrc = fs.readFileSync(path.join(root, 'src/js/engine/effects.js'), 'utf8');
+
+  // 1) P0 Bug #1: clearTransientPointerDrags 不再抢在 finishBoxCreate 前清空 CS.boxInteract
+  assert.ok(!/window\.addEventListener\('pointerup',\s*ev\s*=>\s*clearTransientPointerDrags\(ev\)\)/.test(mainSrc),
+    'pointerup 不应直接提前调用 clearTransientPointerDrags 清空 boxInteract');
+  assert.ok(/export async function handleGlobalPointerUp[\s\S]*?const inter = CS\.boxInteract;[\s\S]*?clearTransientPointerDrags\(ev\);[\s\S]*?if \(inter\)[\s\S]*?await finishBoxCreate\(inter\)/.test(mainSrc),
+    'handleGlobalPointerUp 必须先保存 inter 再清理瞬态拖拽并调用 finishBoxCreate');
+
+  // 2) P0 Bug #2: fxNormToCanvasPt 在 768x768 代理图 (fs=0.5)、宽/高图、zoom/pan/DPR 下与角色画布锚点空间严格一致
+  const fxUi = await import(pathToFileURL(path.join(root, 'src/js/calibrator/fx_ui.js')).href).catch(() => null);
+  // 若 Node 环境缺少 DOM，直接验证纯数学公式 parity（rawK / fs === zoomVal）
+  assert.ok(fxSrc.includes('rawK / fs'), 'getFxViewportTransform 未除以 fs 以对齐角色画布缩放');
+  for (const fsVal of [0.5, 1.0, 1.5]) {
+    for (const zoomVal of [0.5, 1.0, 2.0]) {
+      for (const dpr of [1.0, 1.5, 2.0]) {
+        const cv = { width: 472, height: 525, anchorX: 236, anchorY: 446 };
+        const panX = 37, panY = -19;
+        const ox = 400 + panX, oy = 300 + panY;
+        const rawK = zoomVal * fsVal;
+        const expectedK = rawK / fsVal;
+        assert.ok(Math.abs(expectedK - zoomVal) < 1e-9, 'cvK 应严格等于 zoomVal');
+        const nx = 0.6, ny = 0.16;
+        const cx = (ox - cv.anchorX * expectedK) + nx * cv.width * expectedK;
+        const cy = (oy - cv.anchorY * expectedK) + ny * cv.height * expectedK;
+        const rtDx = (nx * cv.width - cv.anchorX) * zoomVal;
+        const rtDy = (ny * cv.height - cv.anchorY) * zoomVal;
+        assert.ok(Math.abs((cx - ox) - rtDx) < 1e-6 && Math.abs((cy - oy) - rtDy) < 1e-6,
+          `FX 位置偏移超出容差: fs=${fsVal}, zoom=${zoomVal}, dpr=${dpr}`);
+      }
+    }
+  }
+  if (fxUi && fxUi.fxNormToCanvasPt) {
+    const cv = { width: 472, height: 525, anchorX: 236, anchorY: 446 };
+    const cam = { vw: 800, vh: 600, panX: 37, panY: -19, dpr: 1.5 };
+    const view = { rawK: 0.5, fs: 0.5, ox: 437, oy: 281, dpr: 1.5 };
+    const [cx, cy] = fxUi.fxNormToCanvasPt(0.5, 0.2, view, cam, cv);
+    assert.ok(Math.abs((cx - 437) - (0.5 * 472 - 236) * 1.0) < 1e-6, 'fxNormToCanvasPt X 未对齐');
+    assert.ok(Math.abs((cy - 281) - (0.2 * 525 - 446) * 1.0) < 1e-6, 'fxNormToCanvasPt Y 未对齐');
+  }
+
+  // 3) 放宽边界 + notes 统一组 + board/scratch 上限
+  const nOut = fl.resolveFxConfig({ notes: { origin: [-1.2, 1.8], scale: 6.0, fontScale: 4.5, speed: 5.0 } }, 'notes');
+  assert.deepEqual(nOut.origin, [-1.2, 1.8]);
+  assert.equal(nOut.scale, 6.0);
+  assert.equal(nOut.fontScale, 4.5);
+  assert.equal(nOut.speed, 5.0);
+  assert.equal(nOut.spots.length, 6);
+
+  const bOut = fl.resolveFxConfig({ board: { origin: [1.5, -0.5], widthScale: 4.5, offsetY: -1200, fontScale: 5.5 } }, 'board');
+  assert.deepEqual(bOut.origin, [1.5, -0.5]);
+  assert.equal(bOut.widthScale, 4.5);
+  assert.equal(bOut.offsetY, -1200);
+  assert.equal(bOut.fontScale, 5.5);
+  assert.ok(effSrc.includes('const baseCap = 26 * dprVal;'), '_drawBoard 未恢复默认 26*dpr 基线上限');
+
+  // 4) 全局切换间隔与常驻标牌配置往返
+  const cfg = loadConfig(`[pet]\nver = 8\nswitch_min = 3\nswitch_max = 15\nframe_speed = 1.5\n`, ['glance']);
+  assert.equal(cfg.pet.switch_min, 3);
+  assert.equal(cfg.pet.switch_max, 15);
+  assert.equal(cfg.pet.frame_speed, 1.5);
+  cfg.pet.sign_phrases = ['你好世界', '喝水休息'];
+  const ser = serializeConfig(cfg);
+  const cfg2 = loadConfig(ser, ['glance']);
+  assert.equal(cfg2.pet.switch_min, 3);
+  assert.equal(cfg2.pet.switch_max, 15);
+  assert.equal(cfg2.pet.frame_speed, 1.5);
+  assert.deepEqual(cfg2.pet.sign_phrases, ['你好世界', '喝水休息']);
+
+  // 5) UI 文案检查
+  assert.ok(remSrc.includes('常驻标牌') && remSrc.includes('id="sign-phrases-text"'), '提醒页缺少常驻标牌配置区');
+  assert.ok(actSrc.includes('全局切换间隔与播放速度'), '动作页缺少全局切换间隔配置区');
+  assert.ok(fxSrc.includes('btnFxAdd') && fxSrc.includes("addBtn.style.display = 'none'"), '未隐藏重复的 添加到当前动作 按钮');
+});

@@ -167,6 +167,7 @@ export const FX_DEFAULTS = {
   typingBubbles: { enabled: true, origin: [0.50, 0.58], scale: 1.0, speed: 1.0, fontScale: 1.0 },
   notes: {
     enabled: true,
+    origin: [0.500, 0.115],
     spots: [
       [0.250, 0.200], [0.195, 0.100], [0.325, 0.045],
       [0.675, 0.045], [0.805, 0.100], [0.750, 0.200],
@@ -184,6 +185,19 @@ export const FX_DEFAULTS = {
  * 解析并校验指定特效配置（向后兼容旧版仅含 enabled/origin/spots 的结构）。
  * 缺失字段严格回落到 FX_DEFAULTS。
  */
+export function notesGroupCentroid(spots) {
+  if (!Array.isArray(spots) || !spots.length) return [0.5, 0.115];
+  let sx = 0, sy = 0, n = 0;
+  for (const pt of spots) {
+    if (Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1]))) {
+      sx += Number(pt[0]);
+      sy += Number(pt[1]);
+      n++;
+    }
+  }
+  return n ? [sx / n, sy / n] : [0.5, 0.115];
+}
+
 export function resolveFxConfig(effects, fxId) {
   const def = FX_DEFAULTS[fxId];
   if (!def) return null;
@@ -192,22 +206,22 @@ export function resolveFxConfig(effects, fxId) {
     : null;
   const enabled = raw && raw.enabled === false ? false : true;
   const scale = raw && Number.isFinite(Number(raw.scale)) && Number(raw.scale) > 0
-    ? clampNum(Number(raw.scale), 0.2, 4.0)
+    ? clampNum(Number(raw.scale), 0.1, 10.0)
     : def.scale;
   const speed = raw && Number.isFinite(Number(raw.speed)) && Number(raw.speed) > 0
-    ? clampNum(Number(raw.speed), 0.2, 4.0)
+    ? clampNum(Number(raw.speed), 0.1, 8.0)
     : def.speed;
 
   if (fxId === 'scratch') {
     const gapMin = raw && Number.isFinite(Number(raw.gapMin))
-      ? clampNum(Number(raw.gapMin), 0.2, 20.0)
+      ? clampNum(Number(raw.gapMin), 0.2, 60.0)
       : def.gapMin;
     const gapMaxRaw = raw && Number.isFinite(Number(raw.gapMax))
-      ? clampNum(Number(raw.gapMax), 0.2, 30.0)
+      ? clampNum(Number(raw.gapMax), 0.2, 120.0)
       : def.gapMax;
     const gapMax = Math.max(gapMin, gapMaxRaw);
     const dur = raw && Number.isFinite(Number(raw.dur)) && Number(raw.dur) > 0
-      ? clampNum(Number(raw.dur), 0.2, 5.0)
+      ? clampNum(Number(raw.dur), 0.1, 10.0)
       : def.dur;
     return { enabled, gapMin, gapMax, dur };
   }
@@ -216,16 +230,16 @@ export function resolveFxConfig(effects, fxId) {
     const hasCustomOrigin = !!(raw && Array.isArray(raw.origin) && raw.origin.length >= 2
       && Number.isFinite(Number(raw.origin[0])) && Number.isFinite(Number(raw.origin[1])));
     const origin = hasCustomOrigin
-      ? [clampNum(Number(raw.origin[0]), 0, 1), clampNum(Number(raw.origin[1]), 0, 1)]
+      ? [clampNum(Number(raw.origin[0]), -5, 5), clampNum(Number(raw.origin[1]), -5, 5)]
       : [def.origin[0], def.origin[1]];
     const widthScale = raw && Number.isFinite(Number(raw.widthScale)) && Number(raw.widthScale) > 0
-      ? clampNum(Number(raw.widthScale), 0.5, 2.5)
+      ? clampNum(Number(raw.widthScale), 0.2, 5.0)
       : def.widthScale;
     const offsetY = raw && Number.isFinite(Number(raw.offsetY))
-      ? clampNum(Number(raw.offsetY), -200, 200)
+      ? clampNum(Number(raw.offsetY), -2000, 2000)
       : def.offsetY;
     const fontScale = raw && Number.isFinite(Number(raw.fontScale)) && Number(raw.fontScale) > 0
-      ? clampNum(Number(raw.fontScale), 0.4, 3.0)
+      ? clampNum(Number(raw.fontScale), 0.2, 6.0)
       : def.fontScale;
     return { enabled, origin, hasCustomOrigin, widthScale, offsetY, fontScale };
   }
@@ -233,26 +247,38 @@ export function resolveFxConfig(effects, fxId) {
   if (fxId === 'dust') {
     const offRaw = raw && Array.isArray(raw.offset) && raw.offset.length >= 2
       ? raw.offset : def.offset;
-    const ox = Number.isFinite(Number(offRaw[0])) ? clampNum(Number(offRaw[0]), -400, 400) : def.offset[0];
-    const oy = Number.isFinite(Number(offRaw[1])) ? clampNum(Number(offRaw[1]), -400, 400) : def.offset[1];
+    const ox = Number.isFinite(Number(offRaw[0])) ? clampNum(Number(offRaw[0]), -2000, 2000) : def.offset[0];
+    const oy = Number.isFinite(Number(offRaw[1])) ? clampNum(Number(offRaw[1]), -2000, 2000) : def.offset[1];
     return { enabled, offset: [ox, oy], scale, speed, hasCustomOffset: !!(raw && Array.isArray(raw.offset)) };
   }
 
   const fontScale = raw && Number.isFinite(Number(raw.fontScale)) && Number(raw.fontScale) > 0
-    ? clampNum(Number(raw.fontScale), 0.4, 3.0)
+    ? clampNum(Number(raw.fontScale), 0.2, 6.0)
     : def.fontScale;
 
   if (fxId === 'notes') {
+    const hasExplicitOrigin = !!(raw && Array.isArray(raw.origin) && raw.origin.length >= 2
+      && Number.isFinite(Number(raw.origin[0])) && Number.isFinite(Number(raw.origin[1])));
     const validSpots = raw && Array.isArray(raw.spots)
       ? raw.spots
         .filter(pt => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
-        .map(pt => [clampNum(Number(pt[0]), 0, 1), clampNum(Number(pt[1]), 0, 1)])
+        .map(pt => [clampNum(Number(pt[0]), -5, 5), clampNum(Number(pt[1]), -5, 5)])
       : [];
     const hasCustomSpots = validSpots.length > 0;
+    const defCenter = notesGroupCentroid(def.spots);
+    const origin = hasExplicitOrigin
+      ? [clampNum(Number(raw.origin[0]), -5, 5), clampNum(Number(raw.origin[1]), -5, 5)]
+      : (hasCustomSpots ? notesGroupCentroid(validSpots) : [defCenter[0], defCenter[1]]);
+    const spots = def.spots.map(p => [
+      Number((origin[0] + (p[0] - defCenter[0]) * scale).toFixed(4)),
+      Number((origin[1] + (p[1] - defCenter[1]) * scale).toFixed(4)),
+    ]);
     return {
       enabled,
-      spots: hasCustomSpots ? validSpots : def.spots.map(p => [p[0], p[1]]),
-      hasCustomSpots,
+      origin,
+      hasCustomOrigin: hasExplicitOrigin || hasCustomSpots,
+      spots,
+      hasCustomSpots: hasExplicitOrigin || hasCustomSpots,
       scale,
       speed,
       fontScale,
@@ -262,7 +288,7 @@ export function resolveFxConfig(effects, fxId) {
   const hasCustomOrigin = !!(raw && Array.isArray(raw.origin) && raw.origin.length >= 2
     && Number.isFinite(Number(raw.origin[0])) && Number.isFinite(Number(raw.origin[1])));
   const origin = hasCustomOrigin
-    ? [clampNum(Number(raw.origin[0]), 0, 1), clampNum(Number(raw.origin[1]), 0, 1)]
+    ? [clampNum(Number(raw.origin[0]), -5, 5), clampNum(Number(raw.origin[1]), -5, 5)]
     : [def.origin[0], def.origin[1]];
 
   return { enabled, origin, hasCustomOrigin, scale, speed, fontScale };

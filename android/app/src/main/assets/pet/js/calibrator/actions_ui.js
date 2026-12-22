@@ -136,6 +136,8 @@ export function renderActionList() {
     });
     const binds = actionBindingBadges(act.id);
     const hasEdited = act.frames.some((fr, fi) => editedAssets.has(assetKey(CS.curVariant, effectiveFrameFile(act, fi))));
+    const hasCustomFx = !!(act.effects && typeof act.effects === 'object' && Object.keys(act.effects).length > 0);
+    const hasCustomDot = !!(act.userEdited || hasCustomFx || hasEdited);
     const ef0 = effectiveFrameParams(act, 0);
     const axStr = Number.isFinite(ef0.ax) ? ef0.ax : 'auto';
     const ayStr = Number.isFinite(ef0.ay) ? ef0.ay : 'auto';
@@ -144,7 +146,7 @@ export function renderActionList() {
       <img alt="">
       <div class="pose-meta">
         <div class="pose-name">
-          <span>${escHtml(act.label)}</span>
+          ${hasCustomDot ? '<span title="已自定义修改" style="display:inline-block;width:6px;height:6px;border-radius:50%;background:#38bdf8;margin-right:4px;vertical-align:middle;flex-shrink:0"></span>' : ''}<span>${escHtml(act.label)}</span>
           ${act.frames.length > 1 ? `<span class="tag">${act.frames.length}帧</span>` : ''}
           ${hasEdited ? '<span class="tag matte">已抠图</span>' : ''}
           ${binds.map(b => `<span class="tag bind">${escHtml(b)}</span>`).join('')}

@@ -44,8 +44,8 @@ class EffectsMixin {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       const margin = size * 0.6 + 2;
-      const x = clamp(bx + px, margin, Math.max(margin, this.W - margin));
-      const y = clamp(by - p * 34 * k, margin, Math.max(margin, this.H - margin));
+      const x = rc.hasCustomOrigin ? (bx + px) : clamp(bx + px, margin, Math.max(margin, this.W - margin));
+      const y = rc.hasCustomOrigin ? (by - p * 34 * k) : clamp(by - p * 34 * k, margin, Math.max(margin, this.H - margin));
       ctx.lineWidth = Math.max(2, size * 0.18);
       ctx.strokeStyle = 'rgba(38,48,66,0.9)';
       ctx.strokeText('Z', x, y);
@@ -115,7 +115,7 @@ class EffectsMixin {
       : origin;
     // 防 rawOff/768px 代理偏移把头晕星星推离角色：约束在当前动作真实绘制头部范围内
     const tr = this.poseTransform.get(this.act);
-    if (tr && Number.isFinite(tr.iw) && tr.iw > 0 && Number.isFinite(tr.ih) && tr.ih > 0
+    if (!rc.hasCustomOrigin && tr && Number.isFinite(tr.iw) && tr.iw > 0 && Number.isFinite(tr.ih) && tr.ih > 0
       && Number.isFinite(tr.s) && tr.s > 0 && Number.isFinite(tr.dx) && Number.isFinite(tr.dy)) {
       const cw = Math.max(1, this.CW);
       const ch = Math.max(1, this.CH);
@@ -150,7 +150,7 @@ class EffectsMixin {
     for (let i = 0; i < 3; i++) {
       const a = now * speed + (i * Math.PI * 2) / 3;
       const x = cx + Math.cos(a) * orbit;
-      const y = clamp(cy + Math.sin(a) * orbit * 0.30, minY, maxY);
+      const y = rc.hasCustomOrigin ? (cy + Math.sin(a) * orbit * 0.30) : clamp(cy + Math.sin(a) * orbit * 0.30, minY, maxY);
       const twinkle = 0.7 + 0.3 * Math.sin(a * 2.3 + i);
       ctx.globalAlpha = clamp(intensity * twinkle, 0, 1);
       ctx.fillStyle = 'rgb(255,214,88)';
@@ -234,8 +234,8 @@ class EffectsMixin {
       const w = Math.min(maxW, Math.max(size, fitTw + pad * 2));
       const h = size;
       const rise = this.petH * 0.20 * p;
-      const x = clamp(b.x + 2 * this.effectScale() * p - w / 2, 2, Math.max(2, this.W - w - 2));
-      const y = clamp(b.y - rise - h / 2, 2, Math.max(2, this.H - h - 2));
+      const x = (rc && rc.hasCustomOrigin) ? (b.x + 2 * this.effectScale() * p - w / 2) : clamp(b.x + 2 * this.effectScale() * p - w / 2, 2, Math.max(2, this.W - w - 2));
+      const y = (rc && rc.hasCustomOrigin) ? (b.y - rise - h / 2) : clamp(b.y - rise - h / 2, 2, Math.max(2, this.H - h - 2));
       ctx.fillStyle = 'rgba(252,253,255,0.94)';
       ctx.strokeStyle = 'rgba(64,78,104,1)';
       ctx.lineWidth = Math.max(1, h * 0.055);
@@ -265,8 +265,8 @@ class EffectsMixin {
       const es = this.effectScale() * scaleMul;
       const px = Math.max(12 * (this.dpr || 1), 44 * es * fontMul * (1 + 0.15 * Math.sin(p * Math.PI * 3)));
       const margin = px * 0.6 + 2;
-      const nx = clamp(n.x + Math.sin(p * Math.PI * 3.2) * 6 * es, margin, Math.max(margin, this.W - margin));
-      const ny = clamp(n.y - p * 46 * es, margin, Math.max(margin, this.H - margin));
+      const nx = (rc && rc.hasCustomOrigin) ? (n.x + Math.sin(p * Math.PI * 3.2) * 6 * es) : clamp(n.x + Math.sin(p * Math.PI * 3.2) * 6 * es, margin, Math.max(margin, this.W - margin));
+      const ny = (rc && rc.hasCustomOrigin) ? (n.y - p * 46 * es) : clamp(n.y - p * 46 * es, margin, Math.max(margin, this.H - margin));
       ctx.save();
       ctx.globalAlpha = clamp(alpha, 0, 1);
       ctx.font = `600 ${px}px ${FONT_STACK}`;
@@ -354,15 +354,19 @@ class EffectsMixin {
       const boardAct = this.resolveBinding ? this.resolveBinding('remindBoard') : null;
       if (this.remind || (this.act !== 'sign' && this.act !== boardAct)
         || (this.charId !== 'dazhuang' && this.act === 'sign')) return;
+      const phrases = (Array.isArray(this.signPhrases) && this.signPhrases.length) ? this.signPhrases : SIGN_PHRASES;
       const idx = Math.floor(Math.max(0, now - (this.actT0 || now)) / SIGN_PHRASE_DUR)
-        % SIGN_PHRASES.length;
+        % phrases.length;
       this._lastBoardIdx = idx;
-      b = { text: SIGN_PHRASES[idx], t0: now, dur: SIGN_PHRASE_DUR };
+      b = { text: phrases[idx], t0: now, dur: SIGN_PHRASE_DUR };
     }
     const fontMul = (bCfg && Number.isFinite(bCfg.fontScale)) ? bCfg.fontScale : 1;
     const widthMul = (bCfg && Number.isFinite(bCfg.widthScale)) ? bCfg.widthScale : 1;
     const offsetYWorld = (bCfg && Number.isFinite(bCfg.offsetY)) ? bCfg.offsetY : 0;
-    let px = Math.round(clamp(34 * this.effectScale() * fontMul, 10 * (this.dpr || 1), Math.max(30, 30 * (this.dpr || 1) * Math.max(1, fontMul))));
+    const dprVal = this.dpr || 1;
+    const baseCap = 26 * dprVal;
+    const maxPx = fontMul === 1 ? baseCap : Math.max(baseCap, baseCap * fontMul);
+    let px = Math.round(clamp(34 * this.effectScale() * fontMul, 10 * dprVal, maxPx));
     const minPx = Math.max(10, Math.round(px * 0.72));
     ctx.save();
     const headTop = this.headroom + Math.round(this.headTopY * (this.petH / this.CH));
