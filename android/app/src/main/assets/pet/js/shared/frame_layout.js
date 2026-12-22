@@ -332,3 +332,17 @@ export function computeSyncedFrameParams(srcParams, srcSize, dstSize) {
     converted: !sameSize
   };
 }
+
+/**
+ * 点击同步时一次性把源帧落地锚点换算到每一帧各自的坐标系。
+ * dstSizes 与帧一一对应（缺失/同尺寸时直接拷贝），返回等长数组。
+ */
+export function computeSyncedAnchorParams(srcAx, srcAy, srcSize, dstSizes) {
+  const list = Array.isArray(dstSizes) ? dstSizes : [];
+  return list.map(dstSize => {
+    const synced = computeSyncedFrameParams(
+      { ax: srcAx === null ? undefined : srcAx, ay: srcAy === null ? undefined : srcAy },
+      srcSize, dstSize || srcSize);
+    return { ax: synced.ax, ay: synced.ay, converted: synced.converted };
+  });
+}

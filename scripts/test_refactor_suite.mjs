@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.47');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.48');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -2481,4 +2481,67 @@ test('Dev.47: #btnSyncFrames 跨坐标系换算(refSize <-> 768 代理图)与 so
   assert.ok(mainJs.includes('computeSyncedFrameParams') && mainJs.includes('sizeByFrameIdx'));
   assert.ok(actionsJs.includes('resolveFrameCoordIdx') && actionsJs.includes('syncBtn.disabled = singleFileAnim'));
   assert.ok(rendererJs.includes('resolveFrameCoordIdx(media, CS.curFrameIdx, act.frames.length)'));
+});
+
+test('锚点单帧编辑不扩散、点击同步一次性全帧一致 + 状态栏固定单行', async () => {
+  const fl = await import('../src/js/shared/frame_layout.js');
+  assert.equal(typeof fl.computeSyncedAnchorParams, 'function');
+  // 点击同步：同尺寸序列帧第一帧锚点原样同步到全部帧
+  const same = fl.computeSyncedAnchorParams(384, 700, { w: 768, h: 768 },
+    [{ w: 768, h: 768 }, { w: 768, h: 768 }, { w: 768, h: 768 }]);
+  assert.deepEqual(same.map(t => [t.ax, t.ay]), [[384, 700], [384, 700], [384, 700]]);
+  // 混合坐标系按比例换算，缺失尺寸回落源尺寸；null 锚点不写成 0
+  const mixed = fl.computeSyncedAnchorParams(384, 700, { w: 768, h: 768 },
+    [{ w: 768, h: 768 }, { w: 426, h: 517 }, null]);
+  assert.deepEqual([mixed[1].ax, mixed[1].ay],
+    [Math.round((384 / 768) * 426), Math.round((700 / 768) * 517)]);
+  assert.equal(mixed[1].converted, true);
+  assert.deepEqual([mixed[2].ax, mixed[2].ay], [384, 700]);
+  assert.deepEqual(fl.computeSyncedAnchorParams(null, null, null, [null]),
+    [{ ax: null, ay: null, converted: false }]);
+  // 同步后改单帧不影响其他帧（同步结果为独立对象，无共享引用）
+  const frames = same.map(t => ({ ax: t.ax, ay: t.ay }));
+  frames[1].ax = 100; frames[1].ay = 200;
+  assert.deepEqual([frames[0].ax, frames[0].ay], [384, 700]);
+  assert.deepEqual([frames[2].ax, frames[2].ay], [384, 700]);
+
+  // 单帧编辑入口只写当前帧：不得再有自动全帧同步
+  const mainJs = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  const ioJs = fs.readFileSync(path.join(root, 'src/js/calibrator/io.js'), 'utf8');
+  const actionsJs = fs.readFileSync(path.join(root, 'src/js/calibrator/actions_ui.js'), 'utf8');
+  const stateJs = fs.readFileSync(path.join(root, 'src/js/calibrator/state.js'), 'utf8');
+  for (const [name, js] of [['main', mainJs], ['io', ioJs], ['actions_ui', actionsJs], ['state', stateJs]]) {
+    assert.ok(!js.includes('setWritableAnchorAllFrames'), name + ' 不得自动同步全部帧');
+  }
+  assert.ok(/const f = ensureWritableFrameParams\(act, coordIdx\);\r?\n\s*f\.ax = Math\.round\(px\);/.test(mainJs),
+    '画布拖拽只写当前帧');
+  assert.ok(mainJs.includes("ensureWritableFrameParams(act, act.frames.length <= 1 ? 0 : CS.curFrameIdx).ax = v"),
+    'ax 输入框只写当前帧');
+  assert.ok(mainJs.includes("ensureWritableFrameParams(act, act.frames.length <= 1 ? 0 : CS.curFrameIdx).ay = v"),
+    'ay 输入框只写当前帧');
+  assert.ok(/f\.ax = \(f\.ax \|\| 0\) \+ dx;\r?\n\s*f\.ay = \(f\.ay \|\| 0\) \+ dy;/.test(ioJs),
+    '方向键微调只写当前帧');
+  assert.ok(actionsJs.includes('if (Number.isFinite(axVal)) slot.ax = Math.round(axVal);'),
+    '动作属性 apAx 只写当前帧');
+  // 点击同步：确认弹窗后一次性同步锚点（复用换算）与 s，说明写清可单帧修改
+  assert.ok(mainJs.includes('computeSyncedAnchorParams(syncAx, syncAy, srcSize, dstSizes)'),
+    '同步按钮必须一次性同步全部帧锚点');
+  assert.ok(mainJs.includes('openConfirmDialog') && mainJs.includes('同步后各帧仍可单独修改，不会自动跟随'),
+    '保留确认弹窗并说明同步后可单帧修改');
+  assert.ok(actionsJs.includes('一次性同步到本动作所有帧') && actionsJs.includes('同步后仍可单帧修改'),
+    '同步按钮说明必须写清一次性同步、之后可单帧修改');
+
+  // 状态栏固定高度单行省略：换行不得挤压画布（正则容忍 CRLF）
+  const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
+  assert.ok(html.includes('一次性同步到本动作所有帧；同步后仍可单帧修改'));
+  const bar = html.match(/\.statusbar \{[^}]*\}/);
+  assert.ok(bar, '应能定位 .statusbar 样式');
+  assert.ok(/height:\s*28px/.test(bar[0]) && /flex:\s*0 0 28px/.test(bar[0]),
+    '状态栏必须固定高度且不参与弹性伸缩');
+  assert.ok(/flex-wrap:\s*nowrap/.test(bar[0]) && !/flex-wrap:\s*wrap;/.test(bar[0]),
+    '状态栏禁止换行');
+  assert.ok(/\.statusbar > span \{[^}]*text-overflow:\s*ellipsis/.test(html),
+    '状态栏文字必须单行省略');
+  assert.ok(/\.canvas-wrap \{\r?\n\s*flex: 1;/.test(html),
+    '画布区保持 flex:1 占满剩余空间');
 });
