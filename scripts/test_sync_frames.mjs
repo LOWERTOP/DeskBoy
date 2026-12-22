@@ -3,7 +3,7 @@
 // 确认弹窗不出现、锚点永不同步。静态断言测不出，必须真实点击一遍。
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -50,8 +50,8 @@ globalThis.Image = class { constructor() { this.width = 768; this.height = 768; 
 if (!URL.createObjectURL) URL.createObjectURL = () => 'blob:stub';
 if (!URL.revokeObjectURL) URL.revokeObjectURL = () => {};
 
-const st = await import(path.join(root, 'src/js/calibrator/state.js'));
-await import(path.join(root, 'src/js/calibrator/main.js')).catch(() => {});
+const st = await import(pathToFileURL(path.join(root, 'src/js/calibrator/state.js')));
+await import(pathToFileURL(path.join(root, 'src/js/calibrator/main.js'))).catch(() => {});
 await new Promise(r => setTimeout(r, 50));
 const { CS, effectiveFrameParams, rawSourceBackup, assetKey } = st;
 assert.equal(typeof els.get('btnSyncFrames')?.onclick, 'function', '同步按钮必须已绑定处理函数');
@@ -105,12 +105,12 @@ assert.deepEqual(anchors(), [[111, 222], [999, 222], [111, 222]], '同步后单�
 CS.curFrameIdx = 0;
 
 // 保存导出再导入一致
-const hist = await import(path.join(root, 'src/js/calibrator/history.js'));
+const hist = await import(pathToFileURL(path.join(root, 'src/js/calibrator/history.js')));
 const manifest = hist.buildExportManifest();
 const ovFrames = manifest.actions[0].skinOverrides.default.frames;
 assert.deepEqual([ovFrames[1].ax, ovFrames[1].ay], [999, 222], '导出数据应含同步后的逐帧锚点');
 assert.deepEqual([ovFrames[2].ax, ovFrames[2].ay], [111, 222], '导出数据应含同步后的逐帧锚点');
-const chr = await import(path.join(root, 'src/js/character.js'));
+const chr = await import(pathToFileURL(path.join(root, 'src/js/character.js')));
 const spec2 = chr.normalizeManifest(JSON.parse(JSON.stringify(manifest)), { id: 'custom' });
 const act2 = spec2.actionMap.get('seq');
 assert.deepEqual(
