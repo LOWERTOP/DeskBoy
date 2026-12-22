@@ -11,6 +11,7 @@ import {
   DEFAULT_SHY_HAND_BOX, DEFAULT_SHY_CHEEK, SCRATCH_GAP, SCRATCH_DUR,
 } from './constants.js';
 import { computeRotatedAABB, warpMicroRegionPixels } from '../shared/micro_motion.js';
+import { isMicroOverlayFxMode } from '../shared/micro_fx.js';
 
 export const MICRO_QUANT_STEPS = 60;
 export const LEG_SWING_STEPS = 48;
@@ -303,7 +304,7 @@ class MicroMotionMixin {
 
   _microDirtyKey(now, effCfg, frameIdx = 0) {
     if (!effCfg || effCfg.enabled === false) return '';
-    const regions = Array.isArray(effCfg.regions) && effCfg.regions.length ? effCfg.regions.slice(0, 8) : null;
+    const regions = Array.isArray(effCfg.regions) && effCfg.regions.length ? effCfg.regions.slice(0, 16) : null;
     if (!regions) {
       return `${this.act}|${frameIdx}|${this._microQuantizedStep(now, effCfg.period)}`;
     }
@@ -320,7 +321,7 @@ class MicroMotionMixin {
     const frameIdx = frame ? frame.idx : 0;
     const meta = this.getActionMeta(this.act);
     const eff = this._effMicroCfg(meta, cfg, frameIdx);
-    const regions = eff && Array.isArray(eff.regions) && eff.regions.length ? eff.regions.slice(0, 8) : null;
+    const regions = eff && Array.isArray(eff.regions) && eff.regions.length ? eff.regions.slice(0, 16) : null;
     if (!regions) { this._microMotionOne(now, cfg, frame); return; }
     for (const r of regions) {
       if (r && r.enabled !== false && Array.isArray(r.box)) this._microMotionOne(now, cfg, frame, r);
@@ -351,7 +352,8 @@ class MicroMotionMixin {
     const rad = adjAngle * Math.PI / 180;
     const hasRot = Math.abs(adjAngle) >= 0.25;
     const cx = x0 + w * 0.5, cy = y0 + h * 0.5;
-    const mode = ['sway', 'nod', 'rotate', 'breath'].includes(effCfg.mode) ? effCfg.mode : 'sway';
+    if (isMicroOverlayFxMode(effCfg.mode)) return;
+    const mode = ['sway', 'nod', 'rotate', 'breath', 'scratch'].includes(effCfg.mode) ? effCfg.mode : 'sway';
     const rawAmp = Number(effCfg.amp) > 0 ? Number(effCfg.amp) : 6;
     const amp = Math.max(0.5 * (this.dpr || 1), rawAmp * this.effectScale());
     const period = Math.max(0.4, Number(effCfg.period) > 0 ? Number(effCfg.period) : 3);
@@ -361,11 +363,13 @@ class MicroMotionMixin {
     const ctx = this.stageCtx;
     // 上下点头自动判定固定端：选区在下半身（如坐姿小腿 y0+y1>1）固定膝盖上沿 (v=0) 防穿帮，上半身（如点头）固定颈部下沿 (1-v)
     const nodTopHinge = (rawBox[1] + rawBox[3]) > 1.0;
-    const dx = mode === 'sway' ? (amp * s) : 0;
-    const dy = mode === 'nod' ? (amp * s) : 0;
+    const scratchActive = mode === 'scratch' ? (0.5 + 0.5 * Math.sin(s * Math.PI)) : 0;
+    const scratchPh = s * Math.PI * 10;
+    const dx = mode === 'sway' ? (amp * s) : (mode === 'scratch' ? amp * 0.85 * scratchActive * Math.sin(scratchPh) : 0);
+    const dy = mode === 'nod' ? (amp * s) : (mode === 'scratch' ? amp * 0.65 * scratchActive * (Math.cos(scratchPh) - 1) : 0);
     const rotRad = mode === 'rotate' ? (rawAmp * s * Math.PI / 180) : 0;
     const breathDelta = mode === 'breath' ? (0.03 * s * Math.min(4, rawAmp / 4)) : 0;
-    if (mode === 'sway' || mode === 'nod') {
+    if (mode === 'sway' || mode === 'nod' || mode === 'scratch') {
       if (Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4) return;
     } else if (Math.abs(s) < 1e-4) {
       return;

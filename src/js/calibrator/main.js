@@ -4,7 +4,7 @@ import { decodeBlobMedia } from '../anim_decoder.js';
 import { sourceToCanvas, computeOpaqueBounds, computeAutoFit, analyzeBackground, removeBackground, canvasToPngBytes } from '../matting.js';
 import { normDeg } from '../shared/math.js';
 import { MAX_EYE_BOXES, MAX_EYE_GROUPS, eyeBoxGroup, nextAutoEyeGroup } from '../eyes.js';
-import { actionHasEnabledFx, bindFxPanelControls, endFxDrag, handleFxPointerDown, handleFxPointerMove, isFxDragging, stopFxPreviewLoop } from './fx_ui.js';
+import { isMicroFxMode } from '../shared/micro_fx.js';
 import { CS, IMAGE_EXT_RE, assetKey, clamp, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, ensureWritableFrameParams, frameKey, frameMatteMap, hexToRgb, isMultiVariantSpec, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, rgbToHex, sanitizeId, sessionChars, setBlobMapUrl, setToast, setWritableGrabPoint, syncSkinFramesDelete, variantOverride , $ , refreshLivePetScale } from './state.js';
 import { buildSpecFromVirtualFiles } from './importer.js';
 import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, applyMatteToFrame, blobUrlFromBytes, bumpMattePreview, canvasToRuntimeProxyBytes, ensureExpandedGifFrames, ensurePngExt, ensureWebpExt, getActionMedia, getMatteConfigForFrame, getRawActionMedia, loadMatteStateForCurrentFrame, normalizeToRuntimeProxy, normalizeUploadedStaticProxy, syncMatteControlsUI, syncMatteStatusBadge, transcodeBytesToWebp } from './media.js';
@@ -106,22 +106,14 @@ export async function applyPointClick(px, py, isDown, ev = null) {
   const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
 
-  // 特效编辑模式：统一使用 CSS 像素坐标（与 CS.editorView / CS.editorCam 一致）
-  if (CS.editMode === 'fx' && ev) {
-    const c = $('editCanvas');
-    const r = c.getBoundingClientRect();
-    const cx = ev.clientX - r.left;
-    const cy = ev.clientY - r.top;
-    if (isDown) handleFxPointerDown(cx, cy, ev);
-    else if (isFxDragging()) handleFxPointerMove(cx, cy, ev);
-    return;
-  }
   // 微动区域 / 眼睛范围：支持拖框新建、选中、平移、8角缩放、顶部旋转手柄
   if (CS.editMode === 'micro' || CS.editMode === 'eyes') {
+    const downSeq = isDown ? ++_pointerDownSeq : _pointerDownSeq;
     const media = await getActionMedia(CS.curSpec, CS.curVariant, act);
     const mf = media[Math.min(CS.curFrameIdx, media.length - 1)];
     if (!mf) return;
     if (isDown) {
+      if (downSeq !== _pointerDownSeq || !CS.draggingPt) return;
       const hit = hitTestBoxes(px, py, act, mf);
       if (hit) {
         CS.selectedBox = { ...hit.target };
@@ -169,8 +161,8 @@ export async function applyPointClick(px, py, isDown, ev = null) {
       if (Math.abs(dx) > 0.2 || Math.abs(dy) > 0.2) CS.boxInteract.changed = true;
       writeBoxOBB(act, mf, target, {
         ...startOBB,
-        cx: clamp(startOBB.cx + dx, -mf.w * 0.5, mf.w * 1.5),
-        cy: clamp(startOBB.cy + dy, -mf.h * 0.5, mf.h * 1.5)
+        cx: clamp(startOBB.cx + dx, -mf.w * 3, mf.w * 4),
+        cy: clamp(startOBB.cy + dy, -mf.h * 3, mf.h * 4)
       });
     } else if (CS.boxInteract.op === 'rotate') {
       CS.boxInteract.changed = true;
@@ -399,8 +391,10 @@ $('editCanvas').addEventListener('pointermove', async ev => {
   }
 });
 
+let _pointerDownSeq = 0;
+
 function clearTransientPointerDrags(ev = null) {
-  if (isFxDragging()) endFxDrag();
+  _pointerDownSeq++;
   CS.draggingPt = false;
   CS.boxInteract = null;
   if (CS.editorPanDrag && (!ev || ev.pointerId === undefined || ev.pointerId === CS.editorPanDrag.id)) {
@@ -488,16 +482,16 @@ export async function finishBoxCreate(drag) {
     const [icx, icy] = canvasToImgPt(ccx, ccy);
     const w = Math.abs(drag.cx1 - drag.cx0) / Math.max(1e-6, editorK());
     const h = Math.abs(drag.cy1 - drag.cy0) / Math.max(1e-6, editorK());
-    x0 = clamp(icx - w * 0.5, -mf.w * 0.5, mf.w * 1.5);
-    x1 = clamp(icx + w * 0.5, -mf.w * 0.5, mf.w * 1.5);
-    y0 = clamp(icy - h * 0.5, -mf.h * 0.5, mf.h * 1.5);
-    y1 = clamp(icy + h * 0.5, -mf.h * 0.5, mf.h * 1.5);
+    x0 = clamp(icx - w * 0.5, -mf.w * 3, mf.w * 4);
+    x1 = clamp(icx + w * 0.5, -mf.w * 3, mf.w * 4);
+    y0 = clamp(icy - h * 0.5, -mf.h * 3, mf.h * 4);
+    y1 = clamp(icy + h * 0.5, -mf.h * 3, mf.h * 4);
     boxAngle = Math.round(((v.flipX ^ v.flipY) ? rotDeg : -rotDeg) * 10) / 10;
   } else {
-    x0 = clamp(Math.min(drag.x0, drag.x1), -mf.w * 0.5, mf.w * 1.5);
-    y0 = clamp(Math.min(drag.y0, drag.y1), -mf.h * 0.5, mf.h * 1.5);
-    x1 = clamp(Math.max(drag.x0, drag.x1), -mf.w * 0.5, mf.w * 1.5);
-    y1 = clamp(Math.max(drag.y0, drag.y1), -mf.h * 0.5, mf.h * 1.5);
+    x0 = clamp(Math.min(drag.x0, drag.x1), -mf.w * 3, mf.w * 4);
+    y0 = clamp(Math.min(drag.y0, drag.y1), -mf.h * 3, mf.h * 4);
+    x1 = clamp(Math.max(drag.x0, drag.x1), -mf.w * 3, mf.w * 4);
+    y1 = clamp(Math.max(drag.y0, drag.y1), -mf.h * 3, mf.h * 4);
   }
   if (x1 - x0 < 4 || y1 - y0 < 4) {
     setToast('框太小了，请重新拖一个范围', true);
@@ -508,10 +502,13 @@ export async function finishBoxCreate(drag) {
   if (drag.mode === 'micro') {
     const slot = ensureEditableMicroCfg(act, CS.curFrameIdx);
     if (!slot.regions.length) slot.regions = [];
-    if (slot.regions.length >= 8) { setToast('微动选区最多 8 个', true); drawEditor(); return; }
+    if (slot.regions.length >= 16) { setToast('微动选区最多 16 个', true); drawEditor(); return; }
+    const uiMode = $('microMode') ? $('microMode').value : '';
     const prevReg = slot.regions[slot.regions.length - 1] || {};
-    slot.regions.push({ enabled: true, mode: prevReg.mode || slot.mode || 'sway',
-      amp: prevReg.amp || slot.amp || 6, period: prevReg.period || slot.period || 3, angle: boxAngle,
+    const newMode = uiMode || prevReg.mode || slot.mode || 'sway';
+    slot.regions.push({ enabled: true, mode: newMode,
+      amp: Number($('microAmp')?.value) || prevReg.amp || slot.amp || 6,
+      period: Number($('microPeriod')?.value) || prevReg.period || slot.period || 3, angle: boxAngle,
       box: [Math.round((x0 / mf.w) * 1000) / 1000, Math.round((y0 / mf.h) * 1000) / 1000,
         Math.round((x1 / mf.w) * 1000) / 1000, Math.round((y1 / mf.h) * 1000) / 1000] });
     slot.enabled = true;
@@ -1775,8 +1772,6 @@ $('modeAnchor').onclick = () => setEditMode('anchor');
 $('modeGrab').onclick = () => setEditMode('grab');
 $('modeMicro').onclick = () => setEditMode('micro');
 $('modeEyes').onclick = () => setEditMode('eyes');
-if ($('modeFx')) $('modeFx').onclick = () => setEditMode('fx');
-bindFxPanelControls();
 if ($('inBoxAngle')) {
   $('inBoxAngle').addEventListener('input', () => setActiveBoxAngle($('inBoxAngle').value));
   $('inBoxAngle').addEventListener('change', () => setActiveBoxAngle($('inBoxAngle').value));
@@ -1996,7 +1991,6 @@ export async function boot() {
     });
   }
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && CS.editMode === 'fx') setEditMode('anchor');
   });
   if ($('gridCanvas')) $('gridCanvas').style.display = CS.previewTab === 'grid' ? 'block' : 'none';
   if ($('seatCanvas')) $('seatCanvas').style.display = CS.previewTab === 'seat' ? 'block' : 'none';
@@ -2051,14 +2045,12 @@ export async function boot() {
     renderSourceSelectors();
   });
   window.addEventListener('pagehide', () => {
-    stopFxPreviewLoop();
     clearTransientPointerDrags();
     if (isDirty() && canAutoSaveNow()) saveAllChanges({ manual: false, silent: true });
   });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      stopFxPreviewLoop();
-      clearTransientPointerDrags();
+        clearTransientPointerDrags();
       if (isDirty() && canAutoSaveNow()) saveAllChanges({ manual: false, silent: true });
     }
   });
@@ -2072,7 +2064,7 @@ export async function boot() {
         || (act.frames[0] && /\.(gif|webp)$/i.test(act.frames[0].file))
         || (effectiveMicroMotionCfg(act, CS.curFrameIdx)?.enabled && effectiveMicroMotionCfg(act, CS.curFrameIdx)?.box)
         || (effectiveBlinkCfg(act).mode === 'auto' && Array.isArray(effectiveEyeFixedList(act, CS.curFrameIdx)) && effectiveEyeFixedList(act, CS.curFrameIdx).length > 0)
-        || actionHasEnabledFx(act)
+        || microRegionsOf(effectiveMicroMotionCfg(act, CS.curFrameIdx)).some(r => r && r.enabled !== false && isMicroFxMode(r.mode))
       );
       if (hasAnim) {
         drawSeatPreview();

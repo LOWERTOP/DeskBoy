@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.36');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.37');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -1712,398 +1712,134 @@ await test('config.js action_dur / action_dwell / action_weight 读写往返与�
 });
 
 // Phase B2: shared/frame_layout.js FX_DEFAULTS / resolveFxConfig 全 5 项叠加特效单测
-await test('Phase B2: resolveFxConfig 默认值/边界限幅/旧配置兼容与 Character Assistant fx 模式校验', async () => {
-  const fl = await import('../src/js/shared/frame_layout.js');
-  for (const id of ['zzz', 'dizzy', 'typingBubbles', 'notes', 'dust']) {
-    const def = fl.resolveFxConfig(null, id);
-    assert.ok(def, `missing default for ${id}`);
-    assert.equal(def.enabled, true);
-    assert.equal(def.scale, 1.0);
-    assert.equal(def.speed, 1.0);
-  }
-
-  // 旧版仅含 origin / spots / enabled 的配置向后兼容
-  const legacyZzz = fl.resolveFxConfig({ zzz: { origin: [0.42, 0.22] } }, 'zzz');
-  assert.deepEqual(legacyZzz.origin, [0.42, 0.22]);
-  assert.equal(legacyZzz.hasCustomOrigin, true);
-  assert.equal(legacyZzz.scale, 1.0);
-  assert.equal(legacyZzz.speed, 1.0);
-  assert.equal(legacyZzz.fontScale, 1.0);
-
-  const legacyNotes = fl.resolveFxConfig({ notes: { spots: [[0.2, 0.3], [0.8, 0.3]] } }, 'notes');
-  assert.equal(legacyNotes.hasCustomSpots, true);
-  assert.deepEqual(legacyNotes.origin, [0.5, 0.3]);
-  assert.equal(legacyNotes.spots.length, 6);
-
-  // Dev.36 放宽边界限幅与更高缩放上限（仍保留防 NaN/Infinity 安全区间）
-  const clamped = fl.resolveFxConfig({
-    dizzy: { enabled: false, origin: [-2, 5], scale: 99, speed: 0.01, fontScale: 9 },
-    dust: { offset: [999, -999], scale: 0.05, speed: 12 },
-    notes: { spots: [] },
-  }, 'dizzy');
-  assert.equal(clamped.enabled, false);
-  assert.deepEqual(clamped.origin, [-2, 5]);
-  assert.equal(clamped.scale, 10.0);
-  assert.equal(clamped.speed, 0.1);
-  assert.equal(clamped.fontScale, 6.0);
-
-  const dust = fl.resolveFxConfig({ dust: { offset: [999, -999], scale: 0.05, speed: 12 } }, 'dust');
-  assert.deepEqual(dust.offset, [999, -999]);
-  assert.equal(dust.scale, 0.1);
-  assert.equal(dust.speed, 8.0);
-
-  const emptyNotes = fl.resolveFxConfig({ notes: { spots: [] } }, 'notes');
-  assert.equal(emptyNotes.hasCustomSpots, false);
-  assert.equal(emptyNotes.spots.length, fl.FX_DEFAULTS.notes.spots.length);
-
-  // 静态核查 calibrator.html 中 #modeFx 与 #fxPanel
+await test('Dev.37 统一微动特效架构：移除独立 FX 面板、7 种特效全部并入 micro 选框并真实运行时验证', async () => {
+  const { pathToFileURL } = await import('node:url');
   const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
-  assert.ok(html.includes('id="modeFx"'), '缺少 #modeFx 按钮');
-  assert.ok(html.includes('id="fxPanel"'), '缺少 #fxPanel 面板');
-  assert.ok((html.includes('id="fxPills"') || html.includes('id="fxSelect"')) && html.includes('id="btnFxReset"'), '缺少特效选择器或重置按钮');
-});
-
-
-test('Dev.31 B2 Hotfix：fx_ui CSS/DPR/缩放平移坐标与 dust 锚点、engine _fxCfg、calibrator 防呆清理', () => {
-  const fxSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/fx_ui.js'), 'utf8');
   const mainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
-  const actionsSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/actions_ui.js'), 'utf8');
-  const engineSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
-
-  // 1) 不再引用不存在的 CS.editorScale / CS.panX / CS.panY
-  assert.ok(!/CS\.(editorScale|panX|panY)\b/.test(fxSrc), 'fx_ui.js 仍引用不存在的 CS.editorScale/panX/panY');
-  assert.ok(!/CS\.(editorScale|panX|panY)\b/.test(mainSrc), 'main.js 仍引用不存在的 CS.editorScale/panX/panY');
-
-  // 2) main.js 使用 CSS 像素，不再乘以 c.width / r.width
-  const fxBranch = mainSrc.match(/if \(CS\.editMode === 'fx' && ev\)[\s\S]*?return;/);
-  assert.ok(fxBranch && !/\(c\.width\s*\|\|\s*1\)\s*\/\s*Math\.max\(1,\s*r\.width\)/.test(fxBranch[0]), 'main.js fx pointer 仍混用物理像素');
-  assert.ok(fxSrc.includes('ctx.setTransform(dpr, 0, 0, dpr, 0, 0)') && fxSrc.includes('editorView.rawK'), 'fx_ui.js 缺少 CSS/DPR 对齐 (setTransform + rawK)');
-
-  // 3) 用纯函数复核多 DPR（1.0 / 1.5 / 2.0）+ zoom/pan 下的双向往返一致性
-  const cv = { width: 472, height: 525, anchorX: 236, anchorY: 446 };
-  const makeView = (k, ox, oy) => ({ k, ox, oy });
-  const fxCalc = (v, cam) => {
-    const k = Math.max(0.05, v.k);
-    const ox = v.ox;
-    const oy = v.oy;
-    const left = ox - cv.anchorX * k;
-    const top = oy - cv.anchorY * k;
-    return {
-      normToPt: (nx, ny) => [left + nx * cv.width * k, top + ny * cv.height * k],
-      ptToNorm: (px, py) => [
-        Number(Math.min(1, Math.max(0, (px - left) / (cv.width * k))).toFixed(3)),
-        Number(Math.min(1, Math.max(0, (py - top) / (cv.height * k))).toFixed(3)),
-      ],
-      dustFromPt: (px, py) => [
-        Math.round(Math.min(400, Math.max(-400, (px - ox) / k))),
-        Math.round(Math.min(400, Math.max(-400, (py - oy) / k))),
-      ],
-    };
-  };
-  for (const dpr of [1.0, 1.5, 2.0]) {
-    const v = makeView(0.8 * dpr / dpr, 400 + 35, 300 - 20);
-    const cam = { vw: 800, vh: 600, panX: 35, panY: -20 };
-    const h = fxCalc(v, cam);
-    const [px, py] = h.normToPt(0.62, 0.25);
-    const [nx, ny] = h.ptToNorm(px, py);
-    assert.ok(Math.abs(nx - 0.62) < 0.002 && Math.abs(ny - 0.25) < 0.002, `DPR=${dpr} 往返偏差`);
-    // dust 锚点相对 (v.ox, v.oy)
-    assert.deepEqual(h.dustFromPt(v.ox + 24 * v.k, v.oy - 12 * v.k), [24, -12]);
-  }
-  assert.ok(fxSrc.includes('export function getFxViewportTransform'), '缺少 getFxViewportTransform');
-  assert.ok(fxSrc.includes('export function fxDustOffsetFromCanvasPt'), '缺少 fxDustOffsetFromCanvasPt');
-  assert.ok(fxSrc.includes('FX_FRAME_MIN_MS') && fxSrc.includes('_fxFramePending'), '缺少预览节流与重入保护');
-
-  // 4) selectAction 切换动作时刷新 fx 面板
-  const selMatch = actionsSrc.match(/export async function selectAction[\s\S]*?drawPreviews\(\);/);
-  assert.ok(selMatch && selMatch[0].includes('syncFxPanel()'), 'selectAction 缺少 syncFxPanel() 调用');
-
-  // 5) engine.js 中 zzz / dizzy 均走 _fxCfg
-  assert.ok(engineSrc.includes("this._fxCfg('zzz')"), 'engine.js zzz 未走 _fxCfg');
-  assert.ok(engineSrc.includes("this._fxCfg('dizzy')"), 'engine.js dizzy 未走 _fxCfg');
-
-  // 6) main.js pointerup 不再提前 return、补充 pointercancel / lostpointercapture、隐藏页面停 loop
-  assert.ok(!/if\s*\(isFxDragging\(\)\)\s*\{\s*endFxDrag\(\);\s*return;\s*\}/.test(mainSrc), 'pointerup 仍提前 return');
-  assert.ok(mainSrc.includes("addEventListener('pointercancel'") && mainSrc.includes("addEventListener('lostpointercapture'"), '缺少 pointercancel / lostpointercapture');
-  assert.ok(mainSrc.includes('stopFxPreviewLoop()'), 'pagehide/visibilitychange 未调用 stopFxPreviewLoop()');
-  assert.ok(mainSrc.includes('CS.draggingPt = false') && mainSrc.includes('CS.boxInteract = null'), '拖拽取消清理不完整');
-});
-
-test('Dev.33 UX：浮层 #fxPanel 零挤压、状态胶囊/增删语义、双画布预览与动作页间隔/速度 chips', () => {
-  const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
-  const fxSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/fx_ui.js'), 'utf8');
+  const geoSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/geometry.js'), 'utf8');
   const renSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/renderer.js'), 'utf8');
-  const mainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
-  const actSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_actions.js'), 'utf8');
-
-  // 1) #fxPanel 为绝对定位浮层，不在文档流 subbar 中挤压画布
-  assert.ok(!html.includes('<div class="subbar" id="fxPanel"'), '#fxPanel 仍为 subbar 挤压画布');
-  assert.ok(html.includes('class="fx-popover" id="fxPanel"'), '缺少浮层 .fx-popover #fxPanel');
-  assert.ok(html.includes('id="fxPills"') && html.includes('id="btnFxToggle"') && html.includes('id="btnFxAdd"') && html.includes('id="btnFxReset"'), '缺少状态胶囊或显式启用/添加/移除按钮');
-
-  // 2) fx_ui.js 保留 Dev.32 rawK/setTransform 坐标内核，并导出状态/双画布核心函数
-  assert.ok(fxSrc.includes('editorView.rawK') && fxSrc.includes('ctx.setTransform(dpr, 0, 0, dpr, 0, 0)'), 'Dev.32 rawK/DPR 对齐丢失');
-  assert.ok(fxSrc.includes('export function getFxActionStatus') && fxSrc.includes('export function actionHasEnabledFx'), '缺少 FX 动作状态判断函数');
-  assert.ok(fxSrc.includes('export function renderFxEffect') && fxSrc.includes('export function drawSeatFxOverlay'), '缺少双画布共享渲染函数');
-  assert.ok(fxSrc.includes("'is-on'") && fxSrc.includes("'is-off'") && fxSrc.includes("'is-default'"), '缺少三态胶囊样式');
-
-  // 3) 右侧 #seatCanvas 渲染 FX 且 animTimer 覆盖启用 FX
-  assert.ok(renSrc.includes('drawSeatFxOverlay(ctx, act, cv'), 'drawSeatPreview 未调用 drawSeatFxOverlay');
-  assert.ok(mainSrc.includes('actionHasEnabledFx(act)'), 'animTimer 未包含 actionHasEnabledFx(act)');
-
-  // 4) 设置页「动作」标签：Dev.36 升级为顶部全局切换间隔与播放速度
-  assert.ok(actSrc.includes('全局切换间隔与播放速度') && actSrc.includes('id="g-switch-min"') && actSrc.includes('id="g-switch-max"'), '动作页缺少全局切换间隔设置');
-});
-
-test('Dev.34 Hotfix：drawSeatPreview tSec 运行时冒烟与 4 项 P1/P2 收口校验', async () => {
-  const renSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/renderer.js'), 'utf8');
-  const fxSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/fx_ui.js'), 'utf8');
-  const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
-  const mainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
-  const actSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_actions.js'), 'utf8');
-
-  // 1) tSec 必须在 if (act && allMedia.length) 之外声明，且在调用 drawSeatFxOverlay 时可见
-  const fnIdx = renSrc.indexOf('export async function drawSeatPreview()');
-  const ifMediaIdx = renSrc.indexOf('if (act && allMedia.length)', fnIdx);
-  const tSecDeclIdx = renSrc.indexOf('const tSec = performance.now() / 1000;', fnIdx);
-  assert.ok(fnIdx > 0 && tSecDeclIdx > fnIdx && tSecDeclIdx < ifMediaIdx, 'drawSeatPreview 中 tSec 未提升到 if (act && allMedia.length) 之前');
-
-  // 2) 真实执行 drawSeatPreview 冒烟测试（独立检查函数体，验证零 ReferenceError，同时避免 main.js 顶层 boot() 污染）
-  const { pathToFileURL } = await import('node:url');
-  const noop = () => {};
-  const makeCtx = () => ({
-    save: noop, restore: noop, setTransform: noop, clearRect: noop, fillRect: noop,
-    beginPath: noop, moveTo: noop, lineTo: noop, closePath: noop, stroke: noop, fill: noop,
-    arc: noop, ellipse: noop, roundRect: noop, translate: noop, rotate: noop, scale: noop,
-    drawImage: noop, strokeText: noop, fillText: noop, measureText: () => ({ width: 20 }),
-    setLineDash: noop,
-    fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1, font: '',
-    textAlign: '', textBaseline: '', imageSmoothingEnabled: true,
-  });
-  const makeEl = () => ({
-    width: 380, height: 452, clientWidth: 380, clientHeight: 452,
-    scrollWidth: 380, scrollHeight: 452, scrollLeft: 0, scrollTop: 0,
-    style: {}, dataset: {}, innerHTML: '',
-    classList: { add: noop, remove: noop, toggle: noop },
-    getContext: makeCtx,
-    getBoundingClientRect: () => ({ left: 0, top: 0, width: 380, height: 452 }),
-    querySelector: () => makeEl(), querySelectorAll: () => [], addEventListener: noop, appendChild: noop, removeChild: noop,
-  });
-  const { execFileSync } = await import('node:child_process');
-  const smokeCode = `
-    const noop = () => {};
-    const makeCtx = ${makeCtx.toString()};
-    const makeEl = () => ({
-      width: 380, height: 452, clientWidth: 380, clientHeight: 452,
-      scrollWidth: 380, scrollHeight: 452, scrollLeft: 0, scrollTop: 0,
-      style: {}, dataset: {}, innerHTML: '',
-      classList: { add: noop, remove: noop, toggle: noop },
-      getContext: makeCtx,
-      getBoundingClientRect: () => ({ left: 0, top: 0, width: 380, height: 452 }),
-      querySelector: () => makeEl(), querySelectorAll: () => [], addEventListener: noop, appendChild: noop, removeChild: noop,
-    });
-    const els = new Map();
-    globalThis.document = { getElementById: id => { if (!els.has(id)) els.set(id, makeEl()); return els.get(id); }, createElement: makeEl, querySelector: () => null, querySelectorAll: () => [], addEventListener: noop, removeEventListener: noop };
-    globalThis.localStorage = { getItem: () => null, setItem: noop, removeItem: noop };
-    globalThis.location = { href: 'http://localhost/calibrator.html', search: '', pathname: '/calibrator.html' };
-    Object.defineProperty(globalThis, 'navigator', { value: { platform: 'Win32', userAgent: 'mock' }, configurable: true });
-    globalThis.Image = class MockImage { constructor() { this.naturalWidth = 100; this.naturalHeight = 100; this.width = 100; this.height = 100; this.complete = true; this.onload = null; this.onerror = null; } set src(_v) { if (this.onload) queueMicrotask(() => this.onload()); } };
-    globalThis.window = { devicePixelRatio: 1, addEventListener: noop, removeEventListener: noop, requestAnimationFrame: noop, cancelAnimationFrame: noop, localStorage: globalThis.localStorage };
-    const { CS } = await import(${JSON.stringify(pathToFileURL(path.join(root, 'src/js/calibrator/state.js')).href)});
-    const { drawSeatPreview } = await import(${JSON.stringify(pathToFileURL(path.join(root, 'src/js/calibrator/renderer.js')).href)});
-    const testAct = { id: 'idle', label: '待机', frames: [{ file: 'idle.png', dur: 0.24 }], effects: { zzz: { enabled: true, origin: [0.6, 0.2], scale: 1, speed: 1, fontScale: 1 } } };
-    CS.curSpec = { id: 'mock', name: 'mock', canvas: { width: 472, height: 525, anchorX: 236, anchorY: 446 }, bindings: {}, actions: [testAct], actionMap: new Map([['idle', testAct]]), blobMap: new Map() };
-    CS.curActId = 'idle'; CS.curVariant = ''; CS.ghostOn = false; CS.animOn = false;
-    await drawSeatPreview();
-    process.exit(0);
-  `;
-  execFileSync(process.execPath, ['--input-type=module', '-e', smokeCode], { stdio: 'inherit' });
-
-  // 3) 拖拽不重建胶囊 DOM
-  const moveFn = fxSrc.match(/export function handleFxPointerMove[\s\S]*?return true;\r?\n\}/);
-  assert.ok(moveFn && !moveFn[0].includes('syncFxPanel()'), 'handleFxPointerMove 不应调用 syncFxPanel() 重建 DOM');
-
-  // 4) default 状态使用独立 is-default 样式
-  assert.ok(fxSrc.includes("toggleBtn.classList.toggle('is-default', status === 'default')"), 'btnFxToggle 缺少 is-default 状态');
-  assert.ok(html.includes('.fx-toggle-btn.is-default'), '缺少 .fx-toggle-btn.is-default 样式');
-
-  // 5) 浮层防裁切 + Escape 退出 fx 模式 + defFrameDur 兜底 meta.frameDur
-  assert.ok(html.includes('max-height: calc(100% - 24px);') && html.includes('overflow-y: auto;'), '.fx-popover 缺少 max-height/overflow-y');
-  assert.ok(mainSrc.includes("CS.editMode === 'fx') setEditMode('anchor')"), 'Escape 未支持退出 fx 模式');
-  assert.ok(actSrc.includes('meta.frameDur'), 'page_actions.js defFrameDur 未兜底 meta.frameDur');
-});
-
-test('Phase B3：effects.board 与 effects.scratch 参数化、双画布冒烟与 Dev.34 P2 清理', async () => {
-  const { pathToFileURL } = await import('node:url');
-  const { execFileSync } = await import('node:child_process');
-  const fl = await import(pathToFileURL(path.join(root, 'src/js/shared/frame_layout.js')).href);
-
-  // 1) board 默认值、自定义覆盖与边界限幅
-  const bDef = fl.resolveFxConfig(undefined, 'board');
-  assert.equal(bDef.enabled, true);
-  assert.equal(bDef.hasCustomOrigin, false);
-  assert.equal(bDef.widthScale, 1.0);
-  assert.equal(bDef.offsetY, 0);
-  assert.equal(bDef.fontScale, 1.0);
-
-  const bOv = fl.resolveFxConfig({
-    board: { enabled: false, origin: [1.8, -0.2], widthScale: 9, offsetY: -999, fontScale: 0.1 },
-  }, 'board');
-  assert.equal(bOv.enabled, false);
-  assert.equal(bOv.hasCustomOrigin, true);
-  assert.deepEqual(bOv.origin, [1.8, -0.2]);
-  assert.equal(bOv.widthScale, 5.0);
-  assert.equal(bOv.offsetY, -999);
-  assert.equal(bOv.fontScale, 0.2);
-
-  // 2) scratch 默认值、覆盖与 gapMin <= gapMax 约束
-  const sDef = fl.resolveFxConfig(undefined, 'scratch');
-  assert.equal(sDef.enabled, true);
-  assert.equal(sDef.gapMin, 1.8);
-  assert.equal(sDef.gapMax, 3.2);
-  assert.equal(sDef.dur, 1.0);
-
-  const sOv = fl.resolveFxConfig({
-    scratch: { enabled: true, gapMin: 5.0, gapMax: 2.0, dur: 9.0 },
-  }, 'scratch');
-  assert.equal(sOv.gapMin, 5.0);
-  assert.equal(sOv.gapMax, 5.0);
-  assert.equal(sOv.dur, 9.0);
-
-  // 3) 引擎接线与 P2 清理（CRLF 兼容正则）
-  const effSrc = fs.readFileSync(path.join(root, 'src/js/engine/effects.js'), 'utf8');
-  const mmSrc = fs.readFileSync(path.join(root, 'src/js/engine/micro_motion.js'), 'utf8');
-  const fxSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/fx_ui.js'), 'utf8');
-  const mainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
-  const histSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/history.js'), 'utf8');
-  const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
-
-  assert.ok(effSrc.includes("this._fxCfg('board')"), 'effects.js _drawBoard 未读取 _fxCfg(board)');
-  assert.ok(mmSrc.includes("this._fxCfg('scratch')"), 'micro_motion.js _shyExtras 未读取 _fxCfg(scratch)');
-  assert.ok(fxSrc.includes("'board'") && fxSrc.includes("'scratch'"), 'fx_ui.js 缺少 board/scratch');
-  assert.ok(html.includes('id="fxBoardParams"') && html.includes('id="fxScratchParams"') && html.includes('id="btnFxJumpMicro"'), 'calibrator.html 缺少 board/scratch 控件');
-  assert.ok(histSrc.includes('syncFxPanel();'), 'history.js restoreHistorySnapshot 未调用 syncFxPanel()');
-  // Escape 监听已移出 if (moreMenu) 代码块
-  assert.ok(/if\s*\(moreMenu\)[\s\S]*?\r?\n\s*\}\r?\n\s*document\.addEventListener\('keydown',\s*e\s*=>\s*\{\r?\n\s*if\s*\(e\.key === 'Escape' && CS\.editMode === 'fx'\)/.test(mainSrc), 'Escape 监听未移出 if (moreMenu)');
-
-  // 4) 独立子进程真实执行 drawSeatPreview() 渲染启用了 board 的动作（验证零 ReferenceError）
-  const smokeCode = `
-    const noop = () => {};
-    const makeCtx = () => ({
-      save: noop, restore: noop, setTransform: noop, clearRect: noop, fillRect: noop,
-      beginPath: noop, moveTo: noop, lineTo: noop, closePath: noop, stroke: noop, fill: noop,
-      arc: noop, ellipse: noop, roundRect: noop, translate: noop, rotate: noop, scale: noop,
-      drawImage: noop, strokeText: noop, fillText: noop, measureText: () => ({ width: 80 }),
-      setLineDash: noop, fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1, font: '',
-      textAlign: '', textBaseline: '', imageSmoothingEnabled: true,
-    });
-    const makeEl = () => ({
-      width: 380, height: 452, clientWidth: 380, clientHeight: 452,
-      scrollWidth: 380, scrollHeight: 452, scrollLeft: 0, scrollTop: 0,
-      style: {}, dataset: {}, innerHTML: '',
-      classList: { add: noop, remove: noop, toggle: noop },
-      getContext: makeCtx, getBoundingClientRect: () => ({ left: 0, top: 0, width: 380, height: 452 }),
-      querySelector: () => makeEl(), querySelectorAll: () => [], addEventListener: noop, appendChild: noop, removeChild: noop,
-    });
-    const els = new Map();
-    globalThis.document = { getElementById: id => { if (!els.has(id)) els.set(id, makeEl()); return els.get(id); }, createElement: makeEl, querySelector: () => null, querySelectorAll: () => [], addEventListener: noop, removeEventListener: noop };
-    globalThis.localStorage = { getItem: () => null, setItem: noop, removeItem: noop };
-    globalThis.location = { href: 'http://localhost/calibrator.html', search: '', pathname: '/calibrator.html' };
-    Object.defineProperty(globalThis, 'navigator', { value: { platform: 'Win32', userAgent: 'mock' }, configurable: true });
-    globalThis.Image = class MockImage { constructor() { this.naturalWidth = 100; this.naturalHeight = 100; this.width = 100; this.height = 100; this.complete = true; this.onload = null; this.onerror = null; } set src(_v) { if (this.onload) queueMicrotask(() => this.onload()); } };
-    globalThis.window = { devicePixelRatio: 1, addEventListener: noop, removeEventListener: noop, requestAnimationFrame: noop, cancelAnimationFrame: noop, localStorage: globalThis.localStorage };
-    const { CS } = await import(${JSON.stringify(pathToFileURL(path.join(root, 'src/js/calibrator/state.js')).href)});
-    const { drawSeatPreview } = await import(${JSON.stringify(pathToFileURL(path.join(root, 'src/js/calibrator/renderer.js')).href)});
-    const testAct = { id: 'sign', label: '举牌', frames: [{ file: 'sign.png', dur: 0.24 }], effects: { board: { enabled: true, origin: [0.5, 0.08], widthScale: 1.2, offsetY: -4, fontScale: 1.1 } } };
-    CS.curSpec = { id: 'mock', name: 'mock', canvas: { width: 472, height: 525, anchorX: 236, anchorY: 446 }, bindings: {}, actions: [testAct], actionMap: new Map([['sign', testAct]]), blobMap: new Map() };
-    CS.curActId = 'sign'; CS.curVariant = ''; CS.ghostOn = false; CS.animOn = false;
-    await drawSeatPreview();
-    process.exit(0);
-  `;
-  execFileSync(process.execPath, ['--input-type=module', '-e', smokeCode], { stdio: 'inherit' });
-});
-
-console.log(`\n共通过 ${passed} 项验证。`);
-if (process.exitCode) process.exit(process.exitCode);
-
-test('Dev.36 UX：选框创建 pointerup 提交顺序、FX rawK/fs 坐标数值一致性、全局切换间隔与常驻标牌', async () => {
-  const { pathToFileURL } = await import('node:url');
-  const mainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
-  const fxSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/fx_ui.js'), 'utf8');
-  const fl = await import(pathToFileURL(path.join(root, 'src/js/shared/frame_layout.js')).href);
-  const { loadConfig, serializeConfig } = await import(pathToFileURL(path.join(root, 'src/js/config.js')).href);
+  const engSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
+  const emSrc = fs.readFileSync(path.join(root, 'src/js/engine/micro_motion.js'), 'utf8');
   const actSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_actions.js'), 'utf8');
   const remSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_remind.js'), 'utf8');
-  const effSrc = fs.readFileSync(path.join(root, 'src/js/engine/effects.js'), 'utf8');
+  const { loadConfig, serializeConfig } = await import(pathToFileURL(path.join(root, 'src/js/config.js')).href);
+  const microFx = await import(pathToFileURL(path.join(root, 'src/js/shared/micro_fx.js')).href);
+  const sharedMicro = await import(pathToFileURL(path.join(root, 'src/js/shared/micro_motion.js')).href);
 
-  // 1) P0 Bug #1: clearTransientPointerDrags 不再抢在 finishBoxCreate 前清空 CS.boxInteract
+  // 1) 独立 FX 面板/按钮/模块必须已彻底移除
+  assert.ok(!html.includes('id="modeFx"'), 'calibrator.html 不应再包含 #modeFx 按钮');
+  assert.ok(!html.includes('id="fxPanel"'), 'calibrator.html 不应再包含 #fxPanel 浮层');
+  assert.ok(!fs.existsSync(path.join(root, 'src/js/calibrator/fx_ui.js')), 'fx_ui.js 应已移除');
+  assert.ok(!mainSrc.includes("editMode === 'fx'"), 'main.js 不应再包含独立 fx 编辑模式');
+
+  // 2) #microMode 必须包含全部 4 种变形 + 7 种特效（共 11 种）
+  for (const m of ['sway', 'nod', 'rotate', 'breath', 'scratch', 'zzz', 'dizzy', 'typingBubbles', 'notes', 'dust', 'board']) {
+    assert.ok(html.includes(`value="${m}"`), `#microMode 缺少选项 ${m}`);
+  }
+  assert.ok(microFx.MICRO_FX_MODES.length === 7, 'MICRO_FX_MODES 应包含 7 种特效');
+
+  // 3) P0 Bug #1: handleGlobalPointerUp 先保存 inter 再清理并提交 finishBoxCreate
   assert.ok(!/window\.addEventListener\('pointerup',\s*ev\s*=>\s*clearTransientPointerDrags\(ev\)\)/.test(mainSrc),
-    'pointerup 不应直接提前调用 clearTransientPointerDrags 清空 boxInteract');
-  assert.ok(/export async function handleGlobalPointerUp[\s\S]*?const inter = CS\.boxInteract;[\s\S]*?clearTransientPointerDrags\(ev\);[\s\S]*?if \(inter\)[\s\S]*?await finishBoxCreate\(inter\)/.test(mainSrc),
-    'handleGlobalPointerUp 必须先保存 inter 再清理瞬态拖拽并调用 finishBoxCreate');
+    'pointerup 不应提前清空 boxInteract');
+  assert.ok(/export async function handleGlobalPointerUp[\s\S]*?const inter = CS\.boxInteract;[\s\S]*?clearTransientPointerDrags\(ev\);[\s\S]*?await finishBoxCreate\(inter\)/.test(mainSrc),
+    'handleGlobalPointerUp 必须先提交 finishBoxCreate 再结束');
 
-  // 2) P0 Bug #2: fxNormToCanvasPt 在 768x768 代理图 (fs=0.5)、宽/高图、zoom/pan/DPR 下与角色画布锚点空间严格一致
-  const fxUi = await import(pathToFileURL(path.join(root, 'src/js/calibrator/fx_ui.js')).href).catch(() => null);
-  // 若 Node 环境缺少 DOM，直接验证纯数学公式 parity（rawK / fs === zoomVal）
-  assert.ok(fxSrc.includes('rawK / fs'), 'getFxViewportTransform 未除以 fs 以对齐角色画布缩放');
-  for (const fsVal of [0.5, 1.0, 1.5]) {
-    for (const zoomVal of [0.5, 1.0, 2.0]) {
-      for (const dpr of [1.0, 1.5, 2.0]) {
-        const cv = { width: 472, height: 525, anchorX: 236, anchorY: 446 };
-        const panX = 37, panY = -19;
-        const ox = 400 + panX, oy = 300 + panY;
-        const rawK = zoomVal * fsVal;
-        const expectedK = rawK / fsVal;
-        assert.ok(Math.abs(expectedK - zoomVal) < 1e-9, 'cvK 应严格等于 zoomVal');
-        const nx = 0.6, ny = 0.16;
-        const cx = (ox - cv.anchorX * expectedK) + nx * cv.width * expectedK;
-        const cy = (oy - cv.anchorY * expectedK) + ny * cv.height * expectedK;
-        const rtDx = (nx * cv.width - cv.anchorX) * zoomVal;
-        const rtDy = (ny * cv.height - cv.anchorY) * zoomVal;
-        assert.ok(Math.abs((cx - ox) - rtDx) < 1e-6 && Math.abs((cy - oy) - rtDy) < 1e-6,
-          `FX 位置偏移超出容差: fs=${fsVal}, zoom=${zoomVal}, dpr=${dpr}`);
-      }
-    }
+  // 4) 选框边界已彻底放宽（允许自由超出图片）
+  assert.ok(geoSrc.includes('const minX = -mf.w * 3, maxX = mf.w * 4;'), 'geometry.js 选框边界未放宽');
+  assert.ok(geoSrc.includes('clamp(obb.w, 4, mf.w * 8)'), 'geometry.js 选框尺寸上限未放宽');
+
+  // 5) 三端共享 drawMicroFxRegion 与无偏移数学验证（含超界坐标与 768x768 代理图）
+  assert.ok(geoSrc.includes('drawMicroFxRegion('), '#editCanvas 未调用 drawMicroFxRegion');
+  assert.ok(renSrc.includes('drawMicroFxRegion('), '#seatCanvas 未调用 drawMicroFxRegion');
+  assert.ok(engSrc.includes('drawMicroFxRegion('), '运行时 engine.js 未调用 drawMicroFxRegion');
+  const noop = () => {};
+  const calls = [];
+  const mockCtx = {
+    save: noop, restore: noop, translate: noop, rotate: noop,
+    beginPath: noop, closePath: noop, moveTo: noop, lineTo: noop,
+    arc: noop, ellipse: noop, rect: noop, roundRect: noop,
+    fill: () => calls.push('fill'), stroke: noop,
+    fillText: (t) => calls.push(`text:${t}`),
+    strokeText: noop,
+    globalAlpha: 1, font: '', fillStyle: '', strokeStyle: '', lineWidth: 1, textAlign: '', textBaseline: '',
+  };
+  for (const mode of microFx.MICRO_OVERLAY_FX_MODES) {
+    const ok = microFx.drawMicroFxRegion(mockCtx, { enabled: true, mode, amp: 8, period: 2.0 }, { x: -120, y: -80, w: 600, h: 400 }, 1.25, { boardText: '测试标牌' });
+    assert.equal(ok, true, `drawMicroFxRegion 失败: ${mode}`);
   }
-  if (fxUi && fxUi.fxNormToCanvasPt) {
-    const cv = { width: 472, height: 525, anchorX: 236, anchorY: 446 };
-    const cam = { vw: 800, vh: 600, panX: 37, panY: -19, dpr: 1.5 };
-    const view = { rawK: 0.5, fs: 0.5, ox: 437, oy: 281, dpr: 1.5 };
-    const [cx, cy] = fxUi.fxNormToCanvasPt(0.5, 0.2, view, cam, cv);
-    assert.ok(Math.abs((cx - 437) - (0.5 * 472 - 236) * 1.0) < 1e-6, 'fxNormToCanvasPt X 未对齐');
-    assert.ok(Math.abs((cy - 281) - (0.2 * 525 - 446) * 1.0) < 1e-6, 'fxNormToCanvasPt Y 未对齐');
-  }
+  assert.ok(calls.some(c => c === 'text:测试标牌'), 'board 渲染未绘制自定义文案');
 
-  // 3) 放宽边界 + notes 统一组 + board/scratch 上限
-  const nOut = fl.resolveFxConfig({ notes: { origin: [-1.2, 1.8], scale: 6.0, fontScale: 4.5, speed: 5.0 } }, 'notes');
-  assert.deepEqual(nOut.origin, [-1.2, 1.8]);
-  assert.equal(nOut.scale, 6.0);
-  assert.equal(nOut.fontScale, 4.5);
-  assert.equal(nOut.speed, 5.0);
-  assert.equal(nOut.spots.length, 6);
+  // 6) scratch 真实激活测试：warpMicroRegionPixels 在 mode='scratch' 下必须产生有效像素位移
+  assert.ok(emSrc.includes("'scratch'"), 'engine/micro_motion.js 未支持 scratch 模式');
+  assert.ok(emSrc.includes('if (isMicroOverlayFxMode(effCfg.mode)) return;'), 'engine/micro_motion.js 未跳过叠加特效像素扭曲');
+  const w = 16, h = 16;
+  const srcBuf = new Uint8ClampedArray(w * h * 4);
+  // 中心放一个亮像素，验证 scratch 产生变形输出
+  const ci = (8 * w + 8) * 4;
+  srcBuf[ci] = 255; srcBuf[ci + 1] = 100; srcBuf[ci + 2] = 50; srcBuf[ci + 3] = 255;
+  const outBuf = sharedMicro.warpMicroRegionPixels(srcBuf, {
+    aw: w, ah: h, cx: 8, cy: 8, rw: 12, rh: 12, cosA: 1, sinA: 0,
+    mode: 'scratch', dx: 2.5, dy: -1.5, rotRad: 0, breathDelta: 0, nodTopHinge: false,
+  });
+  let changed = 0;
+  for (let i = 0; i < srcBuf.length; i++) if (srcBuf[i] !== outBuf[i]) changed++;
+  assert.ok(changed > 0, 'scratch 模式下像素未发生挠头位移');
 
-  const bOut = fl.resolveFxConfig({ board: { origin: [1.5, -0.5], widthScale: 4.5, offsetY: -1200, fontScale: 5.5 } }, 'board');
-  assert.deepEqual(bOut.origin, [1.5, -0.5]);
-  assert.equal(bOut.widthScale, 4.5);
-  assert.equal(bOut.offsetY, -1200);
-  assert.equal(bOut.fontScale, 5.5);
-  assert.ok(effSrc.includes('const baseCap = 26 * dprVal;'), '_drawBoard 未恢复默认 26*dpr 基线上限');
-
-  // 4) 全局切换间隔与常驻标牌配置往返
+  // 7) 全局切换间隔与常驻标牌往返及 UI 完整性
   const cfg = loadConfig(`[pet]\nver = 8\nswitch_min = 3\nswitch_max = 15\nframe_speed = 1.5\n`, ['glance']);
-  assert.equal(cfg.pet.switch_min, 3);
-  assert.equal(cfg.pet.switch_max, 15);
-  assert.equal(cfg.pet.frame_speed, 1.5);
   cfg.pet.sign_phrases = ['你好世界', '喝水休息'];
-  const ser = serializeConfig(cfg);
-  const cfg2 = loadConfig(ser, ['glance']);
+  const cfg2 = loadConfig(serializeConfig(cfg), ['glance']);
   assert.equal(cfg2.pet.switch_min, 3);
   assert.equal(cfg2.pet.switch_max, 15);
   assert.equal(cfg2.pet.frame_speed, 1.5);
   assert.deepEqual(cfg2.pet.sign_phrases, ['你好世界', '喝水休息']);
-
-  // 5) UI 文案检查
-  assert.ok(remSrc.includes('常驻标牌') && remSrc.includes('id="sign-phrases-text"'), '提醒页缺少常驻标牌配置区');
   assert.ok(actSrc.includes('全局切换间隔与播放速度'), '动作页缺少全局切换间隔配置区');
-  assert.ok(fxSrc.includes('btnFxAdd') && fxSrc.includes("addBtn.style.display = 'none'"), '未隐藏重复的 添加到当前动作 按钮');
+  assert.ok(remSrc.includes('常驻标牌') && remSrc.includes('id="sign-phrases-text"'), '提醒页缺少常驻标牌配置区');
+});
+
+// Dev.37 额外回归：store.js allowlist、rigid taskbar 与 pointerdown 竞态守卫
+await test('Dev.37: store.js 保留全局切换/播放/常驻标牌，任务栏刚性缩放，pointerdown 防异步竞态', async () => {
+  const storeSrc = fs.readFileSync(path.join(root, 'src/js/panel/store.js'), 'utf8');
+  const renSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/renderer.js'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  const { loadConfig, serializeConfig } = await import('../src/js/config.js');
+
+  // 1) store.js keep 白名单必须包含 switch_min / switch_max / frame_speed / sign_phrases
+  const keepMatch = storeSrc.match(/const keep = \[([\s\S]*?)\];/);
+  assert.ok(keepMatch, 'store.js 缺少 keep 数组');
+  for (const key of ['switch_min', 'switch_max', 'frame_speed', 'sign_phrases']) {
+    assert.ok(keepMatch[1].includes(`'${key}'`), `store.js keep 白名单缺少 ${key}`);
+  }
+  // 模拟 save() 拷贝 keep 键 -> serialize -> reload 完整往返
+  const keepKeys = [...keepMatch[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
+  const cfg = loadConfig('[pet]\nver = 8\n', ['glance']);
+  cfg.pet.switch_min = 4;
+  cfg.pet.switch_max = 12;
+  cfg.pet.frame_speed = 1.8;
+  cfg.pet.sign_phrases = ['早安', '记得喝水'];
+  const patchPet = {};
+  for (const k of keepKeys) {
+    if (k in cfg.pet) patchPet[k] = Array.isArray(cfg.pet[k]) ? cfg.pet[k].slice() : cfg.pet[k];
+  }
+  const applied = loadConfig('[pet]\nver = 8\n', ['glance']);
+  for (const [k, v] of Object.entries(patchPet)) {
+    if (k in applied.pet) applied.pet[k] = Array.isArray(v) ? v.slice() : v;
+  }
+  const reloaded = loadConfig(serializeConfig(applied), ['glance']);
+  assert.equal(reloaded.pet.switch_min, 4);
+  assert.equal(reloaded.pet.switch_max, 12);
+  assert.equal(reloaded.pet.frame_speed, 1.8);
+  assert.deepEqual(reloaded.pet.sign_phrases, ['早安', '记得喝水']);
+
+  // 2) renderer.js 模拟任务栏必须使用刚性离屏画布整张等比缩放，不含视口条件重排
+  assert.ok(renSrc.includes('function getRigidTaskbarImage('), 'renderer.js 缺少 getRigidTaskbarImage');
+  assert.ok(renSrc.includes('const tbScale = taskbarH / tbImg.h;'), 'renderer.js 缺少统一 tbScale 缩放');
+  assert.ok(!renSrc.includes('if (startX > 66)'), 'renderer.js 不应保留导致元素跳动的 startX > 66 判断');
+  assert.ok(!renSrc.includes('if (startX > 108)'), 'renderer.js 不应保留导致元素跳动的 startX > 108 判断');
+  assert.ok(!renSrc.includes('if (rawPW - (startX + totalW) > 58)'), 'renderer.js 不应保留导致时间跳动的判断');
+
+  // 3) main.js pointerdown 异步竞态防护
+  assert.ok(mainSrc.includes('let _pointerDownSeq = 0;'), 'main.js 缺少 _pointerDownSeq');
+  assert.ok(mainSrc.includes('if (downSeq !== _pointerDownSeq || !CS.draggingPt) return;'),
+    'main.js 必须在 await getActionMedia 后校验 _pointerDownSeq 与 CS.draggingPt');
 });
