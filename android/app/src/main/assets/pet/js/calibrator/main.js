@@ -1989,6 +1989,7 @@ export async function boot() {
     });
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape' && moreMenu.open) moreMenu.open = false;
+      if (e.key === 'Escape' && CS.editMode === 'fx') setEditMode('anchor');
     });
   }
   if ($('gridCanvas')) $('gridCanvas').style.display = CS.previewTab === 'grid' ? 'block' : 'none';

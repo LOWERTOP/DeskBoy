@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.33');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.34');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -1853,6 +1853,84 @@ test('Dev.33 UX：浮层 #fxPanel 零挤压、状态胶囊/增删语义、双画
   // 4) 设置页「动作」标签：间隔/速度文案 + 默认 chips
   assert.ok(actSrc.includes('>间隔/速度</button>'), '动作行按钮未更新为 间隔/速度');
   assert.ok(actSrc.includes('defDwell') && actSrc.includes('chip subtle'), '动作行未展示默认停留/帧间隔芯片');
+});
+
+test('Dev.34 Hotfix：drawSeatPreview tSec 运行时冒烟与 4 项 P1/P2 收口校验', async () => {
+  const renSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/renderer.js'), 'utf8');
+  const fxSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/fx_ui.js'), 'utf8');
+  const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  const actSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_actions.js'), 'utf8');
+
+  // 1) tSec 必须在 if (act && allMedia.length) 之外声明，且在调用 drawSeatFxOverlay 时可见
+  const fnIdx = renSrc.indexOf('export async function drawSeatPreview()');
+  const ifMediaIdx = renSrc.indexOf('if (act && allMedia.length)', fnIdx);
+  const tSecDeclIdx = renSrc.indexOf('const tSec = performance.now() / 1000;', fnIdx);
+  assert.ok(fnIdx > 0 && tSecDeclIdx > fnIdx && tSecDeclIdx < ifMediaIdx, 'drawSeatPreview 中 tSec 未提升到 if (act && allMedia.length) 之前');
+
+  // 2) 真实执行 drawSeatPreview 冒烟测试（独立检查函数体，验证零 ReferenceError，同时避免 main.js 顶层 boot() 污染）
+  const { pathToFileURL } = await import('node:url');
+  const noop = () => {};
+  const makeCtx = () => ({
+    save: noop, restore: noop, setTransform: noop, clearRect: noop, fillRect: noop,
+    beginPath: noop, moveTo: noop, lineTo: noop, closePath: noop, stroke: noop, fill: noop,
+    arc: noop, ellipse: noop, roundRect: noop, translate: noop, rotate: noop, scale: noop,
+    drawImage: noop, strokeText: noop, fillText: noop, measureText: () => ({ width: 20 }),
+    setLineDash: noop,
+    fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1, font: '',
+    textAlign: '', textBaseline: '', imageSmoothingEnabled: true,
+  });
+  const makeEl = () => ({
+    width: 380, height: 452, clientWidth: 380, clientHeight: 452,
+    scrollWidth: 380, scrollHeight: 452, scrollLeft: 0, scrollTop: 0,
+    style: {}, dataset: {}, innerHTML: '',
+    classList: { add: noop, remove: noop, toggle: noop },
+    getContext: makeCtx,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 380, height: 452 }),
+    querySelector: () => makeEl(), querySelectorAll: () => [], addEventListener: noop, appendChild: noop, removeChild: noop,
+  });
+  const { execFileSync } = await import('node:child_process');
+  const smokeCode = `
+    const noop = () => {};
+    const makeCtx = ${makeCtx.toString()};
+    const makeEl = () => ({
+      width: 380, height: 452, clientWidth: 380, clientHeight: 452,
+      scrollWidth: 380, scrollHeight: 452, scrollLeft: 0, scrollTop: 0,
+      style: {}, dataset: {}, innerHTML: '',
+      classList: { add: noop, remove: noop, toggle: noop },
+      getContext: makeCtx,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 380, height: 452 }),
+      querySelector: () => makeEl(), querySelectorAll: () => [], addEventListener: noop, appendChild: noop, removeChild: noop,
+    });
+    const els = new Map();
+    globalThis.document = { getElementById: id => { if (!els.has(id)) els.set(id, makeEl()); return els.get(id); }, createElement: makeEl, querySelector: () => null, querySelectorAll: () => [], addEventListener: noop, removeEventListener: noop };
+    globalThis.localStorage = { getItem: () => null, setItem: noop, removeItem: noop };
+    globalThis.location = { href: 'http://localhost/calibrator.html', search: '', pathname: '/calibrator.html' };
+    Object.defineProperty(globalThis, 'navigator', { value: { platform: 'Win32', userAgent: 'mock' }, configurable: true });
+    globalThis.Image = class MockImage { constructor() { this.naturalWidth = 100; this.naturalHeight = 100; this.width = 100; this.height = 100; this.complete = true; this.onload = null; this.onerror = null; } set src(_v) { if (this.onload) queueMicrotask(() => this.onload()); } };
+    globalThis.window = { devicePixelRatio: 1, addEventListener: noop, removeEventListener: noop, requestAnimationFrame: noop, cancelAnimationFrame: noop, localStorage: globalThis.localStorage };
+    const { CS } = await import(${JSON.stringify(pathToFileURL(path.join(root, 'src/js/calibrator/state.js')).href)});
+    const { drawSeatPreview } = await import(${JSON.stringify(pathToFileURL(path.join(root, 'src/js/calibrator/renderer.js')).href)});
+    const testAct = { id: 'idle', label: '待机', frames: [{ file: 'idle.png', dur: 0.24 }], effects: { zzz: { enabled: true, origin: [0.6, 0.2], scale: 1, speed: 1, fontScale: 1 } } };
+    CS.curSpec = { id: 'mock', name: 'mock', canvas: { width: 472, height: 525, anchorX: 236, anchorY: 446 }, bindings: {}, actions: [testAct], actionMap: new Map([['idle', testAct]]), blobMap: new Map() };
+    CS.curActId = 'idle'; CS.curVariant = ''; CS.ghostOn = false; CS.animOn = false;
+    await drawSeatPreview();
+    process.exit(0);
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', smokeCode], { stdio: 'inherit' });
+
+  // 3) 拖拽不重建胶囊 DOM
+  const moveFn = fxSrc.match(/export function handleFxPointerMove[\s\S]*?return true;\n\}/);
+  assert.ok(moveFn && !moveFn[0].includes('syncFxPanel()'), 'handleFxPointerMove 不应调用 syncFxPanel() 重建 DOM');
+
+  // 4) default 状态使用独立 is-default 样式
+  assert.ok(fxSrc.includes("toggleBtn.classList.toggle('is-default', status === 'default')"), 'btnFxToggle 缺少 is-default 状态');
+  assert.ok(html.includes('.fx-toggle-btn.is-default'), '缺少 .fx-toggle-btn.is-default 样式');
+
+  // 5) 浮层防裁切 + Escape 退出 fx 模式 + defFrameDur 兜底 meta.frameDur
+  assert.ok(html.includes('max-height: calc(100% - 24px);') && html.includes('overflow-y: auto;'), '.fx-popover 缺少 max-height/overflow-y');
+  assert.ok(mainSrc.includes("CS.editMode === 'fx') setEditMode('anchor')"), 'Escape 未支持退出 fx 模式');
+  assert.ok(actSrc.includes('meta.frameDur'), 'page_actions.js defFrameDur 未兜底 meta.frameDur');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);
