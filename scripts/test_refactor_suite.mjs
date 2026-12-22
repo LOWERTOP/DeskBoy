@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.49');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.50');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -923,8 +923,8 @@ await test('回归测试：多帧 WebP 预览跟随显示尺寸、文案改名�
   assert.ok(renSrc.includes('picked.item.sourceFrameIdx'), 'calibrator/renderer.js 预览必须按 sourceFrameIdx 解析多帧参数');
   assert.ok(renSrc.includes('CS.liveTaskbarLogicalH') && renSrc.includes('resolvePreviewCharScale('), '模拟任务栏预览应使用真实主屏任务栏逻辑高度与当前角色桌面缩放比例');
   const calMainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
-  assert.ok(calMainSrc.includes('for (let i = 0; i < frameCount; i++)') && calMainSrc.includes('ensureWritableFrameParams(act, i).s = v'),
-    'calibrator/main.js setBodyScale 必须同步更新本动作全部帧的显示尺寸');
+  assert.ok(calMainSrc.includes('for (let i = 0; i < frameCount; i++)') && calMainSrc.includes('oldS * ratio'),
+    'calibrator/main.js setBodyScale 必须等比缩放本动作全部帧的显示尺寸并保留跨坐标系比例');
   const calHtml = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
   assert.ok(calHtml.includes('<span class="prop-label">显示尺寸</span>') && !calHtml.includes('>体型 s<'),
     'calibrator.html 必须将「体型 s」改名为「显示尺寸」');
