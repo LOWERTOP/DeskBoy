@@ -422,22 +422,22 @@ textarea.input {
 
 .skin-cards {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: 6px;
 }
 
 .skin-card {
   min-width: 0;
   border: 1.5px solid rgba(var(--line), 1);
-  border-radius: 12px;
-  padding: 10px 6px;
+  border-radius: 9px;
+  padding: 6px 4px;
   cursor: grab;
   user-select: none;
   -webkit-user-select: none;
   touch-action: pan-y;
   background: #fff;
   text-align: center;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
   transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
 }
@@ -466,11 +466,11 @@ textarea.input {
 }
 
 .skin-card img {
-  width: 64px;
-  height: 64px;
+  width: 44px;
+  height: 44px;
   object-fit: contain;
   display: block;
-  margin: 0 auto 6px;
+  margin: 0 auto 4px;
 }
 
 .char-cards {

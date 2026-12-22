@@ -111,9 +111,10 @@ export function visibleNeed(lay, frac, s) {
   const bw = Math.max(1, (lay.baseW || lay.W) * (BODY_X1 - BODY_X0) * sc);
   const bh = Math.max(1, (footLine(lay, sc) - headLine(lay, sc)));
   // 需求露出像素不得超过本体自身宽高，否则小尺寸下 petReachable 恒为 false 导致多屏反复拉回主屏
+  const maxRatio = Math.min(frac, 0.72);
   return {
-    w: Math.min(bw, Math.max(20 * sc, bw * frac)),
-    h: Math.min(bh, Math.max(20 * sc, bh * frac))
+    w: Math.min(bw * maxRatio, Math.max(20 * sc, bw * frac)),
+    h: Math.min(bh * maxRatio, Math.max(20 * sc, bh * frac))
   };
 }
 

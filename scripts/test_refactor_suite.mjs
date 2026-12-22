@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.37');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.38');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -699,9 +699,9 @@ await test('回归测试：统一绝对大小 5-150（默认 30，10=1×Win10任
   const cfgMod = await import('../src/js/config.js');
   const { Engine } = await import('../src/js/engine/engine.js');
   assert.equal(cfgMod.SCALE_MIN, 0.005, 'SCALE_MIN 应下调至 0.005 以支持高分角色小数值');
-  assert.equal(cfgMod.SIZE_MIN, 5, 'SIZE_MIN 应为 5');
+  assert.equal(cfgMod.SIZE_MIN, 10, 'SIZE_MIN 应为 10');
   assert.equal(cfgMod.SIZE_MAX, 150, 'SIZE_MAX 应为 150');
-  assert.equal(cfgMod.DEFAULT_SIZE, 30, 'DEFAULT_SIZE 应为 30（120px）');
+  assert.equal(cfgMod.DEFAULT_SIZE, 35, 'DEFAULT_SIZE 应为 35（140px）');
   assert.equal(cfgMod.SIZE_PX_PER_UNIT, 4, 'SIZE_PX_PER_UNIT 应为 4（10 = 40px Win10 任务栏高度）');
   assert.equal(cfgMod.PET_MAX_EFFECTIVE_WIDTH_PX, 768, 'PET_MAX_EFFECTIVE_WIDTH_PX 应为 768px');
 
@@ -714,7 +714,7 @@ await test('回归测试：统一绝对大小 5-150（默认 30，10=1×Win10任
     const s10 = cfgMod.sizeToScale(10, m);
     assert.ok(Math.abs(s10 * effH - 40) < 1e-6, `effH=${effH} 在 size=10 时有效高度应为 40px（1×任务栏）`);
     const s5 = cfgMod.sizeToScale(5, m);
-    assert.ok(Math.abs(s5 * effH - 20) < 1e-6, `effH=${effH} 在 size=5 时有效高度应为 20px`);
+    assert.ok(Math.abs(s5 * effH - 40) < 1e-6, `effH=${effH} 在 size=5 时应钳制到 SIZE_MIN=10（40px）`);
     const s150 = cfgMod.sizeToScale(150, m);
     assert.ok(Math.abs(s150 * effH - 600) < 1e-6, `effH=${effH} 在 size=150 时有效高度应为 600px`);
   }
@@ -734,7 +734,7 @@ await test('回归测试：统一绝对大小 5-150（默认 30，10=1×Win10任
   eng.minScale = b2k.minSc;
   eng.maxScale = b2k.maxSc;
   eng.setSize(1);
-  assert.equal(eng.getDisplaySize(), 5, '低于 SIZE_MIN 应钳制到 5');
+  assert.equal(eng.getDisplaySize(), 10, '低于 SIZE_MIN 应钳制到 10');
   eng.setSize(20);
   assert.equal(eng.getDisplaySize(), 20, 'setSize(20) 应准确得到 20');
   assert.ok(Math.abs(eng.scale * 1600 - 80) < 1e-6, '2K 角色 size=20 时有效高度应为 80px');
@@ -759,8 +759,8 @@ await test('回归测试：120px 最小尺寸保底、多屏接缝防异常吸�
   const physSrc = fs.readFileSync(path.join(root, 'src/js/pet/physics.js'), 'utf8');
 
   // 1) visibleNeed 不得超过本体自身宽高，杜绝小尺寸下 petReachable 恒为 false 死循环拉回
-  assert.ok(geoSrc.includes('Math.min(bw, Math.max(20 * sc, bw * frac))'), 'visibleNeed.w 必须受本体宽 bw 上限约束');
-  assert.ok(geoSrc.includes('Math.min(bh, Math.max(20 * sc, bh * frac))'), 'visibleNeed.h 必须受本体高 bh 上限约束');
+  assert.ok(geoSrc.includes('Math.min(bw * maxRatio, Math.max(20 * sc, bw * frac))'), 'visibleNeed.w 必须受本体宽 bw * maxRatio 上限约束');
+  assert.ok(geoSrc.includes('Math.min(bh * maxRatio, Math.max(20 * sc, bh * frac))'), 'visibleNeed.h 必须受本体高 bh * maxRatio 上限约束');
   const mNeed = geoSrc.match(/export function visibleNeed\(lay, frac, s\) \{[\s\S]*?\n\}/);
   assert.ok(mNeed, '应存在 visibleNeed 函数');
   const evalVisibleNeed = new Function('S', 'BODY_X0', 'BODY_X1', 'headLine', 'footLine',
@@ -1229,7 +1229,7 @@ await test('回归测试：预览窗口模拟任务栏使用主屏真实高度�
     '应读取当前编辑角色自身的桌面缩放比例而非借用其他角色'
   );
   const scNew = resolvePreviewCharScale({ id: 'brand_new_2k', canvas: { width: 1200, height: 1200, effectiveH: 1000, effectiveW: 800 }, defaultScale: 0.35 }, mockCfg);
-  assert.ok(Math.abs(scNew - 0.12) < 1e-6, `未保存新角色应按自身有效高度换算缩放比例，期望 0.12 实际 ${scNew}`);
+  assert.ok(Math.abs(scNew - 0.14) < 1e-6, `未保存新角色应按自身有效高度换算缩放比例，期望 0.14 实际 ${scNew}`);
 
   assert.ok(!rendJs.includes('* 0.65, winTaskbarLogicalH'), 'renderer.js 不得用 0.65×画布高截断真实任务栏比例');
 });
@@ -1438,7 +1438,7 @@ await test('回归测试：默认大小 30、手动调大小延迟提交画布�
   const engSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
   const lookSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_look.js'), 'utf8');
 
-  assert.equal(cfgMod.DEFAULT_SIZE, 30, 'DEFAULT_SIZE 必须为 30');
+  assert.equal(cfgMod.DEFAULT_SIZE, 35, 'DEFAULT_SIZE 必须为 35');
   assert.ok(engSrc.includes('setSize(size, opts = {})') && engSrc.includes('setScale(scale, opts = {})')
     && engSrc.includes('setHip(hip, opts = {})'),
     'Engine 的 setSize/setScale/setHip 必须支持 deferCanvas 参数');
@@ -1842,4 +1842,76 @@ await test('Dev.37: store.js 保留全局切换/播放/常驻标牌，任务栏�
   assert.ok(mainSrc.includes('let _pointerDownSeq = 0;'), 'main.js 缺少 _pointerDownSeq');
   assert.ok(mainSrc.includes('if (downSeq !== _pointerDownSeq || !CS.draggingPt) return;'),
     'main.js 必须在 await getActionMedia 后校验 _pointerDownSeq 与 CS.draggingPt');
+});
+
+// Dev.38 回归测试：运行时零双重 translate、触发绑定、SIZE_MIN/DEFAULT_SIZE、多屏 visibleNeed、紧凑皮肤与单行全局间隔、标牌跑马灯
+await test('Dev.38: 运行时 FX 无双重偏移且复用 _mapImageNormBox、触发绑定、SIZE_MIN=10/DEFAULT_SIZE=35、小尺寸多屏可落地、紧凑皮肤、单行间隔、标牌跑马灯', async () => {
+  const engSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
+  const effSrc = fs.readFileSync(path.join(root, 'src/js/engine/effects.js'), 'utf8');
+  const cssSrc = fs.readFileSync(path.join(root, 'src/css/panel.css'), 'utf8');
+  const actSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_actions.js'), 'utf8');
+  const geoSrc = fs.readFileSync(path.join(root, 'src/js/pet/geometry.js'), 'utf8');
+  const cfgMod = await import('../src/js/config.js');
+  const { drawBoardTextMarquee } = await import('../src/js/shared/micro_fx.js');
+  const { Engine } = await import('../src/js/engine/engine.js');
+
+  // 1) 运行时 FX 不得重复 ctx.translate(padL, padT)，且必须调用 _mapImageNormBox(..., true)
+  const fxSection = engSrc.slice(engSrc.indexOf('const _fxFrameIdx ='), engSrc.indexOf('this._drawOSD(ctx, now);'));
+  assert.ok(!fxSection.includes('ctx.translate(padL, padT)'), 'FX 叠加绘制处严禁重复 ctx.translate(padL, padT)');
+  assert.ok(fxSection.includes('this._mapImageNormBox(this.act, _fxFrameIdx, r.box, true)'),
+    'FX 叠加绘制必须复用 _mapImageNormBox(..., true)');
+  // 数值验证：_mapImageNormBox(..., true) 支持超界坐标与 flipX
+  const mockCanvas = { width: 256, height: 256, getContext: () => ({ clearRect(){}, save(){}, restore(){}, translate(){}, scale(){}, rotate(){} }) };
+  const eng = new Engine(mockCanvas);
+  eng.CW = 400; eng.CH = 400; eng.anchorX = 200; eng.anchorY = 340;
+  eng.poseTransform.set('test', { iw: 200, ih: 200, ax: 100, ay: 170, s: 1, rot: 0, flipX: true, flipY: false });
+  const mappedFlip = eng._mapImageNormBox('test', 0, [-0.2, -0.1, 0.3, 0.5], true);
+  assert.ok(mappedFlip[0] > 0.5 && mappedFlip[1] < 0.5, `flipX + unclamped 映射异常: ${JSON.stringify(mappedFlip)}`);
+  assert.ok(mappedFlip[0] < mappedFlip[2] && mappedFlip[1] < mappedFlip[3]);
+
+  // 2) 触发绑定守卫：dizzy / typingBubbles / notes / dust / board 均受事件门控且抑制重复旧版绘制
+  assert.ok(fxSection.includes("if (!_mFxModes.has('notes')) this._drawNotes(ctx, now);"));
+  assert.ok(fxSection.includes("if (!_mFxModes.has('typingBubbles')) this._drawBubbles(ctx, now);"));
+  assert.ok(fxSection.includes("if (!_mFxModes.has('board')) this._drawBoard(ctx, now);"));
+  assert.ok(fxSection.includes("if (r.mode === 'dizzy') active = hasDizzy;"));
+  assert.ok(fxSection.includes("if (r.mode === 'dust') active = hasDust;"));
+
+  // 3) SIZE_MIN=10、DEFAULT_SIZE=35 及小尺寸 visibleNeed 不超过本体 72%
+  assert.equal(cfgMod.SIZE_MIN, 10);
+  assert.equal(cfgMod.DEFAULT_SIZE, 35);
+  assert.ok(geoSrc.includes('const maxRatio = Math.min(frac, 0.72);'));
+  const mNeed = geoSrc.match(/export function visibleNeed\(lay, frac, s\) \{[\s\S]*?\n\}/);
+  assert.ok(mNeed);
+  const evalNeed = new Function('S', 'BODY_X0', 'BODY_X1', 'headLine', 'footLine',
+    mNeed[0].replace(/^export /, '') + '\nreturn visibleNeed;')(
+    { coordScale: 1 }, 0.16, 0.84, (l, s) => l.headTopY * s, (l, s) => l.feetY * s
+  );
+  const smallNeed = evalNeed({ W: 40, H: 24, baseW: 40, baseH: 24, headTopY: 0, feetY: 24 }, 0.75, 1);
+  assert.ok(smallNeed.h <= 24 * 0.72 + 1e-6, `小尺寸 need.h=${smallNeed.h} 超过 72% 露出上限`);
+
+  // 4) 皮肤卡片紧凑化 CSS 与动作页单行 3 列全局间隔
+  assert.ok(cssSrc.includes('repeat(auto-fill, minmax(84px, 1fr))'), 'panel.css 皮肤网格未紧凑化');
+  assert.ok(cssSrc.includes('width: 44px;') && cssSrc.includes('height: 44px;'), 'panel.css 皮肤缩略图未改为 44x44');
+  assert.ok(actSrc.includes('grid-template-columns:repeat(3,minmax(0,1fr))'), 'page_actions.js 全局切换间隔未改为单行三列');
+
+  // 5) 标牌超宽跑马灯：短文本静态居中，长文本裁剪滚动
+  assert.ok(effSrc.includes('drawBoardTextMarquee('), 'effects.js _drawBoard 未接入 drawBoardTextMarquee');
+  const ops = [];
+  const mCtx = {
+    measureText: (txt) => ({ width: txt.length * 10 }),
+    save: () => ops.push('save'),
+    restore: () => ops.push('restore'),
+    beginPath: () => {},
+    rect: () => ops.push('rect'),
+    clip: () => ops.push('clip'),
+    fillText: (t, x) => ops.push({ t, x }),
+    textAlign: '', textBaseline: ''
+  };
+  const scrolledShort = drawBoardTextMarquee(mCtx, '短文案', 100, 20, 120, 24, 1.5);
+  assert.equal(scrolledShort, false, '短文本不应滚动');
+  ops.length = 0;
+  const scrolledLong = drawBoardTextMarquee(mCtx, '这是一段非常非常非常非常长的提醒标牌文案', 100, 20, 80, 24, 1.5);
+  assert.equal(scrolledLong, true, '超宽文本应启用跑马灯滚动');
+  assert.ok(ops.includes('clip'), '跑马灯滚动必须裁剪内框');
+  assert.equal(ops.filter(o => typeof o === 'object').length, 2, '跑马灯应绘制首尾双副本实现无缝循环');
 });

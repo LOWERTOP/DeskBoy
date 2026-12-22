@@ -3,6 +3,7 @@
 import { clamp, ease } from '../shared/math.js';
 import { FONT_STACK, BUBBLE_LIFE, FX_DUR, SIGN_PHRASES, SIGN_PHRASE_DUR } from './constants.js';
 import { resolveFxConfig } from '../shared/frame_layout.js';
+import { drawBoardTextMarquee } from '../shared/micro_fx.js';
 
 class EffectsMixin {
   _wrapText(ctx, text, maxw) {
@@ -435,7 +436,7 @@ class EffectsMixin {
     const ty = y + (bh - lines.length * lh) / 2 + lh / 2;
     const textMaxW = Math.max(16, bw - pad * 2);
     lines.forEach((line, i) => {
-      ctx.fillText(line, x + bw / 2, ty + i * lh, textMaxW);
+      drawBoardTextMarquee(ctx, line, x + bw / 2, ty + i * lh, textMaxW, lh, now, { speed: 42 * (this.dpr || 1) });
     });
     ctx.restore();
   }

@@ -406,17 +406,17 @@ export function renderActions() {
       return `
       <div class="section">
         <div class="section-title">全局切换间隔与播放速度</div>
-        <div class="form-grid" style="margin-bottom:8px">
+        <div class="form-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:8px">
           <div class="form-field">
-            <label for="g-switch-min">切换最短（秒）</label>
+            <label for="g-switch-min">最短(秒)</label>
             <input class="input left" id="g-switch-min" type="number" min="1" max="120" step="1" value="${Number.isFinite(Number(PS.cfg.pet.switch_min)) ? PS.cfg.pet.switch_min : 8}">
           </div>
           <div class="form-field">
-            <label for="g-switch-max">切换最长（秒）</label>
+            <label for="g-switch-max">最长(秒)</label>
             <input class="input left" id="g-switch-max" type="number" min="1" max="180" step="1" value="${Number.isFinite(Number(PS.cfg.pet.switch_max)) ? PS.cfg.pet.switch_max : 20}">
           </div>
           <div class="form-field">
-            <label for="g-frame-speed">动画倍速（0.2 ~ 4.0）</label>
+            <label for="g-frame-speed">倍速</label>
             <input class="input left" id="g-frame-speed" type="number" min="0.2" max="4" step="0.1" value="${Number.isFinite(Number(PS.cfg.pet.frame_speed)) ? Number(PS.cfg.pet.frame_speed).toFixed(1) : '1.0'}">
           </div>
         </div>
