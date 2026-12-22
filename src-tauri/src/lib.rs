@@ -518,6 +518,7 @@ fn hide_panel_restore(app: &AppHandle) {
         {
             let sf = panel.scale_factor().unwrap_or(1.0).max(0.5);
             if let (Ok(sz), Ok(pos)) = (panel.outer_size(), panel.outer_position()) {
+                if pos.x > -10000 && pos.y > -10000 {
                 let st = app.state::<AppState>();
                 let mut txt = config::read(st.cfg_path());
                 txt = config::ini_set(&txt, "pet", "panel_w", &format!("{:.0}", (sz.width as f64 / sf).max(680.0)));
@@ -525,6 +526,7 @@ fn hide_panel_restore(app: &AppHandle) {
                 txt = config::ini_set(&txt, "pet", "panel_x", &format!("{}", pos.x));
                 txt = config::ini_set(&txt, "pet", "panel_y", &format!("{}", pos.y));
                 let _ = config::write(st.cfg_path(), &txt);
+                }
             }
         }
         let _ = panel.hide();
@@ -1220,25 +1222,35 @@ async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) ->
     let cfg_text = config::read(state.cfg_path());
     let saved_w = config::ini_get(&cfg_text, "pet", "panel_w").and_then(|s| s.parse::<f64>().ok());
     let saved_h = config::ini_get(&cfg_text, "pet", "panel_h").and_then(|s| s.parse::<f64>().ok());
-    let saved_x = config::ini_get(&cfg_text, "pet", "panel_x").and_then(|s| s.parse::<f64>().ok());
-    let saved_y = config::ini_get(&cfg_text, "pet", "panel_y").and_then(|s| s.parse::<f64>().ok());
+    let saved_x = config::ini_get(&cfg_text, "pet", "panel_x")
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|v| *v > -10000.0 && *v < 50000.0);
+    let saved_y = config::ini_get(&cfg_text, "pet", "panel_y")
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|v| *v > -10000.0 && *v < 50000.0);
     let has_saved_pos = saved_x.is_some() && saved_y.is_some();
-    let target_mon_scale = if has_saved_pos {
+    let all_mons = pet.as_ref().map(|p| collect_monitors(p)).unwrap_or_default();
+    let est_w = saved_w.unwrap_or(780.0).max(680.0);
+    let est_h = saved_h.unwrap_or(760.0).max(520.0);
+    let target_mon = if has_saved_pos {
         let sx = saved_x.unwrap();
         let sy = saved_y.unwrap();
-        pet.as_ref()
-            .and_then(|p| {
-                collect_monitors(p)
-                    .into_iter()
-                    .find(|m| sx >= m.x && sx < m.x + m.w && sy >= m.y && sy < m.y + m.h)
-                    .map(|m| m.scale)
-            })
-            .unwrap_or(cs)
+        let cx = sx + est_w * 0.5;
+        let cy = sy + est_h * 0.5;
+        all_mons.iter().find(|m| cx >= m.x && cx < m.x + m.w && cy >= m.y && cy < m.y + m.h)
+            .or_else(|| all_mons.iter().find(|m| sx >= m.x - 16.0 && sx < m.x + m.w + 16.0 && sy >= m.y - 16.0 && sy < m.y + m.h + 16.0))
     } else {
-        cs
+        None
     };
-    let pw_log = saved_w.unwrap_or(780.0).max(680.0).min(max_pw_log);
-    let ph_log = saved_h.unwrap_or(760.0).max(520.0).min(max_ph_log);
+    let target_mon_scale = target_mon.map(|m| m.scale).unwrap_or(cs);
+    let target_max_pw_log = target_mon
+        .map(|m| ((m.work_w - margin * 2.0) / m.scale).max(680.0))
+        .unwrap_or(max_pw_log);
+    let target_max_ph_log = target_mon
+        .map(|m| ((m.work_h - margin * 2.0) / m.scale).max(520.0))
+        .unwrap_or(max_ph_log);
+    let pw_log = est_w.min(target_max_pw_log);
+    let ph_log = est_h.min(target_max_ph_log);
     let pw = pw_log * target_mon_scale;
     let ph = ph_log * target_mon_scale;
 
@@ -1277,12 +1289,11 @@ async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) ->
 
     }
     // 已保存位置若仍落在任一显示器工作区内则原样保留（多屏记忆），否则钳制到桌宠所在屏
-    let saved_on_screen = has_saved_pos && pet.as_ref().map(|p| {
-        collect_monitors(p).iter().any(|m| {
-            px >= m.work_x - pw * 0.5 && px <= m.work_x + m.work_w - pw * 0.5
-                && py >= m.work_y - ph * 0.5 && py <= m.work_y + m.work_h - ph * 0.5
-        })
-    }).unwrap_or(false);
+    let saved_on_screen = has_saved_pos && all_mons.iter().any(|m| {
+        let ix = (px + pw).min(m.work_x + m.work_w) - px.max(m.work_x);
+        let iy = (py + ph).min(m.work_y + m.work_h) - py.max(m.work_y);
+        ix >= 100.0 && iy >= 40.0
+    });
     if !saved_on_screen {
         let min_x = wx + margin;
         let max_x = (wx + ww - pw - margin).max(min_x);

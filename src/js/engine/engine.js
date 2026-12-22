@@ -14,7 +14,7 @@ import { drawMicroFxRegion, isMicroOverlayFxMode, isMicroFxMode } from '../share
 
 import {
   SWITCH_FADE, LEG_PERIOD, LEG_SWING, FX_DUR, HAND_TAP_DUR,
-  DEFAULT_HAND_BOX_L, DEFAULT_HAND_BOX_R, DEFAULT_SHY_HAND_BOX, DEFAULT_SHY_CHEEK,
+  DEFAULT_HAND_BOX_L, DEFAULT_HAND_BOX_R, DEFAULT_SHY_CHEEK,
   SCRATCH_GAP, SCRATCH_DUR, BLINK_GAP, BLINK_DUR, BLINK_TYPING_GAP,
   KEY_ROWS, KEY_INDENT, MAX_BUBBLES, BUBBLE_LIFE, NOTE_LIFE,
   NOTE_GLYPHS, NOTE_COLORS, NOTE_SPOTS, FONT_STACK, SIGN_PHRASES, SIGN_PHRASE_DUR,
@@ -1723,10 +1723,8 @@ export class Engine {
       const mKey = this._microDirtyKey(now, microCfg0, 0);
       if (mKey && this._lastMicroKey !== mKey) return true;
     }
-    if (eff.handTap?.enabled && now - this.handT0 < HAND_TAP_DUR && now >= this.handT0) return true;
     if (this.zzzEnabled && eff.zzz && eff.zzz.enabled !== false) return true;
     if (this.portal || this.dragShake > 0.001 || Math.abs(this.dragAngle) > 0.001) return true;
-    if (this.sweat > 0.02 || this.sweatDrops.length || this.keyTimes.length) return true;
     if (this.bubbles.length || this.notes.length || this.fx.length || this.board || this.osd) return true;
     const boardAct = this.resolveBinding ? this.resolveBinding('remindBoard') : null;
     if (!this.remind && (this.act === 'sign' || this.act === boardAct)
@@ -1944,7 +1942,6 @@ export class Engine {
     if (!this.dragging && !this.phys && !this.remind && !this.blend && eff.legSwing) {
       this._legSwing(now, frame);
     }
-    if (eff.handTap && eff.handTap.enabled) this._handTap(now, eff.handTap);
     if (eff.blush && eff.blush.enabled) this._blush(now, eff.blush);
     const microCfg = this._effMicroCfg(meta, eff.microMotion, frame ? frame.idx : 0);
     if (microCfg && microCfg.enabled !== false
@@ -2003,19 +2000,9 @@ export class Engine {
       }
     }
     this._drawPortal(ctx, now);
-    if (this.zzzEnabled && eff.zzz && !this.dragging && !this.phys) {
-      const zzzCfg = this._fxCfg('zzz');
-      if (zzzCfg.enabled !== false) this._drawZzz(ctx, now, zzzCfg);
-    }
-
-    // 拖拽晃动衰减 + 头晕星星
+    // 拖拽晃动衰减（头晕星星仅由角色助手微动选框 dizzy 驱动）
     if (this.dragging) {
       this.dragShake *= Math.exp(-dt * 4.5);
-      const dizzyCfg = this._fxCfg('dizzy');
-      if (dizzyCfg.enabled !== false) {
-        const swingRatio = clamp(Math.abs(Math.sin(this.dragAngle * 0.5)) * 1.2 + Math.abs(this.dragOmega) / 5.0, 0, 1);
-        this._drawDizzy(ctx, now, 0.35 + 0.65 * Math.max(this.dragShake, swingRatio), dizzyCfg);
-      }
     } else if (this.dragShake > 0.001 || Math.abs(this.dragAngle) > 0.001) {
       this.dragShake *= Math.exp(-dt * 12.0);
       this.dragAngle = Math.atan2(Math.sin(this.dragAngle), Math.cos(this.dragAngle)) * Math.exp(-dt * 12.0);
@@ -2023,16 +2010,6 @@ export class Engine {
       if (this.dragShake < 0.01) this.dragShake = 0;
       if (Math.abs(this.dragAngle) < 0.001) this.dragAngle = 0;
     }
-
-    // 打字流汗：按最近 1 秒按键频率平滑触发
-    const typingId = this.resolveBinding('typing');
-    const sweatEnabled = !!(eff.sweat && eff.sweat.enabled) || (typingId && this.act === typingId && eff.sweat?.enabled !== false);
-    const keyRate = this._keyRate(now);
-    const sweatTarget = sweatEnabled && this.act === typingId
-      ? clamp((keyRate - 4) / 7, 0, 1) : 0;
-    this.sweat += (sweatTarget - this.sweat) * Math.min(1, dt * 5);
-    if (sweatTarget <= 0 && this.sweat < 0.01) this.sweat = 0;
-    if (this.sweat > 0.02 || this.sweatDrops.length) this._drawSweat(ctx, now, eff.sweat);
 
     // 仅渲染角色助手中明确配置的 micro 特效选框；移除全部内置硬编码旧版 FX 兜底
     // 外层已执行 ctx.translate(padL, padT)，此处严禁重复 translate

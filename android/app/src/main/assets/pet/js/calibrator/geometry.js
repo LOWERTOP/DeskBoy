@@ -76,10 +76,15 @@ export function microRegionsOf(cfg) {
   if (!cfg || typeof cfg !== 'object') return [];
   if (Array.isArray(cfg.regions) && cfg.regions.length) {
     return cfg.regions.filter(r => r && Array.isArray(r.box) && r.box.length >= 4).slice(0, 16)
-      .map(r => ({ enabled: r.enabled !== false, mode: r.mode || cfg.mode || 'sway',
-        amp: Number.isFinite(r.amp) ? r.amp : (Number.isFinite(cfg.amp) ? cfg.amp : 6),
-        period: Number.isFinite(r.period) ? r.period : (Number.isFinite(cfg.period) ? cfg.period : 3),
-        angle: Number.isFinite(Number(r.angle)) ? Number(r.angle) : 0, box: r.box.slice() }));
+      .map(r => {
+        const mode = r.mode || cfg.mode || 'sway';
+        const out = { enabled: r.enabled !== false, mode,
+          amp: Number.isFinite(r.amp) ? r.amp : (Number.isFinite(cfg.amp) ? cfg.amp : 6),
+          period: Number.isFinite(r.period) ? r.period : (Number.isFinite(cfg.period) ? cfg.period : 3),
+          angle: Number.isFinite(Number(r.angle)) ? Number(r.angle) : 0, box: r.box.slice() };
+        if (isMicroTriggeredFxMode(mode) && typeof r.alwaysOn === 'boolean') out.alwaysOn = r.alwaysOn;
+        return out;
+      });
   }
   if (Array.isArray(cfg.box) && cfg.box.length >= 4) {
     return [{ enabled: cfg.enabled !== false, mode: cfg.mode || 'sway',
@@ -440,9 +445,11 @@ export function syncMicroInputs() {
   $('microAmp').value = Number.isFinite(selReg.amp) ? selReg.amp : 6;
   $('microPeriod').value = Number.isFinite(selReg.period) ? selReg.period : 3;
   if ($('chkMicroAlwaysOn')) {
-    $('chkMicroAlwaysOn').checked = typeof selReg.alwaysOn === 'boolean'
-      ? selReg.alwaysOn
-      : (selReg.mode === 'zzz' || selReg.mode === 'scratch');
+    const modeNow = selReg.mode || 'sway';
+    const isTrig = isMicroTriggeredFxMode(modeNow);
+    const lbl = $('chkMicroAlwaysOn').parentElement;
+    if (lbl && lbl.style) lbl.style.display = isTrig ? '' : 'none';
+    $('chkMicroAlwaysOn').checked = isTrig ? (selReg.alwaysOn === true) : false;
   }
   const b = effectiveBlinkCfg(act);
   const fixed = effectiveEyeFixedList(act, CS.curFrameIdx);
@@ -484,8 +491,14 @@ export function applyMicroInputs(scope = 'all') {
     reg.enabled = $('chkMicroOn').checked;
     reg.mode = $('microMode').value;
     reg.amp = Math.max(0.5, Number($('microAmp').value) || 6);
-    reg.period = Math.max(0.4, Number($('microPeriod').value) || 3);
-    if ($('chkMicroAlwaysOn')) reg.alwaysOn = !!$('chkMicroAlwaysOn').checked;
+    reg.period = Math.max(0.3, Math.min(30, Number($('microPeriod').value) || 3));
+    if ($('chkMicroAlwaysOn')) {
+      const isTrig = isMicroTriggeredFxMode(reg.mode);
+      const lbl = $('chkMicroAlwaysOn').parentElement;
+      if (lbl && lbl.style) lbl.style.display = isTrig ? '' : 'none';
+      if (isTrig) reg.alwaysOn = !!$('chkMicroAlwaysOn').checked;
+      else delete reg.alwaysOn;
+    }
     slot.enabled = slot.regions.some(r => r.enabled !== false);
     syncMicroCompat(slot);
   }

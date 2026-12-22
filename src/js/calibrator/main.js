@@ -4,7 +4,7 @@ import { decodeBlobMedia } from '../anim_decoder.js';
 import { sourceToCanvas, computeOpaqueBounds, computeAutoFit, analyzeBackground, removeBackground, canvasToPngBytes } from '../matting.js';
 import { normDeg } from '../shared/math.js';
 import { MAX_EYE_BOXES, MAX_EYE_GROUPS, eyeBoxGroup, nextAutoEyeGroup } from '../eyes.js';
-import { isMicroFxMode } from '../shared/micro_fx.js';
+import { isMicroFxMode, isMicroTriggeredFxMode } from '../shared/micro_fx.js';
 import { CS, IMAGE_EXT_RE, assetKey, clamp, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, ensureWritableFrameParams, frameKey, frameMatteMap, hexToRgb, isMultiVariantSpec, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, rgbToHex, sanitizeId, sessionChars, setBlobMapUrl, setToast, setWritableGrabPoint, syncSkinFramesDelete, variantOverride , $ , refreshLivePetScale } from './state.js';
 import { buildSpecFromVirtualFiles } from './importer.js';
 import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, applyMatteToFrame, blobUrlFromBytes, bumpMattePreview, canvasToRuntimeProxyBytes, ensureExpandedGifFrames, ensurePngExt, ensureWebpExt, getActionMedia, getMatteConfigForFrame, getRawActionMedia, loadMatteStateForCurrentFrame, normalizeToRuntimeProxy, normalizeUploadedStaticProxy, syncMatteControlsUI, syncMatteStatusBadge, transcodeBytesToWebp } from './media.js';
@@ -507,7 +507,7 @@ export async function finishBoxCreate(drag) {
     const prevReg = slot.regions[slot.regions.length - 1] || {};
     const newMode = uiMode || prevReg.mode || slot.mode || 'sway';
     slot.regions.push({ enabled: true, mode: newMode,
-      alwaysOn: $('chkMicroAlwaysOn') ? !!$('chkMicroAlwaysOn').checked : (newMode === 'zzz' || newMode === 'scratch'),
+      ...(isMicroTriggeredFxMode(newMode) ? { alwaysOn: $('chkMicroAlwaysOn') ? !!$('chkMicroAlwaysOn').checked : false } : {}),
       amp: Number($('microAmp')?.value) || prevReg.amp || slot.amp || 6,
       period: Number($('microPeriod')?.value) || prevReg.period || slot.period || 3, angle: boxAngle,
       box: [Math.round((x0 / mf.w) * 1000) / 1000, Math.round((y0 / mf.h) * 1000) / 1000,
