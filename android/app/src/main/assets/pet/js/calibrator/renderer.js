@@ -5,7 +5,7 @@ import { sourceToCanvas } from '../matting.js';
 import { groupEyeBoxes, resolveBlinkGroupTiming, synthClosed, synthClosedGroupPatch } from '../eyes.js';
 import { applyMicroRegionToCanvas } from '../shared/micro_motion.js';
 import { computeFrameLayout } from '../shared/frame_layout.js';
-import { drawFxOverlay } from './fx_ui.js';
+import { drawFxOverlay, drawSeatFxOverlay } from './fx_ui.js';
 import { CS, clamp, drawInfiniteChecker, editedAssets, effectiveFrameParams, effectiveGrabPoint, frameMatteMap, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, refreshLivePetScale, resolvePreviewCharScale, sessionChars, syncViewportCanvasSize , $ } from './state.js';
 import { assetRootFor, getActionMedia } from './media.js';
 import { buildExportManifest, resetHistory, syncCanvasInputs, updateSaveUI } from './history.js';
@@ -562,6 +562,9 @@ export async function drawSeatPreview() {
     } else {
       drawFrameTransformed(ctx,drawSrc,mf,f,cv,scale,ox,oy);
     }
+  }
+  if (act) {
+    drawSeatFxOverlay(ctx, act, cv, { scale, ox, oy, ax, ay }, tSec);
   }
   ctx.strokeStyle='#00f0ff'; ctx.lineWidth=1.5;
   ctx.beginPath();

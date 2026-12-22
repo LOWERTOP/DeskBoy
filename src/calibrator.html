@@ -780,6 +780,161 @@
     color: var(--muted);
     margin-bottom: 2px;
   }
+  .fx-popover {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    z-index: 26;
+    width: min(312px, calc(100% - 24px));
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(20, 24, 34, 0.94);
+    border: 1px solid #354156;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(12px);
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    font-size: 12px;
+    color: #e2e8f0;
+  }
+  .fx-popover[hidden] { display: none !important; }
+  .fx-popover-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .fx-popover-title {
+    font-weight: 600;
+    font-size: 12.5px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .fx-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .fx-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    cursor: pointer;
+    border: 1px dashed #475569;
+    background: rgba(30, 41, 59, 0.55);
+    color: #94a3b8;
+    transition: all 0.12s ease;
+  }
+  .fx-pill .fx-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #64748b;
+    flex-shrink: 0;
+  }
+  .fx-pill.is-on {
+    border-style: solid;
+    border-color: rgba(34, 197, 94, 0.72);
+    background: rgba(22, 101, 52, 0.45);
+    color: #dcfce7;
+  }
+  .fx-pill.is-on .fx-dot { background: #22c55e; }
+  .fx-pill.is-off {
+    border-style: solid;
+    border-color: rgba(248, 113, 113, 0.55);
+    background: rgba(127, 29, 29, 0.25);
+    color: #fca5a5;
+    text-decoration: line-through;
+  }
+  .fx-pill.is-off .fx-dot { background: #f87171; }
+  .fx-pill.is-selected {
+    box-shadow: 0 0 0 2px #38bdf8;
+    color: #f8fafc;
+  }
+  .fx-state-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .fx-toggle-btn {
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-weight: 600;
+    font-size: 11.5px;
+    cursor: pointer;
+    border: 1px solid #475569;
+    background: #1e293b;
+    color: #cbd5e1;
+  }
+  .fx-toggle-btn.is-on {
+    border-color: #22c55e;
+    background: rgba(22, 163, 74, 0.28);
+    color: #bbf7d0;
+  }
+  .fx-toggle-btn.is-off {
+    border-color: #f87171;
+    background: rgba(220, 38, 38, 0.22);
+    color: #fecaca;
+  }
+  .fx-params {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .fx-params .field {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 3px;
+    font-size: 11px;
+  }
+  .fx-params input[type="number"] { width: 100%; }
+  .fx-hint {
+    font-size: 11px;
+    color: #94a3b8;
+    line-height: 1.4;
+  }
+  :root[data-theme="light"] .fx-popover {
+    background: rgba(255, 255, 255, 0.96);
+    border-color: #cbd5e1;
+    color: #1e293b;
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+  }
+  :root[data-theme="light"] .fx-pill {
+    background: #f1f5f9;
+    border-color: #94a3b8;
+    color: #475569;
+  }
+  :root[data-theme="light"] .fx-pill.is-on {
+    background: #dcfce7;
+    border-color: #16a34a;
+    color: #166534;
+  }
+  :root[data-theme="light"] .fx-pill.is-off {
+    background: #fee2e2;
+    border-color: #ef4444;
+    color: #991b1b;
+  }
+  :root[data-theme="light"] .fx-pill.is-selected {
+    color: #0f172a;
+  }
+  :root[data-theme="light"] .fx-toggle-btn.is-on {
+    background: #dcfce7;
+    border-color: #16a34a;
+    color: #166534;
+  }
+  :root[data-theme="light"] .fx-toggle-btn.is-off {
+    background: #fee2e2;
+    border-color: #ef4444;
+    color: #991b1b;
+  }
+  :root[data-theme="light"] .fx-hint { color: #64748b; }
   .view-popover {
     position: fixed;
     top: 86px;
@@ -1066,35 +1221,6 @@
       </div>
     </div>
 
-    <div class="subbar" id="fxPanel" style="display:none;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 10px;">
-      <div class="field">
-        <span>特效</span>
-        <select id="fxSelect">
-          <option value="zzz">犯困 Zzz</option>
-          <option value="dizzy">头晕星星</option>
-          <option value="typingBubbles">打字气泡</option>
-          <option value="notes">音乐符号</option>
-          <option value="dust">落地灰尘</option>
-        </select>
-      </div>
-      <label class="field" title="启用或关闭该特效">
-        <input type="checkbox" id="fxEnabled" checked> 启用
-      </label>
-      <div class="field">
-        <span>缩放</span>
-        <input type="number" id="fxScale" min="0.2" max="4" step="0.05" value="1" style="width:62px">
-      </div>
-      <div class="field">
-        <span>速度</span>
-        <input type="number" id="fxSpeed" min="0.2" max="4" step="0.05" value="1" style="width:62px">
-      </div>
-      <div class="field" id="fxFontScaleWrap">
-        <span>字号</span>
-        <input type="number" id="fxFontScale" min="0.4" max="3" step="0.05" value="1" style="width:62px">
-      </div>
-      <button id="btnFxReset" title="清除当前动作下该特效的自定义参数">恢复默认</button>
-      <span class="tag" style="opacity:.8">直接在画布拖动圆点调整位置</span>
-    </div>
     <div class="matte-bar" id="matteBar" hidden>
       <span class="tag matte" id="matteStatusBadge">预览中</span>
       <div class="field">
@@ -1162,6 +1288,36 @@
     <div class="canvas-wrap" id="canvasWrap">
       <div class="canvas-stage" id="canvasStage">
         <canvas id="editCanvas" class="checker"></canvas>
+      </div>
+      <div class="fx-popover" id="fxPanel" hidden>
+        <div class="fx-popover-head">
+          <div class="fx-popover-title">
+            <span>特效编辑</span>
+            <span class="tag" id="fxStateBadge">默认未配置</span>
+          </div>
+          <button id="btnFxClose" class="btn-step" title="退出特效模式">×</button>
+        </div>
+        <div class="fx-pills" id="fxPills"></div>
+        <div class="fx-state-row">
+          <button id="btnFxToggle" class="fx-toggle-btn is-on" title="切换当前特效在此动作上是启用还是关闭">当前：已启用</button>
+          <button id="btnFxAdd" title="将此特效显式添加到当前动作">+ 添加到当前动作</button>
+          <button id="btnFxReset" class="danger" title="移除当前动作下此特效的自定义配置并恢复默认">移除</button>
+        </div>
+        <div class="fx-params">
+          <div class="field">
+            <span>缩放</span>
+            <input type="number" id="fxScale" min="0.2" max="4" step="0.05" value="1">
+          </div>
+          <div class="field">
+            <span>速度</span>
+            <input type="number" id="fxSpeed" min="0.2" max="4" step="0.05" value="1">
+          </div>
+          <div class="field" id="fxFontScaleWrap">
+            <span>字号</span>
+            <input type="number" id="fxFontScale" min="0.4" max="3" step="0.05" value="1">
+          </div>
+        </div>
+        <div class="fx-hint">绿点=当前动作已启用 · 红线=显式关闭 · 虚线=继承默认；直接在画布拖动圆点调位置，右侧预览同步动画。</div>
       </div>
     </div>
     <div class="statusbar">
