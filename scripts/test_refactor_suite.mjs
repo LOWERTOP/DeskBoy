@@ -1920,7 +1920,7 @@ test('Dev.34 Hotfix：drawSeatPreview tSec 运行时冒烟与 4 项 P1/P2 收口
   execFileSync(process.execPath, ['--input-type=module', '-e', smokeCode], { stdio: 'inherit' });
 
   // 3) 拖拽不重建胶囊 DOM
-  const moveFn = fxSrc.match(/export function handleFxPointerMove[\s\S]*?return true;\n\}/);
+  const moveFn = fxSrc.match(/export function handleFxPointerMove[\s\S]*?return true;\r?\n\}/);
   assert.ok(moveFn && !moveFn[0].includes('syncFxPanel()'), 'handleFxPointerMove 不应调用 syncFxPanel() 重建 DOM');
 
   // 4) default 状态使用独立 is-default 样式
