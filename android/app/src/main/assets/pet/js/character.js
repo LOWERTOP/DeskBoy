@@ -186,20 +186,8 @@ function buildBuiltinDazhuangRaw() {
     if (MICRO_MOTION[id]) {
       effects.microMotion = { ...MICRO_MOTION[id], box: MICRO_MOTION[id].box.slice() };
     }
-    if (id === 'doze' || id === 'sad') effects.zzz = { enabled: true, origin: [0.62, 0.15] }; // 上游2.3.0: 睡觉Zzz
-    if (id === 'typing') {
-      effects.handTap = {
-        enabled: true,
-        boxL: [0.205, 0.44, 0.440, 0.605],
-        boxR: [0.590, 0.43, 0.855, 0.605]
-      };
-      effects.typingBubbles = { enabled: true };
-      effects.sweat = { enabled: true };
-    } else if (id === 'shy') {
-      effects.shyScratch = { enabled: true, box: [0.300, 0.095, 0.475, 0.215] };
+    if (id === 'shy') {
       effects.blush = { enabled: true, cheeks: [[0.545, 0.325, 0.058], [0.695, 0.320, 0.050]] };
-    } else if (id === 'struggle') {
-      effects.dizzy = { enabled: true, origin: [0.68, 0.14] };
     }
 
     const ref = POSE_REF[id];
@@ -231,7 +219,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '3.0.0-0-Dev.40',
+    version: '3.0.0-0-Dev.41',
     builtin: true,
     avatar: 'avatar_shy.webp',
     defaultScale: DEFAULT_SCALE,

@@ -420,13 +420,6 @@
               ]
             }
           ]
-        },
-        "zzz": {
-          "enabled": true,
-          "origin": [
-            0.62,
-            0.15
-          ]
         }
       },
       "userEdited": true,
@@ -759,13 +752,6 @@
                 0.28
               ]
             }
-          ]
-        },
-        "zzz": {
-          "enabled": true,
-          "origin": [
-            0.62,
-            0.15
           ]
         }
       },
@@ -5660,9 +5646,6 @@
               ]
             }
           ]
-        },
-        "typingBubbles": {
-          "enabled": true
         }
       },
       "userEdited": true,
@@ -6124,15 +6107,6 @@
               ]
             }
           ]
-        },
-        "shyScratch": {
-          "box": [
-            0.3,
-            0.095,
-            0.475,
-            0.215
-          ],
-          "enabled": true
         }
       },
       "userEdited": true,
@@ -7311,35 +7285,6 @@
       },
       "effects": {
         "legSwing": false,
-        "notes": {
-          "enabled": true,
-          "spots": [
-            [
-              0.25,
-              0.2
-            ],
-            [
-              0.195,
-              0.1
-            ],
-            [
-              0.325,
-              0.045
-            ],
-            [
-              0.675,
-              0.045
-            ],
-            [
-              0.805,
-              0.1
-            ],
-            [
-              0.75,
-              0.2
-            ]
-          ]
-        },
         "microMotion": {
           "enabled": true,
           "regions": [
@@ -7433,13 +7378,6 @@
         "userEdited": true
       },
       "effects": {
-        "dizzy": {
-          "enabled": true,
-          "origin": [
-            0.68,
-            0.14
-          ]
-        },
         "legSwing": false,
         "microMotion": {
           "enabled": true,
@@ -8113,5 +8051,5 @@
       "dir": "summer/S_barefoot"
     }
   ],
-  "version": "3.0.0-0-Dev.40"
+  "version": "3.0.0-0-Dev.41"
 }

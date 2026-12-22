@@ -1685,7 +1685,7 @@ export class Engine {
   hasActiveMicroMotion() {
     const meta = this.getActionMeta(this.act);
     const eff = (meta && meta.effects) || {};
-    if (eff.legSwing || eff.shyScratch?.enabled) return true;
+    if (eff.legSwing) return true;
     const microCfg0 = this._effMicroCfg(meta, eff.microMotion, 0);
     if (microCfg0 && microCfg0.enabled !== false) {
       const regs = Array.isArray(microCfg0.regions) && microCfg0.regions.length ? microCfg0.regions : null;
@@ -1717,13 +1717,11 @@ export class Engine {
     const meta = this.getActionMeta(this.act);
     const eff = (meta && meta.effects) || {};
     if (eff.legSwing || eff.blush?.enabled) return true;
-    if (eff.shyScratch?.enabled) return true;
     const microCfg0 = this._effMicroCfg(meta, eff.microMotion, 0);
     if (microCfg0 && microCfg0.enabled !== false) {
       const mKey = this._microDirtyKey(now, microCfg0, 0);
       if (mKey && this._lastMicroKey !== mKey) return true;
     }
-    if (this.zzzEnabled && eff.zzz && eff.zzz.enabled !== false) return true;
     if (this.portal || this.dragShake > 0.001 || Math.abs(this.dragAngle) > 0.001) return true;
     if (this.bubbles.length || this.notes.length || this.fx.length || this.board || this.osd) return true;
     const boardAct = this.resolveBinding ? this.resolveBinding('remindBoard') : null;
@@ -2031,7 +2029,7 @@ export class Engine {
       for (const r of _mFxRegs) {
         let active = r.alwaysOn === true;
         if (!active) {
-          if (r.mode === 'zzz') active = true;
+          if (r.mode === 'zzz') active = this.zzzEnabled !== false;
           else if (r.mode === 'dizzy') active = hasDizzy;
           else if (r.mode === 'typingBubbles') active = hasBubbles;
           else if (r.mode === 'notes') active = hasNotes;
