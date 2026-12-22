@@ -1,23 +1,19 @@
 // 渲染引擎：多角色/多帧/动图合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
 import {
-  HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, SIZE_MIN, SIZE_MAX, DEFAULT_SIZE,
-  resolveCharEffectiveMetrics, sizeToScale, scaleToSize, effectiveScaleBoundsForMetrics, DWELL, DEFAULT_SKIN,
-  STRUGGLE_GRAB_BY_SKIN, EYE_FIXED, EYE_FIXED_BY_SKIN, POSE_LAYOUT, POSE_LAYOUT_BY_SKIN,
-  MICRO_MOTION, MICRO_MOTION_BY_SKIN
+  HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, resolveCharEffectiveMetrics, sizeToScale, scaleToSize, effectiveScaleBoundsForMetrics, DWELL, DEFAULT_SKIN,
+  STRUGGLE_GRAB_BY_SKIN, EYE_FIXED, EYE_FIXED_BY_SKIN, POSE_LAYOUT, POSE_LAYOUT_BY_SKIN
 } from '../config.js';
 import { BUILTIN_DAZHUANG, resolveAssetUrls, inferLegacyRefSize } from '../character.js';
 import { loadMediaFrames } from '../anim_decoder.js';
 import { buildClosedMap, buildClosedGroupsMap, resolveBlinkGroupTiming } from '../eyes.js';
 import { computeAutoFit } from '../matting.js';
 import { computeFrameLayout, projectNormPoint, computeEffectMetrics, resolveFxConfig } from '../shared/frame_layout.js';
-import { drawMicroFxRegion, isMicroOverlayFxMode, isMicroFxMode } from '../shared/micro_fx.js';
+import { drawMicroFxRegion, isMicroOverlayFxMode } from '../shared/micro_fx.js';
 
 import {
-  SWITCH_FADE, LEG_PERIOD, LEG_SWING, FX_DUR, HAND_TAP_DUR,
-  DEFAULT_HAND_BOX_L, DEFAULT_HAND_BOX_R, DEFAULT_SHY_CHEEK,
-  SCRATCH_GAP, SCRATCH_DUR, BLINK_GAP, BLINK_DUR, BLINK_TYPING_GAP,
-  KEY_ROWS, KEY_INDENT, MAX_BUBBLES, BUBBLE_LIFE, NOTE_LIFE,
-  NOTE_GLYPHS, NOTE_COLORS, NOTE_SPOTS, FONT_STACK, SIGN_PHRASES, SIGN_PHRASE_DUR,
+  SWITCH_FADE, FX_DUR, BLINK_GAP, BLINK_DUR, BLINK_TYPING_GAP,
+  KEY_ROWS, KEY_INDENT, MAX_BUBBLES, MAX_NOTES, MAX_FX, BUBBLE_LIFE, NOTE_LIFE,
+  NOTE_GLYPHS, NOTE_COLORS, NOTE_SPOTS, SIGN_PHRASES, SIGN_PHRASE_DUR,
 } from './constants.js';
 
 // 眨眼开合曲线：返回值作闭眼图叠加 alpha，0=睁眼 1=全闭，中间值即半闭过渡
@@ -42,7 +38,7 @@ export function keyPos(ch) {
 import {
   nowSec, rand, clamp, ease,
   makeCanvas, sourceWidth, sourceHeight,
-  normalizeRefCanvas, normPt, normBox, normBoxes,
+  normalizeRefCanvas, normPt, normBoxes,
 } from '../shared/math.js';
 import { attachMicroMotion } from './micro_motion.js';
 import { attachEffects } from './effects.js';
@@ -555,7 +551,7 @@ export class Engine {
       const compiledFrames = [];
 
       for (const rf of resolvedFrames) {
-        const { idx, fe, iw, ih, s, effS, effW, effH, dw, dh, dx, dy, ax, ay, rot, flipX, flipY } = rf;
+        const { idx, fe, iw, ih, s, effS, effW, effH, dx, dy, ax, ay, rot, flipX, flipY } = rf;
         const rawOffX = Math.floor((rawCW - effW) / 2);
         const rawOffY = rawCH - effH;
 
@@ -1391,7 +1387,6 @@ export class Engine {
     if (!frame || (!frame.closedCanvas && !(frame.closedGroups && frame.closedGroups.length >= 2))) return false;
     if (frame.closedGroups && frame.closedGroups.length >= 2) {
       this.lastBlinkFire = now;
-      const meta = this.getActionMeta(this.act);
       const bCfg = (this.getActionMeta(this.act) && this.getActionMeta(this.act).blink) || null;
       for (let i = 0; i < frame.closedGroups.length; i++) {
         const g = frame.closedGroups[i];
@@ -1613,6 +1608,26 @@ export class Engine {
   }
 
   // ---------- 气泡 / 音符 / 特效 ----------
+  // 过期清理：气泡/音符/尘土与举牌/OSD 到寿命即移除，
+  // 否则数组非空会让 needsRender 恒真，待机退化为永久重绘
+  _pruneTransientFx(now) {
+    if (this.bubbles.length) {
+      this.bubbles = this.bubbles.filter(b => b && now - b.t0 < BUBBLE_LIFE);
+    }
+    if (this.notes.length) {
+      this.notes = this.notes.filter(n => n && now - n.t0 < (n.life || NOTE_LIFE));
+    }
+    if (this.fx.length) {
+      this.fx = this.fx.filter(f => f && now - f.t0 < FX_DUR);
+    }
+    if (this.board && Number.isFinite(this.board.dur) && now - this.board.t0 >= this.board.dur) {
+      this.board = null;
+    }
+    if (this.osd && Number.isFinite(this.osd.dur) && now - this.osd.t0 >= this.osd.dur) {
+      this.osd = null;
+    }
+  }
+
   addBubble(ch, now = nowSec()) {
     const typingId = this.resolveBinding('typing');
     if (!typingId || !this.hasAction(typingId)) return false;
@@ -1650,6 +1665,8 @@ export class Engine {
     const [mx, my] = (nCfg && nCfg.hasCustomSpots)
       ? this._mapNormPt(musicId, spot[0], spot[1])
       : spot;
+    this._pruneTransientFx(now);
+    while (this.notes.length >= MAX_NOTES) this.notes.shift();
     this.notes.push({
       glyph: NOTE_GLYPHS[Math.floor(Math.random() * NOTE_GLYPHS.length)],
       color: NOTE_COLORS[Math.floor(Math.random() * NOTE_COLORS.length)],
@@ -1664,6 +1681,8 @@ export class Engine {
       const dCfg = this._fxCfg('dust', this.act);
       if (dCfg && dCfg.enabled === false) return;
     }
+    this._pruneTransientFx(now);
+    while (this.fx.length >= MAX_FX) this.fx.shift();
     this.fx.push({ kind, x, y, t0: now });
     this._dirty = true;
   }
@@ -1723,6 +1742,7 @@ export class Engine {
       if (mKey && this._lastMicroKey !== mKey) return true;
     }
     if (this.portal || this.dragShake > 0.001 || Math.abs(this.dragAngle) > 0.001) return true;
+    this._pruneTransientFx(now);
     if (this.bubbles.length || this.notes.length || this.fx.length || this.board || this.osd) return true;
     const boardAct = this.resolveBinding ? this.resolveBinding('remindBoard') : null;
     if (!this.remind && (this.act === 'sign' || this.act === boardAct)
@@ -1739,6 +1759,7 @@ export class Engine {
   // ---------- 每帧合成 ----------
   render(now) {
     if (this._dragPadDeferred || this._reloadResizeDeferred) return;
+    this._pruneTransientFx(now);
     this._dirty = false;
     this._lastPeekTilt = this.peekTilt || 0;
     this._lastThrowMirror = !!this.throwMirror;

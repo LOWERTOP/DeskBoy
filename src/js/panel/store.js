@@ -2,12 +2,12 @@
 import { bridge } from '../bridge.js';
 import {
   loadConfig, serializeConfig, getActiveCharState, setActiveCharState,
-  actionLabelFor, fmtDuration, SKINS, SKIN_DIRS, DEFAULT_SKIN, todayStr,
+  todayStr,
   SIZE_MIN, SIZE_MAX, DEFAULT_SIZE, SIZE_PX_PER_UNIT, resolveCharEffectiveMetrics, sizeToScale
 } from '../config.js';
 import {
   BUILTIN_DAZHUANG, BINDING_SLOTS, CharacterRegistry,
-  resolveAssetUrls, resolveAvatarUrl, resolveAvatarUrls, isTriggerAction
+  resolveAvatarUrl, resolveAvatarUrls
 } from '../character.js';
 import { esc, openModalDialog as _openModal, askText as _askText } from '../shared/modal.js';
 

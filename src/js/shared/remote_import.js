@@ -129,7 +129,7 @@ export async function fetchRemoteCharacterPackage(rawUrl, { onProgress, fetchImp
     const unwrapped = unwrapTopFolder(entries);
     const jsonEntry = unwrapped.find(e => e.path.toLowerCase() === 'character.json');
     if (!jsonEntry) throw new Error('远程 ZIP 中未找到 character.json');
-    const text = new TextDecoder('utf-8').decode(await jsonEntry.blob.arrayBuffer());
+    const text = new TextDecoder('utf-8').decode(jsonEntry.data);
     const manifest = JSON.parse(text);
     if (!manifest || !Array.isArray(manifest.actions) || !manifest.actions.length) {
       throw new Error('远程 ZIP 的 character.json 中缺少动作');
@@ -138,7 +138,8 @@ export async function fetchRemoteCharacterPackage(rawUrl, { onProgress, fetchImp
     for (const e of unwrapped) {
       const rel = normalizeRelAssetPath(e.path);
       if (!rel || rel.toLowerCase() === 'character.json') continue;
-      rawFileMap.set(rel, new Uint8Array(await e.blob.arrayBuffer()));
+      // STORE 条目 data 是整包的 subarray 视图，slice 拷贝避免持有整包缓冲
+      rawFileMap.set(rel, e.data.slice());
     }
     return {
       mode: 'zip',

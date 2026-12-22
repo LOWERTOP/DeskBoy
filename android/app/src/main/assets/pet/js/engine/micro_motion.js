@@ -4,11 +4,9 @@ import {
   MICRO_MOTION,
   MICRO_MOTION_BY_SKIN,
 } from '../config.js';
-import { clamp, makeCanvas, rand } from '../shared/math.js';
+import { clamp, makeCanvas } from '../shared/math.js';
 import {
-  LEG_PERIOD, LEG_SWING, HAND_TAP_DUR,
-  DEFAULT_HAND_BOX_L, DEFAULT_HAND_BOX_R,
-  DEFAULT_SHY_CHEEK,
+  LEG_PERIOD, LEG_SWING, DEFAULT_SHY_CHEEK,
 } from './constants.js';
 import { computeRotatedAABB, warpMicroRegionPixels } from '../shared/micro_motion.js';
 import { isMicroOverlayFxMode } from '../shared/micro_fx.js';

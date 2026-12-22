@@ -1,7 +1,6 @@
 // 角色助手：ZIP/文件夹/JSON 角色包导入与运行时代理规范化
 import { normalizeManifest, inferLegacyRefSize } from '../character.js';
 import { computeOpaqueBounds, computeAutoFit } from '../matting.js';
-import { normalizeRefCanvas } from '../shared/math.js';
 import { unwrapTopFolder } from '../shared/zip.js';
 import { IMAGE_EXT_RE, allocateUniqueCharMeta, clamp, guessBindingSlot, readRawBytes, sanitizeId, setBlobMapUrl, setToast, splitFrameStem } from './state.js';
 import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, STATIC_COMPRESSIBLE_EXT_RE, blobUrlFromBytes, canvasToRuntimeProxyBytes, ensurePngExt, ensureWebpExt, isAnimatedWebpBytes, transcodeBytesToWebp } from './media.js';

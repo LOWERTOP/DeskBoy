@@ -458,6 +458,7 @@ export function renderActions() {
               ${esc(actionLabelFor(PS.activeChar, k))}
               ${fCount > 1 ? `<span class="chip subtle">${fCount}帧</span>` : ''}
               ${trig ? '<span class="chip">触发</span>' : ''}
+              ${timingChips}
               ${binds.map(b => `<span class="chip bind">${esc(b.label)}</span>`).join(' ')}
             </label>
             <div class="action-btns">

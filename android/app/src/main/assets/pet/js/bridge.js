@@ -134,11 +134,7 @@ export const bridge = {
           } catch (e) { console.error(e); }
         };
       }
-      for (const ev of ['seat', 'hover', 'key', 'volume', 'audio', 'clip',
-        'fullscreen', 'panel-open', 'panel-close', 'update-progress',
-        'panel-cmd', 'hotkey', 'drag-state']) {
-        // 安卓事件由原生通过 __petEmit 推送，无需订阅
-      }
+      // 安卓事件由原生通过 __petEmit 推送，无需订阅
     } else {
       const cfg = localStorage.getItem('pet.ini') || '';
       this.info = { version: 'preview', platform: 'browser', config: cfg };

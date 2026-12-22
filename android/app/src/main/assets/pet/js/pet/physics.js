@@ -1,11 +1,11 @@
 // 拖拽吸附、抛飞物理引擎、屏幕边缘偷看、多实例碰撞与传送演出
 import { bridge } from '../bridge.js';
 import { resolveAssetUrls } from '../character.js';
-import { canvas, engine, IS_MAIN, THROW_MIN, THROW_MAX, GRAVITY, BOUNCE_K, THROW_FRICTION, TUMBLE_HOLD, CLIP_EXPIRE, S, now, clamp, pushWindowRect, log , BODY_X0, BODY_X1, HOLD_DUR, HOLD_RING_LEN, sleep } from './state.js';
+import { canvas, engine, IS_MAIN, THROW_MIN, THROW_MAX, GRAVITY, BOUNCE_K, THROW_FRICTION, TUMBLE_HOLD, CLIP_EXPIRE, S, now, clamp, pushWindowRect, log , BODY_X0, BODY_X1, HOLD_RING_LEN, sleep } from './state.js';
 import { updateLayoutMeta, monitorAt, currentScale, headLine, footLine, clampToVisibleMonitors, mySlot, seatAnchorY, seatBottomY } from './geometry.js';
-import { layoutNow, moveWindow, applySeat } from './seat.js';
+import { layoutNow, moveWindow } from './seat.js';
 import { closeRing, updateRingCursor, syncDragSpinPad, finishRingDrag } from './ring.js';
-import { openReminderWithClip, endRemind, updateThrowMirror } from './reactions.js';
+import { openReminderWithClip, endRemind } from './reactions.js';
 import { clearPhysicsState, isInUserLoop, pickUserLoopAction, wakeTick, persist } from './main.js';
 
 // ---------- 吸附屏幕边缘偷看 ----------

@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.50');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.51');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -1296,8 +1296,8 @@ await test('回归测试：角色助手深浅色切换、导入按钮布局、�
 
   // Removed top-right #btnPickImgs; moved 3 import buttons right after #btnLoadGithub
   assert.ok(!html.includes('id="btnPickImgs"'), 'calibrator.html 右上角应移除追加图片/动图按钮 #btnPickImgs');
-  assert.ok(ioJs.includes("if ($('btnPickImgs')) $('btnPickImgs').onclick"),
-    'calibrator/io.js 应对 #btnPickImgs 做空值保护');
+  assert.ok(!ioJs.includes('btnPickImgs'),
+    'calibrator/io.js 不应残留已移除按钮 #btnPickImgs 的死代码');
   const ghIdx = html.indexOf('id="btnLoadGithub"');
   const dirIdx = html.indexOf('id="btnPickDir"');
   const zipIdx = html.indexOf('id="btnPickZip"');

@@ -103,7 +103,6 @@ function selCssRect() {
 function positionUI(avoidPt = null) {
   const sr = selCssRect();
   const mon = activeMonCssRect(sr, avoidPt);
-  const cx = Math.round(mon.left + mon.width * 0.5);
   const bar = document.getElementById('bar');
   const tip = document.getElementById('tip');
   const toastEl = document.getElementById('toast');
