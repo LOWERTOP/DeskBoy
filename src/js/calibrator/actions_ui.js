@@ -7,7 +7,6 @@ import { assetRootFor, getActionMedia, getRawActionMedia, loadMatteStateForCurre
 import { fitZoomToView, markDirtyAndScheduleAutoSave, syncCanvasInputs, updateExportBox, updateSaveUI } from './history.js';
 import { effectiveBlinkCfg, syncMicroInputs } from './geometry.js';
 import { drawEditor, drawPreviews, drawSeatPreview } from './renderer.js';
-import { syncFxPanel, startFxPreviewLoop, stopFxPreviewLoop } from './fx_ui.js';
 import { openConfirmDialog } from './io.js';
 
 export function actionBindingBadges(actId) {
@@ -277,7 +276,6 @@ export async function selectAction(actId, fitView = false) {
   }
 
   await syncInputs();
-  syncFxPanel();
   if (fitView) await fitZoomToView();
   else await drawEditor();
   drawPreviews();
@@ -295,11 +293,6 @@ export async function setEditMode(m) {
   if (microBtn) microBtn.classList.toggle('active', m === 'micro');
   const eyesBtn = $('modeEyes');
   if (eyesBtn) eyesBtn.classList.toggle('active', m === 'eyes');
-  const fxBtn = $('modeFx');
-  if (fxBtn) fxBtn.classList.toggle('active', m === 'fx');
-  syncFxPanel();
-  if (m === 'fx') startFxPreviewLoop();
-  else stopFxPreviewLoop();
   $('brushSizeWrap').style.display = (m === 'erase' || m === 'restore') ? 'flex' : 'none';
   const c = $('editCanvas');
   c.classList.toggle('eyedropper', m === 'eyedropper');

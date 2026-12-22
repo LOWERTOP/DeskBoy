@@ -10,6 +10,7 @@ import { loadMediaFrames } from '../anim_decoder.js';
 import { buildClosedMap, buildClosedGroupsMap, resolveBlinkGroupTiming } from '../eyes.js';
 import { computeAutoFit } from '../matting.js';
 import { computeFrameLayout, projectNormPoint, computeEffectMetrics, resolveFxConfig } from '../shared/frame_layout.js';
+import { drawMicroFxRegion, isMicroOverlayFxMode, isMicroFxMode } from '../shared/micro_fx.js';
 
 import {
   SWITCH_FADE, LEG_PERIOD, LEG_SWING, FX_DUR, HAND_TAP_DUR,
@@ -2036,6 +2037,39 @@ export class Engine {
     this._drawNotes(ctx, now);
     this._drawBubbles(ctx, now);
     this._drawBoard(ctx, now);
+    // 渲染并入 micro 选框的叠加特效（与 #editCanvas / #seatCanvas 共享同一套选框矩形，零偏移）
+    const _mFxCfg = this._effMicroCfg(meta, eff.microMotion, frame ? frame.idx : 0);
+    const _mFxRegs = (_mFxCfg && _mFxCfg.enabled !== false && Array.isArray(_mFxCfg.regions))
+      ? _mFxCfg.regions.filter(r => r && r.enabled !== false && isMicroOverlayFxMode(r.mode) && Array.isArray(r.box) && r.box.length >= 4)
+      : [];
+    if (_mFxRegs.length) {
+      const trFx = (frame && frame.transform) || this.poseTransform.get(this.act);
+      if (trFx && Number.isFinite(trFx.iw) && Number.isFinite(trFx.ih) && Number.isFinite(trFx.s)) {
+        const fxSX = W / Math.max(1, this.CW);
+        const fxSY = petH / Math.max(1, this.CH);
+        const frameX = trFx.dx * fxSX;
+        const frameY = headroom + trFx.dy * fxSY;
+        const frameW = trFx.iw * trFx.s * fxSX;
+        const frameH = trFx.ih * trFx.s * fxSY;
+        const phrases = (Array.isArray(this.signPhrases) && this.signPhrases.length) ? this.signPhrases : SIGN_PHRASES;
+        const boardTxt = this.board && this.board.text
+          ? this.board.text
+          : phrases[Math.floor(Math.max(0, now - (this.actT0 || now)) / SIGN_PHRASE_DUR) % phrases.length];
+        ctx.save();
+        ctx.translate(padL, padT);
+        for (const r of _mFxRegs) {
+          const b = r.box;
+          drawMicroFxRegion(ctx, r, {
+            x: frameX + b[0] * frameW,
+            y: frameY + b[1] * frameH,
+            w: (b[2] - b[0]) * frameW,
+            h: (b[3] - b[1]) * frameH,
+          }, now, { boardText: boardTxt });
+        }
+        ctx.restore();
+      }
+    }
+
     this._drawOSD(ctx, now);
     ctx.restore();
     this._stageRendered = true;

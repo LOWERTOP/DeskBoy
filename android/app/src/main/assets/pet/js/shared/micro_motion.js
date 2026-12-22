@@ -72,7 +72,7 @@ export function warpMicroRegionPixels(src, {
         const sc = Math.max(0.25, 1 + breathDelta * win);
         slx = lx / sc;
       } else {
-        const dir = (mode === 'sway' || nodTopHinge) ? (0.25 + 0.75 * v) : (0.25 + 0.75 * (1 - v));
+        const dir = mode === 'scratch' ? 1.0 : ((mode === 'sway' || nodTopHinge) ? (0.25 + 0.75 * v) : (0.25 + 0.75 * (1 - v)));
         const k = dir * win;
         slx = lx - dx * k;
         sly = ly - dy * k;
@@ -128,12 +128,18 @@ export function applyMicroRegionToCanvas(ctx, canvasW, canvasH, {
   const bh = Math.max(4, Math.round(by1 - by0));
   if (bx1 <= 0 || by1 <= 0 || bx0 >= canvasW || by0 >= canvasH) return;
 
-  const dx = mode === 'sway' ? (quantizeTranslation ? Math.round(ampPx * sVal) : ampPx * sVal) : 0;
-  const dy = mode === 'nod' ? (quantizeTranslation ? Math.round(ampPx * sVal) : ampPx * sVal) : 0;
+  const scratchActive = mode === 'scratch' ? (0.5 + 0.5 * Math.sin(sVal * Math.PI)) : 0;
+  const scratchPh = sVal * Math.PI * 10;
+  const dx = mode === 'sway'
+    ? (quantizeTranslation ? Math.round(ampPx * sVal) : ampPx * sVal)
+    : (mode === 'scratch' ? ampPx * 0.85 * scratchActive * Math.sin(scratchPh) : 0);
+  const dy = mode === 'nod'
+    ? (quantizeTranslation ? Math.round(ampPx * sVal) : ampPx * sVal)
+    : (mode === 'scratch' ? ampPx * 0.65 * scratchActive * (Math.cos(scratchPh) - 1) : 0);
   const rotRad = mode === 'rotate' ? (rawAmp * sVal * Math.PI / 180) : 0;
   const breathDelta = mode === 'breath' ? (0.03 * sVal * Math.min(4, rawAmp / 4)) : 0;
 
-  if (mode === 'sway' || mode === 'nod') {
+  if (mode === 'sway' || mode === 'nod' || mode === 'scratch') {
     if (Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4) return;
   } else if (Math.abs(sVal) < 1e-4) {
     return;

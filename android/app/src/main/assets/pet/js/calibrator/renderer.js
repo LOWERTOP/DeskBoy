@@ -5,7 +5,7 @@ import { sourceToCanvas } from '../matting.js';
 import { groupEyeBoxes, resolveBlinkGroupTiming, synthClosed, synthClosedGroupPatch } from '../eyes.js';
 import { applyMicroRegionToCanvas } from '../shared/micro_motion.js';
 import { computeFrameLayout } from '../shared/frame_layout.js';
-import { drawFxOverlay, drawSeatFxOverlay } from './fx_ui.js';
+import { drawMicroFxRegion, isMicroOverlayFxMode } from '../shared/micro_fx.js';
 import { CS, clamp, drawInfiniteChecker, editedAssets, effectiveFrameParams, effectiveGrabPoint, frameMatteMap, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, refreshLivePetScale, resolvePreviewCharScale, sessionChars, syncViewportCanvasSize , $ } from './state.js';
 import { assetRootFor, getActionMedia } from './media.js';
 import { buildExportManifest, resetHistory, syncCanvasInputs, updateSaveUI } from './history.js';
@@ -277,7 +277,6 @@ export async function drawEditor() {
     ctx.restore();
   }
   drawMicroOverlays(ctx, mf);
-  drawFxOverlay(ctx);
 }
 
 // 选区 OBB 工具：统一将微动归一化框 / 眼睛像素框转为画布像素中心矩形 { cx, cy, w, h, deg }
@@ -356,6 +355,68 @@ export function applyMicroRegionPreview(tmp, reg, fs, scale, tSec) {
   });
 }
 
+const _rigidTaskbarCache = { key: '', canvas: null, w: 0, h: 0 };
+
+function getRigidTaskbarImage(isLightTheme, tbPx) {
+  const roundedH = Math.max(16, Math.round(tbPx));
+  const w = Math.max(640, Math.round(roundedH * 15));
+  const h = roundedH;
+  const dpr = 2;
+  const key = `${isLightTheme ? 'L' : 'D'}:${w}x${h}`;
+  if (_rigidTaskbarCache.key === key && _rigidTaskbarCache.canvas) {
+    return _rigidTaskbarCache;
+  }
+  if (typeof document === 'undefined' || !document.createElement) return null;
+  const off = document.createElement('canvas');
+  off.width = Math.round(w * dpr);
+  off.height = Math.round(h * dpr);
+  const octx = off.getContext('2d');
+  if (!octx) return null;
+  octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  // 背景与顶边分割线
+  octx.fillStyle = isLightTheme ? 'rgba(241, 245, 249, 0.94)' : 'rgba(28, 32, 42, 0.92)';
+  octx.fillRect(0, 0, w, h);
+  octx.fillStyle = isLightTheme ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.14)';
+  octx.fillRect(0, 0, w, 1);
+  // 固定居中 Windows 11 图标占位（与任务栏画布完全绑定）
+  const iconSz = Math.round(h * 0.44);
+  const gap = Math.round(iconSz * 0.45);
+  const count = 5;
+  const totalW = count * iconSz + (count - 1) * gap;
+  const startX = (w - totalW) * 0.5;
+  const iconY = (h - iconSz) * 0.5;
+  const qg = Math.max(1, iconSz * 0.12);
+  const q = (iconSz - qg) * 0.5;
+  octx.fillStyle = '#38bdf8';
+  octx.fillRect(startX, iconY, q, q);
+  octx.fillRect(startX + q + qg, iconY, q, q);
+  octx.fillRect(startX, iconY + q + qg, q, q);
+  octx.fillRect(startX + q + qg, iconY + q + qg, q, q);
+  octx.fillStyle = isLightTheme ? 'rgba(71, 85, 105, 0.28)' : 'rgba(203, 213, 225, 0.28)';
+  const r = Math.max(1.5, iconSz * 0.2);
+  for (let i = 1; i < count; i++) {
+    const ix = startX + i * (iconSz + gap);
+    octx.beginPath();
+    if (octx.roundRect) octx.roundRect(ix, iconY, iconSz, iconSz, r); else octx.rect(ix, iconY, iconSz, iconSz);
+    octx.fill();
+  }
+  // 固定左右文字（随整张任务栏图等比缩放，不随视口重排）
+  const fontSize = Math.round(h * 0.26);
+  octx.font = `${fontSize}px sans-serif`;
+  octx.textBaseline = 'middle';
+  octx.fillStyle = isLightTheme ? 'rgba(71, 85, 105, 0.85)' : 'rgba(148, 163, 184, 0.85)';
+  octx.textAlign = 'left';
+  octx.fillText(`模拟任务栏 ${roundedH}px`, 16, h * 0.5);
+  octx.fillStyle = isLightTheme ? 'rgba(15, 23, 42, 0.82)' : 'rgba(226, 232, 240, 0.82)';
+  octx.textAlign = 'right';
+  octx.fillText('12:30', w - 16, h * 0.5);
+  _rigidTaskbarCache.key = key;
+  _rigidTaskbarCache.canvas = off;
+  _rigidTaskbarCache.w = w;
+  _rigidTaskbarCache.h = h;
+  return _rigidTaskbarCache;
+}
+
 export async function drawSeatPreview() {
   const seq = ++CS.seatRenderSeq;
   const c = $('seatCanvas');
@@ -420,55 +481,20 @@ export async function drawSeatPreview() {
   const isLightTheme = CS.theme === 'light';
   ctx.fillStyle = isLightTheme ? '#e8eef6' : '#1b1e25';
   ctx.fillRect(0, 0, rawPW, rawPH);
-  // 模拟真实系统任务栏（读取主屏实际逻辑高度），顶边严格贴合落坐基准线 ay，与当前角色真实桌面尺寸 1:1 比例联动
+  // 模拟真实系统任务栏：整条任务栏烘焙为单一刚性图片，随缩放比例整体等比变换，元素绝对绑定不重排
   const taskbarH = taskbarWorldH * scale;
   if (taskbarH > 1 && ay < rawPH) {
     ctx.save();
     ctx.fillStyle = isLightTheme ? 'rgba(241, 245, 249, 0.94)' : 'rgba(28, 32, 42, 0.92)';
     ctx.fillRect(0, ay, rawPW, taskbarH);
     ctx.fillStyle = isLightTheme ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.14)';
-    ctx.fillRect(0, ay, rawPW, Math.max(1, 1));
-    // 居中 Windows 11 简洁图标占位
-    const iconSz = clamp(taskbarH * 0.44, 4, 34);
-    const gap = iconSz * 0.45;
-    const count = 5;
-    const totalW = count * iconSz + (count - 1) * gap;
-    const startX = (rawPW - totalW) * 0.5;
-    const iconY = ay + (taskbarH - iconSz) * 0.5;
-    if (taskbarH >= 12) {
-      // 开始图标（四格）
-      const q = (iconSz - Math.max(1, iconSz * 0.12)) * 0.5;
-      const qg = Math.max(1, iconSz * 0.12);
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(startX, iconY, q, q);
-      ctx.fillRect(startX + q + qg, iconY, q, q);
-      ctx.fillRect(startX, iconY + q + qg, q, q);
-      ctx.fillRect(startX + q + qg, iconY + q + qg, q, q);
-      // 其余应用占位图标
-      ctx.fillStyle = 'rgba(203, 213, 225, 0.28)';
-      const r = Math.max(1.5, iconSz * 0.2);
-      for (let i = 1; i < count; i++) {
-        const ix = startX + i * (iconSz + gap);
-        ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(ix, iconY, iconSz, iconSz, r); else ctx.rect(ix, iconY, iconSz, iconSz);
-        ctx.fill();
-      }
-      // 左侧文字标签与右侧模拟时间
-      const fontSize = clamp(Math.round(taskbarH * 0.26), 9, 13);
-      ctx.font = `${fontSize}px sans-serif`;
-      ctx.textBaseline = 'middle';
-      if (startX > 66) {
-        ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
-        ctx.textAlign = 'left';
-        const tbPx = Math.round(realTaskbarLogicalH);
-        const tbText = startX > 108 ? `模拟任务栏 ${tbPx}px` : `${tbPx}px`;
-        ctx.fillText(tbText, 10, ay + taskbarH * 0.5);
-      }
-      if (rawPW - (startX + totalW) > 58) {
-        ctx.fillStyle = 'rgba(226, 232, 240, 0.82)';
-        ctx.textAlign = 'right';
-        ctx.fillText('12:30', rawPW - 10, ay + taskbarH * 0.5);
-      }
+    ctx.fillRect(0, ay, rawPW, 1);
+    const tbImg = getRigidTaskbarImage(isLightTheme, realTaskbarLogicalH);
+    if (tbImg) {
+      const tbScale = taskbarH / tbImg.h;
+      const tbDrawW = tbImg.w * tbScale;
+      const tbDrawX = ax - tbDrawW * 0.5;
+      ctx.drawImage(tbImg.canvas, tbDrawX, ay, tbDrawW, taskbarH);
     }
     ctx.restore();
   }
@@ -540,19 +566,20 @@ export async function drawSeatPreview() {
       }
     }
     const fs=Number.isFinite(f.s)?f.s:1;
-    const regs=CS.animOn?microRegionsOf(effectiveMicroMotionCfg(act,cur.idx)).filter(r=>r.enabled!==false):[];
-    if (regs.length) {
+    const allRegs=CS.animOn?microRegionsOf(effectiveMicroMotionCfg(act,cur.idx)).filter(r=>r.enabled!==false):[];
+    const deformRegs=allRegs.filter(r=>!isMicroOverlayFxMode(r.mode));
+    const fxRegs=allRegs.filter(r=>isMicroOverlayFxMode(r.mode));
+    const fax=Number.isFinite(f.ax)?f.ax:mf.w*0.5;
+    const fay=Number.isFinite(f.ay)?f.ay:mf.h*0.85;
+    if (deformRegs.length) {
       const rawTW=Math.max(1,Math.round(mf.w*fs*scale));
       const rawTH=Math.max(1,Math.round(mf.h*fs*scale));
-      // 高倍预览（最高 16x）时限制微动软光栅像素预算，避免每帧 JS 双重循环卡顿
       const microCap=Math.min(1,768/Math.max(rawTW,rawTH));
       const tmp=document.createElement('canvas');
       tmp.width=Math.max(1,Math.round(rawTW*microCap));
       tmp.height=Math.max(1,Math.round(rawTH*microCap));
       tmp.getContext('2d').drawImage(drawSrc,0,0,tmp.width,tmp.height);
-      for (const reg of regs) applyMicroRegionPreview(tmp,reg,fs,scale*microCap,tSec);
-      const fax=Number.isFinite(f.ax)?f.ax:mf.w*0.5;
-      const fay=Number.isFinite(f.ay)?f.ay:mf.h*0.85;
+      for (const reg of deformRegs) applyMicroRegionPreview(tmp,reg,fs,scale*microCap,tSec);
       ctx.save();
       ctx.translate(ax,ay);
       if (Number(f.rot)) ctx.rotate(Number(f.rot)*Math.PI/180);
@@ -562,9 +589,19 @@ export async function drawSeatPreview() {
     } else {
       drawFrameTransformed(ctx,drawSrc,mf,f,cv,scale,ox,oy);
     }
-  }
-  if (act) {
-    drawSeatFxOverlay(ctx, act, cv, { scale, ox, oy, ax, ay }, tSec);
+    if (fxRegs.length) {
+      const sw=mf.w*fs*scale, sh=mf.h*fs*scale;
+      const sx0=-fax*fs*scale, sy0=-fay*fs*scale;
+      ctx.save();
+      ctx.translate(ax,ay);
+      if (Number(f.rot)) ctx.rotate(Number(f.rot)*Math.PI/180);
+      ctx.scale(f.flipX?-1:1,f.flipY?-1:1);
+      for (const reg of fxRegs) {
+        const b=reg.box;
+        drawMicroFxRegion(ctx, reg, { x: sx0+b[0]*sw, y: sy0+b[1]*sh, w: (b[2]-b[0])*sw, h: (b[3]-b[1])*sh }, tSec);
+      }
+      ctx.restore();
+    }
   }
   ctx.strokeStyle='#00f0ff'; ctx.lineWidth=1.5;
   ctx.beginPath();

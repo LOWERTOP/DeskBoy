@@ -1,6 +1,7 @@
 // 角色助手：OBB 旋转框几何计算、命中测试与微动/眼眶覆盖层绘制
 import { EYE_FIXED, EYE_FIXED_BY_SKIN, MICRO_MOTION, MICRO_MOTION_BY_SKIN } from '../config.js';
 import { normDeg } from '../shared/math.js';
+import { MICRO_MODE_LABELS, drawMicroFxRegion, isMicroOverlayFxMode, isMicroScratchMode } from '../shared/micro_fx.js';
 import { MAX_EYE_GROUPS, eyeBoxGroup, resolveBlinkGroupTiming } from '../eyes.js';
 import { CS, clamp, isBuiltinDazhuang, isFirstVariant, isLegacySharedEdit, legacySharedApplies, variantOverride , $ } from './state.js';
 import { markDirtyAndScheduleAutoSave, updateExportBox } from './history.js';
@@ -74,7 +75,7 @@ export function effectiveMicroMotionCfg(act, frameIdx = CS.curFrameIdx) {
 export function microRegionsOf(cfg) {
   if (!cfg || typeof cfg !== 'object') return [];
   if (Array.isArray(cfg.regions) && cfg.regions.length) {
-    return cfg.regions.filter(r => r && Array.isArray(r.box) && r.box.length >= 4).slice(0, 8)
+    return cfg.regions.filter(r => r && Array.isArray(r.box) && r.box.length >= 4).slice(0, 16)
       .map(r => ({ enabled: r.enabled !== false, mode: r.mode || cfg.mode || 'sway',
         amp: Number.isFinite(r.amp) ? r.amp : (Number.isFinite(cfg.amp) ? cfg.amp : 6),
         period: Number.isFinite(r.period) ? r.period : (Number.isFinite(cfg.period) ? cfg.period : 3),
@@ -183,10 +184,10 @@ export function writeBoxOBB(act, mf, target, obb) {
   if (!act || !mf || !target || !obb) return;
   act.userEdited = true;
   // 允许微动与眨眼选区超出原图边界，方便贴边或斜向旋转完整包住目标区域
-  const minX = -mf.w * 0.5, maxX = mf.w * 1.5;
-  const minY = -mf.h * 0.5, maxY = mf.h * 1.5;
-  const w = clamp(obb.w, 4, mf.w * 2);
-  const h = clamp(obb.h, 4, mf.h * 2);
+  const minX = -mf.w * 3, maxX = mf.w * 4;
+  const minY = -mf.h * 3, maxY = mf.h * 4;
+  const w = clamp(obb.w, 4, mf.w * 8);
+  const h = clamp(obb.h, 4, mf.h * 8);
   const hw = w * 0.5, hh = h * 0.5;
   const cx = clamp(obb.cx, minX, maxX);
   const cy = clamp(obb.cy, minY, maxY);
@@ -219,7 +220,7 @@ export function writeBoxOBB(act, mf, target, obb) {
   }
 }
 
-export const MICRO_MODE_CN = { sway: '左右摆', nod: '上下点头', rotate: '旋转', breath: '呼吸' };
+export const MICRO_MODE_CN = { ...MICRO_MODE_LABELS };
 
 export function listVisibleBoxes(act, mf) {
   const out = [];
@@ -241,8 +242,10 @@ export function listVisibleBoxes(act, mf) {
   microRegionsOf(mm).forEach((reg, idx) => {
     const target = { kind: 'micro', index: idx };
     const obb = getSelectedBoxOBB(act, mf, target);
-    const modeCn = MICRO_MODE_CN[reg.mode || 'sway'] || '左右摆';
-    if (obb) out.push({ target, obb, color: '#fbbf24', label: `微动${idx + 1} ${modeCn}` });
+    const mode = reg.mode || 'sway';
+    const modeCn = MICRO_MODE_CN[mode] || mode;
+    const color = isMicroOverlayFxMode(mode) ? '#38bdf8' : (isMicroScratchMode(mode) ? '#c084fc' : '#fbbf24');
+    if (obb) out.push({ target, obb, color, label: `微动${idx + 1} ${modeCn}`, reg });
   });
   // 把当前选中或当前模式的选区放后面优先绘制与命中
   out.sort((a, b) => {
@@ -354,9 +357,15 @@ export function drawMicroOverlays(ctx, mf) {
     ctx.restore();
   };
 
+  const nowFx = (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()) / 1000;
   for (const item of listVisibleBoxes(act, mf)) {
-    const isSel = CS.selectedBox && item.target.kind === CS.selectedBox.kind && item.target.index === CS.selectedBox.index;
-    const activeMode = (CS.editMode === 'micro' && item.target.kind === 'micro') || (CS.editMode === 'eyes' && item.target.kind === 'eye');
+    if (item.target.kind === 'micro' && item.reg && item.reg.enabled !== false && isMicroOverlayFxMode(item.reg.mode)) {
+      const k = Math.max(0.05, editorK());
+      const [ccx, ccy] = imgToCanvasPt(item.obb.cx, item.obb.cy);
+      const cw = item.obb.w * k;
+      const ch = item.obb.h * k;
+      drawMicroFxRegion(ctx, { ...item.reg, angle: item.obb.deg || 0 }, { x: ccx - cw * 0.5, y: ccy - ch * 0.5, w: cw, h: ch }, nowFx);
+    }
     drawOBB(item.obb, item.color, item.label, true); // 直接选取：始终显示手柄
   }
   if (CS.boxInteract && CS.boxInteract.op === 'create') {
