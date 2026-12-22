@@ -1,10 +1,10 @@
-// 角色助手：内置纯叠加层特效（zzz / dizzy / typingBubbles / notes / dust）预览与拖拽编辑
+// 角色助手：内置纯叠加层特效（zzz / dizzy / typingBubbles / notes / dust）浮层编辑与双画布实时预览
 import { clamp } from '../shared/math.js';
 import { FX_DEFAULTS, resolveFxConfig } from '../shared/frame_layout.js';
 import { FONT_STACK, NOTE_COLORS, NOTE_GLYPHS } from '../engine/constants.js';
 import { CS, $ } from './state.js';
 import { markDirtyAndScheduleAutoSave } from './history.js';
-import { drawEditor } from './renderer.js';
+import { drawEditor, drawSeatPreview } from './renderer.js';
 
 export const FX_IDS = ['zzz', 'dizzy', 'typingBubbles', 'notes', 'dust'];
 const FX_LABELS = {
@@ -37,9 +37,28 @@ function ensureActionEffects(act) {
 }
 
 /**
+ * 返回某特效在当前动作上的显式配置状态：
+ * 'on'      = 当前动作已显式启用
+ * 'off'     = 当前动作已显式关闭
+ * 'default' = 当前动作未配置，继承默认
+ */
+export function getFxActionStatus(act, fxId) {
+  if (act && act.effects && typeof act.effects === 'object' && Object.prototype.hasOwnProperty.call(act.effects, fxId)) {
+    const entry = act.effects[fxId];
+    if (entry && typeof entry === 'object' && entry.enabled === false) return 'off';
+    return 'on';
+  }
+  return 'default';
+}
+
+export function actionHasEnabledFx(act) {
+  if (!act || !act.effects || typeof act.effects !== 'object') return false;
+  return FX_IDS.some(id => getFxActionStatus(act, id) === 'on');
+}
+
+/**
  * 纯函数：根据编辑器当前视图（CSS 像素坐标系）与角色画布规格，
- * 计算角色画布左上角与缩放因子 k。
- * 与 renderer.js computeEditorView / ctx.setTransform(dpr, ...) 完全对齐。
+ * 计算角色画布左上角与缩放因子 k（严格使用 rawK，与 ctx.setTransform(dpr, ...) 对齐）。
  */
 export function getFxViewportTransform(editorView, editorCam, cv) {
   const cw = Math.max(1, (cv && cv.width) || 472);
@@ -66,17 +85,11 @@ export function getFxViewportTransform(editorView, editorCam, cv) {
   };
 }
 
-/**
- * 纯函数：角色画布归一化坐标 (nx, ny) -> 编辑器 CSS 像素坐标 [px, py, k]
- */
 export function fxNormToCanvasPt(nx, ny, editorView, editorCam, cv) {
   const t = getFxViewportTransform(editorView, editorCam, cv);
   return [t.left + nx * t.cw * t.k, t.top + ny * t.ch * t.k, t.k, t.cw, t.ch];
 }
 
-/**
- * 纯函数：编辑器 CSS 像素坐标 (px, py) -> 角色画布归一化坐标 [nx, ny]
- */
 export function fxCanvasPtToNorm(px, py, editorView, editorCam, cv) {
   const t = getFxViewportTransform(editorView, editorCam, cv);
   const nx = clamp((px - t.left) / (t.cw * t.k), 0, 1);
@@ -84,9 +97,6 @@ export function fxCanvasPtToNorm(px, py, editorView, editorCam, cv) {
   return [Number(nx.toFixed(3)), Number(ny.toFixed(3))];
 }
 
-/**
- * 纯函数：dust（落地灰尘）以编辑器锚点原点 (v.ox, v.oy) 为基准计算偏移 offset=[dx, dy]
- */
 export function fxDustOffsetFromCanvasPt(px, py, editorView, editorCam, cv) {
   const t = getFxViewportTransform(editorView, editorCam, cv);
   const dx = Math.round(clamp((px - t.ox) / t.k, -400, 400));
@@ -106,21 +116,237 @@ function starPath(ctx, cx, cy, s) {
   ctx.closePath(); ctx.fill();
 }
 
+function drawFxHandle(ctx, x, y, label, active = true) {
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = active ? '#38bdf8' : 'rgba(148,163,184,0.85)';
+  ctx.fillStyle = active ? 'rgba(56,189,248,0.22)' : 'rgba(15,23,42,0.5)';
+  ctx.lineWidth = active ? 2 : 1.5;
+  ctx.beginPath();
+  ctx.arc(x, y, active ? 9 : 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.font = `600 11px ${FONT_STACK}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#0f172a';
+  ctx.fillText(label, x + 13, y + 1);
+  ctx.fillStyle = active ? '#bae6fd' : '#cbd5e1';
+  ctx.fillText(label, x + 12, y);
+  ctx.restore();
+}
+
+/**
+ * 纯渲染核心：供左侧 #editCanvas（带拖拽手柄）与右侧 #seatCanvas（无手柄纯净动画）共用。
+ */
+export function renderFxEffect(ctx, fxId, cfg, now, transform, showHandles = false, activeNoteIdx = 0) {
+  const { k, cw, ch, ox, oy, left, top } = transform;
+  const toPt = (nx, ny) => [left + nx * cw * k, top + ny * ch * k];
+
+  ctx.save();
+  if (fxId === 'zzz') {
+    const [bx, by] = toPt(cfg.origin[0], cfg.origin[1]);
+    const period = 2.6 / cfg.speed;
+    const sk = k * 1.35 * cfg.scale;
+    if (cfg.enabled) {
+      for (let i = 0; i < 3; i++) {
+        const p = ((now / period) + i / 3) % 1;
+        const alpha = p < 0.15 ? p / 0.15 : (p > 0.7 ? (1 - p) / 0.3 : 1);
+        const size = Math.max(8, Math.round((13 + 15 * p) * sk * cfg.fontScale));
+        const x = bx + (12 + 22 * p + 6 * Math.sin(p * 6 + i)) * sk;
+        const y = by - p * 34 * sk;
+        ctx.globalAlpha = clamp(alpha * 0.92, 0, 1);
+        ctx.font = `800 ${size}px ${FONT_STACK}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = Math.max(2, size * 0.18);
+        ctx.strokeStyle = 'rgba(38,48,66,0.9)';
+        ctx.strokeText('Z', x, y);
+        ctx.fillStyle = 'rgb(190,225,255)';
+        ctx.fillText('Z', x, y);
+      }
+    }
+    if (showHandles) drawFxHandle(ctx, bx, by, FX_LABELS[fxId]);
+  } else if (fxId === 'dizzy') {
+    const [cx, cy] = toPt(cfg.origin[0], cfg.origin[1]);
+    const orbit = Math.max(10, 44 * k * cfg.scale);
+    const speed = 2.6 * cfg.speed;
+    if (cfg.enabled) {
+      for (let i = 0; i < 3; i++) {
+        const a = now * speed + (i * Math.PI * 2) / 3;
+        const x = cx + Math.cos(a) * orbit;
+        const y = cy + Math.sin(a) * orbit * 0.30;
+        ctx.globalAlpha = 0.85;
+        ctx.fillStyle = 'rgb(255,214,88)';
+        starPath(ctx, x, y, Math.max(4, (3.4 + 1.2 * Math.sin(a * 3)) * k * 1.35 * cfg.scale * cfg.fontScale));
+      }
+    }
+    if (showHandles) drawFxHandle(ctx, cx, cy, FX_LABELS[fxId]);
+  } else if (fxId === 'typingBubbles') {
+    const [bx, by] = toPt(cfg.origin[0], cfg.origin[1]);
+    const life = 1.15 / cfg.speed;
+    const sample = ['A', 'S', 'D', 'K'];
+    if (cfg.enabled) {
+      sample.forEach((chGlyph, idx) => {
+        const p = ((now / life) + idx * 0.25) % 1;
+        const alpha = Math.min(1, p / 0.12) * (1 - Math.pow(p, 1.6));
+        const size = Math.max(16, 46 * k * cfg.scale);
+        const px = Math.max(9, Math.round(size * 0.60 * cfg.fontScale));
+        const x = bx + (idx - 1.5) * 42 * k - size / 2;
+        const y = by - 50 * k * p - size / 2;
+        ctx.globalAlpha = clamp(alpha, 0, 1);
+        ctx.fillStyle = 'rgba(252,253,255,0.94)';
+        ctx.strokeStyle = 'rgba(64,78,104,1)';
+        ctx.lineWidth = Math.max(1, size * 0.055);
+        ctx.beginPath();
+        ctx.roundRect(x, y, size, size, size * 0.34);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(38,52,78,1)';
+        ctx.font = `600 ${px}px ${FONT_STACK}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(chGlyph, x + size / 2, y + size / 2 + 1);
+      });
+    }
+    if (showHandles) drawFxHandle(ctx, bx, by, FX_LABELS[fxId]);
+  } else if (fxId === 'notes') {
+    const life = 2.1 / cfg.speed;
+    cfg.spots.forEach((sp, i) => {
+      const [nx, ny] = toPt(sp[0], sp[1]);
+      if (cfg.enabled) {
+        const p = ((now / life) + i / cfg.spots.length) % 1;
+        const alpha = p < 0.15 ? p / 0.15 : 1 - (p - 0.15) / 0.85;
+        const es = k * cfg.scale;
+        const px = Math.max(12, 44 * es * cfg.fontScale * (1 + 0.15 * Math.sin(p * Math.PI * 3)));
+        ctx.globalAlpha = clamp(alpha, 0, 1);
+        ctx.font = `600 ${px}px ${FONT_STACK}`;
+        ctx.fillStyle = NOTE_COLORS[i % NOTE_COLORS.length];
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(NOTE_GLYPHS[i % NOTE_GLYPHS.length], nx + Math.sin(p * Math.PI * 3.2) * 6 * es, ny - p * 46 * es);
+      }
+      if (showHandles) drawFxHandle(ctx, nx, ny, i === activeNoteIdx ? `音符#${i + 1}` : `#${i + 1}`, i === activeNoteIdx);
+    });
+  } else if (fxId === 'dust') {
+    const fx = ox + cfg.offset[0] * k;
+    const fy = oy + cfg.offset[1] * k;
+    const dur = 0.55 / cfg.speed;
+    if (cfg.enabled) {
+      const t = (now / dur) % 1;
+      const fade = Math.pow(1 - t, 1.5);
+      const dk = k * 1.5 * cfg.scale;
+      ctx.fillStyle = 'rgb(206,209,215)';
+      ctx.globalAlpha = fade * 0.92;
+      for (let i = 0; i < 9; i++) {
+        const side = i % 2 ? -1 : 1;
+        const rad = (7 + 26 * t) * dk * (0.55 + 0.65 * (i / 9));
+        const cx = fx + side * rad;
+        const cy = fy + 7 * dk - 9 * t * dk - (i % 3) * 2.5 * dk;
+        const rr = (4 + 5.5 * t) * dk;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rr, rr, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    if (showHandles) drawFxHandle(ctx, fx, fy, FX_LABELS[fxId]);
+  }
+  ctx.restore();
+}
+
+export function drawFxOverlay(ctx) {
+  if (CS.editMode !== 'fx') return;
+  const act = getActiveAction();
+  const cv = CS.curSpec && CS.curSpec.canvas;
+  if (!act || !cv) return;
+  const fxId = getSelectedFxId();
+  const cfg = resolveFxConfig(act.effects, fxId);
+  const now = performance.now() / 1000;
+  const vt = getFxViewportTransform(CS.editorView, CS.editorCam, cv);
+  const dpr = (CS.editorView && Number.isFinite(CS.editorView.dpr)) ? CS.editorView.dpr : ((CS.editorCam && Number.isFinite(CS.editorCam.dpr)) ? CS.editorCam.dpr : 1);
+
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  renderFxEffect(ctx, fxId, cfg, now, vt, true, _fxActiveNoteIdx);
+  ctx.restore();
+}
+
+/**
+ * 右侧 #seatCanvas 模拟任务栏预览专用：纯净渲染当前动作所有已启用特效（无拖拽句柄）。
+ */
+export function drawSeatFxOverlay(ctx, act, cv, geom, now) {
+  if (!act || !cv || !geom) return;
+  const t = {
+    k: geom.scale,
+    cw: Math.max(1, cv.width || 472),
+    ch: Math.max(1, cv.height || 525),
+    ox: geom.ax,
+    oy: geom.ay,
+    left: geom.ox,
+    top: geom.oy,
+  };
+  for (const fxId of FX_IDS) {
+    if (getFxActionStatus(act, fxId) !== 'on') continue;
+    const cfg = resolveFxConfig(act.effects, fxId);
+    if (cfg.enabled === false) continue;
+    renderFxEffect(ctx, fxId, cfg, now, t, false, 0);
+  }
+}
+
 export function syncFxPanel() {
   const panel = $('fxPanel');
   if (!panel) return;
   const visible = CS.editMode === 'fx';
-  panel.style.display = visible ? 'flex' : 'none';
+  panel.hidden = !visible;
   if (!visible) return;
   const fxId = getSelectedFxId();
   const act = getActiveAction();
+  const status = getFxActionStatus(act, fxId);
   const cfg = resolveFxConfig(act && act.effects, fxId);
-  if ($('fxSelect')) $('fxSelect').value = fxId;
-  if ($('fxEnabled')) $('fxEnabled').checked = cfg.enabled !== false;
+
+  const pillsWrap = $('fxPills');
+  if (pillsWrap) {
+    pillsWrap.innerHTML = FX_IDS.map(id => {
+      const st = getFxActionStatus(act, id);
+      const cls = ['fx-pill', st === 'on' ? 'is-on' : (st === 'off' ? 'is-off' : 'is-default')];
+      if (id === fxId) cls.push('is-selected');
+      const tip = st === 'on' ? '当前动作已启用' : (st === 'off' ? '当前动作已显式关闭' : '未配置（继承默认）');
+      return `<button type="button" class="${cls.join(' ')}" data-fx-id="${id}" title="${FX_LABELS[id]}：${tip}"><span class="fx-dot"></span><span>${FX_LABELS[id]}</span></button>`;
+    }).join('');
+    pillsWrap.querySelectorAll('[data-fx-id]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        CS.selectedFxId = btn.dataset.fxId;
+        _fxActiveNoteIdx = 0;
+        syncFxPanel();
+        drawEditor();
+        if (CS.previewTab === 'seat') drawSeatPreview();
+      });
+    });
+  }
+
+  const badge = $('fxStateBadge');
+  if (badge) {
+    badge.textContent = status === 'on' ? '已启用' : (status === 'off' ? '已关闭' : '默认未配置');
+  }
+
+  const toggleBtn = $('btnFxToggle');
+  if (toggleBtn) {
+    const isOn = cfg.enabled !== false && status !== 'off';
+    toggleBtn.classList.toggle('is-on', isOn);
+    toggleBtn.classList.toggle('is-off', !isOn);
+    toggleBtn.textContent = status === 'off' ? '当前：已关闭' : (status === 'on' ? '当前：已启用' : '默认：未配置（点此启用）');
+  }
+
+  const addBtn = $('btnFxAdd');
+  if (addBtn) addBtn.style.display = status === 'default' ? 'inline-flex' : 'none';
+
+  const resetBtn = $('btnFxReset');
+  if (resetBtn) resetBtn.disabled = status === 'default';
+
   if ($('fxScale')) $('fxScale').value = String(Number(cfg.scale.toFixed(2)));
   if ($('fxSpeed')) $('fxSpeed').value = String(Number(cfg.speed.toFixed(2)));
   const fontWrap = $('fxFontScaleWrap');
-  if (fontWrap) fontWrap.style.display = fxId === 'dust' ? 'none' : 'inline-flex';
+  if (fontWrap) fontWrap.style.display = fxId === 'dust' ? 'none' : 'flex';
   if ($('fxFontScale') && fxId !== 'dust') {
     $('fxFontScale').value = String(Number((cfg.fontScale || 1).toFixed(2)));
   }
@@ -138,7 +364,9 @@ export function startFxPreviewLoop() {
     if (!_fxFramePending && (ts - _fxLastTickMs >= FX_FRAME_MIN_MS)) {
       _fxLastTickMs = ts;
       _fxFramePending = true;
-      Promise.resolve(drawEditor()).finally(() => {
+      const tasks = [Promise.resolve(drawEditor())];
+      if (CS.previewTab === 'seat') tasks.push(Promise.resolve(drawSeatPreview()));
+      Promise.all(tasks).finally(() => {
         _fxFramePending = false;
       });
     }
@@ -162,6 +390,24 @@ export function isFxDragging() {
 
 export function endFxDrag() {
   _fxDragging = false;
+}
+
+function buildEffectEntry(fxId, cur, enabled) {
+  const next = {
+    enabled,
+    scale: cur.scale,
+    speed: cur.speed,
+  };
+  if (fxId === 'dust') {
+    next.offset = cur.offset;
+  } else if (fxId === 'notes') {
+    next.spots = cur.spots;
+    next.fontScale = cur.fontScale;
+  } else {
+    next.origin = cur.origin;
+    next.fontScale = cur.fontScale;
+  }
+  return next;
 }
 
 export function handleFxPointerDown(px, py) {
@@ -220,195 +466,66 @@ export function handleFxPointerMove(px, py) {
       fontScale: cur.fontScale,
     };
   }
+  syncFxPanel();
   markDirtyAndScheduleAutoSave({ historyKey: `fx_drag_${fxId}` });
   drawEditor();
+  if (CS.previewTab === 'seat') drawSeatPreview();
   return true;
 }
 
-export function drawFxOverlay(ctx) {
-  if (CS.editMode !== 'fx') return;
-  const act = getActiveAction();
-  const cv = CS.curSpec && CS.curSpec.canvas;
-  if (!act || !cv) return;
-  const fxId = getSelectedFxId();
-  const cfg = resolveFxConfig(act.effects, fxId);
-  const now = performance.now() / 1000;
-  const vt = getFxViewportTransform(CS.editorView, CS.editorCam, cv);
-  const dpr = (CS.editorView && Number.isFinite(CS.editorView.dpr)) ? CS.editorView.dpr : ((CS.editorCam && Number.isFinite(CS.editorCam.dpr)) ? CS.editorCam.dpr : 1);
-
-  ctx.save();
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  if (fxId === 'zzz') {
-    const [bx, by, k] = fxNormToCanvasPt(cfg.origin[0], cfg.origin[1], CS.editorView, CS.editorCam, cv);
-    const period = 2.6 / cfg.speed;
-    const sk = k * 1.35 * cfg.scale;
-    if (cfg.enabled) {
-      for (let i = 0; i < 3; i++) {
-        const p = ((now / period) + i / 3) % 1;
-        const alpha = p < 0.15 ? p / 0.15 : (p > 0.7 ? (1 - p) / 0.3 : 1);
-        const size = Math.max(8, Math.round((13 + 15 * p) * sk * cfg.fontScale));
-        const x = bx + (12 + 22 * p + 6 * Math.sin(p * 6 + i)) * sk;
-        const y = by - p * 34 * sk;
-        ctx.globalAlpha = clamp(alpha * 0.92, 0, 1);
-        ctx.font = `800 ${size}px ${FONT_STACK}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.lineWidth = Math.max(2, size * 0.18);
-        ctx.strokeStyle = 'rgba(38,48,66,0.9)';
-        ctx.strokeText('Z', x, y);
-        ctx.fillStyle = 'rgb(190,225,255)';
-        ctx.fillText('Z', x, y);
-      }
-    }
-    drawFxHandle(ctx, bx, by, FX_LABELS[fxId]);
-  } else if (fxId === 'dizzy') {
-    const [cx, cy, k] = fxNormToCanvasPt(cfg.origin[0], cfg.origin[1], CS.editorView, CS.editorCam, cv);
-    const orbit = Math.max(10, 44 * k * cfg.scale);
-    const speed = 2.6 * cfg.speed;
-    if (cfg.enabled) {
-      for (let i = 0; i < 3; i++) {
-        const a = now * speed + (i * Math.PI * 2) / 3;
-        const x = cx + Math.cos(a) * orbit;
-        const y = cy + Math.sin(a) * orbit * 0.30;
-        ctx.globalAlpha = 0.85;
-        ctx.fillStyle = 'rgb(255,214,88)';
-        starPath(ctx, x, y, Math.max(4, (3.4 + 1.2 * Math.sin(a * 3)) * k * 1.35 * cfg.scale * cfg.fontScale));
-      }
-    }
-    drawFxHandle(ctx, cx, cy, FX_LABELS[fxId]);
-  } else if (fxId === 'typingBubbles') {
-    const [bx, by, k] = fxNormToCanvasPt(cfg.origin[0], cfg.origin[1], CS.editorView, CS.editorCam, cv);
-    const life = 1.15 / cfg.speed;
-    const sample = ['A', 'S', 'D', 'K'];
-    if (cfg.enabled) {
-      sample.forEach((ch, idx) => {
-        const p = ((now / life) + idx * 0.25) % 1;
-        const alpha = Math.min(1, p / 0.12) * (1 - Math.pow(p, 1.6));
-        const size = Math.max(16, 46 * k * cfg.scale);
-        const px = Math.max(9, Math.round(size * 0.60 * cfg.fontScale));
-        const x = bx + (idx - 1.5) * 42 * k - size / 2;
-        const y = by - 50 * k * p - size / 2;
-        ctx.globalAlpha = clamp(alpha, 0, 1);
-        ctx.fillStyle = 'rgba(252,253,255,0.94)';
-        ctx.strokeStyle = 'rgba(64,78,104,1)';
-        ctx.lineWidth = Math.max(1, size * 0.055);
-        ctx.beginPath();
-        ctx.roundRect(x, y, size, size, size * 0.34);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = 'rgba(38,52,78,1)';
-        ctx.font = `600 ${px}px ${FONT_STACK}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(ch, x + size / 2, y + size / 2 + 1);
-      });
-    }
-    drawFxHandle(ctx, bx, by, FX_LABELS[fxId]);
-  } else if (fxId === 'notes') {
-    const life = 2.1 / cfg.speed;
-    cfg.spots.forEach((sp, i) => {
-      const [nx, ny, k] = fxNormToCanvasPt(sp[0], sp[1], CS.editorView, CS.editorCam, cv);
-      if (cfg.enabled) {
-        const p = ((now / life) + i / cfg.spots.length) % 1;
-        const alpha = p < 0.15 ? p / 0.15 : 1 - (p - 0.15) / 0.85;
-        const es = k * cfg.scale;
-        const px = Math.max(12, 44 * es * cfg.fontScale * (1 + 0.15 * Math.sin(p * Math.PI * 3)));
-        ctx.globalAlpha = clamp(alpha, 0, 1);
-        ctx.font = `600 ${px}px ${FONT_STACK}`;
-        ctx.fillStyle = NOTE_COLORS[i % NOTE_COLORS.length];
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(NOTE_GLYPHS[i % NOTE_GLYPHS.length], nx + Math.sin(p * Math.PI * 3.2) * 6 * es, ny - p * 46 * es);
-      }
-      drawFxHandle(ctx, nx, ny, i === _fxActiveNoteIdx ? `音符#${i + 1}` : `#${i + 1}`, i === _fxActiveNoteIdx);
-    });
-  } else if (fxId === 'dust') {
-    // 以编辑器锚点原点 (vt.ox, vt.oy) 为基准叠加偏移，严格对齐运行时 feetPoint()
-    const k = vt.k;
-    const fx = vt.ox + cfg.offset[0] * k;
-    const fy = vt.oy + cfg.offset[1] * k;
-    const dur = 0.55 / cfg.speed;
-    if (cfg.enabled) {
-      const t = (now / dur) % 1;
-      const fade = Math.pow(1 - t, 1.5);
-      const dk = k * 1.5 * cfg.scale;
-      ctx.fillStyle = 'rgb(206,209,215)';
-      ctx.globalAlpha = fade * 0.92;
-      for (let i = 0; i < 9; i++) {
-        const side = i % 2 ? -1 : 1;
-        const rad = (7 + 26 * t) * dk * (0.55 + 0.65 * (i / 9));
-        const cx = fx + side * rad;
-        const cy = fy + 7 * dk - 9 * t * dk - (i % 3) * 2.5 * dk;
-        const rr = (4 + 5.5 * t) * dk;
-        ctx.beginPath();
-        ctx.ellipse(cx, cy, rr, rr, 0, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-    drawFxHandle(ctx, fx, fy, FX_LABELS[fxId]);
-  }
-  ctx.restore();
-}
-
-function drawFxHandle(ctx, x, y, label, active = true) {
-  ctx.save();
-  ctx.globalAlpha = 1;
-  ctx.strokeStyle = active ? '#38bdf8' : 'rgba(148,163,184,0.85)';
-  ctx.fillStyle = active ? 'rgba(56,189,248,0.22)' : 'rgba(15,23,42,0.5)';
-  ctx.lineWidth = active ? 2 : 1.5;
-  ctx.beginPath();
-  ctx.arc(x, y, active ? 9 : 6, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-  ctx.font = `600 11px ${FONT_STACK}`;
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#0f172a';
-  ctx.fillText(label, x + 13, y + 1);
-  ctx.fillStyle = active ? '#bae6fd' : '#cbd5e1';
-  ctx.fillText(label, x + 12, y);
-  ctx.restore();
-}
-
 export function bindFxPanelControls() {
-  if ($('fxSelect')) {
-    $('fxSelect').onchange = () => {
-      CS.selectedFxId = $('fxSelect').value;
-      _fxActiveNoteIdx = 0;
-      syncFxPanel();
-      drawEditor();
-    };
-  }
-  const applyField = () => {
+  const commitFx = (fxId, enabledOverride = null, historyKey = `fx_param_${fxId}`) => {
     const act = getActiveAction();
     if (!act) return;
-    const fxId = getSelectedFxId();
     const effects = ensureActionEffects(act);
     const cur = resolveFxConfig(effects, fxId);
-    const next = {
-      enabled: $('fxEnabled') ? $('fxEnabled').checked : true,
+    const nextEnabled = enabledOverride !== null ? enabledOverride : (getFxActionStatus(act, fxId) !== 'off');
+    const merged = {
+      ...cur,
       scale: clamp(parseFloat($('fxScale')?.value) || 1, 0.2, 4.0),
       speed: clamp(parseFloat($('fxSpeed')?.value) || 1, 0.2, 4.0),
+      fontScale: clamp(parseFloat($('fxFontScale')?.value) || 1, 0.4, 3.0),
     };
-    if (fxId === 'dust') {
-      next.offset = cur.offset;
-    } else if (fxId === 'notes') {
-      next.spots = cur.spots;
-      next.fontScale = clamp(parseFloat($('fxFontScale')?.value) || 1, 0.4, 3.0);
-    } else {
-      next.origin = cur.origin;
-      next.fontScale = clamp(parseFloat($('fxFontScale')?.value) || 1, 0.4, 3.0);
-    }
-    effects[fxId] = next;
-    markDirtyAndScheduleAutoSave({ historyKey: `fx_param_${fxId}` });
+    effects[fxId] = buildEffectEntry(fxId, merged, nextEnabled);
+    syncFxPanel();
+    markDirtyAndScheduleAutoSave({ historyKey });
     drawEditor();
+    if (CS.previewTab === 'seat') drawSeatPreview();
   };
-  for (const id of ['fxEnabled', 'fxScale', 'fxSpeed', 'fxFontScale']) {
+
+  if ($('btnFxClose')) {
+    $('btnFxClose').onclick = () => {
+      const anchorBtn = $('modeAnchor');
+      if (anchorBtn) anchorBtn.click();
+    };
+  }
+
+  if ($('btnFxAdd')) {
+    $('btnFxAdd').onclick = () => {
+      const fxId = getSelectedFxId();
+      commitFx(fxId, true, `fx_add_${fxId}`);
+    };
+  }
+
+  if ($('btnFxToggle')) {
+    $('btnFxToggle').onclick = () => {
+      const act = getActiveAction();
+      if (!act) return;
+      const fxId = getSelectedFxId();
+      const st = getFxActionStatus(act, fxId);
+      const nextEnabled = st === 'on' ? false : true;
+      commitFx(fxId, nextEnabled, `fx_toggle_${fxId}`);
+    };
+  }
+
+  for (const id of ['fxScale', 'fxSpeed', 'fxFontScale']) {
     const el = $(id);
     if (!el) continue;
-    el.addEventListener('change', applyField);
-    el.addEventListener('input', applyField);
+    const handler = () => commitFx(getSelectedFxId());
+    el.addEventListener('change', handler);
+    el.addEventListener('input', handler);
   }
+
   if ($('btnFxReset')) {
     $('btnFxReset').onclick = () => {
       const act = getActiveAction();
@@ -421,6 +538,7 @@ export function bindFxPanelControls() {
       syncFxPanel();
       markDirtyAndScheduleAutoSave({ historyKey: `fx_reset_${fxId}` });
       drawEditor();
+      if (CS.previewTab === 'seat') drawSeatPreview();
     };
   }
 }

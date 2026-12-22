@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.32');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.33');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -1759,7 +1759,7 @@ await test('Phase B2: resolveFxConfig 默认值/边界限幅/旧配置兼容与 
   const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
   assert.ok(html.includes('id="modeFx"'), '缺少 #modeFx 按钮');
   assert.ok(html.includes('id="fxPanel"'), '缺少 #fxPanel 面板');
-  assert.ok(html.includes('id="fxSelect"') && html.includes('id="btnFxReset"'), '缺少特效选择器或重置按钮');
+  assert.ok((html.includes('id="fxPills"') || html.includes('id="fxSelect"')) && html.includes('id="btnFxReset"'), '缺少特效选择器或重置按钮');
 });
 
 
@@ -1826,6 +1826,33 @@ test('Dev.31 B2 Hotfix：fx_ui CSS/DPR/缩放平移坐标与 dust 锚点、engin
   assert.ok(mainSrc.includes("addEventListener('pointercancel'") && mainSrc.includes("addEventListener('lostpointercapture'"), '缺少 pointercancel / lostpointercapture');
   assert.ok(mainSrc.includes('stopFxPreviewLoop()'), 'pagehide/visibilitychange 未调用 stopFxPreviewLoop()');
   assert.ok(mainSrc.includes('CS.draggingPt = false') && mainSrc.includes('CS.boxInteract = null'), '拖拽取消清理不完整');
+});
+
+test('Dev.33 UX：浮层 #fxPanel 零挤压、状态胶囊/增删语义、双画布预览与动作页间隔/速度 chips', () => {
+  const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
+  const fxSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/fx_ui.js'), 'utf8');
+  const renSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/renderer.js'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  const actSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_actions.js'), 'utf8');
+
+  // 1) #fxPanel 为绝对定位浮层，不在文档流 subbar 中挤压画布
+  assert.ok(!html.includes('<div class="subbar" id="fxPanel"'), '#fxPanel 仍为 subbar 挤压画布');
+  assert.ok(html.includes('class="fx-popover" id="fxPanel"'), '缺少浮层 .fx-popover #fxPanel');
+  assert.ok(html.includes('id="fxPills"') && html.includes('id="btnFxToggle"') && html.includes('id="btnFxAdd"') && html.includes('id="btnFxReset"'), '缺少状态胶囊或显式启用/添加/移除按钮');
+
+  // 2) fx_ui.js 保留 Dev.32 rawK/setTransform 坐标内核，并导出状态/双画布核心函数
+  assert.ok(fxSrc.includes('editorView.rawK') && fxSrc.includes('ctx.setTransform(dpr, 0, 0, dpr, 0, 0)'), 'Dev.32 rawK/DPR 对齐丢失');
+  assert.ok(fxSrc.includes('export function getFxActionStatus') && fxSrc.includes('export function actionHasEnabledFx'), '缺少 FX 动作状态判断函数');
+  assert.ok(fxSrc.includes('export function renderFxEffect') && fxSrc.includes('export function drawSeatFxOverlay'), '缺少双画布共享渲染函数');
+  assert.ok(fxSrc.includes("'is-on'") && fxSrc.includes("'is-off'") && fxSrc.includes("'is-default'"), '缺少三态胶囊样式');
+
+  // 3) 右侧 #seatCanvas 渲染 FX 且 animTimer 覆盖启用 FX
+  assert.ok(renSrc.includes('drawSeatFxOverlay(ctx, act, cv'), 'drawSeatPreview 未调用 drawSeatFxOverlay');
+  assert.ok(mainSrc.includes('actionHasEnabledFx(act)'), 'animTimer 未包含 actionHasEnabledFx(act)');
+
+  // 4) 设置页「动作」标签：间隔/速度文案 + 默认 chips
+  assert.ok(actSrc.includes('>间隔/速度</button>'), '动作行按钮未更新为 间隔/速度');
+  assert.ok(actSrc.includes('defDwell') && actSrc.includes('chip subtle'), '动作行未展示默认停留/帧间隔芯片');
 });
 
 console.log(`\n共通过 ${passed} 项验证。`);

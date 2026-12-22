@@ -424,10 +424,16 @@ export function renderActions() {
           const ovDur = (PS.charState.action_dur || {})[k];
           const ovDwell = (PS.charState.action_dwell || {})[k];
           const ovWeight = (PS.charState.action_weight || {})[k];
+          const defDwell = meta && Array.isArray(meta.dwell) && meta.dwell.length >= 2 ? meta.dwell : [8, 20];
+          const defFrameDur = meta && meta.frames && meta.frames[0] && Number.isFinite(meta.frames[0].dur) ? meta.frames[0].dur : 0.24;
           const timingChips = [
-            Number.isFinite(ovDur) ? `<span class="chip subtle">帧${ovDur}s</span>` : '',
-            Array.isArray(ovDwell) ? `<span class="chip subtle">停${ovDwell[0]}-${ovDwell[1]}s</span>` : '',
-            (Number.isFinite(ovWeight) && Math.abs(ovWeight - 1) > 1e-6) ? `<span class="chip subtle">×${ovWeight}</span>` : '',
+            fCount > 1
+              ? (Number.isFinite(ovDur) ? `<span class="chip bind">帧${ovDur}s</span>` : `<span class="chip subtle">帧${defFrameDur}s</span>`)
+              : (Number.isFinite(ovDur) ? `<span class="chip bind">帧${ovDur}s</span>` : ''),
+            Array.isArray(ovDwell)
+              ? `<span class="chip bind">停${ovDwell[0]}-${ovDwell[1]}s</span>`
+              : `<span class="chip subtle">停${defDwell[0]}-${defDwell[1]}s</span>`,
+            (Number.isFinite(ovWeight) && Math.abs(ovWeight - 1) > 1e-6) ? `<span class="chip bind">×${ovWeight}</span>` : '',
           ].filter(Boolean).join(' ');
           return `
           <div class="list-item" data-key="${esc(k)}">
@@ -442,7 +448,7 @@ export function renderActions() {
             </label>
             <div class="action-btns">
               <button class="btn ghost sm" data-preview="${esc(k)}">预览</button>
-              <button class="btn ghost sm" data-timing-act="${esc(k)}">调速</button>
+              <button class="btn ghost sm" data-timing-act="${esc(k)}">间隔/速度</button>
               ${canEdit ? `<button class="btn ghost sm" data-edit-act="${esc(k)}">编辑</button>` : ''}
               ${canDelete ? `<button class="btn danger sm" data-del-act="${esc(k)}">删</button>` : ''}
             </div>

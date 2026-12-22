@@ -4,7 +4,7 @@ import { decodeBlobMedia } from '../anim_decoder.js';
 import { sourceToCanvas, computeOpaqueBounds, computeAutoFit, analyzeBackground, removeBackground, canvasToPngBytes } from '../matting.js';
 import { normDeg } from '../shared/math.js';
 import { MAX_EYE_BOXES, MAX_EYE_GROUPS, eyeBoxGroup, nextAutoEyeGroup } from '../eyes.js';
-import { bindFxPanelControls, endFxDrag, handleFxPointerDown, handleFxPointerMove, isFxDragging, stopFxPreviewLoop } from './fx_ui.js';
+import { actionHasEnabledFx, bindFxPanelControls, endFxDrag, handleFxPointerDown, handleFxPointerMove, isFxDragging, stopFxPreviewLoop } from './fx_ui.js';
 import { CS, IMAGE_EXT_RE, assetKey, clamp, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, ensureWritableFrameParams, frameKey, frameMatteMap, hexToRgb, isMultiVariantSpec, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, rgbToHex, sanitizeId, sessionChars, setBlobMapUrl, setToast, setWritableGrabPoint, syncSkinFramesDelete, variantOverride , $ , refreshLivePetScale } from './state.js';
 import { buildSpecFromVirtualFiles } from './importer.js';
 import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, applyMatteToFrame, blobUrlFromBytes, bumpMattePreview, canvasToRuntimeProxyBytes, ensureExpandedGifFrames, ensurePngExt, ensureWebpExt, getActionMedia, getMatteConfigForFrame, getRawActionMedia, loadMatteStateForCurrentFrame, normalizeToRuntimeProxy, normalizeUploadedStaticProxy, syncMatteControlsUI, syncMatteStatusBadge, transcodeBytesToWebp } from './media.js';
@@ -2065,6 +2065,7 @@ export async function boot() {
         || (act.frames[0] && /\.(gif|webp)$/i.test(act.frames[0].file))
         || (effectiveMicroMotionCfg(act, CS.curFrameIdx)?.enabled && effectiveMicroMotionCfg(act, CS.curFrameIdx)?.box)
         || (effectiveBlinkCfg(act).mode === 'auto' && Array.isArray(effectiveEyeFixedList(act, CS.curFrameIdx)) && effectiveEyeFixedList(act, CS.curFrameIdx).length > 0)
+        || actionHasEnabledFx(act)
       );
       if (hasAnim) {
         drawSeatPreview();
