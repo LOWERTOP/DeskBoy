@@ -4,7 +4,7 @@ import { loadMediaFrames } from '../anim_decoder.js';
 import { sourceToCanvas } from '../matting.js';
 import { groupEyeBoxes, resolveBlinkGroupTiming, synthClosed, synthClosedGroupPatch } from '../eyes.js';
 import { applyMicroRegionToCanvas } from '../shared/micro_motion.js';
-import { computeFrameLayout } from '../shared/frame_layout.js';
+import { computeFrameLayout, resolveFrameCoordIdx } from '../shared/frame_layout.js';
 import { drawMicroFxRegion, isMicroOverlayFxMode } from '../shared/micro_fx.js';
 import { CS, clamp, drawInfiniteChecker, editedAssets, effectiveFrameParams, effectiveGrabPoint, frameMatteMap, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, refreshLivePetScale, resolvePreviewCharScale, sessionChars, syncViewportCanvasSize , $ } from './state.js';
 import { assetRootFor, getActionMedia } from './media.js';
@@ -155,7 +155,8 @@ export async function drawEditor() {
   CS.lastEditorFrameSize = { w: mf.w, h: mf.h };
   $('imgSizeBadge').textContent = `原图 ${mf.w}×${mf.h}`;
   applyCanvasBgClass();
-  const f = effectiveFrameParams(act, CS.curFrameIdx);
+  const coordIdx = resolveFrameCoordIdx(media, CS.curFrameIdx, act.frames.length);
+  const f = effectiveFrameParams(act, coordIdx);
   CS.lastEditorParams = { ...f };
   const c = $('editCanvas');
   const wrap = $('canvasWrap');

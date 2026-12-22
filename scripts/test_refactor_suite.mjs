@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.46');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.47');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -2426,14 +2426,14 @@ test('Dev.46 回归：create_character 注册白名单路径与 #btnSyncFrames �
   );
 
   const mainJs = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
-  const syncStart = mainJs.indexOf("$('btnSyncFrames').onclick = () => {");
+  const syncStart = mainJs.indexOf("$('btnSyncFrames').onclick = ");
   assert.ok(syncStart > 0, '应能定位 #btnSyncFrames 处理函数');
-  const syncBody = mainJs.slice(syncStart, syncStart + 1800);
+  const syncBody = mainJs.slice(syncStart, syncStart + 2800);
   assert.ok(
     syncBody.includes('const syncAx = Number.isFinite(Number(f.ax)) ? Math.round(Number(f.ax)) : null;')
       && syncBody.includes('const syncAy = Number.isFinite(Number(f.ay)) ? Math.round(Number(f.ay)) : null;')
-      && syncBody.includes('if (syncAx !== null) slot.ax = syncAx;')
-      && syncBody.includes('if (syncAy !== null) slot.ay = syncAy;'),
+      && syncBody.includes('if (synced.ax !== null) slot.ax = synced.ax;')
+      && syncBody.includes('if (synced.ay !== null) slot.ay = synced.ay;'),
     '#btnSyncFrames 必须校验并同步有限数值锚点 ax/ay（避免写入 undefined/NaN）'
   );
   assert.ok(
@@ -2443,4 +2443,42 @@ test('Dev.46 回归：create_character 注册白名单路径与 #btnSyncFrames �
       && syncBody.includes('drawPreviews();'),
     '#btnSyncFrames 确认同步后必须刷新列表行、输入框、编辑器画布与预览'
   );
+});
+
+test('Dev.47: #btnSyncFrames 跨坐标系换算(refSize <-> 768 代理图)与 sourceFrameIdx 对齐', async () => {
+  const fl = await import('../src/js/shared/frame_layout.js');
+  assert.equal(typeof fl.computeSyncedFrameParams, 'function');
+  assert.equal(typeof fl.resolveFrameCoordIdx, 'function');
+
+  // 同坐标系直接拷贝
+  const same = fl.computeSyncedFrameParams({ ax: 268, ay: 345, s: 1.12 }, { w: 426, h: 517 }, { w: 426, h: 517 });
+  assert.deepEqual(same, { ax: 268, ay: 345, s: 1.12, converted: false });
+
+  // 跨坐标系：refSize:[426,517] -> 768x768 代理图
+  const toProxy = fl.computeSyncedFrameParams({ ax: 268, ay: 345, s: 1.12 }, { w: 426, h: 517 }, { w: 768, h: 768 });
+  assert.equal(toProxy.converted, true);
+  assert.equal(toProxy.ax, Math.round((268 / 426) * 768));
+  assert.equal(toProxy.ay, Math.round((345 / 517) * 768));
+  assert.equal(toProxy.s, Math.round((1.12 * (517 / 768)) * 10000) / 10000);
+
+  // 反向：768x768 -> refSize:[426,517]
+  const fromProxy = fl.computeSyncedFrameParams({ ax: toProxy.ax, ay: toProxy.ay, s: toProxy.s }, { w: 768, h: 768 }, { w: 426, h: 517 });
+  assert.equal(fromProxy.converted, true);
+  assert.ok(Math.abs(fromProxy.ax - 268) <= 1 && Math.abs(fromProxy.ay - 345) <= 1);
+  assert.ok(Math.abs(fromProxy.s - 1.12) <= 0.002);
+
+  // sourceFrameIdx 对齐：单文件多帧 WebP/GIF 始终映射回 0，混合动作映射回所属配置帧
+  const singleAnim = [{ sourceFrameIdx: 0 }, { sourceFrameIdx: 0 }, { sourceFrameIdx: 0 }];
+  assert.equal(fl.resolveFrameCoordIdx(singleAnim, 2, 1), 0);
+  const mixed = [{ sourceFrameIdx: 0 }, { sourceFrameIdx: 0 }, { sourceFrameIdx: 1 }];
+  assert.equal(fl.resolveFrameCoordIdx(mixed, 1, 2), 0);
+  assert.equal(fl.resolveFrameCoordIdx(mixed, 2, 2), 1);
+
+  // 静态护栏
+  const mainJs = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
+  const actionsJs = fs.readFileSync(path.join(root, 'src/js/calibrator/actions_ui.js'), 'utf8');
+  const rendererJs = fs.readFileSync(path.join(root, 'src/js/calibrator/renderer.js'), 'utf8');
+  assert.ok(mainJs.includes('computeSyncedFrameParams') && mainJs.includes('sizeByFrameIdx'));
+  assert.ok(actionsJs.includes('resolveFrameCoordIdx') && actionsJs.includes('syncBtn.disabled = singleFileAnim'));
+  assert.ok(rendererJs.includes('resolveFrameCoordIdx(media, CS.curFrameIdx, act.frames.length)'));
 });
