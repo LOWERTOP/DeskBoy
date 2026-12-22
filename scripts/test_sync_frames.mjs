@@ -43,6 +43,13 @@ globalThis.document = {
   body: makeEl('body'), documentElement: makeEl('html'), activeElement: null, hidden: false,
 };
 globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+// Node 20 无 navigator 全局（21+ 才有），CI 用 Node 20；bridge.js charProtocolBase 直接读 navigator.platform
+if (typeof globalThis.navigator === 'undefined') {
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', platform: 'Win32' },
+    configurable: true,
+  });
+}
 window.addEventListener = () => {};
 globalThis.location = { search: '', pathname: '/calibrator.html', href: 'http://localhost/calibrator.html' };
 globalThis.requestAnimationFrame = fn => setTimeout(fn, 0);
