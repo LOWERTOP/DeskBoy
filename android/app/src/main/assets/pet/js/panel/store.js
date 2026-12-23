@@ -417,21 +417,52 @@ export async function render() {
     <div class="card">
       <div class="header">
         <img class="avatar" src="${esc(avatarUrl)}" data-fallbacks="${esc(JSON.stringify(avatarUrls))}" alt="" title="${esc(PS.activeChar.name)}">
-        <div>
+        <div class="header-text">
           <div class="title">${esc(PS.activeChar.name)}</div>
           <div class="sub">${PS.embedded ? '安卓悬浮桌宠' : verText}</div>
         </div>
         <div class="spacer"></div>
+        <div class="header-actions">
+          <button class="hbtn" id="btn-hide" title="隐藏桌宠">隐藏</button>
+          <button class="hbtn" id="btn-recall" title="把大壮叫回来">召回</button>
+          <button class="hbtn quit" id="btn-quit" title="退出程序">退出</button>
+        </div>
         ${PS.embedded ? '<button class="icon-btn" id="btn-close" title="关闭">✕</button>' : ''}
       </div>
       <div class="nav">${PAGES.filter(([k]) => !(bridge.isAndroid() && k === 'calibrator')).map(([k, n]) =>
         `<button class="${k === PS.page ? 'active' : ''}" data-page="${k}">${n}</button>`).join('')}</div>
       <div class="content" id="content"></div>
+      <div class="scroll-thumb" id="scroll-thumb"></div>
       <div class="footer"><span class="chip">${PS.embedded ? 'Android' : (window.__TAURI__ ? 'Desktop' : 'Preview')}</span><span>${verText}</span></div>
     </div>`;
 
   PS.rootEl.querySelectorAll('.nav button').forEach(btn => {
     btn.addEventListener('click', () => switchPage(btn.dataset.page));
+  });
+  // 标题区快捷操作：各标签页始终显示
+  PS.rootEl.querySelector('#btn-hide').addEventListener('click', async () => {
+    await bridge.emit('panel-cmd', { cmd: 'set-hidden', hidden: true });
+    toast(PS.embedded ? '已隐藏，可在 APP 首页重新显示' : `已隐藏，按快捷键 ${PS.cfg.pet.hide_key || 'Ctrl+Alt+H'} 唤回`);
+  });
+  PS.rootEl.querySelector('#btn-recall').addEventListener('click', async () => {
+    await bridge.emit('panel-cmd', { cmd: 'recall' });
+    toast('已经把人叫回屏幕右下角');
+  });
+  PS.rootEl.querySelector('#btn-quit').addEventListener('click', () => {
+    // 退出紧挨窗口关闭按钮下方，防误触加确认
+    openModalDialog({
+      title: '退出程序',
+      bodyHtml: '<p style="margin:0;font-size:13px">确定退出大壮吗？桌宠将从桌面消失，下次启动程序可重新唤回。</p>',
+      footHtml: '<button type="button" class="btn ghost" id="quit-cancel" autofocus>取消</button><button type="button" class="btn danger" id="quit-ok">确认退出</button>',
+      onMount(dlg) {
+        dlg.querySelector('#quit-cancel').addEventListener('click', () => dlg.close('cancel'));
+        dlg.querySelector('#quit-ok').addEventListener('click', async () => {
+          dlg.close('ok');
+          await save();
+          await bridge.emit('panel-cmd', { cmd: 'quit' });
+        });
+      }
+    });
   });
   const closeBtn = PS.rootEl.querySelector('#btn-close');
   if (closeBtn) closeBtn.addEventListener('click', () => {
@@ -457,8 +488,24 @@ export async function render() {
     }
   };
   restoreScroll();
+  // 自绘浮层滚动指示：原生滚动条已隐藏（零挤压），thumb 浮在内容右侧不占布局
+  const thumb = PS.rootEl.querySelector('#scroll-thumb');
+  const updateThumb = () => {
+    if (!thumb || !content) return;
+    const sh = content.scrollHeight || 0;
+    const ch = content.clientHeight || 0;
+    if (sh <= ch + 1) { thumb.style.opacity = '0'; return; }
+    const thumbH = Math.max(36, Math.round(ch * ch / sh));
+    const maxTop = ch - thumbH;
+    const ratio = (content.scrollTop || 0) / (sh - ch);
+    thumb.style.height = thumbH + 'px';
+    thumb.style.top = ((content.offsetTop || 0) + Math.round(ratio * maxTop)) + 'px';
+    thumb.style.opacity = '1';
+  };
+  if (content && content.addEventListener) content.addEventListener('scroll', updateThumb, { passive: true });
+  updateThumb();
   if (typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(restoreScroll);
+    requestAnimationFrame(() => { restoreScroll(); updateThumb(); });
   }
   PS.lastRenderedPage = PS.page;
 }

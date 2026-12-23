@@ -2,7 +2,7 @@
 import { bridge } from '../bridge.js';
 import { getActiveCharState, setActiveCharState, actionLabelFor, fmtDuration } from '../config.js';
 import { resolveAssetUrls, resolveAvatarUrls } from '../character.js';
-import { PS, esc, openModalDialog, askText, syncActiveChar, reload, toast, save, saveNow, render, scaleRow, bindScaleRow } from './store.js';
+import { PS, esc, openModalDialog, askText, syncActiveChar, reload, toast, saveNow, render, scaleRow, bindScaleRow } from './store.js';
 import { validateRemoteCharacterUrl, fetchRemoteCharacterPackage, installRemoteCharacterPackage } from '../shared/remote_import.js';
 
 // ---------------- 外观 ----------------
@@ -105,11 +105,6 @@ export function renderLook() {
           <div class="box"><div class="k">摸头次数</div><div class="v">${st.touch | 0}</div></div>
           <div class="box"><div class="k">敲键次数</div><div class="v">${st.keys | 0}</div></div>
         </div>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn" id="btn-hide">隐藏桌宠</button>
-          <button class="btn" id="btn-recall">把大壮叫回来</button>
-          <button class="btn danger" id="btn-quit">退出程序</button>
-        </div>
       </div>
       <div class="section">
         <div class="section-title">角色${chars.length > 1 ? '<span class="drag-hint">（可拖动调整顺序）</span>' : ''}</div>
@@ -190,18 +185,6 @@ export function renderLook() {
       `;
     },
     bind(scope) {
-      scope.querySelector('#btn-hide').addEventListener('click', async () => {
-        await bridge.emit('panel-cmd', { cmd: 'set-hidden', hidden: true });
-        toast(PS.embedded ? '已隐藏，可在 APP 首页重新显示' : `已隐藏，按快捷键 ${PS.cfg.pet.hide_key || 'Ctrl+Alt+H'} 唤回`);
-      });
-      scope.querySelector('#btn-recall').addEventListener('click', async () => {
-        await bridge.emit('panel-cmd', { cmd: 'recall' });
-        toast('已经把人叫回屏幕右下角');
-      });
-      scope.querySelector('#btn-quit').addEventListener('click', async () => {
-        await save();
-        await bridge.emit('panel-cmd', { cmd: 'quit' });
-      });
       const isCharDragging = bindGridReorder(
         scope.querySelector('.char-cards'),
         '.char-card[data-char]',
