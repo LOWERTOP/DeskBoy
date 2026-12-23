@@ -3,7 +3,7 @@ import { bridge } from '../bridge.js';
 import { loadConfig } from '../config.js';
 import {
   PS, PAGES, registerPageRenderers, registerHelpOpener, reload, render, switchPage,
-  syncActiveChar, syncAutostartFromSystem, saveNow,
+  syncActiveChar, syncAutostartFromSystem, saveNow, captureSaveBaseline,
   setUpdateStatus, setUpdateBusy, handleDownloadDone, cancelHotkeyCapture,
 } from './store.js';
 import { renderActions, renderCalibrator } from './page_actions.js';
@@ -48,6 +48,7 @@ export async function initPanel(container, opts = {}) {
   PS.cfg = loadConfig(text, []);
   syncActiveChar();
   await syncAutostartFromSystem();
+  captureSaveBaseline();
   await render();
   applyDprZoom();
   bridge.on('panel-open', async p => {

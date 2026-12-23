@@ -10,6 +10,7 @@ import {
   resolveAvatarUrl, resolveAvatarUrls
 } from '../character.js';
 import { esc, openModalDialog as _openModal, askText as _askText } from '../shared/modal.js';
+import { snapshotPanelState, diffPanelPatch, applyReminderOps, mergeBaselineWithPatch } from '../shared/save_merge.js';
 
 export { esc };
 
@@ -44,6 +45,7 @@ export const PS = {
   hotkeyHandler: null,
   appliedWaiters: new Map(),
   saveReqSeq: 0,
+  saveBaseline: null,
   panelInitialized: false,
   endHoverPreview: null,
 };
@@ -161,18 +163,26 @@ export async function syncAutostartFromSystem() {
   const actual = await bridge.getAutostart().catch(() => null);
   if (actual !== null && actual !== undefined) PS.cfg.pet.autostart = actual ? 1 : 0;
 }
+// 捕获保存基线：此后 save() 只下发相对基线改动的字段，
+// 面板打开期间桌宠侧的改动不会被旧快照覆盖
+export function captureSaveBaseline() {
+  if (PS.cfg) PS.saveBaseline = snapshotPanelState(PS.cfg, PS.charState);
+}
+
 let reloadChain = Promise.resolve();
 export function reload() {
   // 串行：panel-open 与 characters-changed 并发 reload 时，registry.refresh
   // 会先重置 map，另一路 syncActiveChar 的 get(自定义角色) 会回退大壮刷掉勾选
   const run = async () => {
     try {
+      if (PS.saveTimer) saveNow(); // 防抖待保存的编辑先冲刷，防 reload 回读刷掉未落盘勾选
       await PS.saveChain; // 等在途保存落盘再回读，防读到旧 ini 把刚勾选的动作刷掉
       await PS.registry.refresh();
       const text = await bridge.loadConfig();
       PS.cfg = loadConfig(text, []);
       syncActiveChar();
       await syncAutostartFromSystem();
+      captureSaveBaseline();
     } catch (e) { /* 忽略读取失败 */ }
   };
   reloadChain = reloadChain.then(run, run);
@@ -282,33 +292,12 @@ export function save(opts = {}) {
   const deleteCharId = pendingSaveOpts.deleteCharId;
   pendingSaveOpts = { reminders: false, ring: false, deleteCharId: '' };
 
-  // 调用瞬间快照（数组深拷贝），排队期间后续勾选不污染本次 patch
-  const keep = ['character', 'size', 'scale', 'loop', 'action_order', 'seq', 'follow', 'pin', 'clip',
-    'music', 'remember', 'skin', 'hide_key',
-    'autostart', 'backlight', 'music_peak', 'right_click',
-    'key_log', 'pin_topmost', 'beta_update',
-    'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_enabled', 'shot_key',
-    'summon_menu', 'instances', 'proxy_mode', 'proxy_url', 'char_order',
-    'switch_min', 'switch_max', 'frame_speed', 'sign_phrases'];
-  const pet = {};
-  for (const k of keep) pet[k] = Array.isArray(PS.cfg.pet[k]) ? PS.cfg.pet[k].slice() : PS.cfg.pet[k];
-  const charSnap = PS.charState ? {
-    ...PS.charState,
-    loop: PS.charState.loop.slice(),
-    action_order: PS.charState.action_order.slice(),
-    variant_order: Array.isArray(PS.charState.variant_order) ? PS.charState.variant_order.slice() : undefined
-  } : null;
-  if (charSnap && Array.isArray(charSnap.variant_order) && charSnap.variant_order.length) {
-    pet.variant_order = charSnap.variant_order.slice();
-  }
-  const patch = { pet };
-  if (includeReminders) {
-    patch.reminders = (PS.cfg.reminders || []).map(r => ({ ...r }));
-    patch.nextRemindId = PS.cfg.nextRemindId;
-  }
-  if (includeRing) {
-    patch.ring = (PS.cfg.ring || []).map(it => ({ kind: it.kind, path: it.path, name: it.name || '' }));
-  }
+  // 字段级 patch：只下发相对打开面板时基线真正改动的字段（深拷贝快照），
+  // 面板打开期间桌宠侧改动（滚轮大小、提醒滚动等）不被旧快照覆盖；
+  // 排队期间后续勾选不污染本次 patch，由下一次 save 的 diff 带出
+  const patch = diffPanelPatch(PS.saveBaseline, PS.cfg, PS.charState, {
+    reminders: includeReminders, ring: includeRing,
+  });
   const charSpecSnap = PS.activeChar;
   PS.savePending = true;
   const reqId = 'save' + (++PS.saveReqSeq) + '-' + Date.now();
@@ -319,29 +308,28 @@ export function save(opts = {}) {
         // 避免单向通道导致 2.5s 等待超时误报“保存失败”，也防止服务未运行时丢配置或旧 reminders 覆盖
         const freshText = await bridge.loadConfig();
         const fresh = loadConfig(freshText, []);
-        const charChanged = (patch.pet.character || 'dazhuang') !== (fresh.pet.character || 'dazhuang');
+        const charChanged = !!patch.pet.character
+          && patch.pet.character !== (fresh.pet.character || 'dazhuang');
         for (const k of Object.keys(patch.pet)) {
-          if (charChanged && ['size', 'scale', 'hip', 'loop', 'action_order', 'variant_order', 'skin', 'sock_black', 'action'].includes(k)) {
+          if (charChanged && ['size', 'scale', 'hip', 'loop', 'action_order', 'variant_order', 'skin', 'sock_black', 'action', 'action_dur', 'action_dwell', 'action_weight'].includes(k)) {
             continue;
           }
           if (k in fresh.pet) fresh.pet[k] = Array.isArray(patch.pet[k]) ? patch.pet[k].slice() : patch.pet[k];
         }
         if (deleteCharId && fresh.chars) delete fresh.chars[deleteCharId];
-        if (!charChanged && charSpecSnap && charSnap) {
-          setActiveCharState(fresh, charSpecSnap, {
-            size: charSnap.size,
-            scale: charSnap.scale,
-            hip: charSnap.hip,
-            loop: charSnap.loop,
-            action_order: charSnap.action_order,
-            variant_order: charSnap.variant_order,
-            variant: charSnap.variant,
-            sock_black: charSnap.sock_black
-          });
+        if (!charChanged && charSpecSnap) {
+          // 只把本次真正改动的角色字段写入该角色状态，悬浮窗侧并发改动保留
+          const charPatch = {};
+          for (const k of ['size', 'scale', 'hip', 'loop', 'action_order', 'variant_order',
+            'sock_black', 'action_dur', 'action_dwell', 'action_weight']) {
+            if (k in patch.pet) charPatch[k] = patch.pet[k];
+          }
+          if ('skin' in patch.pet) charPatch.variant = patch.pet.skin;
+          if (Object.keys(charPatch).length) setActiveCharState(fresh, charSpecSnap, charPatch);
         }
         if (includeReminders) {
-          fresh.reminders = patch.reminders.map(r => ({ ...r }));
-          fresh.nextRemindId = patch.nextRemindId;
+          fresh.reminders = applyReminderOps(fresh.reminders, patch.reminderOps);
+          fresh.nextRemindId = Math.max(fresh.nextRemindId || 0, patch.nextRemindId || 0);
         }
         if (includeRing) {
           fresh.ring = patch.ring.map(it => ({ ...it }));
@@ -352,13 +340,18 @@ export function save(opts = {}) {
         }
         PS.cfg = fresh;
         syncActiveChar();
+        captureSaveBaseline();
         await bridge.emit('panel-cmd', { cmd: 'reload', reqId }).catch(() => {});
         return;
       }
       const wait = waitApplied(reqId);
       await bridge.emit('panel-cmd', { cmd: 'apply', patch, reqId });
       const ok = await wait;
-      if (!ok) toast('保存未确认：桌宠窗口无响应，设置可能未生效');
+      if (ok) {
+        PS.saveBaseline = mergeBaselineWithPatch(PS.saveBaseline, patch, PS.cfg, PS.charState);
+      } else {
+        toast('保存未确认：桌宠窗口无响应，设置可能未生效');
+      }
     } catch (e) {
       toast('保存失败：' + e);
     }

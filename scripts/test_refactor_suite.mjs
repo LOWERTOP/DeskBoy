@@ -1385,8 +1385,9 @@ await test('回归测试：安卓物理防上飞与防卡死、设置实时预�
   // Unified size sync between Home and Settings
   assert.ok(mainKt.includes('iniSet(next, charSec, "size", value)') && mainKt.includes('iniRemove(next, charSec, "scale")'),
     'MainActivity 首页大小滑块应统一读写当前角色的 size 键并清理旧 scale');
-  assert.ok(storeJs.includes("'character', 'size', 'scale'") && storeJs.includes('size: charSnap.size'),
-    'panel/store.js 在安卓端必须持久化并同步当前角色的 size');
+  const mergeJs = fs.readFileSync(path.join(root, 'src/js/shared/save_merge.js'), 'utf8');
+  assert.ok(mergeJs.includes("'character', 'size', 'scale'") && storeJs.includes('diffPanelPatch(PS.saveBaseline'),
+    'panel/store.js 在安卓端必须字段级持久化并同步当前角色的 size');
 
   // Mobile-tailored UI: hide ring menu & calibrator, enable action delete & ZIP import/export
   assert.ok(storeJs.includes("!(bridge.isAndroid() && k === 'calibrator')") && storeJs.includes("bridge.isAndroid() ? 'look' : 'calibrator'"),
@@ -1525,9 +1526,10 @@ await test('回归测试：store 透传角色/皮肤排序、切换角色后不�
   const engSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
   const rsSrc = fs.readFileSync(path.join(root, 'src-tauri/src/lib.rs'), 'utf8');
 
-  assert.ok(storeSrc.includes("'char_order'"), 'store.js keep 列表缺少 char_order');
-  assert.ok(storeSrc.includes('pet.variant_order = charSnap.variant_order.slice();'), 'store.js 未在桌面端 patch 透传 variant_order');
-  assert.ok(storeSrc.includes('variant_order: charSnap.variant_order,'), 'store.js 未在安卓端保存 variant_order');
+  const mergeSrc2 = fs.readFileSync(path.join(root, 'src/js/shared/save_merge.js'), 'utf8');
+  assert.ok(mergeSrc2.includes("'char_order'") && mergeSrc2.includes("'variant_order'"),
+    'PANEL_PET_FIELDS 缺少 char_order/variant_order');
+  assert.ok(storeSrc.includes('diffPanelPatch(PS.saveBaseline'), 'store.js 未走字段级 patch 透传排序');
 
   assert.ok(mainSrc.includes('if (!engine._dragPadDeferred && !engine._reloadResizeDeferred && engine._stageRendered)'),
     'pet/main.js 在延迟提交/未渲染期间不应将 rendered 置为 true');
@@ -1828,14 +1830,16 @@ await test('Dev.37: store.js 保留全局切换/播放/常驻标牌，任务栏�
   const mainSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/main.js'), 'utf8');
   const { loadConfig, serializeConfig } = await import('../src/js/config.js');
 
-  // 1) store.js keep 白名单必须包含 switch_min / switch_max / frame_speed / sign_phrases
-  const keepMatch = storeSrc.match(/const keep = \[([\s\S]*?)\];/);
-  assert.ok(keepMatch, 'store.js 缺少 keep 数组');
-  for (const key of ['switch_min', 'switch_max', 'frame_speed', 'sign_phrases']) {
-    assert.ok(keepMatch[1].includes(`'${key}'`), `store.js keep 白名单缺少 ${key}`);
+  // 1) 面板字段级 patch：PANEL_PET_FIELDS 必须包含全局切换/播放/标牌字段，
+  //    且 save() 走 diffPanelPatch 只下发改动字段（不再全量快照覆盖桌宠侧）
+  const mergeSrc = fs.readFileSync(path.join(root, 'src/js/shared/save_merge.js'), 'utf8');
+  const fieldsMatch = mergeSrc.match(/PANEL_PET_FIELDS = \[([\s\S]*?)\];/);
+  assert.ok(fieldsMatch, 'save_merge.js 缺少 PANEL_PET_FIELDS');
+  for (const key of ['switch_min', 'switch_max', 'frame_speed', 'sign_phrases', 'action_dur']) {
+    assert.ok(fieldsMatch[1].includes(`'${key}'`), `PANEL_PET_FIELDS 缺少 ${key}`);
   }
-  // 模拟 save() 拷贝 keep 键 -> serialize -> reload 完整往返
-  const keepKeys = [...keepMatch[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
+  assert.ok(storeSrc.includes('diffPanelPatch(PS.saveBaseline'), 'store.js save() 必须走字段级 diff');
+  const keepKeys = [...fieldsMatch[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
   const cfg = loadConfig('[pet]\nver = 8\n', ['glance']);
   cfg.pet.switch_min = 4;
   cfg.pet.switch_max = 12;

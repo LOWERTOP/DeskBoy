@@ -8,6 +8,7 @@ import { setHidden, reportInstState, recordInstState, dockPetForPanel, layoutNow
 import { openRing, closeRing, updateRingCursor, syncDragSpinPad, finishRingDrag } from './ring.js';
 import { exitPeek, maybeSnapEdge, updatePeek, onFolderNew, onSummon, updateCollide, onPointerDown, onPointerMove, pollDragCursor, onPointerUp, abortDrag, cancelHold, watchViewport, updatePhysics } from './physics.js';
 import { onKey, onVolume, onAudio, stopMusic, onClip, endRemind, updateThrowMirror, throwGuardActive, updateRemind } from './reactions.js';
+import { applyReminderOps } from '../shared/save_merge.js';
 
 engine._onDragSpinPadSync = () => syncDragSpinPad(true);
 // 桌面端常驻拖拽旋转留白：抓起/松手不再动态扩缩 Win32 窗口和偏移画布原点，
@@ -911,7 +912,7 @@ export async function onPanelCmd(p) {
 
         if (patch.pet) {
           for (const k of Object.keys(patch.pet)) {
-            if (charChanged && ['size', 'scale', 'hip', 'loop', 'action_order', 'variant_order', 'skin', 'sock_black', 'action'].includes(k)) {
+            if (charChanged && ['size', 'scale', 'hip', 'loop', 'action_order', 'variant_order', 'skin', 'sock_black', 'action', 'action_dur', 'action_dwell', 'action_weight'].includes(k)) {
               continue;
             }
             if (k in S.cfg.pet) S.cfg.pet[k] = patch.pet[k];
@@ -934,8 +935,10 @@ export async function onPanelCmd(p) {
           if ('sock_black' in patch.pet) charPatch.sock_black = patch.pet.sock_black;
           setActiveCharState(S.cfg, nextSpec, charPatch);
         }
-        if (Array.isArray(patch.reminders)) S.cfg.reminders = patch.reminders;
-        if (patch.nextRemindId) S.cfg.nextRemindId = patch.nextRemindId;
+        // 提醒按 id 合并：面板打开期间到期滚动/删除的条目不被旧列表覆盖
+        if (patch.reminderOps) S.cfg.reminders = applyReminderOps(S.cfg.reminders, patch.reminderOps);
+        else if (Array.isArray(patch.reminders)) S.cfg.reminders = patch.reminders;
+        if (patch.nextRemindId) S.cfg.nextRemindId = Math.max(S.cfg.nextRemindId || 0, patch.nextRemindId);
         if (Array.isArray(patch.ring)) S.cfg.ring = patch.ring.slice(0, 8);
         if (S.remind && (charChanged || !S.cfg.reminders.some(r => r.id === S.remind.id))) {
           endRemind(false);

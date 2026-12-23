@@ -302,7 +302,13 @@ export async function saveAllChanges({ manual = false, silent = false } = {}) {
 
         if (isDesktopWritable()) {
           if (!CS.curSpec.installed && !CS.curSpec.builtin && !manual) {
-            try { localStorage.setItem('deskboy.calibrator.draft.' + CS.curSessionKey, manifestJson); } catch (_) {}
+            // 草稿写入失败（配额满/存储异常）必须抛错标保存失败，
+            // 不能吞错后把 lastSaved/savedDraft 标成已保存误导用户
+            try {
+              localStorage.setItem('deskboy.calibrator.draft.' + CS.curSessionKey, manifestJson);
+            } catch (e) {
+              throw new Error('草稿保存失败（本地存储不可用或空间不足）：' + (e && e.message ? e.message : e));
+            }
             for (const item of editedAssets.values()) if (item) item.savedDraft = true;
             CS.lastSavedManifestJson = manifestJson;
             updateSaveUI();
@@ -479,7 +485,9 @@ export async function saveAllChanges({ manual = false, silent = false } = {}) {
         } else {
           try {
             localStorage.setItem('deskboy.calibrator.draft.' + CS.curSessionKey, manifestJson);
-          } catch (_) {}
+          } catch (e) {
+            throw new Error('草稿保存失败（本地存储不可用或空间不足）：' + (e && e.message ? e.message : e));
+          }
           for (const item of editedAssets.values()) if (item) item.savedDraft = true;
           CS.lastSavedManifestJson = manifestJson;
           updateExportBox();
