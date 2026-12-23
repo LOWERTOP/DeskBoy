@@ -223,25 +223,26 @@ await test('src/ 与 android/app/src/main/assets/pet/ 镜像完全一致', () =>
   assert.equal(res.status, 0, `Android 镜像存在差异:\n${res.stdout}`);
 });
 
-// 10. Release CI 规则校验：双构建只传草稿、不自标 Latest；
-// 双构建成功且四资产齐全后由 release-finalize 统一转正式标 Latest，防半成品。
-await test('CI 发布链：草稿上传 + finalize 转正，Android 标签无签名失败', () => {
+// 10. Release CI 规则校验：Windows 构建只传草稿、不自标 Latest；
+// 构建成功且三资产齐全后由 release-finalize 统一转正式标 Latest，防半成品。
+// Android 仅手动构建自测，不随标签发版、不上传 Release。
+await test('CI 发布链：草稿上传 + finalize 转正，Android 仅手动构建', () => {
   const read = f => fs.readFileSync(path.join(root, '.github/workflows', f), 'utf8');
-  for (const f of ['build-windows.yml', 'build-android.yml']) {
-    const yml = read(f);
-    assert.ok(yml.includes('gh release create "$TAG" --draft'), `${f} 应创建草稿 Release`);
-    assert.ok(!yml.includes('--latest'), `${f} 不得自行标 Latest`);
-    assert.ok(!yml.includes('--draft=false'), `${f} 不得自行转正式`);
-  }
+  const win = read('build-windows.yml');
+  assert.ok(win.includes('gh release create "$TAG" --draft'), 'build-windows.yml 应创建草稿 Release');
+  assert.ok(!win.includes('--latest'), 'build-windows.yml 不得自行标 Latest');
+  assert.ok(!win.includes('--draft=false'), 'build-windows.yml 不得自行转正式');
   const fin = read('release-finalize.yml');
-  for (const name of ['DaZhuang.exe', 'DaZhuang-Setup.exe', 'DaZhuang-Portable.zip', 'DaZhuang.apk']) {
+  for (const name of ['DaZhuang.exe', 'DaZhuang-Setup.exe', 'DaZhuang-Portable.zip']) {
     assert.ok(fin.includes(name), `release-finalize.yml 应校验资产 ${name}`);
   }
+  assert.ok(!fin.includes('DaZhuang.apk'), 'release-finalize.yml 不得再等 APK');
   assert.ok(fin.includes('--draft=false') && fin.includes('--latest'),
     'release-finalize.yml 应负责转正式并标 Latest');
   const android = read('build-android.yml');
-  assert.ok(android.includes('refusing to publish a debug APK'),
-    'build-android.yml 标签构建无签名应直接失败');
+  assert.ok(android.includes('workflow_dispatch'), 'build-android.yml 应保留手动触发');
+  assert.ok(!/push:\s*\n\s*tags:/.test(android), 'build-android.yml 不得随标签触发');
+  assert.ok(!android.includes('gh release'), 'build-android.yml 不得上传 Release');
   const ci = read('ci.yml');
   assert.ok(ci.includes('npm run lint') && ci.includes('npm test') && ci.includes('verify_version'),
     'ci.yml 应跑 lint/test/verify_version');
@@ -1297,12 +1298,12 @@ await test('回归测试：切换角色直接落位，绝不触发自由落体�
     'pet/seat.js 刚切换角色后的首次落座应直接 moveWindow 落位，不播滑行或翻滚');
 });
 
-// 33. 回归测试（CI 必须随 v* tag 同步自动构建安卓 APK 并校验安卓版本号与镜像一致性）
-await test('回归测试：build-android.yml 随 v* tag 同步自动构建且 build-windows.yml 不跳过安卓校验', async () => {
+// 33. 回归测试（Android 仅手动构建自测、不随标签发版；Windows 构建不跳过安卓镜像校验）
+await test('回归测试：build-android.yml 仅手动触发且 build-windows.yml 不跳过安卓校验', async () => {
   const andYml = fs.readFileSync(path.join(root, '.github/workflows/build-android.yml'), 'utf8');
   const winYml = fs.readFileSync(path.join(root, '.github/workflows/build-windows.yml'), 'utf8');
-  assert.ok(/on:\s*\n\s*push:\s*\n\s*tags:\s*\n\s*-\s*'v\*'/.test(andYml),
-    'build-android.yml 必须监听 push tags v* 同步自动构建安卓 APK');
+  assert.ok(andYml.includes('workflow_dispatch') && !/push:\s*\n\s*tags:/.test(andYml),
+    'build-android.yml 只能手动触发，不得随标签自动构建');
   assert.ok(!winYml.includes('SKIP_ANDROID_MIRROR'),
     'build-windows.yml 不得跳过安卓镜像与版本号一致性校验');
 });
