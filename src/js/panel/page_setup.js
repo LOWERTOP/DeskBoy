@@ -13,7 +13,17 @@ export function renderSetup() {
       const p = PS.cfg.pet;
       const v = bridge.version();
       return `
-      ${mobile ? '' : `
+      ${mobile ? `
+      <div class="section setting-group">
+        <div class="section-title">桌宠设置</div>
+        <div class="grid2">
+          <div class="row"><div class="grow"><div class="label">顺序播放</div></div>${switchHtml(!!p.seq, 'seq')}</div>
+          <div class="row"><div class="grow"><div class="label">长按面板</div></div>${switchHtml(p.right_click !== 0, 'right_click')}</div>
+          <div class="row"><div class="grow"><div class="label">剪贴板</div></div>${switchHtml(!!p.clip, 'clip')}</div>
+          <div class="row"><div class="grow"><div class="label">听歌检测</div></div>${switchHtml(!!p.music, 'music')}</div>
+          <div class="row"><div class="grow"><div class="label">记住位置</div></div>${switchHtml(!!p.remember, 'remember')}</div>
+        </div>
+      </div>` : `
       <div class="section setting-group">
         <div class="section-title">交互与显示</div>
         <div class="row"><div class="grow"><div class="label">右键菜单</div><div class="desc">右键角色打开本设置面板</div></div>${switchHtml(p.right_click !== 0, 'right_click')}</div>

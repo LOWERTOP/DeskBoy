@@ -1,8 +1,8 @@
 // 设置面板：外观、角色与皮肤变体
 import { bridge } from '../bridge.js';
-import { getActiveCharState, setActiveCharState } from '../config.js';
+import { getActiveCharState, setActiveCharState, actionLabelFor, fmtDuration } from '../config.js';
 import { resolveAssetUrls, resolveAvatarUrls } from '../character.js';
-import { PS, esc, openModalDialog, askText, syncActiveChar, reload, toast, saveNow, render, scaleRow, bindScaleRow } from './store.js';
+import { PS, esc, openModalDialog, askText, syncActiveChar, reload, toast, save, saveNow, render, scaleRow, bindScaleRow } from './store.js';
 import { validateRemoteCharacterUrl, fetchRemoteCharacterPackage, installRemoteCharacterPackage } from '../shared/remote_import.js';
 
 // ---------------- 外观 ----------------
@@ -95,7 +95,22 @@ export function renderLook() {
   const variants = sortBySavedOrder(rawVariants, PS.charState && PS.charState.variant_order, v => v.id);
   return {
     html() {
+      const st = PS.cfg.stat;
       return `
+      <div class="section">
+        <div class="section-title">陪伴概览</div>
+        <div class="kv kv-compact">
+          <div class="box"><div class="k">当前动作</div><div class="v">${esc(actionLabelFor(PS.activeChar, PS.charState.action || PS.activeChar.defaultAction))}</div></div>
+          <div class="box"><div class="k">今日陪伴</div><div class="v">${fmtDuration(st.secs || 0)}</div></div>
+          <div class="box"><div class="k">摸头次数</div><div class="v">${st.touch | 0}</div></div>
+          <div class="box"><div class="k">敲键次数</div><div class="v">${st.keys | 0}</div></div>
+        </div>
+        <div class="btn-row" style="margin-top:8px">
+          <button class="btn" id="btn-hide">隐藏桌宠</button>
+          <button class="btn" id="btn-recall">把大壮叫回来</button>
+          <button class="btn danger" id="btn-quit">退出程序</button>
+        </div>
+      </div>
       <div class="section">
         <div class="section-title">角色${chars.length > 1 ? '<span class="drag-hint">（可拖动调整顺序）</span>' : ''}</div>
         <div class="char-cards">
@@ -136,7 +151,7 @@ export function renderLook() {
         <div class="section-title">大小</div>
         ${scaleRow('look-scale')}
         <div class="hint">${bridge.isAndroid()
-          ? '与首页大小实时同步，每个角色独立记忆大小。'
+          ? '与 APP 首页大小实时同步，每个角色独立记忆大小。'
           : '也可以在桌宠上按住 Ctrl 滚动鼠标滚轮缩放（每个角色独立记忆大小）。'}</div>
       </div>
       ${variants.length > 1 || isDazhuang ? `
@@ -175,6 +190,18 @@ export function renderLook() {
       `;
     },
     bind(scope) {
+      scope.querySelector('#btn-hide').addEventListener('click', async () => {
+        await bridge.emit('panel-cmd', { cmd: 'set-hidden', hidden: true });
+        toast(PS.embedded ? '已隐藏，可在 APP 首页重新显示' : `已隐藏，按快捷键 ${PS.cfg.pet.hide_key || 'Ctrl+Alt+H'} 唤回`);
+      });
+      scope.querySelector('#btn-recall').addEventListener('click', async () => {
+        await bridge.emit('panel-cmd', { cmd: 'recall' });
+        toast('已经把人叫回屏幕右下角');
+      });
+      scope.querySelector('#btn-quit').addEventListener('click', async () => {
+        await save();
+        await bridge.emit('panel-cmd', { cmd: 'quit' });
+      });
       const isCharDragging = bindGridReorder(
         scope.querySelector('.char-cards'),
         '.char-card[data-char]',

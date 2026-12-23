@@ -229,6 +229,21 @@ body.panel-page {
 .kv .box .v { font-size: 15px; font-weight: 700; margin-top: 2px; }
 .kv .box .k { font-size: 11px; color: rgb(var(--ink-2)); }
 
+/* 外观页顶部陪伴概览：单行四格紧凑排布，占比压到原来约一半 */
+.kv-compact {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.kv-compact .box { padding: 6px 8px; border-radius: 10px; min-width: 0; }
+.kv-compact .box .k { font-size: 10.5px; white-space: nowrap; }
+.kv-compact .box .v {
+  font-size: 13px;
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .switch {
   position: relative;
   width: 38px;
@@ -350,7 +365,7 @@ textarea.input {
   accent-color: rgb(var(--brand));
 }
 
-/* 首页固定配置区：紧凑两列，窄屏自动降为一列，任何屏幕都不会横向溢出 */
+/* 安卓设置页开关区：紧凑两列，窄屏自动降为一列，任何屏幕都不会横向溢出 */
 .grid2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -771,6 +786,8 @@ body.panel-page .toast { bottom: 54px; }
   .kv { gap: 6px; }
   .kv .box { padding: 8px 10px; }
   .kv .box .v { font-size: 14px; }
+  .kv-compact .box { padding: 6px 6px; }
+  .kv-compact .box .v { font-size: 12.5px; }
 
   .row {
     padding: 10px 12px;

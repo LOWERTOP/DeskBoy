@@ -1,6 +1,6 @@
 // 角色助手：动作列表拖拽排序、属性弹窗、JSON 弹窗与窗格分割线
 import { bridge } from '../bridge.js';
-import { BUILTIN_DAZHUANG, BINDING_SLOTS, resolveAssetUrls } from '../character.js';
+import { BUILTIN_DAZHUANG, BINDING_SLOTS, deriveBuiltinBarefootBaseActions, resolveAssetUrls } from '../character.js';
 import { computeAutoFit } from '../matting.js';
 import { resolveFrameCoordIdx } from '../shared/frame_layout.js';
 import { CS, assetKey, clamp, currentVariantLabel, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, effectiveProjectile, ensureWritableFrameParams, escHtml, frameMatteMap, isMultiVariantSpec, pendingRawBlobs, registry, sanitizeId, sessionChars, setBlobMapUrl, setToast, syncSkinFramesDelete, syncSkinFramesSwap, variantOverride , $ } from './state.js';
@@ -159,7 +159,10 @@ export function renderActionList() {
         <button type="button" data-move="1" title="下移"${idx === total - 1 ? ' disabled' : ''}>↓</button>
         <button type="button" data-move="bottom" title="置底"${idx === total - 1 ? ' disabled' : ''}>⤓</button>
       </div>` : ''}`;
-    bindThumbFallback(item.querySelector('img'), thumbUrls, CS.curSpec, f0.file);
+    const thumbImg = item.querySelector('img');
+    // 缩略图本身默认可拖，会劫持整行拖拽排序变成拖图片；关掉后拖任意位置都是拖整行
+    if (thumbImg) thumbImg.draggable = false;
+    bindThumbFallback(thumbImg, thumbUrls, CS.curSpec, f0.file);
     item.onclick = () => selectAction(act.id);
     item.oncontextmenu = ev => {
       ev.preventDefault();
@@ -767,25 +770,9 @@ export function openActionPropsModal() {
 
 export async function addBase3ActionsFromBarefoot() {
   if (!CS.curSpec) return;
-  const defs = [
-    {
-      id: 'struggle', label: '拎起拖拽', slot: 'drag', file: 'actions/base_struggle.webp',
-      src: 'assets/summer/S_barefoot/struggle.webp', w: 391, h: 441,
-      ax: 193, ay: 334, s: 1.2, grabPoint: { x: 192, y: 14 }, effects: {}
-    },
-    {
-      id: 'fall', label: '抛出飞行', slot: 'throwFly', file: 'actions/base_fall.webp',
-      src: 'assets/summer/S_barefoot/fall.webp', w: 297, h: 520,
-      ax: 160, ay: 352, s: 1.2, grabPoint: null,
-      effects: { microMotion: { enabled: true, box: [0.216, 0.689, 0.668, 1.0], angle: 0, mode: 'sway', amp: 6, period: 3 } }
-    },
-    {
-      id: 'tumble', label: '落地翻滚', slot: 'throwLand', file: 'actions/base_tumble.webp',
-      src: 'assets/summer/S_barefoot/tumble.webp', w: 472, h: 221,
-      ax: 222, ay: 164, s: 1.24, grabPoint: null,
-      effects: { microMotion: { enabled: true, box: [0.0, 0.0, 0.41, 1.0], angle: 0, mode: 'nod', amp: 6, period: 3 } }
-    }
-  ];
+  // 三基础动作直接读取当前内置角色「白内 · 光脚」版的动作数据
+  // （含微动等全部参数），不再另行内置一份硬编码参数
+  const defs = deriveBuiltinBarefootBaseActions();
   const addedLabels = [];
   const usedIds = new Set(CS.curSpec.actions.map(a => String(a.id || '').toLowerCase()));
   if (!(CS.curSpec.blobMap instanceof Map)) CS.curSpec.blobMap = new Map();
@@ -793,46 +780,44 @@ export async function addBase3ActionsFromBarefoot() {
   const cv = CS.curSpec.canvas || { width: 600, height: 712, anchorX: 284, anchorY: 496, headTopY: 125, feetY: 605 };
   let minX = 0, minY = 0, maxX = cv.width, maxY = cv.height;
   for (const d of defs) {
-    const resp = await fetch(d.src).catch(() => null);
-    if (!resp || !resp.ok) {
-      setToast(`读取内置素材失败：${d.src}`, true);
-      continue;
-    }
-    const bytes = new Uint8Array(await resp.arrayBuffer());
-    let aid = d.id;
+    const act = JSON.parse(JSON.stringify(d.action));
+    let aid = act.id;
     let k = 2;
-    while (usedIds.has(aid.toLowerCase())) aid = `${d.id}_${k++}`;
+    while (usedIds.has(aid.toLowerCase())) aid = `${act.id}_${k++}`;
+    let ok = true;
+    for (let fi = 0; fi < act.frames.length; fi++) {
+      const src = d.frameSrcs[fi] || d.src;
+      const resp = await fetch(src).catch(() => null);
+      if (!resp || !resp.ok) {
+        setToast(`读取内置素材失败：${src}`, true);
+        ok = false;
+        break;
+      }
+      const bytes = new Uint8Array(await resp.arrayBuffer());
+      const ext = (String(act.frames[fi].file).split('.').pop() || 'webp').toLowerCase();
+      const file = fi === 0 ? `actions/base_${act.id}.${ext}` : `actions/base_${act.id}_${fi + 1}.${ext}`;
+      act.frames[fi].file = file;
+      const url = URL.createObjectURL(new Blob([bytes], { type: 'image/webp' }));
+      setBlobMapUrl(CS.curSpec.blobMap, [file, file.toLowerCase()], url);
+      if (CS.curSpec.rawFileMap instanceof Map) CS.curSpec.rawFileMap.set(file, bytes);
+      if (CS.curSpec.installed || CS.curSpec.builtin) pendingRawBlobs.set(file, bytes);
+    }
+    if (!ok) continue;
     usedIds.add(aid.toLowerCase());
-    const url = URL.createObjectURL(new Blob([bytes], { type: 'image/webp' }));
-    setBlobMapUrl(CS.curSpec.blobMap, [d.file, d.file.toLowerCase()], url);
-    if (CS.curSpec.rawFileMap instanceof Map) CS.curSpec.rawFileMap.set(d.file, bytes);
-    if (CS.curSpec.installed || CS.curSpec.builtin) pendingRawBlobs.set(d.file, bytes);
-    const x0 = cv.anchorX - d.ax * d.s;
-    const y0 = cv.anchorY - d.ay * d.s;
-    const x1 = x0 + d.w * d.s;
-    const y1 = y0 + d.h * d.s;
+    act.id = aid;
+    const f0 = act.frames[0];
+    const x0 = cv.anchorX - f0.ax * f0.s;
+    const y0 = cv.anchorY - f0.ay * f0.s;
+    const x1 = x0 + d.w * f0.s;
+    const y1 = y0 + d.h * f0.s;
     if (x0 < minX) minX = x0;
     if (y0 < minY) minY = y0;
     if (x1 > maxX) maxX = x1;
     if (y1 > maxY) maxY = y1;
-    const act = {
-      id: aid,
-      label: d.label,
-      category: 'trigger',
-      playback: 'loop',
-      frameDur: 0.24,
-      dwell: [8, 18],
-      frames: [{ file: d.file, ax: d.ax, ay: d.ay, s: d.s, dur: null }],
-      grabPoint: d.grabPoint,
-      blink: { mode: 'off' },
-      projectile: null,
-      effects: JSON.parse(JSON.stringify(d.effects)),
-      userEdited: true
-    };
     CS.curSpec.actions.push(act);
     CS.curSpec.actionMap.set(aid, act);
     CS.curSpec.bindings[d.slot] = aid;
-    addedLabels.push(d.label);
+    addedLabels.push(act.label);
   }
   if (!addedLabels.length) return;
   // 若目标角色画布过小（如旧版 600×600），安全扩展四边并同步平移锚点，避免新增动作被裁切
@@ -858,7 +843,7 @@ export async function addBase3ActionsFromBarefoot() {
   drawEditor();
   drawPreviews();
   markDirtyAndScheduleAutoSave();
-  setToast(`已添加基础动作：${addedLabels.join('、')}（清凉·光脚形象）${expandedNote}`);
+  setToast(`已添加基础动作：${addedLabels.join('、')}（白内·光脚形象）${expandedNote}`);
 }
 
 export function wireActionPropsAndJsonUI() {

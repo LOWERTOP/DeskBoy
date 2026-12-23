@@ -39,9 +39,8 @@ src/
     │
     ├── panel/                   # 【设置面板域】（src/js/panel.js 为兼容入口，支持独立窗口 & Android 嵌入）
     │   ├── store.js             # 面板共享状态 PS、防抖串行保存队列、更新器状态机、热键捕获
-    │   ├── page_home.js         # 首页
     │   ├── page_actions.js      # 动作开关/顺序/编辑弹窗/角色助手入口
-    │   ├── page_look.js         # 外观/角色/皮肤变体切换
+    │   ├── page_look.js         # 外观（顶部合并陪伴概览与快捷操作）/角色/皮肤变体切换
     │   ├── page_remind.js       # 提醒管理
     │   ├── page_ring.js         # 圆环快捷菜单配置
     │   ├── page_setup.js        # 系统设置、全局快捷键、多只大壮、自动更新

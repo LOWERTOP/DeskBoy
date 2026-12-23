@@ -15,7 +15,7 @@ export const STRUGGLE_GRAB_BY_SKIN = {
   summer_white_inner: { x: 101, y: 84 },
   summer_barefoot: { x: 192, y: 14 }
 };
-// 按皮肤覆盖落位锚点：清凉系 struggle 为正面直立姿态，裆部下缘与正装/背心斜身姿态不同
+// 按皮肤覆盖落位锚点：短裤/白袜/白内系 struggle 为正面直立姿态，裆部下缘与正装/背心斜身姿态不同
 export const POSE_LAYOUT_BY_SKIN = {
   struggle: {
     std_black: { ax: 171, ay: 293, s: 1.26 },
@@ -33,7 +33,7 @@ export const HIP_RATIO = POSE_CANVAS.anchorY / POSE_CANVAS.H;
 export const DEFAULT_SCALE = 0.3;
 export const SCALE_MIN = 0.005;
 export const SCALE_MAX = 4.0;
-// 统一绝对显示大小（数值 5 ~ 150，默认 30，无百分号）：
+// 统一绝对显示大小（数值 10 ~ 150，默认 30，无百分号）：
 // - 以 Win10 标准任务栏高度（40 逻辑像素）为基准：10 = 1 倍任务栏（40px），即每 1 单位 = 4 逻辑像素；
 // - 以角色默认动作的实际有效（非透明）像素高度为尺子，彻底与素材分辨率（500px/768px/2K/4K）和透明留白解耦；
 // - 有效宽度安全上限 768px，防止超宽横躺角色被拉出过宽窗口。
@@ -197,9 +197,9 @@ export const ONESHOT = ['laugh', 'surprise', 'yawn', 'stretch'];
 export const SKINS = [
   ['std_black', '正装 · 黑袜'], ['std_white', '正装 · 白袜'],
   ['vest_black', '背心 · 黑袜'], ['vest_white', '背心 · 白袜'],
-  ['summer_black_socks', '清凉 · 黑袜'], ['summer_white_socks', '清凉 · 白袜'],
-  ['summer_black_inner', '清凉 · 黑内'], ['summer_white_inner', '清凉 · 白内'],
-  ['summer_barefoot', '清凉 · 光脚']
+  ['summer_black_socks', '短裤 · 黑袜'], ['summer_white_socks', '短裤 · 白袜'],
+  ['summer_black_inner', '白袜 · 黑内'], ['summer_white_inner', '白袜 · 白内'],
+  ['summer_barefoot', '白内 · 光脚']
 ];
 export const SKIN_DIRS = {
   std_black: 'standard/black_socks',

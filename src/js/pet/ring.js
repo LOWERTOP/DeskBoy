@@ -106,7 +106,7 @@ export function resolveRing() {
   const r = S.ring;
   closeRing();
   if (!r) return;
-  if (r.active === -2) { bridge.openPanel('home'); return; }
+  if (r.active === -2) { bridge.openPanel('look'); return; }
   if (r.active < 0) return;
   const it = r.items[r.active];
   if (!it) return;

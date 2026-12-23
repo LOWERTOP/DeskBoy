@@ -1211,7 +1211,8 @@
     "anchorX": 300,
     "anchorY": 480,
     "headTopY": 80,
-    "feetY": 540
+    "feetY": 540,
+    "effectiveH": 1258
   },
   "defaultAction": "character_001",
   "defaultLoop": [

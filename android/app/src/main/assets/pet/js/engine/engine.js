@@ -621,9 +621,15 @@ export class Engine {
       this.actionFrames.set(act.id, compiledFrames);
     }
 
-    // 测量默认动作的实际有效（非透明）像素高度与宽度作为绝对大小标尺（10 = 40px Win10 任务栏高度）
+    // 绝对大小标尺（10 = 40px Win10 任务栏高度）：清单声明了冻结参考高度
+    // canvas.effectiveH 时以它为准；未声明的旧角色才实测默认动作当前非透明
+    // 包围盒。实测值含默认动作当前显示尺寸 s，调 s 时标尺同步涨缩会把桌宠
+    // 大小变化抵消掉（默认待机调尺寸桌宠不变），故新角色/角色助手保存时盖章冻结。
+    const declaredEffH = Number(charSpec.canvas && charSpec.canvas.effectiveH);
+    const hasDeclaredEff = Number.isFinite(declaredEffH) && declaredEffH > 0;
     const defActId = this.defaultActionId();
-    const defCanvas = this.sprites.get(defActId) || this.sprites.values().next().value || null;
+    const defCanvas = hasDeclaredEff ? null
+      : (this.sprites.get(defActId) || this.sprites.values().next().value || null);
     let measuredH = 0, measuredW = 0;
     if (defCanvas && defCanvas.width > 0 && defCanvas.height > 0) {
       try {
@@ -671,7 +677,7 @@ export class Engine {
     this.resize(false, !!opts.deferResize);
     this._dirty = true;
     const firstLoopAct = () => {
-      const enabled = (this.loopOrder || []).filter(k => this.hasAction(k));
+      const enabled = (this.loopOrder || []).filter(k => this.hasAction(k) && !this.isInteractionBound(k));
       return enabled.length ? enabled[0] : this.defaultActionId();
     };
     if (kept) {
@@ -753,6 +759,16 @@ export class Engine {
     if (target && this.hasAction(target)) return target;
     if (slot === 'default') return this.defaultActionId();
     return null;
+  }
+
+  // 交互专属动作：绑定到抓起/抛飞/落地/投掷槽位的动作只能由交互触发，
+  // 自动轮换（dwell 到期）不得抽中——否则没人碰它也会自己播落地/挣扎动画。
+  // 按绑定槽位判定而非 category：自定义角色把这类动作误标 idle/oneshot、
+  // 或用户在动作页勾选了它们参与循环时，同样排除；手动预览与交互触发不受影响。
+  isInteractionBound(key) {
+    if (!key) return false;
+    return ['drag', 'throwFly', 'throwLand', 'remindThrow']
+      .some(slot => this.resolveBinding(slot) === key);
   }
 
   _buildSig() {
@@ -1409,16 +1425,25 @@ export class Engine {
     return true;
   }
 
-  setAction(key, now = nowSec(), opts = {}) {
-    if (!this.hasAction(key)) return false;
+  // 停留区间唯一口径：单动作覆盖 > 全局切换间隔 > 动作自带 dwell。
+  // 启动恢复动作、切换角色/皮肤后手动设 dwellUntil 的地方也必须走这里，
+  // 不能直接读 meta.dwell，否则首个动作不跟随全局/覆盖设置。
+  dwellRangeFor(key) {
     const meta = this.getActionMeta(key);
     const dwellOv = this.actionDwellOverrides && this.actionDwellOverrides[key];
     const hasDwellOv = Array.isArray(dwellOv) && dwellOv.length >= 2
       && Number.isFinite(dwellOv[0]) && Number.isFinite(dwellOv[1]) && dwellOv[0] > 0;
     const hasGlobalSwitch = Number.isFinite(this.globalSwitchMin) && Number.isFinite(this.globalSwitchMax) && this.globalSwitchMin > 0;
-    const dwellRange = hasDwellOv
+    const range = hasDwellOv
       ? dwellOv
       : (hasGlobalSwitch ? [this.globalSwitchMin, Math.max(this.globalSwitchMin, this.globalSwitchMax)] : ((meta && meta.dwell) || DWELL));
+    return { range, hasDwellOv, hasGlobalSwitch };
+  }
+
+  setAction(key, now = nowSec(), opts = {}) {
+    if (!this.hasAction(key)) return false;
+    const meta = this.getActionMeta(key);
+    const { range: dwellRange, hasDwellOv, hasGlobalSwitch } = this.dwellRangeFor(key);
     const isOne = meta && meta.category === 'oneshot';
     const dflt = (hasDwellOv || hasGlobalSwitch)
       ? Math.max(1.0, rand(dwellRange[0], Math.max(dwellRange[0], dwellRange[1])))
@@ -1472,8 +1497,11 @@ export class Engine {
       const m = this.getActionMeta(k);
       return !m || m.category !== 'trigger';
     });
-    const enabled = this.loopOrder.filter(k => this.hasAction(k));
-    const poolAll = enabled.length ? enabled : (nonTrig.length ? nonTrig : avail);
+    const enabled = this.loopOrder.filter(k => this.hasAction(k) && !this.isInteractionBound(k));
+    const poolAll = enabled.length ? enabled
+      : (nonTrig.filter(k => !this.isInteractionBound(k)).length
+        ? nonTrig.filter(k => !this.isInteractionBound(k))
+        : avail.filter(k => !this.isInteractionBound(k)));
     if (!poolAll.length) return this.act;
     if (poolAll.length === 1) return poolAll[0];
     if (this.seqMode) {

@@ -1,8 +1,10 @@
 // 角色清单规范、内置大壮适配、URL 解析与运行时角色注册表
 import {
-  POSE_CANVAS, STRUGGLE_GRAB, POSE_LAYOUT, FILES, ACTIONS,
+  POSE_CANVAS, STRUGGLE_GRAB, STRUGGLE_GRAB_BY_SKIN, POSE_LAYOUT, POSE_LAYOUT_BY_SKIN,
+  FILES, ACTIONS,
   NO_LOOP, ONESHOT, SKINS, SKIN_DIRS, DEFAULT_SKIN, POSE_REF,
-  EYE_COARSE, EYE_FIXED, BLINK_CONFIG, MICRO_MOTION, DEFAULT_SCALE, DWELL
+  EYE_COARSE, EYE_FIXED, BLINK_CONFIG, MICRO_MOTION, MICRO_MOTION_BY_SKIN,
+  DEFAULT_SCALE, DWELL
 } from './config.js';
 import { bridge } from './bridge.js';
 
@@ -236,7 +238,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '3.0.0-0-Dev.51',
+    version: '3.0.0-0-Dev.52',
     builtin: true,
     avatar: 'avatar_shy.webp',
     defaultScale: DEFAULT_SCALE,
@@ -247,7 +249,8 @@ function buildBuiltinDazhuangRaw() {
       anchorX: POSE_CANVAS.anchorX,
       anchorY: POSE_CANVAS.anchorY,
       headTopY: 125,
-      feetY: 605
+      feetY: 605,
+      effectiveH: 470
     },
     variants: SKINS.map(([id, name]) => ({
       id,
@@ -289,6 +292,10 @@ export function normalizeManifest(raw, meta = {}) {
   const anchorY = ayN !== null ? ayN : Math.round(height * 0.8);
   const headTopY = headN !== null ? headN : Math.round(height * 0.14);
   const feetY = feetN !== null ? feetN : Math.round(height * 0.9);
+  // 冻结的绝对大小参考高度：声明后引擎以它为标尺，不再按默认动作当前
+  // 非透明包围盒实测——否则调默认待机显示尺寸 s 时标尺同步涨缩、桌宠大小被抵消不变
+  const effHN = numOrNull(c.effectiveH);
+  const effWN = numOrNull(c.effectiveW);
 
   const RESERVED_IDS = new Set(['__proto__', 'constructor', 'prototype']);
   const variantsRaw = (Array.isArray(src.variants) ? src.variants : [])
@@ -297,9 +304,13 @@ export function normalizeManifest(raw, meta = {}) {
     .map((v, i) => {
       let vid = String(v.id || (i === 0 ? 'default' : `v${i}`)).trim();
       if (!vid || RESERVED_IDS.has(vid)) vid = `v${i}`;
+      // 内置大壮皮肤显示名以当前 SKINS 表为准（id 不变）：旧覆盖清单里
+      // 存的旧显示名加载时迁移为新名，不破坏已保存配置
+      const builtinSkinName = (meta.isBuiltin && id === 'dazhuang')
+        ? (SKINS.find(([sid]) => sid === vid) || [])[1] : null;
       return {
         id: vid,
-        name: String(v.name || v.id || '默认'),
+        name: builtinSkinName || String(v.name || v.id || '默认'),
         dir: String(v.dir || ''),
         ...(v.avatar ? { avatar: String(v.avatar).replace(/\\/g, '/') } : {}),
         fixedSocks: !!v.fixedSocks
@@ -435,7 +446,11 @@ export function normalizeManifest(raw, meta = {}) {
       ? src.defaultLoop.map(x => String(x || '').trim()).filter(x => actionMap.has(x))
       : null,
     orderUpdatedAt: Number.isFinite(Number(src.orderUpdatedAt)) ? Number(src.orderUpdatedAt) : 0,
-    canvas: { width, height, anchorX, anchorY, headTopY, feetY },
+    canvas: {
+      width, height, anchorX, anchorY, headTopY, feetY,
+      ...(effHN !== null && effHN > 0 ? { effectiveH: Math.round(effHN) } : {}),
+      ...(effWN !== null && effWN > 0 ? { effectiveW: Math.round(effWN) } : {})
+    },
     variants,
     bindings,
     actions,
@@ -449,6 +464,108 @@ export function normalizeManifest(raw, meta = {}) {
 }
 
 export const BUILTIN_DAZHUANG = normalizeManifest(buildBuiltinDazhuangRaw(), { id: 'dazhuang', isBuiltin: true });
+
+// 三个基础动作（拎起拖拽/抛出飞行/落地翻滚）不再另行内置一份参数：
+// 运行时直接从当前内置角色「白内 · 光脚」变体的有效参数派生——
+// 帧锚点/显示尺寸/抓点/微动/眨眼/停留与内置光脚版始终一致，
+// 内置光脚版日后调整时新角色/皮肤自动跟随，无需同步第二份硬编码。
+// 有效参数口径与引擎、角色助手一致：skinOverrides[光脚] 优先，
+// 其次 config 按皮肤表，最后动作共享基础值；派生结果扁平化为
+// 单变体动作（无 skinOverrides），可直接写入新角色清单。
+export const BASE3_VARIANT_ID = 'summer_barefoot';
+export const BASE3_SLOTS = ['drag', 'throwFly', 'throwLand'];
+
+export function deriveBuiltinBarefootBaseActions() {
+  const variant = BUILTIN_DAZHUANG.variants.find(v => v.id === BASE3_VARIANT_ID)
+    || { id: BASE3_VARIANT_ID, dir: SKIN_DIRS[BASE3_VARIANT_ID] || '' };
+  const clone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+  const out = [];
+  for (const slot of BASE3_SLOTS) {
+    const actId = BUILTIN_DAZHUANG.bindings[slot];
+    const act = actId ? BUILTIN_DAZHUANG.actionMap.get(actId) : null;
+    if (!act || !act.frames.length) continue;
+    const ov = (act.skinOverrides && act.skinOverrides[BASE3_VARIANT_ID]) || null;
+    const isLegacyShared = !!act.legacyVariantId
+      || (!!act.userEdited
+        && !Object.values(act.skinOverrides || {}).some(o => o && o.userEdited));
+    const tablePose = (!isLegacyShared && POSE_LAYOUT_BY_SKIN[act.id])
+      ? POSE_LAYOUT_BY_SKIN[act.id][BASE3_VARIANT_ID] : null;
+    const frames = act.frames.map((f, fi) => {
+      const frameOv = fi === 0 ? ov
+        : (ov && Array.isArray(ov.frames) ? ov.frames[fi] : null);
+      const merged = { ...f, ...(fi === 0 && tablePose ? tablePose : {}) };
+      if (frameOv && typeof frameOv === 'object') {
+        for (const k of ['file', 'ax', 'ay', 's', 'rot', 'flipX', 'flipY', 'dur',
+          'refSize', 'noLegacyRef', 'proxySize']) {
+          if (k in frameOv) merged[k] = clone(frameOv[k]);
+        }
+      }
+      return merged;
+    });
+    const blink = (ov && ov.blink && typeof ov.blink === 'object')
+      ? { ...clone(act.blink || {}), ...clone(ov.blink) }
+      : clone(act.blink || {});
+    delete blink.userEdited;
+    if (blink.mode === 'off' || blink.mode === 'none') {
+      // 光脚版关闭眨眼时眼位表不生效；扁平派生不携带基础动作的眼位，
+      // 避免新角色日后开启眨眼时误用另一坐标系的眼框
+      delete blink.eyeFixed;
+      delete blink.eyeCoarse;
+      delete blink.eyeFixedList;
+      delete blink.eyeCoarseList;
+      delete blink.frameKeys;
+    }
+    const effects = clone(act.effects || {});
+    const ovMicro = (ov && ov.microMotion && typeof ov.microMotion === 'object')
+      ? ov.microMotion : null;
+    if (ovMicro) {
+      effects.microMotion = clone(ovMicro);
+    } else if (!effects.microMotion || !Array.isArray(effects.microMotion.regions)
+      || !effects.microMotion.regions.length) {
+      const tableMicro = (!isLegacyShared && MICRO_MOTION_BY_SKIN[act.id])
+        ? MICRO_MOTION_BY_SKIN[act.id][BASE3_VARIANT_ID] : null;
+      if (tableMicro) effects.microMotion = clone(tableMicro);
+    }
+    const grabPoint = (ov && 'grabPoint' in ov)
+      ? clone(ov.grabPoint || null)
+      : (act.id === 'struggle' && !isLegacyShared
+        ? clone(STRUGGLE_GRAB_BY_SKIN[BASE3_VARIANT_ID] || act.grabPoint)
+        : clone(act.grabPoint || null));
+    const projectile = (ov && 'projectile' in ov)
+      ? clone(ov.projectile || null)
+      : clone(act.projectile || null);
+    const f0 = frames[0];
+    const w = Number(f0.proxySize) > 0 ? Number(f0.proxySize)
+      : (Array.isArray(f0.refSize) ? Number(f0.refSize[0]) : 0);
+    const h = Number(f0.proxySize) > 0 ? Number(f0.proxySize)
+      : (Array.isArray(f0.refSize) ? Number(f0.refSize[1]) : 0);
+    out.push({
+      slot,
+      variantId: BASE3_VARIANT_ID,
+      variantName: variant.name || BASE3_VARIANT_ID,
+      // 内置素材源路径（相对 src/），供角色助手复制图片字节
+      src: `assets/${variant.dir}/${f0.file}`,
+      frameSrcs: frames.map(f => `assets/${variant.dir}/${f.file}`),
+      w,
+      h,
+      action: {
+        id: act.id,
+        label: act.label,
+        category: act.category,
+        playback: act.playback,
+        frameDur: act.frameDur,
+        dwell: clone(act.dwell),
+        frames,
+        grabPoint,
+        blink,
+        projectile,
+        effects,
+        userEdited: true
+      }
+    });
+  }
+  return out;
+}
 
 function encodeRelPath(rel) {
   return String(rel || '')
@@ -656,6 +773,27 @@ export function resolveAvatarUrls(charSpec, variantId, opts = {}) {
 
 export function resolveAvatarUrl(charSpec, variantId, opts = {}) {
   return resolveAvatarUrls(charSpec, variantId, opts)[0] || '';
+}
+
+// 冻结参考高度盖章口径：以盖章时刻默认动作的非透明包围盒高 × 当时显示尺寸 s
+// 为基线（与引擎旧实测标尺等值，盖章瞬间桌宠大小不变）；此后任意动作设为
+// 默认待机再调 s，标尺都不再跟随 s 涨缩，桌宠大小同步变化。
+export function effectiveRefHFromBounds(boundsH, s, canvas) {
+  const bh = Number(boundsH), sv = Number(s);
+  if (Number.isFinite(bh) && bh > 0 && Number.isFinite(sv) && sv > 0) {
+    return Math.max(1, Math.round(bh * sv));
+  }
+  return fallbackEffectiveRefH(canvas);
+}
+
+export function fallbackEffectiveRefH(canvas) {
+  const c = canvas || {};
+  const head = Number(c.headTopY), feet = Number(c.feetY);
+  if (Number.isFinite(head) && Number.isFinite(feet) && feet > head + 10) {
+    return Math.round(feet - head);
+  }
+  const h = Number(c.height ?? c.H);
+  return Math.max(1, Math.round((Number.isFinite(h) && h > 0 ? h : 712) * 0.76));
 }
 
 export function isTriggerAction(charSpec, key) {

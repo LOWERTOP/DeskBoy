@@ -1,8 +1,64 @@
 // 设置面板：动作管理、编辑弹窗与角色助手入口
 import { bridge } from '../bridge.js';
 import { setActiveCharState, actionLabelFor } from '../config.js';
-import { BINDING_SLOTS, isTriggerAction } from '../character.js';
+import { BINDING_SLOTS, isTriggerAction, resolveAssetUrls, effectiveRefHFromBounds } from '../character.js';
 import { PS, HOVER_PREVIEW_DELAY, esc, openModalDialog, availKeys, actionBindingsMap, reload, toast, scheduleSave, saveNow, save, render, bindSwitches , switchHtml } from './store.js';
+
+
+// 旧角色/皮肤包清单未声明 canvas.effectiveH 时，引擎以默认动作当前包围盒
+// （含显示尺寸 s）实测作大小标尺，调默认待机 s 会被标尺抵消、桌宠不变。
+// 面板编辑保存前先按编辑前的默认动作基线盖章冻结（盖章瞬间大小不变），
+// 此后任意动作设为默认待机再调 s 都同步生效。必须在 upsert 改动
+// s/绑定之前完成，基线取编辑前的默认动作与当时 s。
+async function stampEffectiveRefIfMissing() {
+  const spec = PS.activeChar;
+  if (!spec || Number(spec.canvas && spec.canvas.effectiveH) > 0) return;
+  const defId = spec.defaultAction || (spec.bindings && spec.bindings.default)
+    || (spec.actions[0] && spec.actions[0].id);
+  const act = defId && spec.actionMap ? spec.actionMap.get(defId) : null;
+  const frame = act && act.frames && act.frames[0];
+  let effH = effectiveRefHFromBounds(0, 0, spec.canvas);
+  if (frame && frame.file) {
+    const ov = act.skinOverrides && act.skinOverrides[PS.charState.variant];
+    const sCur = (ov && Number.isFinite(ov.s)) ? ov.s : frame.s;
+    for (const url of resolveAssetUrls(spec, PS.charState.variant, frame.file)) {
+      try {
+        const img = await new Promise((resolve, reject) => {
+          const im = new Image();
+          im.onload = () => resolve(im);
+          im.onerror = reject;
+          im.src = url;
+        });
+        const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+        if (!(w > 0 && h > 0)) continue;
+        const cv = document.createElement('canvas');
+        cv.width = w; cv.height = h;
+        const cx = cv.getContext('2d', { willReadFrequently: true });
+        cx.drawImage(img, 0, 0);
+        const data = cx.getImageData(0, 0, w, h).data;
+        let minY = h, maxY = -1;
+        for (let y = 0; y < h; y++) {
+          const row = y * w * 4;
+          for (let x = 0; x < w; x++) {
+            if (data[row + x * 4 + 3] >= 16) {
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+              break;
+            }
+          }
+        }
+        if (maxY >= minY) {
+          effH = effectiveRefHFromBounds(maxY - minY + 1, sCur, spec.canvas);
+          break;
+        }
+      } catch (_) { /* 单个候选 URL 失败换下一个，全失败用画布头脚兜底 */ }
+    }
+  }
+  const raw = spec.raw ? JSON.parse(JSON.stringify(spec.raw)) : null;
+  if (!raw) return;
+  raw.canvas = { ...(raw.canvas || spec.canvas), effectiveH: effH };
+  await bridge.saveCharacterManifest(spec.id, raw);
+}
 
 // ---------------- 动作 ----------------
 export function openActionEditorModal(existingAct) {
@@ -229,6 +285,7 @@ export function openActionEditorModal(existingAct) {
         }
 
         try {
+          await stampEffectiveRefIfMissing();
           if (PS.activeChar.builtin && !PS.activeChar.hasOverride && PS.activeChar.raw) {
             await bridge.saveCharacterManifest(PS.activeChar.id, JSON.parse(JSON.stringify(PS.activeChar.raw)));
           }
@@ -283,6 +340,16 @@ export function renderCalibrator() {
   };
 }
 
+// 全局切换间隔（停留）区间：引擎实际口径为单动作覆盖 > 全局 > 动作默认，
+// 列表标注与播放节奏弹窗的默认值都必须跟随全局，不能显示动作自带 dwell
+function globalDwellRange() {
+  const loRaw = Number(PS.cfg && PS.cfg.pet && PS.cfg.pet.switch_min);
+  const hiRaw = Number(PS.cfg && PS.cfg.pet && PS.cfg.pet.switch_max);
+  const lo = Number.isFinite(loRaw) && loRaw > 0 ? loRaw : 8;
+  const hi = Number.isFinite(hiRaw) && hiRaw > 0 ? Math.max(lo, hiRaw) : Math.max(lo, 20);
+  return [lo, hi];
+}
+
 function openActionTimingModal(actId) {
   const meta = PS.activeChar.actionMap.get(actId);
   const label = actionLabelFor(PS.activeChar, actId);
@@ -295,7 +362,7 @@ function openActionTimingModal(actId) {
   const curDwellHi = curDwell ? curDwell[1] : '';
   const curWeight = Number.isFinite(weightMap[actId]) ? weightMap[actId] : '';
   const defDur = meta && Number.isFinite(meta.frameDur) ? meta.frameDur : 0.24;
-  const defDwell = meta && Array.isArray(meta.dwell) && meta.dwell.length >= 2 ? meta.dwell : [8, 20];
+  const defDwell = globalDwellRange();
   const fCount = meta && Array.isArray(meta.frames) ? meta.frames.length : 1;
 
   openModalDialog({
@@ -436,25 +503,26 @@ export function renderActions() {
           const fCount = meta && meta.frames ? meta.frames.length : 1;
           const binds = bMap.get(k) || [];
           const trig = isTriggerAction(PS.activeChar, k);
+          const interactionBound = binds.some(b => ['drag', 'throwFly', 'throwLand', 'remindThrow'].includes(b.key));
           const ovDur = (PS.charState.action_dur || {})[k];
           const ovDwell = (PS.charState.action_dwell || {})[k];
           const ovWeight = (PS.charState.action_weight || {})[k];
-          const defDwell = meta && Array.isArray(meta.dwell) && meta.dwell.length >= 2 ? meta.dwell : [8, 20];
+          const defDwell = globalDwellRange();
           const defFrameDur = (meta && meta.frames && meta.frames[0] && Number.isFinite(meta.frames[0].dur)) ? meta.frames[0].dur : ((meta && Number.isFinite(meta.frameDur)) ? meta.frameDur : 0.24);
           const timingChips = [
             fCount > 1
               ? (Number.isFinite(ovDur) ? `<span class="chip bind">帧${ovDur}s</span>` : `<span class="chip subtle">帧${defFrameDur}s</span>`)
               : (Number.isFinite(ovDur) ? `<span class="chip bind">帧${ovDur}s</span>` : ''),
             Array.isArray(ovDwell)
-              ? `<span class="chip bind">停${ovDwell[0]}-${ovDwell[1]}s</span>`
-              : `<span class="chip subtle">停${defDwell[0]}-${defDwell[1]}s</span>`,
+              ? `<span class="chip bind" data-dwell-chip="${esc(k)}" data-dwell-ov="1">停${ovDwell[0]}-${ovDwell[1]}s</span>`
+              : `<span class="chip subtle" data-dwell-chip="${esc(k)}">停${defDwell[0]}-${defDwell[1]}s</span>`,
             (Number.isFinite(ovWeight) && Math.abs(ovWeight - 1) > 1e-6) ? `<span class="chip bind">×${ovWeight}</span>` : '',
           ].filter(Boolean).join(' ');
           return `
           <div class="list-item" data-key="${esc(k)}">
             <span class="grip">≡</span>
             <label class="grow">
-              <input type="checkbox" ${loop.has(k) ? 'checked' : ''} data-loop="${esc(k)}">
+              <input type="checkbox" ${loop.has(k) && !interactionBound ? 'checked' : ''} ${interactionBound ? 'disabled title="交互专属动作不参与自动轮换"' : ''} data-loop="${esc(k)}">
               ${esc(actionLabelFor(PS.activeChar, k))}
               ${fCount > 1 ? `<span class="chip subtle">${fCount}帧</span>` : ''}
               ${trig ? '<span class="chip">触发</span>' : ''}
@@ -472,6 +540,14 @@ export function renderActions() {
     },
     bind(scope) {
       bindSwitches(scope, (tag, val) => { PS.cfg.pet[tag] = val ? 1 : 0; scheduleSave(); });
+      // 全局停留改动时同步刷新列表标注（单动作覆盖标注不动），不等整页重渲染
+      const refreshDwellChips = () => {
+        const [lo, hi] = globalDwellRange();
+        scope.querySelectorAll('[data-dwell-chip]').forEach(el => {
+          if (el.dataset && el.dataset.dwellOv) return;
+          el.textContent = `停${lo}-${hi}s`;
+        });
+      };
       const commitGlobalTiming = () => {
         const minEl = scope.querySelector('#g-switch-min');
         const maxEl = scope.querySelector('#g-switch-max');
@@ -485,11 +561,25 @@ export function renderActions() {
         if (minEl) minEl.value = String(PS.cfg.pet.switch_min);
         if (maxEl) maxEl.value = String(PS.cfg.pet.switch_max);
         if (spdEl) spdEl.value = String(PS.cfg.pet.frame_speed.toFixed(1));
+        refreshDwellChips();
         scheduleSave();
       };
       ['#g-switch-min', '#g-switch-max', '#g-frame-speed'].forEach(sel => {
         const el = scope.querySelector(sel);
-        if (el) el.addEventListener('change', commitGlobalTiming);
+        if (el) {
+          el.addEventListener('change', commitGlobalTiming);
+          // 输入过程中即跟随显示（不回写输入框、不抢焦点），失焦/回车再规范化保存
+          if (sel !== '#g-frame-speed') el.addEventListener('input', () => {
+            const minEl = scope.querySelector('#g-switch-min');
+            const maxEl = scope.querySelector('#g-switch-max');
+            const lo = Math.max(1, Math.min(120, parseFloat(minEl?.value) || 8));
+            const hi = Math.max(lo, Math.min(180, parseFloat(maxEl?.value) || Math.max(lo, 20)));
+            PS.cfg.pet.switch_min = Number(lo.toFixed(1));
+            PS.cfg.pet.switch_max = Number(hi.toFixed(1));
+            refreshDwellChips();
+            scheduleSave();
+          });
+        }
       });
       const addBtn = scope.querySelector('#btn-add-action');
       if (addBtn) addBtn.addEventListener('click', () => openActionEditorModal(null));

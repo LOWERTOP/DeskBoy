@@ -14,7 +14,7 @@ import { esc, openModalDialog as _openModal, askText as _askText } from '../shar
 export { esc };
 
 export const PAGES = [
-  ['home', '首页'], ['look', '外观'], ['actions', '动作'],
+  ['look', '外观'], ['actions', '动作'],
   ['calibrator', '角色助手'], ['remind', '提醒'], ['setup', '设置']
 ];
 export const HOVER_PREVIEW_DELAY = 600;
@@ -27,7 +27,7 @@ export const PS = {
   activeChar: BUILTIN_DAZHUANG,
   charState: null,
   rootEl: null,
-  page: 'home',
+  page: 'look',
   embedded: false,
   updateInfo: null,
   updateState: '',
@@ -373,6 +373,7 @@ export function save(opts = {}) {
 export function switchPage(p) {
   if (PS.endHoverPreview) PS.endHoverPreview();
   cancelHotkeyCapture();
+  if (p === 'home') p = 'look'; // 首页已取消，旧入口统一落到外观
   if (p === 'calibrator') {
     PS.page = bridge.isAndroid() ? 'look' : 'calibrator';
     render();
@@ -440,7 +441,7 @@ export async function render() {
   });
 
   const content = PS.rootEl.querySelector('#content');
-  const build = PAGE_RENDERERS[PS.page] || PAGE_RENDERERS.home;
+  const build = PAGE_RENDERERS[PS.page] || PAGE_RENDERERS.look;
   const view = build();
   content.innerHTML = view.html();
   view.bind(content);
@@ -478,7 +479,7 @@ export function bindSwitches(scope, onChange, excludeSelector = '') {
 }
 
 
-// ---------------- 首页 ----------------
+// ---------------- 大小滑杆（外观页） ----------------
 export function scaleRow(id) {
   const p = PS.cfg.pet;
   const curSize = Math.round(Math.max(SIZE_MIN, Math.min(SIZE_MAX, Number.isFinite(Number(p.size)) ? Number(p.size) : DEFAULT_SIZE)));

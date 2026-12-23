@@ -87,7 +87,7 @@ class PanelActivity : Activity() {
         // 设为可接收键盘焦点，否则输入框打不开软键盘
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
 
-        val page = intent.getStringExtra("page") ?: "home"
+        val page = intent.getStringExtra("page") ?: "look"
         web.loadUrl("https://appassets.androidplatform.net/assets/pet/panel.html?page=$page")
     }
 
@@ -140,7 +140,7 @@ class PanelActivity : Activity() {
     companion object {
         private const val REQ_PICK_ZIP = 4021
 
-        fun launch(ctx: Context, page: String = "home") {
+        fun launch(ctx: Context, page: String = "look") {
             val intent = Intent(ctx, PanelActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 putExtra("page", page)
