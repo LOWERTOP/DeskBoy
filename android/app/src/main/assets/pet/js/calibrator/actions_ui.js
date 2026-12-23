@@ -3,6 +3,7 @@ import { bridge } from '../bridge.js';
 import { BUILTIN_DAZHUANG, BINDING_SLOTS, deriveBuiltinBarefootBaseActions, resolveAssetUrls } from '../character.js';
 import { computeAutoFit } from '../matting.js';
 import { resolveFrameCoordIdx } from '../shared/frame_layout.js';
+import { thumbTransformCss } from '../shared/math.js';
 import { CS, assetKey, clamp, currentVariantLabel, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, effectiveProjectile, ensureWritableFrameParams, escHtml, frameMatteMap, isMultiVariantSpec, pendingRawBlobs, registry, sanitizeId, sessionChars, setBlobMapUrl, setToast, syncSkinFramesDelete, syncSkinFramesSwap, variantOverride , $ } from './state.js';
 import { assetRootFor, getActionMedia, getRawActionMedia, loadMatteStateForCurrentFrame, normalizeUploadedStaticProxy, syncMatteStatusBadge } from './media.js';
 import { fitZoomToView, markDirtyAndScheduleAutoSave, syncCanvasInputs, updateExportBox, updateSaveUI } from './history.js';
@@ -161,7 +162,10 @@ export function renderActionList() {
       </div>` : ''}`;
     const thumbImg = item.querySelector('img');
     // 缩略图本身默认可拖，会劫持整行拖拽排序变成拖图片；关掉后拖任意位置都是拖整行
-    if (thumbImg) thumbImg.draggable = false;
+    if (thumbImg) {
+      thumbImg.draggable = false;
+      thumbImg.style.transform = thumbTransformCss(ef0);
+    }
     bindThumbFallback(thumbImg, thumbUrls, CS.curSpec, f0.file);
     item.onclick = () => selectAction(act.id);
     item.oncontextmenu = ev => {
@@ -226,11 +230,13 @@ export function refreshListRow(actId) {
   const item = document.querySelector(`.pose-item[data-key="${actId}"]`);
   const act = CS.curSpec.actionMap.get(actId);
   if (!item || !act) return;
-  const f = effectiveFrameParams(act, CS.curFrameIdx);
+  const f = effectiveFrameParams(act, actId === CS.curActId ? CS.curFrameIdx : 0);
   const axStr = Number.isFinite(f.ax) ? f.ax : 'auto';
   const ayStr = Number.isFinite(f.ay) ? f.ay : 'auto';
   const sStr = Number.isFinite(f.s) ? f.s.toFixed(2) : 'auto';
   item.querySelector('.pose-coord').textContent = `(${axStr}, ${ayStr}) · s=${sStr}`;
+  const thumbImg = item.querySelector('img');
+  if (thumbImg) thumbImg.style.transform = thumbTransformCss(f);
 }
 
 export function refreshFrameSelectorUI(act, rawCount = 0) {

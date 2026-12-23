@@ -4,6 +4,7 @@ import { loadMediaFrames } from '../anim_decoder.js';
 import { sourceToCanvas, computeOpaqueBounds, computeAutoFit } from '../matting.js';
 import { groupEyeBoxes, resolveBlinkGroupTiming, synthClosed, synthClosedGroupPatch } from '../eyes.js';
 import { applyMicroRegionToCanvas } from '../shared/micro_motion.js';
+import { seatPreviewBounds, seatPreviewGeom } from '../shared/math.js';
 import { computeFrameLayout, resolveFrameCoordIdx } from '../shared/frame_layout.js';
 import { drawMicroFxRegion, isMicroOverlayFxMode } from '../shared/micro_fx.js';
 import { CS, clamp, drawInfiniteChecker, editedAssets, effectiveFrameParams, effectiveGrabPoint, frameMatteMap, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, refreshLivePetScale, resolvePreviewCharScale, sessionChars, syncViewportCanvasSize , $ } from './state.js';
@@ -426,12 +427,35 @@ export async function drawSeatPreview() {
   const act = CS.curSpec.actionMap.get(CS.curActId);
   const defId = CS.curSpec.bindings.default || CS.curSpec.defaultAction;
   let ghost = null;
-  if (CS.ghostOn && defId && CS.curActId !== defId && CS.curSpec.actionMap.has(defId)) {
+  // 视口参考包围盒冻结：默认动作参考 bounds 按角色/变体/画布锚点缓存，
+  // 当前是默认动作时同样参与视口计算（只是不画叠影），切换动作包围盒不变，
+  // 落地锚点屏幕坐标基准不跳；冻结后编辑默认动作 s 也不反向缩放抵消预览。
+  const refKey = [CS.curSpec.id, CS.curVariant, defId, cv.width, cv.height, cv.anchorX, cv.anchorY].join('|');
+  const needGhost = CS.ghostOn && defId && CS.curActId !== defId;
+  if (defId && CS.curSpec.actionMap.has(defId)) {
     const gAct = CS.curSpec.actionMap.get(defId);
     const gm = await getActionMedia(CS.curSpec, CS.curVariant, gAct);
     if (seq !== CS.seatRenderSeq) return;
-    if (gm[0]) ghost = { act: gAct, mf: gm[0], f: effectiveFrameParams(gAct, 0) };
+    if (gm[0]) {
+      const gf = effectiveFrameParams(gAct, 0);
+      // 失效条件：角色/变体/默认绑定/画布锚点变更（refKey），或默认帧图片
+      // 替换/重载（媒体对象、文件或尺寸变化）；编辑 s/锚点参数不失效，保持冻结。
+      const cache = CS.seatRefBoundsCache;
+      const stale = !cache || cache.key !== refKey || cache.source !== gm[0].source
+        || cache.relFile !== gm[0].relFile || cache.w !== gm[0].w || cache.h !== gm[0].h;
+      if (stale) {
+        CS.seatRefBoundsCache = {
+          key: refKey, bounds: frameBounds(cv, gm[0], gf),
+          source: gm[0].source, relFile: gm[0].relFile, w: gm[0].w, h: gm[0].h,
+        };
+      }
+      if (needGhost) ghost = { act: gAct, mf: gm[0], f: gf };
+    } else if (!CS.seatRefBoundsCache || CS.seatRefBoundsCache.key !== refKey) {
+      CS.seatRefBoundsCache = { key: refKey, bounds: null, source: null, relFile: '', w: 0, h: 0 };
+    }
   }
+  const refBounds = CS.seatRefBoundsCache && CS.seatRefBoundsCache.key === refKey
+    ? CS.seatRefBoundsCache.bounds : null;
   // 预览视口锚定角色标准画布（及参考叠影 + 任务栏），不随当前动作的体型 s 反向缩放，
   // 从而拖动「体型 s」时人物（含多帧 WebP / GIF 全部帧）在预览中实时按真实比例变化。
   let cur = null;
@@ -448,37 +472,22 @@ export async function drawSeatPreview() {
       cur = { mf: picked.item, idx: picked.idx, f: effectiveFrameParams(act, paramIdx), tSec };
     }
   }
-  let bx0 = 0, by0 = 0, bx1 = cv.width, by1 = Math.max(cv.height || 0, cv.anchorY);
-  if (ghost) {
-    const b = frameBounds(cv, ghost.mf, ghost.f);
-    bx0 = Math.min(bx0, b.x0); by0 = Math.min(by0, b.y0);
-    bx1 = Math.max(bx1, b.x1); by1 = Math.max(by1, b.y1);
-  }
   const realTaskbarLogicalH = Math.max(16, Number(CS.liveTaskbarLogicalH) || 48);
   const charScaleRef = Math.max(0.005, resolvePreviewCharScale(CS.curSpec, CS.liveCfg));
   const taskbarWorldH = Math.min(Math.max(cv.height || 560, 200) * 4, realTaskbarLogicalH / charScaleRef);
   const shelfMargin = Math.max(taskbarWorldH + 10, 58);
-  const halfW = Math.max(140, cv.anchorX - bx0, bx1 - cv.anchorX);
-  bx0 = cv.anchorX - halfW;
-  bx1 = cv.anchorX + halfW;
-  by1 = Math.max(by1, cv.anchorY + shelfMargin);
-  const bw = Math.max(1, bx1 - bx0), bh = Math.max(1, by1 - by0);
+  const bounds = seatPreviewBounds(cv, refBounds, shelfMargin);
   const pBody = c.parentElement;
   const vp = syncViewportCanvasSize(c, pBody, CS.seatCam);
   const rawPW = vp.vw;
   const rawPH = vp.vh;
-  const availW = Math.max(120, rawPW - 28);
-  const availH = Math.max(120, rawPH - 28);
-  const scale = CS.previewFit
-    ? Math.min(availW / bw, availH / bh)
-    : (380 / cv.width) * CS.previewZoom;
+  const geom = seatPreviewGeom(cv, bounds, rawPW, rawPH, CS.seatCam, CS.previewFit, CS.previewZoom);
+  const scale = geom.scale, ox = geom.ox, oy = geom.oy;
   CS.lastPreviewScale = scale;
-  const ox = rawPW * 0.5 + CS.seatCam.panX - (bx0 + bw * 0.5) * scale;
-  const oy = rawPH * 0.5 + CS.seatCam.panY - (by0 + bh * 0.5) * scale;
   CS.lastPreviewGeom = { scale, ox, oy, rawPW, rawPH };
   ctx.setTransform(vp.dpr, 0, 0, vp.dpr, 0, 0);
   ctx.imageSmoothingEnabled = CS.previewFit || CS.previewZoom < 2;
-  const ax = ox + cv.anchorX * scale, ay = oy + cv.anchorY * scale;
+  const ax = geom.ax, ay = geom.ay;
   const isLightTheme = CS.theme === 'light';
   ctx.fillStyle = isLightTheme ? '#e8eef6' : '#1b1e25';
   ctx.fillRect(0, 0, rawPW, rawPH);
