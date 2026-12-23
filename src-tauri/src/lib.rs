@@ -1231,7 +1231,8 @@ async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) ->
     let has_saved_pos = saved_x.is_some() && saved_y.is_some();
     let all_mons = pet.as_ref().map(|p| collect_monitors(p)).unwrap_or_default();
     let est_w = saved_w.unwrap_or(780.0).max(680.0);
-    let est_h = saved_h.unwrap_or(760.0).max(520.0);
+    // 默认高度加高到外观页基本一屏放下、尽量不滚动；小屏由下方工作区钳制不超屏
+    let est_h = saved_h.unwrap_or(860.0).max(520.0);
     let target_mon = if has_saved_pos {
         if let (Some(sx), Some(sy)) = (saved_x, saved_y) {
             all_mons.iter().find(|m| {

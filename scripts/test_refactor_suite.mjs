@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.52');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.53');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -331,7 +331,7 @@ await test('运行时冒烟：设置面板 store + 全部 7 个页面渲染无�
       assert.ok(html.includes('陪伴概览') && html.includes('kv-compact'), '外观页顶部应有紧凑陪伴概览');
       assert.ok(html.indexOf('陪伴概览') < html.indexOf('>角色'), '陪伴概览应在角色区上方');
       for (const id of ['btn-hide', 'btn-recall', 'btn-quit']) {
-        assert.ok(html.includes(`id="${id}"`), `外观页快捷操作缺少 ${id}`);
+        assert.ok(!html.includes(`id="${id}"`), `外观页内不应再有 ${id}（已上移标题区）`);
       }
       assert.ok(!html.includes('常用开关'), '常用开关区块应已移除');
     }
@@ -1899,7 +1899,7 @@ await test('Dev.38: 运行时 FX 无双重偏移且复用 _mapImageNormBox、触
 
   // 4) 皮肤卡片紧凑化 CSS 与动作页单行 3 列全局间隔
   assert.ok(cssSrc.includes('repeat(auto-fill, minmax(84px, 1fr))'), 'panel.css 皮肤网格未紧凑化');
-  assert.ok(cssSrc.includes('width: 44px;') && cssSrc.includes('height: 44px;'), 'panel.css 皮肤缩略图未改为 44x44');
+  assert.ok(cssSrc.includes('width: 40px;') && cssSrc.includes('height: 40px;'), 'panel.css 皮肤缩略图未改为 40x40');
   assert.ok(actSrc.includes('grid-template-columns:repeat(3,minmax(0,1fr))'), 'page_actions.js 全局切换间隔未改为单行三列');
 
   // 5) 标牌超宽跑马灯：短文本静态居中，长文本裁剪滚动

@@ -52,6 +52,7 @@ body.panel-page {
 }
 
 .card {
+  position: relative;
   width: 100%;
   height: 100%;
   display: flex;
@@ -78,7 +79,7 @@ body.panel-page {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 14px 16px 10px;
+  padding: 11px 16px 8px;
   background: linear-gradient(135deg, rgba(58, 132, 255, 0.14), rgba(58, 132, 255, 0.02));
   cursor: default;
 }
@@ -92,19 +93,56 @@ body.panel-page {
   box-shadow: 0 3px 10px rgba(58, 132, 255, 0.3);
 }
 
+.header-text { min-width: 0; }
 .header .title {
   font-size: 16px;
   font-weight: 700;
   line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .header .sub {
   font-size: 11px;
   color: rgb(var(--ink-2));
   margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .header .spacer { flex: 1; }
+
+/* 标题区快捷操作（隐藏/召回/退出）：各标签页始终显示，简练低调，与标题区协调 */
+.header-actions {
+  display: flex;
+  gap: 4px;
+  flex: none;
+  align-items: center;
+}
+.hbtn {
+  border: 1px solid rgba(var(--line), 0.9);
+  background: rgba(255, 255, 255, 0.55);
+  color: rgb(var(--ink-2));
+  font: 600 12px var(--font);
+  padding: 5px 12px;
+  min-height: 36px;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.hbtn:hover {
+  background: rgba(58, 132, 255, 0.10);
+  color: rgb(var(--brand-2));
+  border-color: rgba(58, 132, 255, 0.35);
+}
+.hbtn.quit:hover {
+  background: rgba(235, 76, 76, 0.10);
+  color: #c93b3b;
+  border-color: rgba(235, 76, 76, 0.35);
+}
 
 .icon-btn {
   width: 28px;
@@ -149,22 +187,31 @@ body.panel-page {
 
 .content {
   flex: 1;
+  /* 原生滚动条隐藏零挤压，滚动指示由 .scroll-thumb 自绘浮层承担 */
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 14px 16px 18px;
-  scrollbar-width: thin;
+  padding: 11px 16px 14px;
+  scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
 }
 
-.content::-webkit-scrollbar { width: 6px; }
-.content::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.35);
+.content::-webkit-scrollbar { width: 0; height: 0; display: none; }
+.scroll-thumb {
+  position: absolute;
+  right: 2px;
+  top: 0;
+  width: 5px;
   border-radius: 3px;
+  background: rgba(100, 116, 139, 0.38);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+  z-index: 30;
 }
 
 .section {
-  margin-bottom: 14px;
+  margin-bottom: 11px;
 }
 
 .section-title {
@@ -481,8 +528,8 @@ textarea.input {
 }
 
 .skin-card img {
-  width: 44px;
-  height: 44px;
+  width: 40px;
+  height: 40px;
   object-fit: contain;
   display: block;
   margin: 0 auto 4px;
@@ -497,7 +544,7 @@ textarea.input {
 .char-card {
   border: 1.5px solid rgba(var(--line), 1);
   border-radius: 12px;
-  padding: 10px 8px;
+  padding: 8px 8px;
   cursor: grab;
   user-select: none;
   -webkit-user-select: none;
@@ -513,8 +560,8 @@ textarea.input {
 }
 
 .char-card img {
-  width: 58px;
-  height: 58px;
+  width: 50px;
+  height: 50px;
   object-fit: contain;
   display: block;
   margin: 0 auto 6px;
@@ -607,6 +654,7 @@ dialog.modal-dialog::backdrop {
   padding: 14px 16px;
   overflow-y: auto;
   display: flex;
+  scrollbar-width: none;
   flex-direction: column;
   gap: 10px;
 }
@@ -762,6 +810,8 @@ body.panel-page .toast { bottom: 54px; }
   /* 头像始终是正圆，不要被小屏样式改成圆角方块 */
   .header .avatar { width: 34px; height: 34px; border-radius: 50%; }
   .header .title { font-size: 16px; }
+  .header-actions { gap: 3px; }
+  .hbtn { padding: 4px 8px; font-size: 11.5px; }
 
   .nav {
     padding: 4px 6px 6px;
@@ -852,6 +902,7 @@ dialog.modal-dialog.help-dialog .modal-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-width: none;
   padding: 12px 16px 16px;
 }
 .help-section {
