@@ -99,6 +99,29 @@ export function computeFrameLayout(input = {}) {
 }
 
 /**
+ * 将原图坐标点 (x, y) 投影到主画布坐标（与 engine drawTransformed 同口径）：
+ * 绕锚点 (ax, ay) 先镜像/缩放 diag(flipX, flipY)·s，再旋转 rot 度，
+ * 锚点落在画布 (anchorX, anchorY)（缺失时回退 dx + ax·s / dy + ay·s）。
+ * 抓点等一切原图坐标点必须走此投影，否则旋转/镜像后与画面脱节。
+ */
+export function projectFramePoint(layout, x, y) {
+  const s = (layout && Number.isFinite(layout.s) && layout.s > 0) ? layout.s : 1;
+  const ax = (layout && Number.isFinite(layout.ax)) ? layout.ax
+    : ((layout && Number.isFinite(layout.iw)) ? layout.iw * 0.5 : 0);
+  const ay = (layout && Number.isFinite(layout.ay)) ? layout.ay
+    : ((layout && Number.isFinite(layout.ih)) ? layout.ih * 0.85 : 0);
+  const pivotX = (layout && Number.isFinite(layout.anchorX)) ? layout.anchorX
+    : ((layout && Number.isFinite(layout.dx)) ? layout.dx : 0) + ax * s;
+  const pivotY = (layout && Number.isFinite(layout.anchorY)) ? layout.anchorY
+    : ((layout && Number.isFinite(layout.dy)) ? layout.dy : 0) + ay * s;
+  const rad = ((layout && Number(layout.rot)) || 0) * Math.PI / 180;
+  const cosA = Math.cos(rad), sinA = Math.sin(rad);
+  const px = (x - ax) * (layout && layout.flipX ? -1 : 1) * s;
+  const py = (y - ay) * (layout && layout.flipY ? -1 : 1) * s;
+  return [pivotX + px * cosA - py * sinA, pivotY + px * sinA + py * cosA];
+}
+
+/**
  * 将角色参考画布归一化坐标 (nx, ny) 投影到当前画布归一化空间。
  * 保持与 engine.js 旧版 _mapNormPt 完全一致的偏移防飞出与头脚回落逻辑。
  */
