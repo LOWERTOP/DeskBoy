@@ -223,11 +223,28 @@ await test('src/ 与 android/app/src/main/assets/pet/ 镜像完全一致', () =>
   assert.equal(res.status, 0, `Android 镜像存在差异:\n${res.stdout}`);
 });
 
-// 10. Release CI 规则校验（通过 PRERELEASE 变量控制发布状态，不硬编码 --prerelease=false）
-await test('CI 发布工作流通过 PRERELEASE 变量控制发布状态', () => {
-  const winYml = fs.readFileSync(path.join(root, '.github/workflows/build-windows.yml'), 'utf8');
-  assert.ok(!winYml.includes('--prerelease=false'), 'build-windows.yml 仍包含硬编码 --prerelease=false');
-  assert.ok(winYml.includes('--prerelease="$PRERELEASE"'), 'build-windows.yml 缺少 --prerelease="$PRERELEASE"');
+// 10. Release CI 规则校验：双构建只传草稿、不自标 Latest；
+// 双构建成功且四资产齐全后由 release-finalize 统一转正式标 Latest，防半成品。
+await test('CI 发布链：草稿上传 + finalize 转正，Android 标签无签名失败', () => {
+  const read = f => fs.readFileSync(path.join(root, '.github/workflows', f), 'utf8');
+  for (const f of ['build-windows.yml', 'build-android.yml']) {
+    const yml = read(f);
+    assert.ok(yml.includes('gh release create "$TAG" --draft'), `${f} 应创建草稿 Release`);
+    assert.ok(!yml.includes('--latest'), `${f} 不得自行标 Latest`);
+    assert.ok(!yml.includes('--draft=false'), `${f} 不得自行转正式`);
+  }
+  const fin = read('release-finalize.yml');
+  for (const name of ['DaZhuang.exe', 'DaZhuang-Setup.exe', 'DaZhuang-Portable.zip', 'DaZhuang.apk']) {
+    assert.ok(fin.includes(name), `release-finalize.yml 应校验资产 ${name}`);
+  }
+  assert.ok(fin.includes('--draft=false') && fin.includes('--latest'),
+    'release-finalize.yml 应负责转正式并标 Latest');
+  const android = read('build-android.yml');
+  assert.ok(android.includes('refusing to publish a debug APK'),
+    'build-android.yml 标签构建无签名应直接失败');
+  const ci = read('ci.yml');
+  assert.ok(ci.includes('npm run lint') && ci.includes('npm test') && ci.includes('verify_version'),
+    'ci.yml 应跑 lint/test/verify_version');
 });
 
 

@@ -58,7 +58,16 @@ if (!URL.createObjectURL) URL.createObjectURL = () => 'blob:stub';
 if (!URL.revokeObjectURL) URL.revokeObjectURL = () => {};
 
 const st = await import(pathToFileURL(path.join(root, 'src/js/calibrator/state.js')));
-await import(pathToFileURL(path.join(root, 'src/js/calibrator/main.js'))).catch(() => {});
+// 只放行已知 DOM 桩缺失类 TypeError（桩不全的浏览器 API/属性），并打印留痕；
+// 其余错误（未定义标识符、语法、真实逻辑错误）一律抛出，防假绿。
+const KNOWN_DOM_GAP = /(matchMedia|ResizeObserver|IntersectionObserver|MutationObserver|requestAnimationFrame|scrollIntoView|setPointerCapture|releasePointerCapture|getContext|addEventListener|querySelector(All)?|classList|dataset|style|children|offsetWidth|offsetHeight|clientWidth|clientHeight|getBoundingClientRect)/;
+await import(pathToFileURL(path.join(root, 'src/js/calibrator/main.js'))).catch(err => {
+  if (err instanceof TypeError && KNOWN_DOM_GAP.test(err.message)) {
+    console.log('  [note] calibrator/main.js 加载期 DOM 桩缺失（已放行）:', err.message);
+    return;
+  }
+  throw err;
+});
 await new Promise(r => setTimeout(r, 50));
 const { CS, effectiveFrameParams, rawSourceBackup, assetKey } = st;
 assert.equal(typeof els.get('btnSyncFrames')?.onclick, 'function', '同步按钮必须已绑定处理函数');
