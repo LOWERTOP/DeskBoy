@@ -1,9 +1,7 @@
 name: Build Android Release
 
+# Android 仅手动构建自测，不随标签发版；正式 Release 只发 Windows 三件。
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
 
 permissions:
@@ -31,10 +29,9 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      # 有签名密钥（仓库 Secrets）时构建正式签名 release 包；
-      # 支持 DAZHUANG_KEYSTORE_BASE64 解码或 DAZHUANG_STORE_FILE 路径。
-      # 打标签发版时无签名密钥直接失败，不再静默发 debug 包；
-      # 非标签手动构建（workflow_dispatch）仍可打 debug 包自测。
+      # 手动构建自测：有签名密钥（仓库 Secrets）时构建正式签名 release 包，
+      # 支持 DAZHUANG_KEYSTORE_BASE64 解码或 DAZHUANG_STORE_FILE 路径；
+      # 无签名密钥时打 debug 包自测，不上传 Release。
       - name: Build APK
         working-directory: android
         env:
@@ -61,9 +58,6 @@ jobs:
           if [ -n "$DAZHUANG_STORE_FILE" ] && [ -f "$DAZHUANG_STORE_FILE" ]; then
             echo "BUILD_TYPE=release" >> "$GITHUB_ENV"
             gradle assembleRelease --no-daemon
-          elif [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
-            echo "::error::Tag build requires Android signing secrets (DAZHUANG_KEYSTORE_BASE64 or DAZHUANG_STORE_FILE, plus store password, key alias and key password); refusing to publish a debug APK."
-            exit 1
           else
             echo "BUILD_TYPE=debug" >> "$GITHUB_ENV"
             gradle assembleDebug --no-daemon
@@ -86,18 +80,3 @@ jobs:
           name: DaZhuang-Android
           path: dist-assets
           retention-days: 14
-
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          # 默认正式版（含 Dev 后缀与邮件补丁版）；仅特别说明时，
-          # 用 release-prerelease 工作流手动把该 Release 改为预发布。
-          # 只上传到草稿 Release；双平台构建完成且四资产齐全后，
-          # 由 release-finalize 工作流统一转正式并标 Latest，防半成品被下到。
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --draft --title "DaZhuang $TAG" --notes "DaZhuang $TAG release" || true
-          fi
-          gh release upload "$TAG" dist-assets/DaZhuang.apk --clobber
