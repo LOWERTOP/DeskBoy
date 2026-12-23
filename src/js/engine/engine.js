@@ -7,7 +7,7 @@ import { BUILTIN_DAZHUANG, resolveAssetUrls, inferLegacyRefSize } from '../chara
 import { loadMediaFrames } from '../anim_decoder.js';
 import { buildClosedMap, buildClosedGroupsMap, resolveBlinkGroupTiming } from '../eyes.js';
 import { computeAutoFit } from '../matting.js';
-import { computeFrameLayout, projectNormPoint, computeEffectMetrics, resolveFxConfig } from '../shared/frame_layout.js';
+import { computeFrameLayout, projectFramePoint, projectNormPoint, computeEffectMetrics, resolveFxConfig } from '../shared/frame_layout.js';
 import { drawMicroFxRegion, isMicroOverlayFxMode } from '../shared/micro_fx.js';
 
 import {
@@ -601,7 +601,7 @@ export class Engine {
           });
         }
 
-        const tr = { dx, dy, s, effS, rawOffX, rawOffY, rawCW, rawCH, CW, CH, headTopY, feetY, iw, ih, ax, ay, rot, flipX, flipY };
+        const tr = { dx, dy, s, effS, rawOffX, rawOffY, rawCW, rawCH, CW, CH, headTopY, feetY, anchorX, anchorY, iw, ih, ax, ay, rot, flipX, flipY };
         compiledFrames.push({
           idx,
           sourceFrameIdx: Number.isInteger(fe.sourceFrameIdx) ? fe.sourceFrameIdx : idx,
@@ -1143,12 +1143,14 @@ export class Engine {
     const grab = this.dragGrabPoint(dragAct);
     const Wc = Math.max(1, this.Wc || 1);
     const petHc = Math.max(1, this.petHc || 1);
-    const rawGx = (grab && tr && Number.isFinite(grab.x) && Number.isFinite(tr.dx) && Number.isFinite(tr.s))
-      ? ((tr.dx + grab.x * tr.s) / Math.max(1, this.CW)) * Wc
-      : Wc * 0.5;
-    const rawGy = (grab && tr && Number.isFinite(grab.y) && Number.isFinite(tr.dy) && Number.isFinite(tr.s))
-      ? ((tr.dy + grab.y * tr.s) / Math.max(1, this.CH)) * petHc
-      : petHc * 0.25;
+    // 抓点是原图坐标，必须与绘制同口径绕锚点应用 rot/flip 投影；
+    // 只用 dx + grab.x·s 会停在未旋转位置，旋转后与画布抓点脱节。
+    const grabPt = (grab && tr && Number.isFinite(grab.x) && Number.isFinite(grab.y)
+      && Number.isFinite(tr.dx) && Number.isFinite(tr.dy) && Number.isFinite(tr.s))
+      ? projectFramePoint(tr, grab.x, grab.y)
+      : null;
+    const rawGx = grabPt ? (grabPt[0] / Math.max(1, this.CW)) * Wc : Wc * 0.5;
+    const rawGy = grabPt ? (grabPt[1] / Math.max(1, this.CH)) * petHc : petHc * 0.25;
     const gxc = clamp(Number.isFinite(rawGx) ? rawGx : Wc * 0.5, 0, Wc);
     const gyc = clamp(Number.isFinite(rawGy) ? rawGy : petHc * 0.25, 0, petHc);
     // 动作帧已裁剪到 CW×CH 主画布内，旋转包围盒不应按未裁剪的原图外框无限膨胀
