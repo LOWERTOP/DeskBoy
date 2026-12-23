@@ -80,9 +80,9 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           # 默认正式版（含 Dev 后缀与邮件补丁版）；仅特别说明时，
           # 用 release-prerelease 工作流手动把该 Release 改为预发布。
-          PRERELEASE="false"
+          # 只上传到草稿 Release；双平台构建完成且四资产齐全后，
+          # 由 release-finalize 工作流统一转正式并标 Latest，防半成品被下到。
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "DaZhuang $TAG" --notes "DaZhuang $TAG release" || true
+            gh release create "$TAG" --draft --title "DaZhuang $TAG" --notes "DaZhuang $TAG release" || true
           fi
           gh release upload "$TAG" dist-assets/* --clobber
-          gh release edit "$TAG" --prerelease="$PRERELEASE" --draft=false --latest --title "DaZhuang $TAG"
