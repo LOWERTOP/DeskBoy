@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.60');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.61');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -2583,6 +2583,12 @@ test('锚点单帧编辑不扩散、点击同步一次性全帧一致 + 状态�
   for (const n of ['text','muted','accent','warn']) for (const bg of ['#ffffff','#f1f5f9'])
     assert.ok(cr(lv(n), bg) >= 4.5, '浅色 --' + n + ' 对 ' + bg + ' 对比度应 >=4.5，实际 ' + cr(lv(n),bg).toFixed(2));
   assert.ok(html.includes(':root[data-theme="light"] .modal-body { color: var(--text); }'), '浅色弹窗正文不得用深色主题浅字');
+  // 动作属性「绑定到系统交互事件」选项底色不得沿用深色硬编码 #171a21（浅色字色在其上不可读）
+  const bindLight = html.match(/:root\[data-theme="light"\] \.ap-bind-opt \{([^}]*)\}/);
+  assert.ok(bindLight, '浅色主题必须覆盖 .ap-bind-opt 底色');
+  const bindBg = bindLight[1].match(/background:\s*(#[0-9a-f]{6})/)[1];
+  assert.ok(cr(lv('text'), bindBg) >= 4.5, '浅色绑定选项文字对底色对比度应 >=4.5，实际 ' + cr(lv('text'), bindBg).toFixed(2));
+  assert.ok(html.includes(':root[data-theme="light"] .fx-toggle-btn,'), '浅色主题必须覆盖特效开关默认态底色');
   const bar = html.match(/\.statusbar \{[^}]*\}/);
   assert.ok(bar, '应能定位 .statusbar 样式');
   assert.ok(/height:\s*28px/.test(bar[0]) && /flex:\s*0 0 28px/.test(bar[0]),
