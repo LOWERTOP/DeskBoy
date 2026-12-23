@@ -35,6 +35,7 @@ export const CS = {
   editorCam: { panX: 0, panY: 0, dpr: 1, vw: 0, vh: 0 },
   seatCam: { panX: 0, panY: 0, dpr: 1, vw: 0, vh: 0 },
   livePetScale: null,
+  pendingEffectiveRef: null, // 旧角色无 canvas.effectiveH 时加载期捕获的冻结参考高度，保存时盖章
   livePetSize: DEFAULT_SIZE,
   liveCfg: null,
   liveTaskbarLogicalH: 48,

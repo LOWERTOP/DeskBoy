@@ -449,7 +449,7 @@ export const bridge = {
     } catch (e) { /* 忽略 */ }
   },
 
-  async openPanel(page = 'home') {
+  async openPanel(page = 'look') {
     if (hasTauri) return await TAURI.core.invoke('open_panel', { page });
     if (hasAndroid && window.PetBridge.openPanel) window.PetBridge.openPanel(page);
     else dispatch('panel-open', { page });

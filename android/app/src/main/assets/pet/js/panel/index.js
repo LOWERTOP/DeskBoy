@@ -6,7 +6,6 @@ import {
   syncActiveChar, syncAutostartFromSystem, saveNow,
   setUpdateStatus, setUpdateBusy, handleDownloadDone, cancelHotkeyCapture,
 } from './store.js';
-import { renderHome } from './page_home.js';
 import { renderActions, renderCalibrator } from './page_actions.js';
 import { renderLook } from './page_look.js';
 import { renderRemind } from './page_remind.js';
@@ -16,7 +15,6 @@ import { renderHelp, openHelpModal } from './page_help.js';
 
 registerHelpOpener(openHelpModal);
 registerPageRenderers({
-  home: renderHome,
   actions: renderActions,
   calibrator: renderCalibrator,
   look: renderLook,
@@ -55,7 +53,7 @@ export async function initPanel(container, opts = {}) {
   bridge.on('panel-open', async p => {
     if (PS.embedded) PS.rootEl.hidden = false;
     cancelHotkeyCapture();
-    PS.page = (p && p.page) || 'home';
+    PS.page = (p && p.page && PAGES.some(x => x[0] === p.page)) ? p.page : 'look';
     const pre = await bridge.takePanelPrefill().catch(() => null);
     if (pre) {
       PS.remindPrefill = pre;

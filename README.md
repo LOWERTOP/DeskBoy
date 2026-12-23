@@ -53,13 +53,13 @@
 </tr>
 <tr>
 <td align="center" width="33%"><img src="src/assets/vest/white_socks/e444b9ae.webp" width="135" alt="背心 · 白袜"><br><strong>背心 · 白袜</strong><br><sub>休闲背心 + 白袜</sub></td>
-<td align="center" width="33%"><img src="src/assets/summer/P_black_socks/e444b9ae.webp" width="135" alt="清凉 · 黑袜"><br><strong>清凉 · 黑袜</strong><br><sub>黑色短裤 + 黑袜</sub></td>
-<td align="center" width="33%"><img src="src/assets/summer/P_white_socks/e444b9ae.webp" width="135" alt="清凉 · 白袜"><br><strong>清凉 · 白袜</strong><br><sub>黑色短裤 + 白袜</sub></td>
+<td align="center" width="33%"><img src="src/assets/summer/P_black_socks/e444b9ae.webp" width="135" alt="短裤 · 黑袜"><br><strong>短裤 · 黑袜</strong><br><sub>黑色短裤 + 黑袜</sub></td>
+<td align="center" width="33%"><img src="src/assets/summer/P_white_socks/e444b9ae.webp" width="135" alt="短裤 · 白袜"><br><strong>短裤 · 白袜</strong><br><sub>黑色短裤 + 白袜</sub></td>
 </tr>
 <tr>
-<td align="center" width="33%"><img src="src/assets/summer/S_black_inner/e444b9ae.webp" width="135" alt="清凉 · 黑内"><br><strong>清凉 · 黑内</strong><br><sub>黑色内裤 + 光脚</sub></td>
-<td align="center" width="33%"><img src="src/assets/summer/S_white_inner/e444b9ae.webp" width="135" alt="清凉 · 白内"><br><strong>清凉 · 白内</strong><br><sub>白色内裤 + 光脚</sub></td>
-<td align="center" width="33%"><img src="src/assets/summer/S_barefoot/e444b9ae.webp" width="135" alt="清凉 · 光脚"><br><strong>清凉 · 光脚</strong><br><sub>清凉短裤 + 露趾光脚</sub></td>
+<td align="center" width="33%"><img src="src/assets/summer/S_black_inner/e444b9ae.webp" width="135" alt="白袜 · 黑内"><br><strong>白袜 · 黑内</strong><br><sub>黑色内裤 + 白袜</sub></td>
+<td align="center" width="33%"><img src="src/assets/summer/S_white_inner/e444b9ae.webp" width="135" alt="白袜 · 白内"><br><strong>白袜 · 白内</strong><br><sub>白色内裤 + 白袜</sub></td>
+<td align="center" width="33%"><img src="src/assets/summer/S_barefoot/e444b9ae.webp" width="135" alt="白内 · 光脚"><br><strong>白内 · 光脚</strong><br><sub>白色内裤 + 露趾光脚</sub></td>
 </tr>
 </table>
 
@@ -141,7 +141,7 @@
 - **可视化编辑全套能力**：支持右上角深色/浅色主题切换、视图弹出菜单内随时切换编辑区画布底图（跟随主题/透明棋盘/纯色对比）、蓝色虚线「桌面界限示意」与锚点横向实线下方「任务栏位置示意」双标尺；内置可拖动旋转与缩放的 OBB 眨眼/微动选区、画布直接点选对象、以光标为中心滚轮缩放及全景滚动、`Ctrl+Z / Ctrl+Y` 全程撤销重做、EDT 智能去底抠图与笔刷修边、GIF/WebP 拆帧、当前帧替换/多帧导入/删除/导出 PNG；替换高清大图时自动等比继承原有视觉身高、落座锚点、抓点与特效基准。
 
 ### 素材、眨眼与显示尺寸
-- **统一显示尺寸标尺**：大小以 5 ~ 150 的绝对显示尺寸计（默认 20，每单位 4 逻辑像素），以角色实际有效像素高度为尺，与素材分辨率和透明留白解耦；有效宽度上限 768px，最小渲染高度保底。
+- **统一显示尺寸标尺**：大小以 10 ~ 150 的绝对显示尺寸计（默认 35，每单位 4 逻辑像素），以角色清单冻结的参考有效高度（canvas.effectiveH）为尺，与素材分辨率和透明留白解耦；调整默认待机动作的显示尺寸会同步改变桌宠大小。有效宽度上限 768px，最小渲染高度保底。
 - **多帧素材**：支持多帧 WebP、GIF、APNG 导入与播放，预览可缩放；导入、抠图与导出全链路统一 WebP 压缩，素材规范化为 768px 代理并重投影坐标。
 - **多眼异步眨眼与微动**：多组眼睛独立异步眨眼，眼组绑定同步；微动变形流畅，选区可旋转缩放。
 - **截图**：框选后选区始终可缩放、平移，支持标注、复制与保存。
@@ -157,7 +157,7 @@
 | 操作方式 | 效果说明 |
 | --- | --- |
 | **左键点击 / 按住拖动** | 直接点击不误切抓起动画；拖动移动超过阈值时进入拎起摆动（支持 360° 旋转），松手可吸附窗口或快速甩出落地翻滚 |
-| **鼠标右键** | 打开设置面板（首页 / 外观 / 动作 / 提醒 / 圆环 / 设置 / 帮助），可在设置中关闭 |
+| **鼠标右键** | 打开设置面板（外观 / 动作 / 提醒 / 圆环 / 设置 / 帮助，默认打开外观），可在设置中关闭 |
 | **长按角色 0.35 秒** | 呼出径向圆环菜单（默认关闭），拖到扇区或中心设置按钮松手打开 |
 | **鼠标悬停 2 秒** | 在不透明像素上悬停触发害羞泛红与挠头动作 |
 | **双击角色** | 立即关闭当前正在展示的举牌 / 飞袜提醒 |
@@ -180,7 +180,7 @@
   - **`DaZhuang-Setup.exe`** — NSIS 安装程序（向导自动匹配系统语言，推荐用于应用内覆盖更新）
   - **`DaZhuang_*.msi`** — Windows MSI 安装包
 - **Android 悬浮窗版**：
-  - **`DaZhuang.apk`** — 悬浮窗运行，支持拖拽抛飞防卡死物理、设置页开启时保持桌宠实时可见、首页与外观统一尺寸联动、9 套换肤、自定义角色/皮肤 ZIP 导入导出、动作删除、代理设置与定时提醒；自动隐藏移动端不适用的圆环菜单与角色助手，测试版使用独立包名可与正式版共存
+  - **`DaZhuang.apk`** — 悬浮窗运行，支持拖拽抛飞防卡死物理、设置页开启时保持桌宠实时可见、APP 首页与外观页统一尺寸联动、9 套换肤、自定义角色/皮肤 ZIP 导入导出、动作删除、代理设置与定时提醒；自动隐藏移动端不适用的圆环菜单与角色助手，测试版使用独立包名可与正式版共存
 - **应用内获取测试版**：打开「设置 → 检查测试版更新」后点击「检查更新」，即可自动检测本仓库最新测试版并经 SHA256 校验后启动安装（支持 GitHub CDN 回退与自定义代理）。
 
 ### 官方正式版与 macOS 通用包

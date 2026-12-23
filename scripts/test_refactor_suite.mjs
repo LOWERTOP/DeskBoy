@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.51');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.52');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -299,11 +299,10 @@ await test('运行时冒烟：Engine 渲染管线（晃腿/微动/犯困Z/气泡
   eng._drawPortal(ctx, t);
 });
 
-// 12. 真实运行时渲染冒烟测试：设置面板全部 8 个页面零异常渲染
-await test('运行时冒烟：设置面板 store + 全部 8 个页面渲染无异常且 HTML 非空', async () => {
-  const { PS, registerPageRenderers, registerHelpOpener, syncActiveChar } = await import('../src/js/panel/store.js');
+// 12. 真实运行时渲染冒烟测试：设置面板全部 7 个页面零异常渲染
+await test('运行时冒烟：设置面板 store + 全部 7 个页面渲染无异常且 HTML 非空', async () => {
+  const { PS, PAGES, registerPageRenderers, registerHelpOpener, syncActiveChar } = await import('../src/js/panel/store.js');
   const { loadConfig } = await import('../src/js/config.js');
-  const { renderHome } = await import('../src/js/panel/page_home.js');
   const { renderActions, renderCalibrator } = await import('../src/js/panel/page_actions.js');
   const { renderLook } = await import('../src/js/panel/page_look.js');
   const { renderRemind } = await import('../src/js/panel/page_remind.js');
@@ -313,9 +312,12 @@ await test('运行时冒烟：设置面板 store + 全部 8 个页面渲染无�
 
   registerHelpOpener(openHelpModal);
   const pages = {
-    home: renderHome, actions: renderActions, calibrator: renderCalibrator,
+    actions: renderActions, calibrator: renderCalibrator,
     look: renderLook, remind: renderRemind, ring: renderRing, setup: renderSetup, help: renderHelp,
   };
+  // 首页标签已取消：导航首项与默认页均为外观，陪伴概览与快捷操作合并在外观页顶部
+  assert.deepEqual(PAGES[0], ['look', '外观'], '设置面板首个标签应为外观');
+  assert.ok(!PAGES.some(([k]) => k === 'home'), '设置面板不应再有首页标签');
   registerPageRenderers(pages);
   PS.cfg = loadConfig('', []);
   syncActiveChar();
@@ -325,6 +327,14 @@ await test('运行时冒烟：设置面板 store + 全部 8 个页面渲染无�
     const html = view.html();
     assert.equal(typeof html, 'string', `页面 ${name} html() 未返回字符串`);
     assert.ok(html.trim().length > 20, `页面 ${name} 渲染为空白`);
+    if (name === 'look') {
+      assert.ok(html.includes('陪伴概览') && html.includes('kv-compact'), '外观页顶部应有紧凑陪伴概览');
+      assert.ok(html.indexOf('陪伴概览') < html.indexOf('>角色'), '陪伴概览应在角色区上方');
+      for (const id of ['btn-hide', 'btn-recall', 'btn-quit']) {
+        assert.ok(html.includes(`id="${id}"`), `外观页快捷操作缺少 ${id}`);
+      }
+      assert.ok(!html.includes('常用开关'), '常用开关区块应已移除');
+    }
   }
 });
 

@@ -825,7 +825,8 @@ pub fn auto_generate_manifest(
             "anchorX": 284,
             "anchorY": 496,
             "headTopY": 125,
-            "feetY": 605
+            "feetY": 605,
+            "effectiveH": 480
         },
         "variants": variants,
         "bindings": serde_json::Value::Object(bindings),
@@ -1462,7 +1463,7 @@ pub fn create_blank_character(
             copy_asset_into_actions(&char_dir, p, hint)?;
         }
         let mut manifest = auto_generate_manifest(&char_dir, &char_id, &resolved_name)?;
-        // 新建角色默认附带「清凉·光脚」的拎起拖拽、抛出飞行、落地翻滚三个基础动作到动作列表末尾
+        // 新建角色默认附带内置「白内·光脚」版的三个基础动作（拎起拖拽/抛出飞行/落地翻滚）到动作列表末尾
         append_default_base_actions(&char_dir, &mut manifest)?;
         if let Some(obj) = manifest.as_object_mut() {
             obj.remove("builtin");
@@ -1486,9 +1487,16 @@ fn append_default_base_actions(
     char_dir: &Path,
     manifest: &mut serde_json::Value,
 ) -> Result<(), String> {
+    // 三个基础动作直接读取当前内置角色「白内 · 光脚」版的动作数据
+    // （含微动等全部参数），不再另行内置一份硬编码参数：
+    // 参数解析自内置清单 src/assets/character.json 中光脚变体的
+    // 有效设定（skinOverrides 扁平化），图片字节取同一变体素材。
+    const BUILTIN_MANIFEST: &str = include_str!("../../src/assets/character.json");
     const STRUGGLE_WEBP: &[u8] = include_bytes!("../../src/assets/summer/S_barefoot/struggle.webp");
     const FALL_WEBP: &[u8] = include_bytes!("../../src/assets/summer/S_barefoot/fall.webp");
     const TUMBLE_WEBP: &[u8] = include_bytes!("../../src/assets/summer/S_barefoot/tumble.webp");
+    let builtin: serde_json::Value =
+        serde_json::from_str(BUILTIN_MANIFEST).map_err(|e| e.to_string())?;
 
     let actions_dir = char_dir.join("actions");
     fs::create_dir_all(&actions_dir).map_err(|e| e.to_string())?;
@@ -1514,79 +1522,146 @@ fn append_default_base_actions(
         format!("{}_{}", desired, now_millis())
     };
 
-    let defs: &[(&str, &str, &str, &str, &[u8], i32, i32, f64, Option<(i32, i32)>, Option<serde_json::Value>)] = &[
-        (
-            "struggle",
-            "拎起拖拽",
-            "drag",
-            "base_struggle.webp",
-            STRUGGLE_WEBP,
-            193,
-            334,
-            1.2,
-            Some((192, 14)),
-            None,
-        ),
-        (
-            "fall",
-            "抛出飞行",
-            "throwFly",
-            "base_fall.webp",
-            FALL_WEBP,
-            160,
-            352,
-            1.2,
-            None,
-            Some(serde_json::json!({
-                "microMotion": { "enabled": true, "box": [0.216, 0.689, 0.668, 1.0], "angle": 0, "mode": "sway", "amp": 6, "period": 3 }
-            })),
-        ),
-        (
-            "tumble",
-            "落地翻滚",
-            "throwLand",
-            "base_tumble.webp",
-            TUMBLE_WEBP,
-            222,
-            164,
-            1.24,
-            None,
-            Some(serde_json::json!({
-                "microMotion": { "enabled": true, "box": [0.0, 0.0, 0.41, 1.0], "angle": 0, "mode": "nod", "amp": 6, "period": 3 }
-            })),
-        ),
-    ];
-
-    for (desired_id, label, slot, fname, bytes, ax, ay, s, grab, effects) in defs {
-        fs::write(actions_dir.join(fname), bytes).map_err(|e| e.to_string())?;
-        let aid = alloc_id(desired_id);
-        let mut act = serde_json::json!({
-            "id": aid,
-            "label": label,
-            "category": "trigger",
-            "playback": "loop",
-            "frameDur": 0.24,
-            "dwell": [8, 18],
-            "frames": [{
-                "file": format!("actions/{}", fname),
-                "ax": ax,
-                "ay": ay,
-                "s": s
-            }],
-            "blink": { "mode": "off" },
-            "effects": effects.clone().unwrap_or_else(|| serde_json::json!({}))
-        });
-        if let Some((gx, gy)) = grab {
-            act["grabPoint"] = serde_json::json!({ "x": gx, "y": gy });
+    for (slot, bytes) in [
+        ("drag", STRUGGLE_WEBP),
+        ("throwFly", FALL_WEBP),
+        ("throwLand", TUMBLE_WEBP),
+    ] {
+        let Some(act_id) = builtin
+            .get("bindings")
+            .and_then(|b| b.get(slot))
+            .and_then(|v| v.as_str())
+        else {
+            continue;
+        };
+        let Some(src_act) = builtin
+            .get("actions")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|a| a.get("id").and_then(|v| v.as_str()) == Some(act_id))
+            })
+        else {
+            continue;
+        };
+        let mut act = derive_barefoot_base_action(src_act);
+        let fname = format!("base_{}.webp", act_id);
+        fs::write(actions_dir.join(&fname), bytes).map_err(|e| e.to_string())?;
+        let aid = alloc_id(act_id);
+        if let Some(obj) = act.as_object_mut() {
+            obj.insert("id".to_string(), serde_json::Value::String(aid.clone()));
+            if let Some(frames) = obj.get_mut("frames").and_then(|v| v.as_array_mut()) {
+                for (i, f) in frames.iter_mut().enumerate() {
+                    if let Some(fo) = f.as_object_mut() {
+                        let file = if i == 0 {
+                            format!("actions/{}", fname)
+                        } else {
+                            format!("actions/base_{}_{}.webp", act_id, i + 1)
+                        };
+                        fo.insert("file".to_string(), serde_json::Value::String(file));
+                    }
+                }
+            }
         }
         if let Some(arr) = manifest.get_mut("actions").and_then(|v| v.as_array_mut()) {
             arr.push(act);
         }
         if let Some(b) = manifest.get_mut("bindings").and_then(|v| v.as_object_mut()) {
-            b.insert((*slot).to_string(), serde_json::Value::String(aid));
+            b.insert(slot.to_string(), serde_json::Value::String(aid));
         }
     }
     Ok(())
+}
+
+// 把内置动作在「白内 · 光脚」变体下的有效参数扁平化为单变体动作，
+// 口径与前端 deriveBuiltinBarefootBaseActions 一致：
+// skinOverrides[summer_barefoot] 覆盖帧锚点/抓点/微动/眨眼，
+// 其余字段（标签/类别/停留/帧时长等）直接沿用内置动作。
+fn derive_barefoot_base_action(src_act: &serde_json::Value) -> serde_json::Value {
+    let ov = src_act
+        .get("skinOverrides")
+        .and_then(|v| v.get("summer_barefoot"));
+    let mut frames: Vec<serde_json::Value> = Vec::new();
+    if let Some(arr) = src_act.get("frames").and_then(|v| v.as_array()) {
+        for (i, f) in arr.iter().enumerate() {
+            let mut frame = f.clone();
+            let frame_ov = if i == 0 {
+                ov
+            } else {
+                ov.and_then(|o| o.get("frames"))
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.get(i))
+            };
+            if let (Some(fo), Some(oo)) = (frame.as_object_mut(), frame_ov.and_then(|v| v.as_object())) {
+                for k in [
+                    "file", "ax", "ay", "s", "rot", "flipX", "flipY", "dur", "refSize",
+                    "noLegacyRef", "proxySize",
+                ] {
+                    if let Some(v) = oo.get(k) {
+                        fo.insert(k.to_string(), v.clone());
+                    }
+                }
+            }
+            frames.push(frame);
+        }
+    }
+    let mut blink = src_act
+        .get("blink")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({ "mode": "off" }));
+    if let Some(ov_blink) = ov.and_then(|o| o.get("blink")).and_then(|v| v.as_object()) {
+        if let Some(bo) = blink.as_object_mut() {
+            for (k, v) in ov_blink {
+                bo.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    if let Some(bo) = blink.as_object_mut() {
+        bo.remove("userEdited");
+        let mode = bo.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+        if mode == "off" || mode == "none" {
+            for k in ["eyeFixed", "eyeCoarse", "eyeFixedList", "eyeCoarseList", "frameKeys"] {
+                bo.remove(k);
+            }
+        }
+    }
+    let mut effects = src_act
+        .get("effects")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if let Some(micro) = ov.and_then(|o| o.get("microMotion")) {
+        if let Some(eo) = effects.as_object_mut() {
+            eo.insert("microMotion".to_string(), micro.clone());
+        }
+    }
+    let grab = match ov.and_then(|o| o.get("grabPoint")) {
+        Some(g) => g.clone(),
+        None => src_act
+            .get("grabPoint")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null),
+    };
+    let projectile = match ov.and_then(|o| o.get("projectile")) {
+        Some(p) => p.clone(),
+        None => src_act
+            .get("projectile")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null),
+    };
+    serde_json::json!({
+        "id": src_act.get("id").cloned().unwrap_or(serde_json::Value::Null),
+        "label": src_act.get("label").cloned().unwrap_or(serde_json::Value::Null),
+        "category": src_act.get("category").cloned().unwrap_or_else(|| serde_json::json!("trigger")),
+        "playback": src_act.get("playback").cloned().unwrap_or_else(|| serde_json::json!("loop")),
+        "frameDur": src_act.get("frameDur").cloned().unwrap_or_else(|| serde_json::json!(0.24)),
+        "dwell": src_act.get("dwell").cloned().unwrap_or_else(|| serde_json::json!([8, 20])),
+        "frames": frames,
+        "grabPoint": grab,
+        "blink": blink,
+        "projectile": projectile,
+        "effects": effects,
+        "userEdited": true
+    })
 }
 
 fn sanitize_rel_asset_input(raw: &str) -> Result<String, String> {

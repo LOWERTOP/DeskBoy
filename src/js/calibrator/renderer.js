@@ -1,7 +1,7 @@
 // 角色助手：主编辑器画布、任务栏坐姿预览与动作总览网格渲染
 import { normalizeManifest, resolveAssetUrls } from '../character.js';
 import { loadMediaFrames } from '../anim_decoder.js';
-import { sourceToCanvas } from '../matting.js';
+import { sourceToCanvas, computeOpaqueBounds, computeAutoFit } from '../matting.js';
 import { groupEyeBoxes, resolveBlinkGroupTiming, synthClosed, synthClosedGroupPatch } from '../eyes.js';
 import { applyMicroRegionToCanvas } from '../shared/micro_motion.js';
 import { computeFrameLayout, resolveFrameCoordIdx } from '../shared/frame_layout.js';
@@ -709,6 +709,46 @@ export function clearEditingCaches() {
   CS.curStroke = null;
 }
 
+// 旧角色清单未声明 canvas.effectiveH 时，在加载期（用户编辑前）按默认动作
+// 当前显示尺寸实测非透明包围盒高度作为冻结参考，保存时盖章。必须在编辑前
+// 捕获：若按编辑后的 s 盖章，本次调尺寸仍会被标尺抵消。
+async function capturePendingEffectiveRef(spec, variantId) {
+  CS.pendingEffectiveRef = null;
+  // 内置角色已声明 effectiveH 会在下一行返回；本地覆盖清单是旧版未声明时同样要捕获盖章
+  if (!spec) return;
+  if (Number(spec.canvas && spec.canvas.effectiveH) > 0) return;
+  const defId = spec.defaultAction || (spec.bindings && spec.bindings.default)
+    || (spec.actions[0] && spec.actions[0].id);
+  const act = defId && spec.actionMap.get(defId);
+  if (!act) return;
+  // 同步快照编辑前的 s，避免媒体异步加载期间用户先改了尺寸污染基线
+  const effAtLoad = effectiveFrameParams(act, 0);
+  const sAtLoad = Number(effAtLoad && effAtLoad.s);
+  try {
+    const media = await getActionMedia(spec, variantId, act);
+    const mf = media && media[0];
+    if (!mf || !mf.source) return;
+    if (CS.curSpec !== spec) return; // 已切走，避免串到别的角色
+    const bounds = computeOpaqueBounds(mf.source);
+    if (!bounds || bounds.empty || !(bounds.h > 0)) return;
+    let s = sAtLoad;
+    if (!Number.isFinite(s) || s <= 0) {
+      const cw = spec.canvas.width, ch = spec.canvas.height;
+      const iw = mf.w || mf.source.width || 1;
+      const ih = mf.h || mf.source.height || 1;
+      // 与引擎 load 的自动适配口径一致
+      s = (iw > cw * 0.92 || ih > ch * 0.92 || (bounds.w < cw * 0.22 && bounds.h < ch * 0.22))
+        ? computeAutoFit(mf.source, spec.canvas).s : 1.0;
+    }
+    CS.pendingEffectiveRef = { charId: spec.id, effectiveH: Math.round(bounds.h * s) };
+    if (!CS.userTouchedSinceLoad) {
+      CS.initialSpecJson = JSON.stringify(buildExportManifest());
+      CS.lastSavedManifestJson = CS.initialSpecJson;
+      updateSaveUI();
+    }
+  } catch (_) { /* 捕获失败则保持旧实测口径，不阻断编辑 */ }
+}
+
 export function loadCharacterSpec(spec, labelInSession = null, sessionKey = null, preserveState = null) {
   CS.pendingPrevZoomAnchor = null;
   CS.lastPreviewGeom = null;
@@ -755,6 +795,7 @@ export function loadCharacterSpec(spec, labelInSession = null, sessionKey = null
   CS.curActId = (preserveState && preserveState.actId && CS.curSpec.actionMap.has(preserveState.actId))
     ? preserveState.actId
     : (CS.curSpec.defaultAction || (CS.curSpec.actions[0] && CS.curSpec.actions[0].id) || '');
+  capturePendingEffectiveRef(CS.curSpec, CS.curVariant);
 
   renderSourceSelectors();
   syncCanvasInputs();

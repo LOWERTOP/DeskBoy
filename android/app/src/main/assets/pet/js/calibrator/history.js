@@ -1,7 +1,7 @@
 // 角色助手：视图缩放、Undo/Redo 历史快照栈、清单导出与自动保存
 import { bridge } from '../bridge.js';
 import { EYE_FIXED_BY_SKIN, MICRO_MOTION_BY_SKIN } from '../config.js';
-import { normalizeManifest, resolveAssetUrls } from '../character.js';
+import { normalizeManifest, resolveAssetUrls, fallbackEffectiveRefH } from '../character.js';
 import { canvasToPngBytes } from '../matting.js';
 import { CS, MAX_HISTORY, allocateUniqueCharMeta, assetKey, clamp, editedAssets, effectiveFrameParams, frameMatteMap, isBuiltinDazhuang, isReservedId, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, sessionChars, setToast , $ } from './state.js';
 import { applyMatteToFrame, assetRootFor, blobUrlFromBytes, canvasToRuntimeProxyBytes, getActionMedia, syncMatteControlsUI } from './media.js';
@@ -80,9 +80,23 @@ export function buildExportManifest(variantIds = null) {
   if (CS.curSpec.avatar) raw.avatar = CS.curSpec.avatar;
   raw.defaultScale = CS.curSpec.defaultScale;
   raw.defaultAction = CS.curSpec.defaultAction;
-  raw.defaultLoop = CS.curSpec.actions.filter(a => a.category !== 'trigger').map(a => a.id);
+  const interactionBound = new Set(['drag', 'throwFly', 'throwLand', 'remindThrow']
+    .map(slot => CS.curSpec.bindings && CS.curSpec.bindings[slot]).filter(Boolean));
+  raw.defaultLoop = CS.curSpec.actions
+    .filter(a => a.category !== 'trigger' && !interactionBound.has(a.id)).map(a => a.id);
   if (Number(CS.curSpec.orderUpdatedAt) > 0) raw.orderUpdatedAt = Math.round(Number(CS.curSpec.orderUpdatedAt));
   raw.canvas = { ...CS.curSpec.canvas };
+  // 旧角色首次在角色助手保存时盖章冻结参考高度（加载期基线），此后调默认待机
+  // 显示尺寸 s 桌宠同步变化，不再被实测标尺抵消
+  if (!(Number(raw.canvas.effectiveH) > 0)
+    && CS.pendingEffectiveRef && CS.pendingEffectiveRef.charId === CS.curSpec.id
+    && Number(CS.pendingEffectiveRef.effectiveH) > 0) {
+    raw.canvas.effectiveH = Math.round(CS.pendingEffectiveRef.effectiveH);
+  } else if (!(Number(raw.canvas.effectiveH) > 0)) {
+    // 基线捕获未完成/失败时兜底盖章（画布头脚高）：宁可标尺略偏，
+    // 也不能让默认待机调 s 继续被实测标尺抵消
+    raw.canvas.effectiveH = fallbackEffectiveRefH(raw.canvas);
+  }
   const exportVariants = Array.isArray(variantIds) && variantIds.length
     ? CS.curSpec.variants.filter(v => variantIds.includes(v.id))
     : CS.curSpec.variants;

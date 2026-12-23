@@ -247,7 +247,7 @@ class PetOverlayService : Service() {
                 val pl = intent.getStringExtra("payload") ?: "{}"
                 if (ev.isNotEmpty()) PetBridge.emit(web, ev, pl)
             }
-            ACTION_OPEN_PANEL -> setPanel(true, intent.getStringExtra("page") ?: "home")
+            ACTION_OPEN_PANEL -> setPanel(true, intent.getStringExtra("page") ?: "look")
             ACTION_SHOW_PET -> {
                 getSharedPreferences("pet", Context.MODE_PRIVATE)
                     .edit().putBoolean("user_closed", false).apply()

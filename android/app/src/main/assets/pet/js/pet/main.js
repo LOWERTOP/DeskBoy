@@ -145,8 +145,7 @@ export async function boot() {
     engine.prevAct = engine.act;
     engine.actT0 = now();
     // 恢复动作也要给停留时长，否则首 tick 立即自动切换（恢复成扔袜子永不发射）
-    const meta0 = engine.getActionMeta(engine.act);
-    const range0 = (meta0 && meta0.dwell) || [8, 20];
+    const range0 = engine.dwellRangeFor(engine.act).range;
     engine.dwellUntil = now() + Math.max(3.5, range0[0] + Math.random() * Math.max(0, range0[1] - range0[0]));
   } else {
     const firstAct = pickUserLoopAction();
@@ -208,6 +207,9 @@ export function isLoopAction(key) {
 
 export function isInUserLoop(key) {
   if (!key || !engine.hasAction(key)) return false;
+  // 交互专属动作（抓起/抛飞/落地/投掷）不算自动轮换成员：
+  // 拖拽结束回退、切角色保留当前动作等路径也不能把它们当日常动作恢复
+  if (engine.isInteractionBound(key)) return false;
   if (engine.loopOrder && engine.loopOrder.length) return engine.loopOrder.includes(key);
   return isLoopAction(key);
 }
@@ -369,8 +371,7 @@ export async function applyConfig(cfg, initial) {
         engine.actT0 = tSw;
         engine.blend = null;
         // 切换完成后按新动作的停留区间重新激活后台动作循环，避免刚切完立刻跳动作
-        const swMeta = engine.getActionMeta(nextAct);
-        const swRange = (swMeta && swMeta.dwell) || [8, 20];
+        const swRange = engine.dwellRangeFor(nextAct).range;
         engine.dwellUntil = tSw + Math.max(3.5, swRange[0] + Math.random() * Math.max(0, swRange[1] - swRange[0]));
         // 切换角色/皮肤刚落定期间屏蔽自由落体翻滚
         S.noFallUntil = tSw + 3.0;
@@ -615,7 +616,7 @@ export function bindEvents() {
     const t = now();
     if (t - (S.lastRightOpenAt || 0) < 0.25) return;
     S.lastRightOpenAt = t;
-    bridge.openPanel('home');
+    bridge.openPanel('look');
   };
   document.addEventListener('contextmenu', e => {
     const t = e.target;
@@ -768,7 +769,7 @@ export function bindEvents() {
     setHidden(!S.hidden);
   });
   bridge.on('tray-open-panel', () => {
-    if (IS_MAIN) bridge.openPanel('home');
+    if (IS_MAIN) bridge.openPanel('look');
   });
   // 用户用 Alt+F4 / 任务栏关掉某只大壮时 Rust 只隐藏该窗口不销毁，
   // 只同步被关那只的 hidden 状态，不连带隐藏其他大壮（S10）
@@ -1271,7 +1272,7 @@ export function tickInner() {
         moveWindow(grab.startX, grab.startY);
       }
       abortDrag();
-      bridge.openPanel('home');
+      bridge.openPanel('look');
     }
   }
   if (S.musicOn && t - S.audioAt > AUDIO_LOST) stopMusic(t);

@@ -2114,6 +2114,10 @@ async fn open_calibrator(app: AppHandle, state: State<'_, AppState>, char_id: Op
     };
     let build_once = || {
         WebviewWindowBuilder::new(&app, "calibrator", WebviewUrl::App(url.clone().into()))
+            // Windows 上 Tauri 默认接管 WebView2 拖放生成 DragDropEvent，
+            // 会拦截前端 HTML5 拖放（动作列表拖拽排序、画布拖入文件均显示禁止光标）；
+            // 角色助手只用 HTML5 拖放，不用 Tauri 拖放事件，必须关掉默认处理器。
+            .disable_drag_drop_handler()
             .title("DeskBoy · 角色助手")
             .transparent(false)
             .decorations(true)

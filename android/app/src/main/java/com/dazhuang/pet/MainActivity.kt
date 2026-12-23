@@ -231,7 +231,7 @@ class MainActivity : Activity() {
             web?.visibility = View.VISIBLE
             if (existed) {
                 // 切回设置页时刷新 panel.js 配置，与首页滑杆/提醒保持一致
-                web?.let { PetBridge.emit(it, "panel-open", "{\"page\":\"home\"}") }
+                web?.let { PetBridge.emit(it, "panel-open", "{\"page\":\"look\"}") }
             }
             // 保持悬浮桌宠可见，方便实时查看设置与换肤效果
         } else {
@@ -299,7 +299,7 @@ class MainActivity : Activity() {
         }
         contentHost.addView(w, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        w.loadUrl("https://appassets.androidplatform.net/assets/pet/panel.html?page=home")
+        w.loadUrl("https://appassets.androidplatform.net/assets/pet/panel.html?page=look")
         web = w
     }
 
@@ -348,7 +348,7 @@ class MainActivity : Activity() {
         configHost.removeAllViews()
         val p = readPet()
 
-        // 桌宠大小（与设置页统一使用 5~100 尺寸刻度，并绑定当前角色）
+        // 桌宠大小（与设置页统一使用 10~150 尺寸刻度，并绑定当前角色）
         val sizeCard = card("桌宠大小")
         scaleLabel = TextView(this).apply {
             text = p.size.toString()
@@ -367,13 +367,13 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         scaleHead.addView(scaleLabel)
         val seek = SeekBar(this).apply {
-            max = 95
-            progress = (p.size - 5).coerceIn(0, 95)
+            max = 140
+            progress = (p.size - 10).coerceIn(0, 140)
             progressTintList = ColorStateList.valueOf(cBrand)
             thumbTintList = ColorStateList.valueOf(cBrand)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
-                    val sz = (value + 5).coerceIn(5, 100)
+                    val sz = (value + 10).coerceIn(10, 150)
                     scaleLabel?.text = sz.toString()
                     if (fromUser) {
                         val nowMs = System.currentTimeMillis()
@@ -385,7 +385,7 @@ class MainActivity : Activity() {
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
                 override fun onStopTrackingTouch(sb: SeekBar?) {
-                    val sz = ((sb?.progress ?: 10) + 5).coerceIn(5, 100)
+                    val sz = ((sb?.progress ?: 25) + 10).coerceIn(10, 150)
                     scaleLabel?.text = sz.toString()
                     writePet("size", sz.toString())
                 }
@@ -538,12 +538,12 @@ class MainActivity : Activity() {
         val sz = (iniGet(txt, charSec, "size")
             ?: iniGet(txt, "pet", "size"))?.toFloatOrNull()
         if (sz != null) {
-            v.size = Math.round(sz).coerceIn(5, 100)
+            v.size = Math.round(sz).coerceIn(10, 150)
         } else {
             val legacyScale = (iniGet(txt, charSec, "scale")
                 ?: iniGet(txt, "pet", "scale"))?.toFloatOrNull()
             if (legacyScale != null) {
-                v.size = Math.round(legacyScale * 50f).coerceIn(5, 100)
+                v.size = Math.round(legacyScale * 50f).coerceIn(10, 150)
             }
         }
         v.seq = iniGet(txt, "pet", "seq") == "1"
