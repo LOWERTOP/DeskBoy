@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.55');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.56');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -936,7 +936,7 @@ await test('回归测试：多帧 WebP 预览跟随显示尺寸、文案改名�
   assert.ok(calMainSrc.includes('for (let i = 0; i < frameCount; i++)') && calMainSrc.includes('oldS * ratio'),
     'calibrator/main.js setBodyScale 必须等比缩放本动作全部帧的显示尺寸并保留跨坐标系比例');
   const calHtml = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
-  assert.ok(calHtml.includes('<span class="prop-label">显示尺寸</span>') && !calHtml.includes('>体型 s<'),
+  assert.ok(calHtml.includes('id="inSLabel">显示尺寸（全部帧）</span>') && !calHtml.includes('>体型 s<'),
     'calibrator.html 必须将「体型 s」改名为「显示尺寸」');
   const actPageSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_actions.js'), 'utf8');
   assert.ok(actPageSrc.includes('显示尺寸（0.01 ~ 20）'), 'page_actions.js 应同步改名为「显示尺寸」');

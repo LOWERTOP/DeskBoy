@@ -31,6 +31,7 @@ export const CS = {
   curVariant: DEFAULT_SKIN,
   curActId: 'glance',
   curFrameIdx: 0,
+  scaleScope: 'all', // 显示尺寸作用域（会话状态，不进角色数据）：'all' 全部帧等比 / 'frame' 仅当前帧
   zoom: 1.5,
   editorCam: { panX: 0, panY: 0, dpr: 1, vw: 0, vh: 0 },
   seatCam: { panX: 0, panY: 0, dpr: 1, vw: 0, vh: 0 },

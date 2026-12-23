@@ -1053,6 +1053,10 @@
   }
   .prop-row.span2 { grid-column: 1 / -1; }
   .prop-label { color: var(--muted); font-size: 12px; white-space: nowrap; line-height: 1.3; }
+  .prop-label.scope-frame { color: #f59e0b; font-weight: 600; }
+  .seg-ctrl { display: inline-flex; border: 1px solid var(--border, #444); border-radius: 6px; overflow: hidden; }
+  .seg-ctrl button { border: 0; border-radius: 0; padding: 2px 10px; }
+  .seg-ctrl button.scope-frame.active { background: rgba(245,158,11,0.28); border-color: #f59e0b; color: #fff; }
   .prop-body label,
   .prop-body span { font-size: 12px; line-height: 1.3; }
   .prop-body input[type="number"] {
@@ -1124,7 +1128,7 @@
     <button id="btnLoadGithub" title="加载 GitHub main 分支上的大壮在线素材">GitHub 在线示例</button>
     <button id="btnPickDir" title="导入整个本地角色文件夹（支持含 character.json 或纯图片目录）">导入本地文件夹</button>
     <button id="btnPickZip" title="导入 .zip / .deskboy 完整角色压缩包">导入 ZIP 包</button>
-    <button id="btnImportJson" title="从导出的 character.json 或 POSE_LAYOUT 文件读取锚点与缩放参数">导入 JSON</button>
+    <button id="btnImportJson" title="将 character.json / POSE_LAYOUT 全角色套用：画布、绑定及各动作锚点/缩放/眨眼/微动等全部覆盖">导入 JSON</button>
   </div>
 </div>
 
@@ -1141,7 +1145,7 @@
     <div class="aside-head">
       <span>动作列表（可拖动排序）</span>
       <div style="display:flex;gap:4px;flex-wrap:wrap">
-        <button id="btnAddBase3Actions" title="一键添加「白内·光脚」的拎起拖拽、抛出飞行、落地翻滚三个基础动作到列表末尾">+基础3动作</button>
+        <button id="btnAddBase3Actions" title="添加「白内·光脚」拎起/抛出/落地三基础动作，并将其设为拖拽/抛出/落地绑定（覆盖原绑定）">+基础3动作</button>
         <button id="btnAddActionLeft" class="primary" title="新增动作（选择一张或多张图片/动图）">+ 新建动作</button>
         <button id="btnDeleteActTop" class="danger" title="删除当前选中的动作">删当前动作</button>
       </div>
@@ -1210,7 +1214,7 @@
                 <button id="btnImportFrame" title="向当前动作导入并追加一帧或多帧图片">导入帧</button>
                 <button id="btnDelFrame" class="danger" title="删除当前动作的这一帧（多帧动作可用）">删当前帧</button>
                 <button id="btnExportCurImg" title="导出当前帧图片（包含已应用的抠图效果）">导出当前图</button>
-                <button id="btnResetOne">还原当前</button>
+                <button id="btnResetOne" title="把当前动作全部帧与全部皮肤参数还原到载入时初始值">还原当前动作</button>
               </div>
               <div class="more-sec">
                 <div class="more-sec-title">动作与文件名</div>
@@ -1225,7 +1229,7 @@
                 </div>
                 <div class="more-row">
                   <span>文件名</span>
-                  <input type="text" id="inFrameFile" title="直接修改当前图片文件名（保持扩展名）">
+                  <input type="text" id="inFrameFile" title="修改当前图片文件名，全部动作/皮肤中同名引用一并更新（保持扩展名）">
                   <button id="btnRenameFrameFile" title="应用图片文件名修改">改名</button>
                 </div>
               </div>
@@ -1298,7 +1302,7 @@
       </div>
       <div class="toolbar-group">
         <button id="btnMatteApplyOne" class="primary">应用到当前帧</button>
-        <button id="btnMatteApplyAll">批量抠全部</button>
+        <button id="btnMatteApplyAll" title="对全部动作的全部帧批量抠图（当前皮肤），点击后先确认">批量抠全部动作</button>
         <button id="btnMatteRestore">还原原图</button>
         <button id="btnDownloadPng">下载当前PNG</button>
       </div>
@@ -1346,8 +1350,8 @@
       <div class="prop-body">
         <div class="prop-grid">
           <div class="prop-row">
-            <span class="prop-label">ax</span><input type="number" id="inAx" class="num-sm" step="1">
-            <span class="prop-label">ay</span><input type="number" id="inAy" class="num-sm" step="1">
+            <span class="prop-label" title="当前帧锚点（抓点模式下改抓点）">ax</span><input type="number" id="inAx" class="num-sm" step="1">
+            <span class="prop-label" title="当前帧锚点（抓点模式下改抓点）">ay</span><input type="number" id="inAy" class="num-sm" step="1">
           </div>
           <div class="prop-row">
             <span class="prop-label">选区°</span><input type="number" id="inBoxAngle" class="num-xs" min="-180" max="180" step="1" value="0" title="当前选中选区的旋转角度（度）">
@@ -1361,14 +1365,22 @@
             </select>
           </div>
           <div class="prop-row span2">
-            <span class="prop-label">显示尺寸</span>
+            <span class="prop-label" id="inSLabel">显示尺寸（全部帧）</span>
             <input type="range" id="inSRange" min="0.02" max="8" step="0.01" value="1" style="flex:1;min-width:60px">
             <input type="number" id="inS" class="num-sm" step="0.01" min="0.01" max="20">
-            <button id="btnAutoFitOne" title="根据非透明区域自动匹配当前动作大小与落脚点">自动适配</button>
-            <button id="btnAutoFitAll" title="为当前角色所有动作自动适配大小与落脚点">全部适配</button>
+            <button id="btnAutoFitOne" title="根据非透明区域自动匹配当前帧大小与落脚点（只改当前帧）">当前帧适配</button>
+            <button id="btnAutoFitAll" title="只为当前动作的全部帧自动适配大小与落脚点，不动其他动作">本动作全部帧适配</button>
+          </div>
+          <div class="prop-row span2" id="scaleScopeRow" style="display:none">
+            <span class="prop-label">尺寸作用域</span>
+            <span class="seg-ctrl" role="group" aria-label="显示尺寸作用域">
+              <button id="btnScaleAll" class="active" title="调显示尺寸时全部帧等比缩放，保留跨帧比例">全部帧</button>
+              <button id="btnScaleFrame" class="scope-frame" title="调显示尺寸时只改当前帧，其他帧不动">当前帧</button>
+            </span>
+            <button id="btnSyncScaleAll" title="把当前帧的显示尺寸一次性同步到本动作全部帧（跨坐标系自动换算，不动锚点）">同步尺寸到全部帧</button>
           </div>
           <div class="prop-row span2">
-            <span class="prop-label">旋转</span><input type="number" id="inImgRot" class="num-xs" min="-180" max="180" step="1" value="0" title="图片旋转角度（度）"><span>°</span>
+            <span class="prop-label" title="只作用于当前帧">旋转（当前帧）</span><input type="number" id="inImgRot" class="num-xs" min="-180" max="180" step="1" value="0" title="图片旋转角度（度）"><span>°</span>
             <button id="btnRotL" title="逆时针旋转 90°">↺90°</button>
             <button id="btnRotR" title="顺时针旋转 90°">↻90°</button>
             <label class="field"><input type="checkbox" id="chkFlipX"> 水平</label>
@@ -1391,7 +1403,7 @@
             <button id="btnClearEyes" title="清除当前动作的眼睛范围（恢复自动找眼）">清除眼睛</button>
           </div>
           <div class="prop-row span2">
-            <label class="field" title="关闭后当前动作不做微动"><input type="checkbox" id="chkMicroOn"> 微动</label>
+            <label class="field" title="开关当前选中微动选区（未选中时为第 1 个选区）"><input type="checkbox" id="chkMicroOn"> 微动</label>
             <select id="microMode" title="微动类型与特效">
               <option value="sway">左右摆</option>
               <option value="nod">上下点头</option>
@@ -1419,9 +1431,9 @@
         <button id="btnSaveTauri" class="ok">保存热生效</button>
         <button id="btnExportZip" title="导出完整角色包 (.zip)">导出 ZIP</button>
         <label class="chk-inline" title="不勾选：只导出当前皮肤；勾选：导出全部皮肤"><input type="checkbox" id="chkExportAllVariants">全部皮肤</label>
-        <button id="btnDownload" class="primary" title="下载 character.json">下载 JSON</button>
+        <button id="btnDownload" class="primary" title="下载 character.json（恒含全部皮肤，不受全部皮肤勾选控制）">下载 JSON</button>
         <button id="btnOpenJsonModal" title="查看、复制或粘贴导入 character.json / POSE_LAYOUT 文本">JSON 文本…</button>
-        <button id="btnResetAll" title="恢复本角色初始参数">重置</button>
+        <button id="btnResetAll" title="全角色全部动作/皮肤恢复到载入时初始参数并清除草稿，点击后先确认">重置全角色</button>
       </div>
       <div class="export-meta-row">
         <span class="export-dir-text" id="exportDirLabel" title="未设置默认导出路径">默认导出路径：未设置</span>
@@ -1616,7 +1628,7 @@
       <button id="btnNewVariantCloseX">✕</button>
     </div>
     <div class="modal-body">
-      <div style="margin-bottom:6px;color:var(--muted)">请输入新皮肤显示名称。新皮肤将使用独立目录并继承当前动作作为初始基准，替换图片或调整锚点/眨眼/微动时不会影响其他皮肤：</div>
+      <div style="margin-bottom:6px;color:var(--muted)">请输入新皮肤显示名称。新皮肤将使用独立目录，初始参数为动作共享基础值（不复制当前皮肤已调好的覆盖参数）；之后替换图片或调整锚点/眨眼/微动只影响新皮肤：</div>
       <input type="text" id="newVariantInput" style="width:100%;padding:7px 10px" placeholder="例如：夏日·泳装">
       <div class="err-hint" id="newVariantErr"></div>
     </div>
