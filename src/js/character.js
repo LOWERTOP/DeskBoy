@@ -238,7 +238,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '3.0.0-0-Dev.57',
+    version: '3.0.0-0-Dev.58',
     builtin: true,
     avatar: 'avatar_shy.webp',
     defaultScale: DEFAULT_SCALE,
