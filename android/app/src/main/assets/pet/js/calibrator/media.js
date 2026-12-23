@@ -406,7 +406,7 @@ export async function ensureExpandedGifFrames(act, variantId, rawList) {
   const syncBtn = $('btnSyncFrames');
   if (syncBtn && newFrames.length > 1) {
     syncBtn.disabled = false;
-    syncBtn.title = '点击后把当前帧的 ax/ay/s 一次性同步到本动作所有帧（跨坐标系自动换算）；同步后仍可单帧修改';
+    syncBtn.title = '点击后把当前帧的锚点 ax/ay 一次性同步到本动作所有帧（跨坐标系自动换算，不动显示尺寸）；同步后仍可单帧修改';
   }
   return await getRawActionMedia(CS.curSpec, variantId, act);
 }
