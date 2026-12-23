@@ -239,6 +239,32 @@ export function refreshListRow(actId) {
   if (thumbImg) thumbImg.style.transform = thumbTransformCss(f);
 }
 
+// 显示尺寸作用域分段开关：仅多帧动作显示；标签随模式变，当前帧模式醒目色防误改
+export function updateScaleScopeUI(act) {
+  const row = $('scaleScopeRow');
+  const multi = !!(act && Array.isArray(act.frames) && act.frames.length > 1);
+  if (row) row.style.display = multi ? 'flex' : 'none';
+  const frameMode = multi && CS.scaleScope === 'frame';
+  const btnAll = $('btnScaleAll'), btnFrame = $('btnScaleFrame'), label = $('inSLabel');
+  if (btnAll) btnAll.classList.toggle('active', !frameMode);
+  if (btnFrame) btnFrame.classList.toggle('active', frameMode);
+  if (label) {
+    label.textContent = frameMode ? '显示尺寸（当前帧）' : '显示尺寸（全部帧）';
+    label.classList.toggle('scope-frame', frameMode);
+  }
+}
+
+// 帧尺寸偏离标记：与本动作各帧 s 中位数相对偏差 >1% 的帧（跨坐标系帧 s 本就不同，标记仅作提示）
+export function frameScaleDeviations(act) {
+  const n = act && Array.isArray(act.frames) ? act.frames.length : 0;
+  if (n <= 1) return [];
+  const scales = act.frames.map((_, i) => effectiveFrameParams(act, i).s);
+  const valid = scales.filter(v => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+  if (!valid.length) return scales.map(() => false);
+  const med = valid[Math.floor(valid.length / 2)];
+  return scales.map(v => Number.isFinite(v) && v > 0 && Math.abs(v - med) / med > 0.01);
+}
+
 export function refreshFrameSelectorUI(act, rawCount = 0) {
   const fc = $('frameCtrl');
   const sel = $('frameSelect');
@@ -246,10 +272,12 @@ export function refreshFrameSelectorUI(act, rawCount = 0) {
   const syncBtn = $('btnSyncFrames');
   const cfgCount = act && Array.isArray(act.frames) ? act.frames.length : 0;
   const count = Math.max(cfgCount, rawCount || 0);
+  updateScaleScopeUI(act);
   if (act && count > 1) {
     fc.style.display = 'flex';
+    const devs = count === cfgCount ? frameScaleDeviations(act) : [];
     sel.innerHTML = Array.from({ length: count }, (_, i) =>
-      `<option value="${i}">帧 ${i + 1}/${count}</option>`).join('');
+      `<option value="${i}">帧 ${i + 1}/${count}${devs[i] ? ' · 尺寸偏离' : ''}</option>`).join('');
     CS.curFrameIdx = clamp(CS.curFrameIdx, 0, count - 1);
     sel.value = String(CS.curFrameIdx);
     if (delBtn) delBtn.style.display = 'inline-block';
@@ -277,6 +305,7 @@ export async function selectAction(actId, fitView = false) {
   }
   CS.curActId = actId;
   CS.curFrameIdx = 0;
+  CS.scaleScope = 'all'; // 切动作回默认全部帧，防当前帧模式粘性误改
   CS.selectedBox = null;
   CS.boxInteract = null;
   CS.previewBlinkCache = { key: '', canvas: null };

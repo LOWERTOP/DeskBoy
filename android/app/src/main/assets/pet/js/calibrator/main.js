@@ -12,7 +12,7 @@ import { RUNTIME_PROXY_SIZE, RUNTIME_SAFE_PAD, applyMatteToFrame, blobUrlFromByt
 import { MAX_PREVIEW_ZOOM, canAutoSaveNow, fitZoomToView, flushPendingDirtyWork, isDirty, markDirtyAndScheduleAutoSave, performRedo, performUndo, recordHistory, saveAllChanges, setZoom, updateExportBox, updateSaveUI } from './history.js';
 import { applyMicroInputs, effectiveBlinkCfg, effectiveEyeFixedList, effectiveMicroMotionCfg, ensureEditableEyeList, ensureEditableMicroCfg, hitTestBoxes, microRegionsOf, setMicroPerFrameMode, syncBoxAngleUI, syncMicroCompat, syncMicroInputs, toBoxLocal, writeBoxOBB } from './geometry.js';
 import { applyCanvasBgClass, canvasToImgPt, drawEditor, drawPreviews, drawSeatPreview, editorK, imgToCanvasPt, loadCharacterSpec, scheduleDraw } from './renderer.js';
-import { initSplitters, refreshActionPropsMediaUI, refreshFrameSelectorUI, refreshListRow, renderActionList, renderSourceSelectors, selectAction, setEditMode, syncInputs, wireActionPropsAndJsonUI } from './actions_ui.js';
+import { initSplitters, refreshActionPropsMediaUI, refreshFrameSelectorUI, refreshListRow, renderActionList, renderSourceSelectors, selectAction, setEditMode, syncInputs, updateScaleScopeUI, wireActionPropsAndJsonUI } from './actions_ui.js';
 import { initExportDirPrefs, openConfirmDialog, saveFileWithDialog } from './io.js';
 
 export async function appendPickedImageFiles(fileList) {
@@ -617,18 +617,28 @@ export function setBodyScale(val, { syncNumberInput = true } = {}) {
   // 跨坐标系帧的 s 本就不同，不能把同一原始值写进全部帧，否则会冲掉同步时的换算比例
   const frameCount = Math.max(1, Array.isArray(act.frames) ? act.frames.length : 1);
   const curIdx = frameCount <= 1 ? 0 : clamp(CS.curFrameIdx || 0, 0, frameCount - 1);
-  const oldScales = Array.from({ length: frameCount }, (_, i) => effectiveFrameParams(act, i).s);
-  const curS = oldScales[curIdx];
-  const ratio = Number.isFinite(curS) && curS > 0 ? v / curS : null;
-  for (let i = 0; i < frameCount; i++) {
-    const oldS = oldScales[i];
-    ensureWritableFrameParams(act, i).s = ratio !== null && Number.isFinite(oldS) && oldS > 0
-      ? clamp(Math.round(oldS * ratio * 10000) / 10000, 0.01, 20)
-      : v;
+  // 作用域：'all' 全部帧等比（默认）；'frame' 只调当前帧。单帧动作两者等价
+  const frameOnly = frameCount > 1 && CS.scaleScope === 'frame';
+  if (frameOnly) {
+    ensureWritableFrameParams(act, curIdx).s = v;
+  } else {
+    const oldScales = Array.from({ length: frameCount }, (_, i) => effectiveFrameParams(act, i).s);
+    const curS = oldScales[curIdx];
+    const ratio = Number.isFinite(curS) && curS > 0 ? v / curS : null;
+    for (let i = 0; i < frameCount; i++) {
+      const oldS = oldScales[i];
+      ensureWritableFrameParams(act, i).s = ratio !== null && Number.isFinite(oldS) && oldS > 0
+        ? clamp(Math.round(oldS * ratio * 10000) / 10000, 0.01, 20)
+        : v;
+    }
   }
   if (syncNumberInput) $('inS').value = v.toFixed(2);
   $('inSRange').value = clamp(v, 0.02, 8);
-  refreshListRow(CS.curActId); scheduleDraw(); markDirtyAndScheduleAutoSave({ historyKey: 'body_s' });
+  refreshListRow(CS.curActId);
+  if (frameCount > 1) refreshFrameSelectorUI(act);
+  scheduleDraw();
+  // 两种作用域用不同 historyKey，避免撤销合并串扰
+  markDirtyAndScheduleAutoSave({ historyKey: frameOnly ? 'body_s_frame' : 'body_s_all' });
 }
 
 $('inS').addEventListener('input', () => {
@@ -659,11 +669,49 @@ $('inSRange').addEventListener('change', () => {
   if (CS.autoSaveEnabled && canAutoSaveNow() && isDirty()) saveAllChanges({ manual: false, silent: true });
 });
 
+export function setScaleScope(scope) {
+  CS.scaleScope = scope === 'frame' ? 'frame' : 'all';
+  const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
+  updateScaleScopeUI(act);
+}
+if ($('btnScaleAll')) $('btnScaleAll').onclick = () => setScaleScope('all');
+if ($('btnScaleFrame')) $('btnScaleFrame').onclick = () => setScaleScope('frame');
+if ($('btnSyncScaleAll')) $('btnSyncScaleAll').onclick = async () => {
+  const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
+  if (!act || !Array.isArray(act.frames) || act.frames.length <= 1) return;
+  const media = await getActionMedia(CS.curSpec, CS.curVariant, act);
+  const sizeByFrameIdx = new Map();
+  for (let mi = 0; mi < media.length; mi++) {
+    const item = media[mi];
+    const fi = Number.isInteger(item && item.sourceFrameIdx) ? item.sourceFrameIdx : mi;
+    if (!sizeByFrameIdx.has(fi) && item && item.w > 0 && item.h > 0) sizeByFrameIdx.set(fi, { w: item.w, h: item.h });
+  }
+  const srcIdx = resolveFrameCoordIdx(media, CS.curFrameIdx, act.frames.length);
+  const srcS = effectiveFrameParams(act, srcIdx).s;
+  if (!Number.isFinite(srcS) || srcS <= 0) { setToast('当前帧暂无有效显示尺寸可同步', true); return; }
+  const srcSize = sizeByFrameIdx.get(srcIdx) || null;
+  openConfirmDialog({
+    title: '确认同步尺寸到全部帧',
+    html: `将把当前帧（第 <b>${srcIdx + 1}</b> 帧）的显示尺寸 <b>${srcS}</b> 同步到「<b>${escHtml(act.label || act.id)}</b>」的全部 <b>${act.frames.length}</b> 帧（跨坐标系自动换算，不动锚点）。确定吗？`,
+    onConfirm: async () => {
+      for (let i = 0; i < act.frames.length; i++) {
+        const syncedS = computeSyncedFrameParams({ s: srcS }, srcSize, sizeByFrameIdx.get(i) || srcSize).s;
+        if (syncedS !== null) ensureWritableFrameParams(act, i).s = syncedS;
+      }
+      markDirtyAndScheduleAutoSave({ historyKey: 'body_s_sync' });
+      refreshListRow(CS.curActId); refreshFrameSelectorUI(act);
+      await syncInputs(); await drawEditor(); drawPreviews();
+      setToast(`已把当前帧显示尺寸同步到本动作全部 ${act.frames.length} 帧`);
+    }
+  });
+};
+
 export function applyImgTransform(patch) {
   const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
-  const cur = effectiveFrameParams(act, CS.curFrameIdx);
-  const slot = ensureWritableFrameParams(act, CS.curFrameIdx);
+  const coordIdx = clamp(CS.curFrameIdx || 0, 0, Math.max(0, act.frames.length - 1));
+  const cur = effectiveFrameParams(act, coordIdx);
+  const slot = ensureWritableFrameParams(act, coordIdx);
   if ('rot' in patch) slot.rot = normDeg(patch.rot);
   // 镜像按当前状态（当前锚点水平/垂直方向）翻转：flip 变化时旋转角同步取反，
   // 角度输入框随下方回写实时变更；锚点 ax/ay 不动
@@ -678,7 +726,7 @@ export function applyImgTransform(patch) {
     if ('flipX' in patch) slot.flipX = !!patch.flipX;
     if ('flipY' in patch) slot.flipY = !!patch.flipY;
   }
-  const eff = effectiveFrameParams(act, CS.curFrameIdx);
+  const eff = effectiveFrameParams(act, coordIdx);
   if ($('inImgRot')) $('inImgRot').value = String(Math.round(Number(eff.rot) || 0));
   if ($('chkFlipX')) $('chkFlipX').checked = !!eff.flipX;
   if ($('chkFlipY')) $('chkFlipY').checked = !!eff.flipY;
@@ -897,29 +945,31 @@ $('btnAutoFitOne').onclick = async () => {
   const mf = media[Math.min(CS.curFrameIdx, media.length - 1)];
   if (!mf) return;
   const fit = computeAutoFit(mf.source, CS.curSpec.canvas);
-  const f = ensureWritableFrameParams(act, CS.curFrameIdx);
+  const f = ensureWritableFrameParams(act, clamp(CS.curFrameIdx || 0, 0, Math.max(0, act.frames.length - 1)));
   f.ax = fit.ax; f.ay = fit.ay; f.s = fit.s;
   await syncInputs(); refreshListRow(CS.curActId); await drawEditor(); drawPreviews();
   markDirtyAndScheduleAutoSave();
-  setToast(`已自动适配「${act.label}」：s=${fit.s.toFixed(2)}, 锚点=(${fit.ax}, ${fit.ay})`);
+  setToast(`已当前帧适配「${act.label}」第 ${CS.curFrameIdx + 1} 帧：s=${fit.s.toFixed(2)}, 锚点=(${fit.ax}, ${fit.ay})`);
 };
 
 $('btnAutoFitAll').onclick = async () => {
-  for (const act of CS.curSpec.actions) {
-    const media = await getActionMedia(CS.curSpec, CS.curVariant, act, false);
-    for (let i = 0; i < act.frames.length; i++) {
-      const mf = media[Math.min(i, media.length - 1)];
-      if (!mf) continue;
-      const fit = computeAutoFit(mf.source, CS.curSpec.canvas);
-      const slot = ensureWritableFrameParams(act, i);
-      slot.ax = fit.ax;
-      slot.ay = fit.ay;
-      slot.s = fit.s;
-    }
+  // 只适配当前动作的全部帧，不动其他动作（先生纠正：全部适配≠所有动作）
+  const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
+  if (!act) return;
+  const media = await getActionMedia(CS.curSpec, CS.curVariant, act, false);
+  for (let i = 0; i < act.frames.length; i++) {
+    const mf = media[Math.min(i, media.length - 1)];
+    if (!mf) continue;
+    const fit = computeAutoFit(mf.source, CS.curSpec.canvas);
+    const slot = ensureWritableFrameParams(act, i);
+    slot.ax = fit.ax;
+    slot.ay = fit.ay;
+    slot.s = fit.s;
   }
-  renderActionList(); await syncInputs(); await drawEditor(); drawPreviews();
-  markDirtyAndScheduleAutoSave();
-  setToast(`已为全部 ${CS.curSpec.actions.length} 个动作自动匹配最佳大小与落脚点`);
+  refreshListRow(CS.curActId); refreshFrameSelectorUI(act);
+  await syncInputs(); await drawEditor(); drawPreviews();
+  markDirtyAndScheduleAutoSave({ historyKey: 'autofit_action_frames' });
+  setToast(`已为「${act.label}」全部 ${act.frames.length} 帧自动匹配最佳大小与落脚点`);
 };
 
 const positionMatteBar = () => {
@@ -1081,7 +1131,15 @@ $('btnMatteApplyOne').onclick = async () => {
   }
 };
 
-$('btnMatteApplyAll').onclick = async () => {
+$('btnMatteApplyAll').onclick = () => {
+  const total = CS.curSpec ? CS.curSpec.actions.length : 0;
+  openConfirmDialog({
+    title: '确认批量抠全部动作',
+    html: `将对<b>全部 ${total} 个动作的全部帧</b>批量抠图（当前皮肤），不是只抠当前动作。确定吗？`,
+    onConfirm: () => matteApplyAllActions()
+  });
+};
+async function matteApplyAllActions() {
   let count = 0;
   let skipped = 0;
   const skipFit = !$('matteAutoFit').checked;
@@ -1138,7 +1196,7 @@ $('btnMatteApplyAll').onclick = async () => {
   } catch (err) {
     setToast('批量抠图失败：' + (err.message || err), true);
   }
-};
+}
 
 $('btnMatteRestore').onclick = async () => {
   const act = CS.curSpec.actionMap.get(CS.curActId);
@@ -1934,7 +1992,8 @@ $('btnClearMicro').onclick = () => {
 $('btnClearEyes').onclick = () => {
   const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
-  variantOverride(act, true).blink = { mode: 'off', userEdited: true };
+  const prevBlink = variantOverride(act, true).blink || {};
+  variantOverride(act, true).blink = { mode: 'auto', userEdited: true, gap: prevBlink.gap ?? null, dur: prevBlink.dur ?? null };
   if (CS.selectedBox && CS.selectedBox.kind === 'eye') CS.selectedBox = null;
   CS.previewBlinkCache = { key: '', canvas: null };
   syncMicroInputs();

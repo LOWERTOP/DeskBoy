@@ -1115,7 +1115,14 @@ $('btnImportText').onclick = async () => {
   }
 };
 
-$('btnResetOne').onclick = async () => {
+$('btnResetOne').onclick = () => {
+  openConfirmDialog({
+    title: '确认还原当前动作',
+    html: '将把<b>当前动作全部帧与全部皮肤参数</b>还原到载入时初始值，不是只还原当前帧。确定吗？',
+    onConfirm: () => resetCurrentAction()
+  });
+};
+async function resetCurrentAction() {
   const orig = JSON.parse(CS.initialSpecJson);
   const origAct = (orig.actions || []).find(a => a.id === CS.curActId);
   const curAct = CS.curSpec.actionMap.get(CS.curActId);
@@ -1151,9 +1158,16 @@ $('btnResetOne').onclick = async () => {
   await selectAction(CS.curActId, false);
   markDirtyAndScheduleAutoSave();
   setToast(`已还原动作「${curAct.label}」`);
-};
+}
 
 $('btnResetAll').onclick = () => {
+  openConfirmDialog({
+    title: '确认重置全角色',
+    html: '将把<b>全角色全部动作与全部皮肤</b>恢复到载入时初始参数并清除草稿，未保存修改将丢失。确定吗？',
+    onConfirm: () => resetWholeCharacter()
+  });
+};
+function resetWholeCharacter() {
   try { localStorage.removeItem('deskboy.calibrator.draft.' + CS.curSessionKey); } catch (_) {}
   const orig = JSON.parse(CS.initialSpecJson);
   const spec = normalizeManifest(orig, {
@@ -1168,7 +1182,7 @@ $('btnResetAll').onclick = () => {
   });
   loadCharacterSpec(spec, null, CS.curSessionKey);
   setToast('已恢复初始参数');
-};
+}
 
 window.addEventListener('keydown', e => {
   const ae = document.activeElement;
