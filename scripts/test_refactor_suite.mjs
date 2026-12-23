@@ -181,7 +181,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   if (typeof globalThis.window === 'undefined') Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, configurable: true });
   globalThis.window = { addEventListener() {}, location: { search: '' } };
   const charMod = await import('../src/js/character.js');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.56');
+  assert.equal(charMod.BUILTIN_DAZHUANG.version, '3.0.0-0-Dev.57');
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -1274,7 +1274,7 @@ await test('回归测试：编辑器底层任务栏联动虚线、Win10/Win11 �
 
   // #btnSyncFrames must open confirm dialog before overwriting all frames
   const syncBlock = mainJs.slice(mainJs.indexOf("$('btnSyncFrames').onclick"), mainJs.indexOf('export function allocUniqueActionFrameRel'));
-  assert.ok(syncBlock.includes('openConfirmDialog(') && syncBlock.includes('确认同步到全部帧'), '#btnSyncFrames 必须通过 openConfirmDialog 二次确认');
+  assert.ok(syncBlock.includes('openConfirmDialog(') && syncBlock.includes('确认同步锚点到全部帧') && !syncBlock.includes('slot.s ='), '#btnSyncFrames 必须通过 openConfirmDialog 二次确认');
 
   // Button label refinements
   assert.ok(!histJs.includes('保存原装修改') && histJs.includes("CS.curSpec.builtin ? '保存'"), '内置角色保存按钮应改为「保存」');
@@ -2574,7 +2574,15 @@ test('锚点单帧编辑不扩散、点击同步一次性全帧一致 + 状态�
 
   // 状态栏固定高度单行省略：换行不得挤压画布（正则容忍 CRLF）
   const html = fs.readFileSync(path.join(root, 'src/calibrator.html'), 'utf8');
-  assert.ok(html.includes('一次性同步到本动作所有帧；同步后仍可单帧修改'));
+  assert.ok(html.includes('锚点 ax/ay 一次性同步到本动作所有帧（不动显示尺寸）；同步后仍可单帧修改'));
+  // 浅色主题关键文字色对比度 >= 4.5:1（次要/强调文字对白底与浅灰底）
+  const lightVars = html.match(/:root\[data-theme="light"\] \{([^}]*)\}/)[1];
+  const lv = n => lightVars.match(new RegExp('--' + n + ':\\s*(#[0-9a-f]{6})'))[1];
+  const lum = h => { const c = [1,3,5].map(i => parseInt(h.slice(i,i+2),16)/255).map(x => x<=0.03928 ? x/12.92 : ((x+0.055)/1.055)**2.4); return 0.2126*c[0]+0.7152*c[1]+0.0722*c[2]; };
+  const cr = (a,b) => { const [x,y] = [lum(a),lum(b)].sort((p,q)=>q-p); return (x+0.05)/(y+0.05); };
+  for (const n of ['text','muted','accent','warn']) for (const bg of ['#ffffff','#f1f5f9'])
+    assert.ok(cr(lv(n), bg) >= 4.5, '浅色 --' + n + ' 对 ' + bg + ' 对比度应 >=4.5，实际 ' + cr(lv(n),bg).toFixed(2));
+  assert.ok(html.includes(':root[data-theme="light"] .modal-body { color: var(--text); }'), '浅色弹窗正文不得用深色主题浅字');
   const bar = html.match(/\.statusbar \{[^}]*\}/);
   assert.ok(bar, '应能定位 .statusbar 样式');
   assert.ok(/height:\s*28px/.test(bar[0]) && /flex:\s*0 0 28px/.test(bar[0]),

@@ -1299,7 +1299,7 @@ $('btnSyncFrames').onclick = async () => {
   const act = CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
   if (!Array.isArray(act.frames) || act.frames.length <= 1) {
-    setToast('单文件动图全部帧共用第 0 帧锚点与显示尺寸，无需同步');
+    setToast('单文件动图全部帧共用第 0 帧锚点，无需同步锚点');
     return;
   }
   const media = await getActionMedia(CS.curSpec, CS.curVariant, act);
@@ -1316,38 +1316,34 @@ $('btnSyncFrames').onclick = async () => {
   const srcSize = sizeByFrameIdx.get(srcIdx) || null;
   const syncAx = Number.isFinite(Number(f.ax)) ? Math.round(Number(f.ax)) : null;
   const syncAy = Number.isFinite(Number(f.ay)) ? Math.round(Number(f.ay)) : null;
-  const syncS = (Number.isFinite(Number(f.s)) && Number(f.s) > 0) ? Number(f.s) : null;
-  if (syncAx === null && syncAy === null && syncS === null) {
-    setToast('当前帧暂无有效锚点或尺寸可同步', true);
+  if (syncAx === null && syncAy === null) {
+    setToast('当前帧暂无有效锚点可同步', true);
     return;
   }
   let convertedCount = 0;
   for (let i = 0; i < act.frames.length; i++) {
     if (i === srcIdx) continue;
     const dstSize = sizeByFrameIdx.get(i) || srcSize;
-    if (computeSyncedFrameParams({ ax: syncAx, ay: syncAy, s: syncS }, srcSize, dstSize).converted) {
+    if (computeSyncedFrameParams({ ax: syncAx, ay: syncAy }, srcSize, dstSize).converted) {
       convertedCount++;
     }
   }
   const axTxt = syncAx !== null ? syncAx : '—';
   const ayTxt = syncAy !== null ? syncAy : '—';
-  const sTxt = syncS !== null ? syncS : '—';
   const convHint = convertedCount > 0
     ? `<br>其中 <b>${convertedCount}</b> 帧画布尺寸/坐标系不同（如 refSize 与 768 代理图），将自动按比例换算并保持目标帧坐标系不变。`
     : '';
   openConfirmDialog({
-    title: '确认同步到全部帧',
-    html: `将把当前帧（第 <b>${srcIdx + 1}</b> 帧）的锚点 <b>(${axTxt}, ${ayTxt})</b> 与显示尺寸 <b>${sTxt}</b> 同步到「<b>${escHtml(act.label || act.id)}</b>」的全部 <b>${act.frames.length}</b> 帧。${convHint}<br>只同步一次，覆盖其他帧定位参数；同步后各帧仍可单独修改，不会自动跟随。确定吗？`,
+    title: '确认同步锚点到全部帧',
+    html: `将把当前帧（第 <b>${srcIdx + 1}</b> 帧）的锚点 <b>(${axTxt}, ${ayTxt})</b> 同步到「<b>${escHtml(act.label || act.id)}</b>」的全部 <b>${act.frames.length}</b> 帧（只同步锚点位置，不动显示尺寸、旋转与镜像）。${convHint}<br>只同步一次；同步后各帧仍可单独修改，不会自动跟随。确定吗？`,
     onConfirm: async () => {
       const dstSizes = act.frames.map((_, i) => sizeByFrameIdx.get(i) || srcSize);
       const anchors = computeSyncedAnchorParams(syncAx, syncAy, srcSize, dstSizes);
       for (let i = 0; i < act.frames.length; i++) {
         const slot = ensureWritableFrameParams(act, i);
         const synced = anchors[i];
-        const syncedS = computeSyncedFrameParams({ s: syncS }, srcSize, dstSizes[i]).s;
         if (synced.ax !== null) slot.ax = synced.ax;
         if (synced.ay !== null) slot.ay = synced.ay;
-        if (syncedS !== null) slot.s = syncedS;
       }
       markDirtyAndScheduleAutoSave();
       refreshListRow(CS.curActId);
@@ -1355,8 +1351,8 @@ $('btnSyncFrames').onclick = async () => {
       await drawEditor();
       drawPreviews();
       setToast(convertedCount > 0
-        ? `已同步全部 ${act.frames.length} 帧（其中 ${convertedCount} 帧已跨坐标系换算）`
-        : '已把当前帧锚点与显示尺寸同步到本动作全部帧');
+        ? `已同步锚点到全部 ${act.frames.length} 帧（其中 ${convertedCount} 帧已跨坐标系换算）`
+        : '已把当前帧锚点同步到本动作全部帧（显示尺寸未动）');
     }
   });
 };

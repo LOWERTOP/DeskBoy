@@ -104,7 +104,12 @@ inAx.value = '111'; for (const fn of inAx._listeners.input || []) fn();
 inAy.value = '222'; for (const fn of inAy._listeners.input || []) fn();
 assert.deepEqual(anchors(), [[111, 222], [null, null], [null, null]], '单帧编辑只改当前帧');
 
-// 点击同步：确认弹窗必须出现（曾因 escHtml 未导入在此抛错）
+// 各帧预置不同显示尺寸/旋转/镜像：同步锚点不得动这些字段
+[0.5, 1, 0.25].forEach((s, i) => { st.ensureWritableFrameParams(act, i).s = s; });
+[10, -20, 30].forEach((rot, i) => { st.ensureWritableFrameParams(act, i).rot = rot; });
+[false, true, false].forEach((fx, i) => { st.ensureWritableFrameParams(act, i).flipX = fx; });
+
+// 点击同步锚点：确认弹窗必须出现（曾因 escHtml 未导入在此抛错）
 await els.get('btnSyncFrames').onclick();
 assert.equal(els.get('confirmModal').hidden, false, '点击同步必须弹出确认框');
 assert.ok(els.get('confirmMsg').innerHTML.includes('(111, 222)'), '确认框应显示当前帧锚点');
@@ -113,6 +118,9 @@ assert.ok(els.get('confirmMsg').innerHTML.includes('(111, 222)'), '确认框应�
 await els.get('btnConfirmOk').onclick();
 await new Promise(r => setTimeout(r, 20));
 assert.deepEqual(anchors(), [[111, 222], [111, 222], [111, 222]], '同步后全部帧锚点一致');
+assert.deepEqual(act.frames.map((_, i) => effectiveFrameParams(act, i).s), [0.5, 1, 0.25], '同步锚点不得改各帧显示尺寸 s');
+assert.deepEqual(act.frames.map((_, i) => effectiveFrameParams(act, i).rot || 0), [10, -20, 30], '同步锚点不得改各帧旋转');
+assert.deepEqual(act.frames.map((_, i) => !!effectiveFrameParams(act, i).flipX), [false, true, false], '同步锚点不得改各帧镜像');
 
 // 同步后改单帧不影响其他帧
 CS.curFrameIdx = 1;
