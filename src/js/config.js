@@ -451,7 +451,7 @@ export const DEFAULTS = {
     ver: 8, x: -1, y: -1, size: DEFAULT_SIZE, scale: DEFAULT_SCALE, hip: HIP_RATIO,
     character: 'dazhuang',
     char_order: [],
-    follow: 0, pin: 0, seq: 0, key_log: 1, pin_topmost: 1,
+    follow: 0, pin: 0, seq: 1, key_log: 1, pin_topmost: 1,
     loop: DEFAULT_LOOP.slice(),
     action_order: ACTIONS.map(a => a[0]),
     hide_key: 'Ctrl+Alt+H', clip: 1, music: 1, remember: 1, right_click: 1,

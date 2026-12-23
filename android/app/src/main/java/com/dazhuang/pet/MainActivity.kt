@@ -519,7 +519,7 @@ class MainActivity : Activity() {
     // ---------- 配置读写（与桌宠共用 SharedPreferences 里的 pet.ini 文本） ----------
     private class PetValues {
         var size = 15
-        var seq = false
+        var seq = true
         var rightClick = true
         var clip = true
         var music = true
@@ -546,7 +546,7 @@ class MainActivity : Activity() {
                 v.size = Math.round(legacyScale * 50f).coerceIn(10, 150)
             }
         }
-        v.seq = iniGet(txt, "pet", "seq") == "1"
+        v.seq = iniGet(txt, "pet", "seq") != "0"
         v.rightClick = iniGet(txt, "pet", "right_click") != "0"
         v.clip = iniGet(txt, "pet", "clip") != "0"
         v.music = iniGet(txt, "pet", "music") != "0"

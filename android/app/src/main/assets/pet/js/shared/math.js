@@ -11,6 +11,58 @@ export function normDeg(deg) {
   return Math.round(d * 10) / 10;
 }
 
+// 当前状态镜像：帧变换 M = R(rot)·diag(fx, fy)（绕锚点，fx/fy=±1）。
+// 按当前显示状态做屏幕水平镜像 Sx·M = R(-rot)·diag(-fx, fy)，
+// 垂直镜像 Sy·M = R(-rot)·diag(fx, -fy)：翻转对应 flip 的同时旋转角取反，
+// 锚点位置不变；只翻 flip 不改角度是按原图方向镜像，旋转后朝向不对。
+export function mirrorFrameTransform(cur, axis) {
+  const rot = normDeg(-(Number(cur && cur.rot) || 0));
+  return {
+    rot,
+    flipX: axis === 'x' ? !(cur && cur.flipX) : !!(cur && cur.flipX),
+    flipY: axis === 'y' ? !(cur && cur.flipY) : !!(cur && cur.flipY),
+  };
+}
+
+// 左侧缩略图与画布状态同步：CSS transform 与画布变换同序
+// M = R(rot)·diag(fx, fy)·s；缩略图框固定，s 钳制在可视范围防溢出
+export function thumbTransformCss(f) {
+  const rot = Number(f && f.rot) || 0;
+  const s = Number.isFinite(Number(f && f.s)) && Number(f.s) > 0 ? Number(f.s) : 1;
+  const k = Math.min(1.4, Math.max(0.45, s));
+  const fx = (f && f.flipX ? -1 : 1) * k;
+  const fy = (f && f.flipY ? -1 : 1) * k;
+  const fmt = v => Math.round(v * 1000) / 1000;
+  return `rotate(${fmt(rot)}deg) scale(${fmt(fx)}, ${fmt(fy)})`;
+}
+
+// 右侧坐姿预览视口包围盒：以标准画布与默认动作参考包围盒为基准，
+// 与当前选中动作无关。调用方须冻结 refBounds（按角色/变体缓存），
+// 否则默认动作（无叠影）与其它动作（有叠影）切换时包围盒变化，
+// fit 缩放与纵向偏移随之跳变，落地锚点屏幕坐标不基准。
+export function seatPreviewBounds(cv, refBounds, shelfMargin) {
+  let bx0 = 0, by0 = 0, bx1 = cv.width, by1 = Math.max(cv.height || 0, cv.anchorY);
+  if (refBounds) {
+    bx0 = Math.min(bx0, refBounds.x0); by0 = Math.min(by0, refBounds.y0);
+    bx1 = Math.max(bx1, refBounds.x1); by1 = Math.max(by1, refBounds.y1);
+  }
+  const halfW = Math.max(140, cv.anchorX - bx0, bx1 - cv.anchorX);
+  bx0 = cv.anchorX - halfW;
+  bx1 = cv.anchorX + halfW;
+  by1 = Math.max(by1, cv.anchorY + shelfMargin);
+  return { bx0, by0, bx1, by1, bw: Math.max(1, bx1 - bx0), bh: Math.max(1, by1 - by0) };
+}
+
+// 预览几何：包围盒居中 + fit/固定缩放，落地锚点屏幕坐标由此导出
+export function seatPreviewGeom(cv, bounds, rawPW, rawPH, pan, fit, zoom) {
+  const availW = Math.max(120, rawPW - 28);
+  const availH = Math.max(120, rawPH - 28);
+  const scale = fit ? Math.min(availW / bounds.bw, availH / bounds.bh) : (380 / cv.width) * zoom;
+  const ox = rawPW * 0.5 + pan.panX - (bounds.bx0 + bounds.bw * 0.5) * scale;
+  const oy = rawPH * 0.5 + pan.panY - (bounds.by0 + bounds.bh * 0.5) * scale;
+  return { scale, ox, oy, ax: ox + cv.anchorX * scale, ay: oy + cv.anchorY * scale };
+}
+
 export function rgbToHex([r, g, b]) {
   return '#' + [r, g, b].map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join('');
 }

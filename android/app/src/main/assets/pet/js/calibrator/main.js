@@ -2,7 +2,7 @@
 import { bridge } from '../bridge.js';
 import { decodeBlobMedia } from '../anim_decoder.js';
 import { sourceToCanvas, computeOpaqueBounds, computeAutoFit, analyzeBackground, removeBackground, canvasToPngBytes } from '../matting.js';
-import { normDeg } from '../shared/math.js';
+import { mirrorFrameTransform, normDeg } from '../shared/math.js';
 import { computeSyncedAnchorParams, computeSyncedFrameParams, resolveFrameCoordIdx } from '../shared/frame_layout.js';
 import { MAX_EYE_BOXES, MAX_EYE_GROUPS, eyeBoxGroup, nextAutoEyeGroup } from '../eyes.js';
 import { isMicroFxMode, isMicroTriggeredFxMode } from '../shared/micro_fx.js';
@@ -662,13 +662,27 @@ $('inSRange').addEventListener('change', () => {
 export function applyImgTransform(patch) {
   const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
+  const cur = effectiveFrameParams(act, CS.curFrameIdx);
   const slot = ensureWritableFrameParams(act, CS.curFrameIdx);
   if ('rot' in patch) slot.rot = normDeg(patch.rot);
-  if ('flipX' in patch) slot.flipX = !!patch.flipX;
-  if ('flipY' in patch) slot.flipY = !!patch.flipY;
-  if ($('inImgRot')) $('inImgRot').value = String(Math.round(Number(slot.rot) || 0));
-  if ($('chkFlipX')) $('chkFlipX').checked = !!slot.flipX;
-  if ($('chkFlipY')) $('chkFlipY').checked = !!slot.flipY;
+  // 镜像按当前状态（当前锚点水平/垂直方向）翻转：flip 变化时旋转角同步取反，
+  // 角度输入框随下方回写实时变更；锚点 ax/ay 不动
+  let mirrored = null;
+  if ('flipX' in patch && !!patch.flipX !== !!cur.flipX) mirrored = mirrorFrameTransform(cur, 'x');
+  if ('flipY' in patch && !!patch.flipY !== !!cur.flipY) mirrored = mirrorFrameTransform(mirrored || cur, 'y');
+  if (mirrored) {
+    slot.rot = mirrored.rot;
+    slot.flipX = mirrored.flipX;
+    slot.flipY = mirrored.flipY;
+  } else {
+    if ('flipX' in patch) slot.flipX = !!patch.flipX;
+    if ('flipY' in patch) slot.flipY = !!patch.flipY;
+  }
+  const eff = effectiveFrameParams(act, CS.curFrameIdx);
+  if ($('inImgRot')) $('inImgRot').value = String(Math.round(Number(eff.rot) || 0));
+  if ($('chkFlipX')) $('chkFlipX').checked = !!eff.flipX;
+  if ($('chkFlipY')) $('chkFlipY').checked = !!eff.flipY;
+  refreshListRow(CS.curActId);
   updateExportBox(); scheduleDraw();
   markDirtyAndScheduleAutoSave({ historyKey: 'img_transform' });
 }

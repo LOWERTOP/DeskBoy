@@ -66,6 +66,7 @@ export const CS = {
   lastEditorParams: null,
   lastPreviewScale: 0,
   lastPreviewGeom: null,
+  seatRefBoundsCache: null, // 右侧预览冻结参考包围盒 {key, bounds}，切换动作不重算，锚点基准不跳
   pendingPrevZoomAnchor: null,
   lastSavedManifestJson: '',
   saveInFlight: false,
