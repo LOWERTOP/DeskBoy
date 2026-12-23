@@ -1,0 +1,910 @@
+{
+  "actions": [
+    {
+      "id": "image_2_1_00111",
+      "label": "邪魅",
+      "category": "idle",
+      "playback": "loop",
+      "frameDur": 0.24,
+      "dwell": [
+        8,
+        18
+      ],
+      "frames": [
+        {
+          "file": "actions/001.webp",
+          "ax": 536,
+          "ay": 955,
+          "s": 0.5,
+          "dur": 0.02,
+          "noLegacyRef": true,
+          "proxySize": 768
+        }
+      ],
+      "blink": {
+        "mode": "none"
+      },
+      "effects": {},
+      "userEdited": true,
+      "skinOverrides": {
+        "default": {
+          "ax": 383,
+          "ay": 738,
+          "blink": {
+            "dur": null,
+            "eyeFixed": [
+              [
+                385,
+                138,
+                427,
+                159
+              ],
+              [
+                304,
+                140,
+                347,
+                162
+              ]
+            ],
+            "gap": null,
+            "mode": "auto",
+            "userEdited": true
+          },
+          "microMotion": {
+            "enabled": true,
+            "mode": "breath",
+            "amp": 10,
+            "period": 5,
+            "angle": 0,
+            "box": [
+              0.25,
+              0.352,
+              0.725,
+              0.61
+            ],
+            "regions": [
+              {
+                "enabled": true,
+                "mode": "breath",
+                "amp": 10,
+                "period": 5,
+                "angle": 0,
+                "box": [
+                  0.25,
+                  0.352,
+                  0.725,
+                  0.61
+                ]
+              },
+              {
+                "enabled": true,
+                "mode": "nod",
+                "amp": 8,
+                "period": 3,
+                "angle": 0,
+                "box": [
+                  0.436,
+                  0.82,
+                  0.558,
+                  0.995
+                ]
+              }
+            ]
+          },
+          "noLegacyRef": true,
+          "proxySize": 768,
+          "s": 1.1943,
+          "userEdited": true
+        }
+      }
+    },
+    {
+      "id": "image_2_1_4",
+      "label": "扶臀",
+      "category": "idle",
+      "playback": "loop",
+      "frameDur": 0.24,
+      "dwell": [
+        8,
+        18
+      ],
+      "frames": [
+        {
+          "file": "actions/002.webp",
+          "ax": 269,
+          "ay": 662,
+          "s": 0.84,
+          "dur": 0.02,
+          "noLegacyRef": true,
+          "proxySize": 768
+        }
+      ],
+      "blink": {
+        "mode": "auto",
+        "preview": false,
+        "source": "default"
+      },
+      "effects": {},
+      "userEdited": true,
+      "skinOverrides": {
+        "default": {
+          "ax": 398,
+          "ay": 744,
+          "blink": {
+            "dur": null,
+            "eyeFixed": [
+              [
+                413,
+                135,
+                451,
+                158
+              ]
+            ],
+            "gap": null,
+            "mode": "auto",
+            "userEdited": true
+          },
+          "microMotion": {
+            "enabled": true,
+            "mode": "nod",
+            "amp": 10,
+            "period": 3,
+            "angle": -5.3,
+            "box": [
+              0.301,
+              0.436,
+              0.778,
+              0.837
+            ],
+            "regions": [
+              {
+                "enabled": true,
+                "mode": "nod",
+                "amp": 10,
+                "period": 3,
+                "angle": -5.3,
+                "box": [
+                  0.301,
+                  0.436,
+                  0.778,
+                  0.837
+                ]
+              },
+              {
+                "enabled": true,
+                "mode": "nod",
+                "amp": 12,
+                "period": 3,
+                "angle": 0,
+                "box": [
+                  0.434,
+                  0.845,
+                  0.585,
+                  1.031
+                ]
+              }
+            ]
+          },
+          "noLegacyRef": true,
+          "proxySize": 768,
+          "rot": 0,
+          "s": 1.1243,
+          "userEdited": true
+        }
+      }
+    },
+    {
+      "id": "image_2_1",
+      "label": "跪地",
+      "category": "idle",
+      "playback": "loop",
+      "frameDur": 0.24,
+      "dwell": [
+        8,
+        18
+      ],
+      "frames": [
+        {
+          "file": "actions/003.webp",
+          "ax": 382,
+          "ay": 756,
+          "s": 0.6,
+          "dur": 0.02,
+          "noLegacyRef": true,
+          "proxySize": 768
+        }
+      ],
+      "blink": {
+        "mode": "auto",
+        "preview": false,
+        "source": "default"
+      },
+      "effects": {},
+      "userEdited": true,
+      "skinOverrides": {
+        "default": {
+          "ax": 348,
+          "ay": 678,
+          "blink": {
+            "dur": null,
+            "eyeFixed": [
+              [
+                486,
+                117,
+                532,
+                152,
+                18.5
+              ],
+              [
+                565,
+                145,
+                601,
+                178,
+                21.6
+              ]
+            ],
+            "gap": null,
+            "mode": "auto",
+            "userEdited": true
+          },
+          "microMotion": {
+            "enabled": true,
+            "mode": "breath",
+            "amp": 10,
+            "period": 3,
+            "angle": -5.1,
+            "box": [
+              0.564,
+              0.371,
+              0.828,
+              0.686
+            ],
+            "regions": [
+              {
+                "enabled": true,
+                "mode": "breath",
+                "amp": 10,
+                "period": 3,
+                "angle": -5.1,
+                "box": [
+                  0.564,
+                  0.371,
+                  0.828,
+                  0.686
+                ]
+              },
+              {
+                "enabled": true,
+                "mode": "nod",
+                "amp": 10,
+                "period": 3,
+                "angle": 22.2,
+                "box": [
+                  0.302,
+                  0.793,
+                  0.421,
+                  0.919
+                ]
+              }
+            ]
+          },
+          "noLegacyRef": true,
+          "proxySize": 768,
+          "s": 1.2,
+          "userEdited": true
+        }
+      }
+    },
+    {
+      "id": "image_2_1_2",
+      "label": "蹲低",
+      "category": "idle",
+      "playback": "loop",
+      "frameDur": 0.24,
+      "dwell": [
+        8,
+        18
+      ],
+      "frames": [
+        {
+          "file": "actions/004.webp",
+          "ax": 404,
+          "ay": 677,
+          "s": 0.64,
+          "dur": 0.02,
+          "noLegacyRef": true,
+          "proxySize": 768
+        }
+      ],
+      "blink": {
+        "mode": "auto",
+        "preview": false,
+        "source": "default"
+      },
+      "effects": {},
+      "userEdited": true,
+      "skinOverrides": {
+        "default": {
+          "ax": 345,
+          "ay": 671,
+          "blink": {
+            "dur": null,
+            "eyeFixed": [
+              [
+                453,
+                144,
+                495,
+                174,
+                27.3
+              ],
+              [
+                519,
+                182,
+                547,
+                208,
+                34.1
+              ]
+            ],
+            "gap": null,
+            "mode": "auto",
+            "userEdited": true
+          },
+          "microMotion": {
+            "enabled": true,
+            "mode": "sway",
+            "amp": 12,
+            "period": 3,
+            "angle": -52.6,
+            "box": [
+              0.277,
+              0.763,
+              0.398,
+              0.856
+            ],
+            "regions": [
+              {
+                "enabled": true,
+                "mode": "sway",
+                "amp": 12,
+                "period": 3,
+                "angle": -52.6,
+                "box": [
+                  0.277,
+                  0.763,
+                  0.398,
+                  0.856
+                ]
+              },
+              {
+                "enabled": true,
+                "mode": "sway",
+                "amp": 8,
+                "period": 3,
+                "angle": -8,
+                "box": [
+                  0.542,
+                  0.38,
+                  0.702,
+                  0.622
+                ]
+              }
+            ]
+          },
+          "noLegacyRef": true,
+          "proxySize": 768,
+          "rot": 8,
+          "s": 1.3,
+          "userEdited": true
+        }
+      }
+    },
+    {
+      "id": "image_2_1_3",
+      "label": "歪坐",
+      "category": "idle",
+      "playback": "loop",
+      "frameDur": 0.24,
+      "dwell": [
+        8,
+        18
+      ],
+      "frames": [
+        {
+          "file": "actions/005.webp",
+          "ax": 376,
+          "ay": 714,
+          "s": 0.65,
+          "dur": 0.02,
+          "noLegacyRef": true,
+          "proxySize": 768
+        }
+      ],
+      "blink": {
+        "mode": "auto",
+        "preview": false,
+        "source": "default"
+      },
+      "effects": {},
+      "userEdited": true,
+      "skinOverrides": {
+        "default": {
+          "ax": 410,
+          "ay": 644,
+          "blink": {
+            "dur": null,
+            "eyeFixed": [
+              [
+                511,
+                151,
+                544,
+                169,
+                2.7
+              ],
+              [
+                457,
+                150,
+                481,
+                164,
+                -1.4
+              ]
+            ],
+            "gap": null,
+            "mode": "auto",
+            "userEdited": true
+          },
+          "microMotion": {
+            "enabled": true,
+            "mode": "nod",
+            "amp": 12,
+            "period": 3,
+            "angle": -8.9,
+            "box": [
+              0.315,
+              0.573,
+              0.394,
+              0.689
+            ],
+            "regions": [
+              {
+                "enabled": true,
+                "mode": "nod",
+                "amp": 12,
+                "period": 3,
+                "angle": -8.9,
+                "box": [
+                  0.315,
+                  0.573,
+                  0.394,
+                  0.689
+                ]
+              },
+              {
+                "enabled": true,
+                "mode": "breath",
+                "amp": 10,
+                "period": 3,
+                "angle": 33,
+                "box": [
+                  0.442,
+                  0.344,
+                  0.707,
+                  0.581
+                ]
+              }
+            ]
+          },
+          "noLegacyRef": true,
+          "proxySize": 768,
+          "rot": -7,
+          "s": 1.4,
+          "userEdited": true
+        }
+      }
+    },
+    {
+      "id": "image_2_1_6",
+      "label": "裸坐",
+      "category": "idle",
+      "playback": "loop",
+      "frameDur": 0.24,
+      "dwell": [
+        8,
+        18
+      ],
+      "frames": [
+        {
+          "file": "actions/006.webp",
+          "ax": 326,
+          "ay": 473,
+          "s": 0.78,
+          "dur": 0.02,
+          "noLegacyRef": true,
+          "proxySize": 768
+        }
+      ],
+      "blink": {
+        "mode": "auto",
+        "preview": false,
+        "source": "default"
+      },
+      "effects": {},
+      "userEdited": true,
+      "skinOverrides": {
+        "default": {
+          "ax": 454,
+          "ay": 655,
+          "blink": {
+            "dur": null,
+            "eyeFixed": [
+              [
+                535,
+                156,
+                565,
+                178,
+                -12.2
+              ],
+              [
+                493,
+                168,
+                513,
+                186,
+                -13.3
+              ]
+            ],
+            "gap": null,
+            "mode": "auto",
+            "userEdited": true
+          },
+          "microMotion": {
+            "enabled": true,
+            "mode": "breath",
+            "amp": 10,
+            "period": 3,
+            "angle": 28.1,
+            "box": [
+              0.497,
+              0.341,
+              0.779,
+              0.738
+            ],
+            "regions": [
+              {
+                "enabled": true,
+                "mode": "breath",
+                "amp": 10,
+                "period": 3,
+                "angle": 28.1,
+                "box": [
+                  0.497,
+                  0.341,
+                  0.779,
+                  0.738
+                ]
+              }
+            ]
+          },
+          "noLegacyRef": true,
+          "proxySize": 768,
+          "rot": -4,
+          "s": 1.4,
+          "userEdited": true
+        }
+      }
+    },
+    {
+      "id": "image_2_1_5",
+      "label": "裸跪",
+      "category": "idle",
+      "playback": "loop",
+      "frameDur": 0.24,
+      "dwell": [
+        8,
+        18
+      ],
+      "frames": [
+        {
+          "file": "actions/007.webp",
+          "ax": 352,
+          "ay": 758,
+          "s": 0.59,
+          "dur": 0.02,
+          "noLegacyRef": true,
+          "proxySize": 768
+        }
+      ],
+      "blink": {
+        "mode": "auto",
+        "preview": false,
+        "source": "default"
+      },
+      "effects": {},
+      "userEdited": true,
+      "skinOverrides": {
+        "default": {
+          "ax": 321,
+          "ay": 684,
+          "blink": {
+            "dur": null,
+            "eyeFixed": [
+              [
+                447,
+                122,
+                494,
+                145,
+                -13.5
+              ],
+              [
+                525,
+                114,
+                561,
+                136,
+                -3
+              ]
+            ],
+            "gap": null,
+            "mode": "auto",
+            "userEdited": true
+          },
+          "microMotion": {
+            "enabled": true,
+            "mode": "breath",
+            "amp": 8,
+            "period": 3,
+            "angle": -3,
+            "box": [
+              0.542,
+              0.372,
+              0.836,
+              0.65
+            ],
+            "regions": [
+              {
+                "enabled": true,
+                "mode": "breath",
+                "amp": 8,
+                "period": 3,
+                "angle": -3,
+                "box": [
+                  0.542,
+                  0.372,
+                  0.836,
+                  0.65
+                ]
+              }
+            ]
+          },
+          "noLegacyRef": true,
+          "proxySize": 768,
+          "rot": 3,
+          "s": 1.15,
+          "userEdited": true
+        }
+      }
+    },
+    {
+      "id": "image_2_1_7",
+      "label": "拎起",
+      "category": "idle",
+      "playback": "loop",
+      "frameDur": 0.24,
+      "dwell": [
+        8,
+        18
+      ],
+      "frames": [
+        {
+          "file": "actions/008.webp",
+          "ax": 364,
+          "ay": 671,
+          "s": 0.66,
+          "dur": 0.02,
+          "noLegacyRef": true,
+          "proxySize": 768
+        }
+      ],
+      "blink": {
+        "mode": "auto",
+        "preview": false,
+        "source": "default"
+      },
+      "effects": {},
+      "userEdited": true,
+      "skinOverrides": {
+        "default": {
+          "ax": 375,
+          "ay": 548,
+          "blink": {
+            "mode": "auto",
+            "userEdited": true
+          },
+          "grabPoint": {
+            "x": 374,
+            "y": 30
+          },
+          "microMotion": {
+            "amp": 6,
+            "angle": 0,
+            "box": [
+              0.574,
+              0.172,
+              1.001,
+              0.29
+            ],
+            "enabled": true,
+            "mode": "dizzy",
+            "period": 3,
+            "regions": [
+              {
+                "alwaysOn": false,
+                "amp": 6,
+                "angle": 0,
+                "box": [
+                  0.574,
+                  0.172,
+                  1.001,
+                  0.29
+                ],
+                "enabled": true,
+                "mode": "dizzy",
+                "period": 3
+              }
+            ]
+          },
+          "noLegacyRef": true,
+          "proxySize": 768,
+          "rot": 0,
+          "s": 1.5,
+          "userEdited": true
+        }
+      }
+    },
+    {
+      "id": "image_2_1_8",
+      "label": "跌落",
+      "category": "idle",
+      "playback": "loop",
+      "frameDur": 0.24,
+      "dwell": [
+        8,
+        18
+      ],
+      "frames": [
+        {
+          "file": "actions/009.webp",
+          "ax": 390,
+          "ay": 606,
+          "s": 0.65,
+          "dur": 0.02
+        }
+      ],
+      "blink": {
+        "mode": "auto",
+        "source": "default",
+        "preview": false
+      },
+      "effects": {},
+      "userEdited": true,
+      "skinOverrides": {
+        "default": {
+          "userEdited": true,
+          "ax": 346,
+          "ay": 522,
+          "s": 1.8,
+          "rot": 0,
+          "blink": {
+            "mode": "auto",
+            "userEdited": true
+          }
+        }
+      }
+    },
+    {
+      "id": "image_2_1_9",
+      "label": "落地",
+      "category": "idle",
+      "playback": "loop",
+      "frameDur": 0.24,
+      "dwell": [
+        8,
+        18
+      ],
+      "frames": [
+        {
+          "file": "actions/010.webp",
+          "ax": 409,
+          "ay": 717,
+          "s": 0.64,
+          "dur": 0.02
+        }
+      ],
+      "blink": {
+        "mode": "auto",
+        "source": "default",
+        "preview": false
+      },
+      "effects": {},
+      "userEdited": true,
+      "skinOverrides": {
+        "default": {
+          "userEdited": true,
+          "ax": 406,
+          "ay": 553,
+          "s": 1.5,
+          "microMotion": {
+            "enabled": true,
+            "mode": "dust",
+            "amp": 6,
+            "period": 3,
+            "angle": 0,
+            "box": [
+              0.028,
+              0.488,
+              1.045,
+              0.848
+            ],
+            "regions": [
+              {
+                "enabled": true,
+                "mode": "dust",
+                "amp": 6,
+                "period": 3,
+                "angle": 0,
+                "box": [
+                  0.028,
+                  0.488,
+                  1.045,
+                  0.848
+                ],
+                "alwaysOn": false
+              }
+            ]
+          },
+          "rot": -8,
+          "blink": {
+            "mode": "auto",
+            "userEdited": true
+          }
+        }
+      }
+    }
+  ],
+  "avatar": "actions/001.webp",
+  "bindings": {
+    "default": "image_2_1_00111",
+    "drag": "image_2_1_7",
+    "throwFly": "image_2_1_8",
+    "throwLand": "image_2_1_9"
+  },
+  "canvas": {
+    "width": 600,
+    "height": 712,
+    "anchorX": 284,
+    "anchorY": 496,
+    "headTopY": 125,
+    "feetY": 605,
+    "effectiveH": 480
+  },
+  "defaultAction": "image_2_1_00111",
+  "defaultLoop": [
+    "image_2_1_00111",
+    "image_2_1_4",
+    "image_2_1",
+    "image_2_1_2",
+    "image_2_1_3",
+    "image_2_1_6",
+    "image_2_1_5"
+  ],
+  "defaultScale": 0.35,
+  "id": "character-2",
+  "name": "泳装派对",
+  "orderUpdatedAt": 1798035673127,
+  "schemaVersion": 1,
+  "variants": [
+    {
+      "id": "default",
+      "name": "NSFW",
+      "dir": ""
+    }
+  ],
+  "version": "1.0.0"
+}
