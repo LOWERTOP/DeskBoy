@@ -153,21 +153,13 @@ pub fn newer(remote: &str, local: &str) -> bool {
     false
 }
 
-fn strict_https_client(timeout: Duration) -> Result<reqwest::blocking::Client, String> {
-    let policy = reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 10 {
-            return attempt.error("重定向次数过多");
-        }
-        if attempt.url().scheme() != "https" {
-            return attempt.error("更新跳转必须使用 HTTPS");
-        }
-        attempt.follow()
-    });
+pub fn http_client_builder(
+    timeout: Duration,
+) -> Result<reqwest::blocking::ClientBuilder, String> {
     let mut builder = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(timeout)
-        .user_agent("DeskBoy")
-        .redirect(policy);
+        .user_agent("DeskBoy");
     let (mode, url) = current_proxy();
     match mode.as_str() {
         "direct" => {
@@ -199,7 +191,23 @@ fn strict_https_client(timeout: Duration) -> Result<reqwest::blocking::Client, S
         }
         _ => {}
     }
-    builder.build().map_err(|e| e.to_string())
+    Ok(builder)
+}
+
+fn strict_https_client(timeout: Duration) -> Result<reqwest::blocking::Client, String> {
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("重定向次数过多");
+        }
+        if attempt.url().scheme() != "https" {
+            return attempt.error("更新跳转必须使用 HTTPS");
+        }
+        attempt.follow()
+    });
+    http_client_builder(timeout)?
+        .redirect(policy)
+        .build()
+        .map_err(|e| e.to_string())
 }
 
 pub fn fetch(url: &str) -> Result<Manifest, String> {

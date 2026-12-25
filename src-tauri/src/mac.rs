@@ -183,7 +183,9 @@ pub fn show_window_no_activate(_hwnd: isize, _topmost: bool, _click_through: boo
 pub fn refresh_window_frame(_hwnd: isize) {}
 pub fn set_pin_topmost(_on: bool) {}
 pub fn set_pet_visible(_visible: bool) {}
+pub fn set_pet_dragging(_on: bool) {}
 pub fn force_pin_topmost(_hwnd: isize) {}
+pub fn demote_from_topmost(_hwnd: isize) {}
 pub fn rbutton_down() -> bool { false }
 pub fn bring_window_to_front(_hwnd: isize) {}
 pub fn register_pet_hwnd(_hwnd: isize) {}

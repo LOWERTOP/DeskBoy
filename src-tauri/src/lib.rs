@@ -36,7 +36,9 @@ mod platform {
     pub fn set_pet_visible(_visible: bool) {}
     pub fn bring_topmost_no_activate(_hwnd: isize) {}
     pub fn set_pin_topmost(_on: bool) {}
+    pub fn set_pet_dragging(_on: bool) {}
     pub fn force_pin_topmost(_hwnd: isize) {}
+    pub fn demote_from_topmost(_hwnd: isize) {}
     pub fn rbutton_down() -> bool { false }
     pub fn bring_window_to_front(_hwnd: isize) {}
     pub fn register_pet_hwnd(_hwnd: isize) {}
@@ -568,11 +570,21 @@ fn hide_panel_restore(app: &AppHandle) {
     for (label, w) in app.webview_windows() {
         if label.starts_with("pet") {
             let _ = w.emit("panel-close", serde_json::json!({}));
-            let _ = w.set_always_on_top(true);
+            let pin_top = app.state::<AppState>().pin_topmost.load(Ordering::Relaxed);
             #[cfg(windows)]
             if let Ok(hwnd) = w.hwnd() {
-                platform::ensure_above_taskbar(hwnd.0 as isize, None, platform::taskbar_guard());
+                if pin_top {
+                    platform::force_pin_topmost(hwnd.0 as isize);
+                } else {
+                    platform::ensure_above_taskbar(
+                        hwnd.0 as isize,
+                        None,
+                        platform::taskbar_guard(),
+                    );
+                }
             }
+            #[cfg(not(windows))]
+            let _ = w.set_always_on_top(pin_top);
         }
     }
 }
@@ -617,7 +629,16 @@ fn emit_summon(app: &AppHandle, raw: &str) {
 
 fn summon_arg(args: &[String]) -> Option<String> {
     let i = args.iter().position(|a| a == "--summon")?;
-    args.get(i + 1).cloned()
+    let mut val = args.get(i + 1)?.clone();
+    // 兼容盘符根目录右键菜单传入的 "%V\."（避免 "C:\" 触发 CommandLineToArgvW 引号转义）
+    if let Some(stripped) = val.strip_suffix("\\.") {
+        if stripped.len() == 2 && stripped.as_bytes()[1] == b':' {
+            val = format!("{}\\", stripped);
+        } else {
+            val = stripped.to_string();
+        }
+    }
+    Some(val)
 }
 
 #[tauri::command]
@@ -659,17 +680,27 @@ fn save_config(app: AppHandle, state: State<AppState>, text: String) -> Result<(
     apply_switches(&state, &text);
     let next_pin = state.pin_topmost.load(Ordering::Relaxed);
     #[cfg(windows)]
-    if next_pin && !prev_pin {
+    if next_pin != prev_pin {
         for (label, w) in app.webview_windows() {
             if label.starts_with("pet") {
                 if let Ok(hwnd) = w.hwnd() {
-                    platform::force_pin_topmost(hwnd.0 as isize);
+                    if next_pin {
+                        platform::force_pin_topmost(hwnd.0 as isize);
+                    } else {
+                        platform::demote_from_topmost(hwnd.0 as isize);
+                    }
                 }
             }
         }
     }
     #[cfg(not(windows))]
-    let _ = &app;
+    if next_pin != prev_pin {
+        for (label, w) in app.webview_windows() {
+            if label.starts_with("pet") {
+                let _ = w.set_always_on_top(next_pin);
+            }
+        }
+    }
     // 保存失败回传前端，不再静默吞掉（只读/杀软拦截时用户能看到提示）；
     // 先写盘完成再递增 config_gen，避免 quit 线程抢在写盘完成前 exit(0)。
     // 桌宠定时落盘（如陪伴统计/位置保存）不持有面板窗口几何字段：
@@ -877,15 +908,23 @@ fn set_ignore_cursor(window: WebviewWindow, ignore: bool) {
 
 #[tauri::command]
 fn set_dragging(state: State<AppState>, window: WebviewWindow, on: bool) {
-    if let Ok(mut m) = state.dragging.lock() {
+    let any_dragging = if let Ok(mut m) = state.dragging.lock() {
         m.insert(window.label().to_string(), on);
-    }
+        m.values().any(|&v| v)
+    } else {
+        on
+    };
+    #[cfg(windows)]
+    platform::set_pet_dragging(any_dragging);
+    #[cfg(not(windows))]
+    let _ = any_dragging;
 }
 
 #[tauri::command]
-fn show_pet(window: WebviewWindow, show: bool) {
+fn show_pet(state: State<AppState>, window: WebviewWindow, show: bool) {
     if show {
-        let _ = window.set_always_on_top(true);
+        let pin_top = state.pin_topmost.load(Ordering::Relaxed);
+        let _ = window.set_always_on_top(pin_top);
         let _ = window.set_focusable(false);
         #[cfg(windows)]
         let prev = platform::foreground();
@@ -895,7 +934,15 @@ fn show_pet(window: WebviewWindow, show: bool) {
             platform::set_pet_visible(true);
             platform::restore_foreground(prev);
             if let Ok(hwnd) = window.hwnd() {
-                platform::ensure_above_taskbar(hwnd.0 as isize, None, platform::taskbar_guard());
+                if pin_top {
+                    platform::force_pin_topmost(hwnd.0 as isize);
+                } else {
+                    platform::ensure_above_taskbar(
+                        hwnd.0 as isize,
+                        None,
+                        platform::taskbar_guard(),
+                    );
+                }
             }
         }
     } else {
@@ -910,10 +957,7 @@ fn set_pets_hidden(app: AppHandle, state: State<AppState>, hidden: bool) {
     platform::set_pet_visible(!hidden);
     #[cfg(windows)]
     let prev = if !hidden { platform::foreground() } else { 0 };
-    #[cfg(windows)]
     let pin_top = state.pin_topmost.load(Ordering::Relaxed);
-    #[cfg(not(windows))]
-    let _ = &state;
     for (label, win) in app.webview_windows() {
         if !label.starts_with("pet") {
             continue;
@@ -921,7 +965,7 @@ fn set_pets_hidden(app: AppHandle, state: State<AppState>, hidden: bool) {
         if hidden {
             let _ = win.hide();
         } else {
-            let _ = win.set_always_on_top(true);
+            let _ = win.set_always_on_top(pin_top);
             let _ = win.set_focusable(false);
             let _ = win.show();
         }
@@ -929,6 +973,7 @@ fn set_pets_hidden(app: AppHandle, state: State<AppState>, hidden: bool) {
     // 隐藏桌宠连设置面板与角色助手一并隐藏；显示时按隐藏前状态恢复
     // （隐藏前没开的不会被弹出来）。直接 hide/show 保留窗口与前端状态，
     // 不走面板的闲置销毁路径，恢复即原样。
+    let mut restored_aux = false;
     if hidden {
         if let Some(panel) = app.get_webview_window("panel") {
             let was = panel.is_visible().unwrap_or(false);
@@ -949,18 +994,23 @@ fn set_pets_hidden(app: AppHandle, state: State<AppState>, hidden: bool) {
             if let Some(panel) = app.get_webview_window("panel") {
                 let _ = panel.show();
                 let _ = panel.set_focus();
+                restored_aux = true;
             }
         }
         if state.calibrator_hidden_with_pet.swap(false, Ordering::SeqCst) {
             if let Some(cal) = app.get_webview_window("calibrator") {
                 let _ = cal.show();
                 let _ = cal.set_focus();
+                restored_aux = true;
             }
         }
     }
     #[cfg(windows)]
     if !hidden {
-        platform::restore_foreground(prev);
+        // 恢复了面板/角色助手时不再把焦点抢回外部窗口
+        if !restored_aux {
+            platform::restore_foreground(prev);
+        }
         let guard = platform::taskbar_guard();
         for (label, win) in app.webview_windows() {
             if !label.starts_with("pet") {
@@ -975,6 +1025,8 @@ fn set_pets_hidden(app: AppHandle, state: State<AppState>, hidden: bool) {
             }
         }
     }
+    #[cfg(not(windows))]
+    let _ = restored_aux;
 }
 
 #[tauri::command]
@@ -1398,21 +1450,39 @@ async fn open_panel(app: AppHandle, state: State<'_, AppState>, page: String) ->
         built
     };
 
-    apply_rect_on_window(&panel, Some(&state), px, py, pw_log, ph_log);
-    // 设置页面不需要始终置顶，桌宠本体始终保持置顶（不被任务栏或普通窗口遮挡）
-    let _ = panel.set_always_on_top(false);
-    let _ = panel.unminimize();
-    let _ = panel.show();
-    // 跨屏打开面板时 WM_DPICHANGED 可能在 show 前后改写大小/位置，再同步一次确保贴合
-    apply_rect_on_window(&panel, Some(&state), px, py, pw_log, ph_log);
-    #[cfg(windows)]
-    if let Ok(hwnd) = panel.hwnd() {
-        let h = hwnd.0 as isize;
-        // 同步拉前：run_on_main_thread 异步排队会与紧随的 set_focus 竞态，
-        // 面板已打开在其它窗口后方时右键重开不置顶
-        platform::bring_window_to_front(h);
+    let panel_c = panel.clone();
+    let app_c = app.clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let scheduled = app.run_on_main_thread(move || {
+        let st = app_c.state::<AppState>();
+        apply_rect_on_window(&panel_c, Some(&st), px, py, pw_log, ph_log);
+        // 设置页面不需要始终置顶，避免挡住全屏置顶的桌宠本体
+        let _ = panel_c.set_always_on_top(false);
+        let _ = panel_c.unminimize();
+        let _ = panel_c.show();
+        // 跨屏打开面板时 WM_DPICHANGED 可能在 show 前后改写大小/位置，再同步一次确保贴合
+        apply_rect_on_window(&panel_c, Some(&st), px, py, pw_log, ph_log);
+        #[cfg(windows)]
+        if let Ok(hwnd) = panel_c.hwnd() {
+            platform::bring_window_to_front(hwnd.0 as isize);
+        }
+        let _ = panel_c.set_focus();
+        let _ = done_tx.send(());
+    });
+    if scheduled.is_ok() {
+        let _ = done_rx.recv_timeout(Duration::from_secs(2));
+    } else {
+        apply_rect_on_window(&panel, Some(&state), px, py, pw_log, ph_log);
+        let _ = panel.set_always_on_top(false);
+        let _ = panel.unminimize();
+        let _ = panel.show();
+        apply_rect_on_window(&panel, Some(&state), px, py, pw_log, ph_log);
+        #[cfg(windows)]
+        if let Ok(hwnd) = panel.hwnd() {
+            platform::bring_window_to_front(hwnd.0 as isize);
+        }
+        let _ = panel.set_focus();
     }
-    let _ = panel.set_focus();
     let open_payload = serde_json::json!({ "page": page });
     let _ = app.emit_to("panel", "panel-open", open_payload.clone());
     for (label, w) in app.webview_windows() {
@@ -2771,8 +2841,8 @@ async fn save_shot_file(
 }
 
 #[tauri::command]
-fn copy_image(request: tauri::ipc::Request<'_>) -> Result<(), String> {
-    let tauri::ipc::InvokeBody::Raw(rgba) = request.body() else {
+async fn copy_image(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(rgba_ref) = request.body() else {
         return Err("图片数据格式错误".to_string());
     };
     let w: u32 = request
@@ -2791,22 +2861,27 @@ fn copy_image(request: tauri::ipc::Request<'_>) -> Result<(), String> {
         .checked_mul(h as usize)
         .and_then(|n| n.checked_mul(4))
         .ok_or_else(|| "图片尺寸溢出".to_string())?;
-    if w == 0 || h == 0 || rgba.len() != expect {
+    if w == 0 || h == 0 || rgba_ref.len() != expect {
         return Err(format!(
             "图片数据长度不符: {}x{} 应为 {} 字节，实际 {}",
             w,
             h,
             expect,
-            rgba.len()
+            rgba_ref.len()
         ));
     }
-    let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-    let img = arboard::ImageData {
-        width: w as usize,
-        height: h as usize,
-        bytes: rgba.as_slice().into(),
-    };
-    cb.set_image(img).map_err(|e| e.to_string())
+    let rgba = rgba_ref.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+        let img = arboard::ImageData {
+            width: w as usize,
+            height: h as usize,
+            bytes: rgba.into(),
+        };
+        cb.set_image(img).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ---------- 桌面右键菜单「召唤大壮」 ----------
@@ -2893,6 +2968,7 @@ async fn set_instances(app: AppHandle, n: u32) -> Result<u32, String> {
         if app.get_webview_window(&label).is_some() {
             continue;
         }
+        let pin_top = app.state::<AppState>().pin_topmost.load(Ordering::Relaxed);
         let url = format!("pet.html?inst={}", k);
         let build_once = || {
             WebviewWindowBuilder::new(&app, label.clone(), WebviewUrl::App(url.clone().into()))
@@ -2900,7 +2976,7 @@ async fn set_instances(app: AppHandle, n: u32) -> Result<u32, String> {
                 .transparent(true)
                 .decorations(false)
                 .shadow(false)
-                .always_on_top(true)
+                .always_on_top(pin_top)
                 .skip_taskbar(true)
                 .resizable(false)
                 .focusable(false)
@@ -3668,9 +3744,16 @@ pub fn run() {
     if updater::maybe_run_update_helper() {
         return;
     }
-    // 没有 WebView2 运行库的电脑先给中文提示并自动安装，避免弹出 Tauri 的英文报错
+    // 没有 WebView2 运行库的电脑先给中文提示并自动安装（先加载代理配置以兼容内网/代理环境）
     #[cfg(windows)]
-    platform::ensure_webview2();
+    {
+        let boot_cfg = config::read(&config::resolve());
+        let proxy_mode = config::ini_get(&boot_cfg, "pet", "proxy_mode")
+            .unwrap_or_else(|| "system".to_string());
+        let proxy_url = config::ini_get(&boot_cfg, "pet", "proxy_url").unwrap_or_default();
+        updater::set_proxy(proxy_mode, proxy_url);
+        platform::ensure_webview2();
+    }
     let startup_summon = summon_arg(&std::env::args().collect::<Vec<_>>());
     tauri::Builder::default()
         .manage(AppState::new())
@@ -3693,16 +3776,14 @@ pub fn run() {
             }
             #[cfg(windows)]
             let prev = platform::foreground();
+            let pin_top = app.state::<AppState>().pin_topmost.load(Ordering::Relaxed);
             #[cfg(windows)]
-            let (pin_top, guard) = (
-                app.state::<AppState>().pin_topmost.load(Ordering::Relaxed),
-                platform::taskbar_guard(),
-            );
-            // 第二进程唤起：给所有 pet* 同步 recall 并拉回可见且保持置顶（不抢前台焦点）
+            let guard = platform::taskbar_guard();
+            // 第二进程唤起：给所有 pet* 同步 recall 并拉回可见且按全屏置顶开关维持层级（不抢前台焦点）
             for (label, win) in app.webview_windows() {
                 if label.starts_with("pet") {
                     let _ = win.emit("panel-cmd", serde_json::json!({ "cmd": "recall" }));
-                    let _ = win.set_always_on_top(true);
+                    let _ = win.set_always_on_top(pin_top);
                     let _ = win.set_focusable(false);
                     let _ = win.show();
                 }
@@ -3868,7 +3949,16 @@ pub fn run() {
                     .map(|h| h.0 as isize)
                     .unwrap_or(0);
                 if pet_hwnd != 0 {
+                    if !handle.state::<AppState>().pin_topmost.load(Ordering::Relaxed) {
+                        platform::demote_from_topmost(pet_hwnd);
+                    }
                     platform::start_zorder_guard(pet_hwnd, 0);
+                }
+            }
+            #[cfg(not(windows))]
+            if !handle.state::<AppState>().pin_topmost.load(Ordering::Relaxed) {
+                if let Some(w) = handle.get_webview_window("pet") {
+                    let _ = w.set_always_on_top(false);
                 }
             }
             // 系统托盘（桌面版）

@@ -534,6 +534,7 @@ export function bindSwitches(scope, onChange, excludeSelector = '') {
       if (label) el.setAttribute('aria-label', label.textContent.trim());
     }
     el.addEventListener('click', () => {
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') return;
       const tag = el.dataset.tag;
       const val = !el.classList.contains('on');
       el.classList.toggle('on', val);

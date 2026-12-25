@@ -159,9 +159,15 @@ function applyDprZoom() {
   if (!applyDprZoom._onResize) {
     applyDprZoom._onResize = () => applyDprZoom();
     window.addEventListener('resize', applyDprZoom._onResize);
-    // 也监听 DPR 变化（显示器拖放、系统缩放改了）
+  }
+  if (applyDprZoom._dpr !== dpr && typeof window.matchMedia === 'function') {
+    if (applyDprZoom._mql && applyDprZoom._mql.removeEventListener) {
+      applyDprZoom._mql.removeEventListener('change', applyDprZoom._onResize);
+    }
     const mql = window.matchMedia(`(resolution: ${dpr}dppx)`);
-    if (mql.addEventListener) mql.addEventListener('change', applyDprZoom._onResize);
+    if (mql && mql.addEventListener) mql.addEventListener('change', applyDprZoom._onResize);
+    applyDprZoom._mql = mql;
+    applyDprZoom._dpr = dpr;
   }
   const mobileLayout = bridge.isAndroid() || window.innerWidth < 720;
   if (mobileLayout || dpr < 1.2) {

@@ -86,6 +86,7 @@ extern "system" {
     fn IsWindow(hwnd: isize) -> i32;
     fn ShowWindow(hwnd: isize, cmd_show: i32) -> i32;
     fn IsIconic(hwnd: isize) -> i32;
+    fn IsZoomed(hwnd: isize) -> i32;
     fn GetClassNameW(hwnd: isize, buf: *mut u16, max: i32) -> i32;
     fn GetCursorPos(p: *mut Point) -> i32;
     fn GetAsyncKeyState(vk: i32) -> i16;
@@ -130,6 +131,7 @@ extern "system" {
     fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
     fn SetWindowLongW(hwnd: isize, index: i32, new_long: i32) -> i32;
     fn GetWindow(hwnd: isize, cmd: u32) -> isize;
+    fn GetTopWindow(hwnd: isize) -> isize;
     fn EnumWindows(cb: unsafe extern "system" fn(isize, isize) -> i32, param: isize) -> i32;
     fn RegisterClassW(wc: *const WndClassW) -> u16;
     fn CreateWindowExW(
@@ -328,6 +330,7 @@ const MONITOR_DEFAULTTONEAREST: u32 = 2;
 const GWL_STYLE: i32 = -16;
 const GWL_EXSTYLE: i32 = -20;
 const WS_CAPTION: i32 = 0x00C00000;
+const WS_THICKFRAME: i32 = 0x0004_0000;
 const WS_EX_TOPMOST: i32 = 0x0000_0008;
 const WS_EX_TRANSPARENT: i32 = 0x0000_0020;
 const WS_EX_TOOLWINDOW: i32 = 0x0000_0080;
@@ -337,6 +340,7 @@ const SW_SHOWNOACTIVATE: i32 = 4;
 const SW_RESTORE: i32 = 9;
 const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
+const GW_HWNDNEXT: u32 = 2;
 const GW_HWNDPREV: u32 = 3;
 const GW_OWNER: u32 = 4;
 
@@ -394,6 +398,7 @@ static TASKBAR_GUARD: AtomicBool = AtomicBool::new(true);
 static TASKBAR_RECHECK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static PIN_TOPMOST: AtomicBool = AtomicBool::new(false);
 static PET_VISIBLE: AtomicBool = AtomicBool::new(false);
+static PET_DRAGGING: AtomicBool = AtomicBool::new(false);
 static Z_EPOCH: OnceLock<Instant> = OnceLock::new();
 /// 每只桌宠各自的抬升节流（旧实现全局共享，多只时同一轮只有第一只被抬）
 static Z_LAST_RAISE: OnceLock<std::sync::Mutex<std::collections::HashMap<isize, u64>>> =
@@ -484,6 +489,11 @@ pub fn set_pin_topmost(on: bool) {
     PIN_TOPMOST.store(on, Ordering::Relaxed);
 }
 
+/// 标记当前是否有桌宠正在被拖拽（取消全屏置顶时避免拖拽途中瞬间沉到下方窗口后面）
+pub fn set_pet_dragging(on: bool) {
+    PET_DRAGGING.store(on, Ordering::Relaxed);
+}
+
 pub fn register_pet_hwnd(hwnd: isize) {
     if hwnd == 0 {
         return;
@@ -532,14 +542,15 @@ fn ours(hwnd: isize) -> bool {
     pid == unsafe { GetCurrentProcessId() }
 }
 
-const SHELL_CLASS: [&str; 7] = [
+const SHELL_CLASS: [&str; 8] = [
     "Progman",
     "WorkerW",
     "Shell_TrayWnd",
     "Shell_SecondaryTrayWnd",
     "Windows.UI.Core.CoreWindow",
+    "TopLevelWindowForOverflowXamlIsland",
+    "XamlExplorerHostIslandWindow",
     "PetWndClass",
-    "Tauri Window",
 ];
 
 fn visual_rect(hwnd: isize) -> Option<Rect> {
@@ -644,13 +655,18 @@ pub fn foreground_info() -> Option<ForegroundInfo> {
     // 旧实现在任务栏不是自动隐藏时只要铺满屏幕就算全屏，
     // 某些最大化窗口（无边框 IDE / 播放器暖场页）会被误判，
     // 桌宠随即被自动隐藏，用户看到的就是「大壮莫名其妙不见了」
+    let auto_hide_tb = (wa.left - m.left).abs() <= 2
+        && (wa.top - m.top).abs() <= 2
+        && (wa.right - m.right).abs() <= 2
+        && (wa.bottom - m.bottom).abs() <= 2;
     let is_fullscreen = if covers {
         let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) };
-        (style & WS_CAPTION) != WS_CAPTION
+        let zoomed_frame =
+            auto_hide_tb && unsafe { IsZoomed(hwnd) } != 0 && (style & WS_THICKFRAME) != 0;
+        (style & WS_CAPTION) != WS_CAPTION && !zoomed_frame
     } else {
         false
     };
-    let _ = wa;
     Some(ForegroundInfo {
         rect: (
             r.left as f64,
@@ -798,6 +814,8 @@ fn is_z_overlay_exempt_class(cls: &str) -> bool {
             | "Shell_SecondaryTrayWnd"
             | "NotifyIconOverflowWindow"
             | "Xaml_WindowedPopupClass"
+            | "TopLevelWindowForOverflowXamlIsland"
+            | "XamlExplorerHostIslandWindow"
     )
 }
 
@@ -868,12 +886,9 @@ pub fn bring_window_to_front(hwnd: isize) {
         }
     }
     let pin = PIN_TOPMOST.load(Ordering::Relaxed);
-    let guard = TASKBAR_GUARD.load(Ordering::Relaxed);
-    for pet in live_pet_hwnds() {
-        if pin {
+    if pin {
+        for pet in live_pet_hwnds() {
             ensure_pin_topmost(pet, None);
-        } else {
-            ensure_above_taskbar(pet, None, guard);
         }
     }
 }
@@ -927,8 +942,150 @@ pub fn show_window_no_activate(hwnd: isize, topmost: bool, click_through: bool) 
     }
 }
 
-/// 防止任务栏或预览缩略图压住桌宠：只有当失去置顶或任务栏确实排在桌宠上方时才抬升，
-/// 避免坐于任务栏上时每秒10次反复抢 TOPMOST 压住输入法候选窗或画中画，且始终避让系统右键菜单。
+fn is_pet_overlay_hwnd(hwnd: isize) -> bool {
+    hwnd != 0
+        && (is_pet_hwnd(hwnd)
+            || hwnd == FX_HWND.load(Ordering::Relaxed)
+            || hwnd == SOCK_HWND.load(Ordering::Relaxed)
+            || hwnd == SHOT_HWND.load(Ordering::Relaxed))
+}
+
+/// 判断 cur 是否是一个真实可见、会遮挡桌宠的普通应用窗口（含本进程设置面板/角色助手）
+fn is_normal_overlapping_window(cur: isize, pet_r: &Rect) -> bool {
+    if is_pet_overlay_hwnd(cur) {
+        return false;
+    }
+    unsafe {
+        if IsWindowVisible(cur) == 0 || IsIconic(cur) != 0 {
+            return false;
+        }
+    }
+    if is_cloaked(cur) {
+        return false;
+    }
+    let ex = unsafe { GetWindowLongW(cur, GWL_EXSTYLE) };
+    // 跳过鼠标穿透透明浮层（如水印/HUD）和不可激活的工具浮层
+    if (ex & (WS_EX_TRANSPARENT | WS_EX_LAYERED)) == (WS_EX_TRANSPARENT | WS_EX_LAYERED) {
+        return false;
+    }
+    if (ex & WS_EX_TOOLWINDOW) != 0 && (ex & WS_EX_NOACTIVATE) != 0 {
+        return false;
+    }
+    let cls = class_of(cur);
+    if cls == "#32768" || is_taskbar_or_preview_class(&cls) || is_z_overlay_exempt_class(&cls) {
+        return false;
+    }
+    let Some(cr) = visual_rect(cur) else {
+        return false;
+    };
+    if (cr.right - cr.left) < 24 || (cr.bottom - cr.top) < 24 {
+        return false;
+    }
+    rects_intersect(pet_r, &cr)
+}
+
+struct NonTopmostScan {
+    menu_above: bool,
+    behind_taskbar: bool,
+    intersects_taskbar: bool,
+    top_overlap: Option<isize>,
+    pet_above_top_overlap: bool,
+}
+
+fn scan_non_topmost_zorder(pet_hwnd: isize, pet_r: &Rect) -> NonTopmostScan {
+    let mut scan = NonTopmostScan {
+        menu_above: false,
+        behind_taskbar: false,
+        intersects_taskbar: false,
+        top_overlap: None,
+        pet_above_top_overlap: false,
+    };
+    let mut seen_pet = false;
+    let mut seen_desktop = false;
+    let mut cur = unsafe { GetTopWindow(0) };
+    let mut steps = 0;
+    while cur != 0 && steps < 512 {
+        if cur == pet_hwnd {
+            seen_pet = true;
+        } else if unsafe { IsWindowVisible(cur) } != 0 {
+            let cls = class_of(cur);
+            if cls == "#32768" && !seen_pet {
+                scan.menu_above = true;
+            } else if cls == "Progman" || cls == "WorkerW" {
+                // 到达桌面壁纸层后不再计入被桌面向下遮挡（兼容 Win+D 显示桌面）；
+                // 排除尺寸过小的隐藏/辅助 WorkerW 窗口，避免误截断扫描
+                if !is_cloaked(cur) {
+                    if let Some(dr) = visual_rect(cur) {
+                        if (dr.right - dr.left) >= 200 && (dr.bottom - dr.top) >= 200 {
+                            seen_desktop = true;
+                        }
+                    }
+                }
+            } else if is_taskbar_or_preview_class(&cls) {
+                if !is_cloaked(cur) {
+                    if let Some(cr) = visual_rect(cur) {
+                        if rects_intersect(pet_r, &cr) {
+                            scan.intersects_taskbar = true;
+                            if !seen_pet {
+                                scan.behind_taskbar = true;
+                            }
+                        }
+                    }
+                }
+            } else if !seen_desktop
+                && scan.top_overlap.is_none()
+                && is_normal_overlapping_window(cur, pet_r)
+            {
+                scan.top_overlap = Some(cur);
+                scan.pet_above_top_overlap = seen_pet;
+            }
+        }
+        cur = unsafe { GetWindow(cur, GW_HWNDNEXT) };
+        steps += 1;
+    }
+    scan
+}
+
+fn set_notopmost_behind(pet_hwnd: isize, insert_after: Option<isize>) {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    let has_topmost = (unsafe { GetWindowLongW(pet_hwnd, GWL_EXSTYLE) } & WS_EX_TOPMOST) != 0;
+    unsafe {
+        if has_topmost {
+            SetWindowPos(pet_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+        }
+        if let Some(after) = insert_after {
+            if after != 0 && after != pet_hwnd && IsWindow(after) != 0 {
+                // 若参考窗口自身是 TOPMOST（如其它置顶工具窗），退回 HWND_NOTOPMOST 即可
+                let after_top = (GetWindowLongW(after, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+                if !after_top {
+                    SetWindowPos(pet_hwnd, after, 0, 0, 0, 0, flags);
+                }
+            }
+        }
+    }
+}
+
+/// 关闭「全屏置顶」时立即撤下 TOPMOST，并根据当前是否存在重叠窗口决定是否沉到该窗口后方
+pub fn demote_from_topmost(pet_hwnd: isize) {
+    if pet_hwnd == 0 || unsafe { IsWindow(pet_hwnd) } == 0 {
+        return;
+    }
+    let Some(pet_r) = visual_rect(pet_hwnd) else {
+        set_notopmost_behind(pet_hwnd, None);
+        return;
+    };
+    let scan = scan_non_topmost_zorder(pet_hwnd, &pet_r);
+    if scan.top_overlap.is_some() {
+        set_notopmost_behind(pet_hwnd, scan.top_overlap);
+    } else if !TASKBAR_GUARD.load(Ordering::Relaxed) || !scan.intersects_taskbar {
+        set_notopmost_behind(pet_hwnd, None);
+    }
+}
+
+/// 取消全屏置顶后的 Z 序协调：
+/// - 若有普通应用窗口（或本程序面板）与桌宠重叠，桌宠绝不置于其上方（让位到普通层后方）；
+/// - 仅在开启「任务栏遮挡保护」且桌宠与任务栏重叠、同时无任何应用窗口遮挡桌宠时，才临时置于任务栏之上；
+/// - 其余情况保持非置顶普通窗口层，不干扰任何其他应用。
 pub fn ensure_above_taskbar(pet_hwnd: isize, _panel_hwnd: Option<isize>, guard: bool) {
     ensure_above_taskbar_ex(pet_hwnd, guard, false);
 }
@@ -937,41 +1094,30 @@ fn ensure_above_taskbar_ex(pet_hwnd: isize, guard: bool, immediate: bool) {
     if pet_hwnd == 0 || unsafe { IsWindowVisible(pet_hwnd) } == 0 {
         return;
     }
+    let Some(pet_r) = visual_rect(pet_hwnd) else {
+        return;
+    };
     let ex_style = unsafe { GetWindowLongW(pet_hwnd, GWL_EXSTYLE) };
-    let lost_topmost = (ex_style & WS_EX_TOPMOST) == 0;
-    let mut behind_taskbar = false;
-    let mut menu_above = false;
-    if !lost_topmost {
-        let mut cur = unsafe { GetWindow(pet_hwnd, GW_HWNDPREV) };
-        let mut steps = 0;
-        while cur != 0 && steps < 256 {
-            if unsafe { IsWindowVisible(cur) } != 0 && !ours(cur) {
-                let top = (unsafe { GetWindowLongW(cur, GWL_EXSTYLE) } & WS_EX_TOPMOST) != 0;
-                if top {
-                    let cls = class_of(cur);
-                    if cls == "#32768" {
-                        // 系统右键菜单等临时弹出菜单允许覆盖在桌宠之上
-                        menu_above = true;
-                        break;
-                    }
-                    if guard && is_taskbar_or_preview_class(&cls) {
-                        // 仅任务栏/预览确实与桌宠矩形相交时才抬升，避免全屏看图等
-                        // 场景下任务栏 Z 序在上就周期性抢 TOPMOST 与全屏窗交替闪烁
-                        if let (Some(pr), Some(cr)) = (&visual_rect(pet_hwnd), &visual_rect(cur)) {
-                            if rects_intersect(pr, cr) {
-                                behind_taskbar = true;
-                            }
-                        }
-                    }
-                }
-            }
-            cur = unsafe { GetWindow(cur, GW_HWNDPREV) };
-            steps += 1;
+    let has_topmost = (ex_style & WS_EX_TOPMOST) != 0;
+    let dragging = PET_DRAGGING.load(Ordering::Relaxed);
+    let scan = scan_non_topmost_zorder(pet_hwnd, &pet_r);
+
+    // 存在遮挡桌宠的普通应用窗口时，无条件撤下 TOPMOST 并让位到其后方（拖拽途中跳过避免突然消失）
+    if let Some(overlap) = scan.top_overlap {
+        if has_topmost || (scan.pet_above_top_overlap && !dragging) {
+            set_notopmost_behind(pet_hwnd, if dragging { None } else { Some(overlap) });
         }
+        return;
     }
-    if !menu_above && (lost_topmost || behind_taskbar) {
-        let throttle = if immediate || lost_topmost || behind_taskbar { 0 } else { 40 };
-        raise_topmost_pair_ex(pet_hwnd, throttle, false);
+
+    // 无应用窗口遮挡桌宠：仅在开启任务栏遮挡保护且确实与任务栏重叠时抬到任务栏之上
+    if guard && scan.intersects_taskbar {
+        if !scan.menu_above && (!has_topmost || scan.behind_taskbar) {
+            let throttle = if immediate || !has_topmost || scan.behind_taskbar { 0 } else { 40 };
+            raise_topmost_pair_ex(pet_hwnd, throttle, false);
+        }
+    } else if has_topmost {
+        set_notopmost_behind(pet_hwnd, None);
     }
 }
 
@@ -1101,7 +1247,13 @@ fn raise_topmost_pair_ex(pet_hwnd: isize, throttle_ms: u64, reassert: bool) {
         }
         map.insert(pet_hwnd, now_ms);
     }
-    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
+    // reassert 需要先后执行 NOTOPMOST -> TOPMOST：去掉 SWP_ASYNCWINDOWPOS 防止异步乱序/短暂掉层
+    let base_flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    let flags = if reassert {
+        base_flags
+    } else {
+        base_flags | SWP_ASYNCWINDOWPOS
+    };
     unsafe {
         if reassert {
             SetWindowPos(pet_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
@@ -1134,13 +1286,10 @@ unsafe extern "system" fn z_event_proc(
     }
     let pin = PIN_TOPMOST.load(Ordering::Relaxed);
     let guard = TASKBAR_GUARD.load(Ordering::Relaxed);
-    if !pin && !guard && event != EVENT_SYSTEM_FOREGROUND {
-        return;
-    }
     let trigger = if event == EVENT_SYSTEM_FOREGROUND || event == EVENT_OBJECT_REORDER {
         true
     } else if event == EVENT_OBJECT_SHOW {
-        hwnd != 0 && is_taskbar_or_preview_class(&class_of(hwnd))
+        hwnd != 0 && (pin || guard) && is_taskbar_or_preview_class(&class_of(hwnd))
     } else {
         false
     };
@@ -2112,8 +2261,9 @@ pub fn set_summon_menu(exe: &str, on: bool) -> Result<(), String> {
         if on {
             ok &= reg_set_default_sz(r, "召唤大壮");
             let cmd_key = format!("{}\\command", r);
-            // 文件夹背景/桌面空白处 %1 为空，必须用 %V 表示当前文件夹
-            let placeholder = if r.contains("Background") { "%V" } else { "%1" };
+            // 文件夹背景/桌面空白处 %1 为空，必须用 %V 表示当前文件夹；
+            // 追加 \. 防止盘符根目录（如 C:\）展开成 "C:\" 触发 CommandLineToArgvW 引号转义
+            let placeholder = if r.contains("Background") { "%V\\." } else { "%1" };
             let val = format!("\"{}\" --summon \"{}\"", exe, placeholder);
             ok &= reg_set_default_sz(&cmd_key, &val);
         } else {
@@ -2255,12 +2405,14 @@ fn open_url(url: &str) {
 fn install_webview2() -> bool {
     let url = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
     let path = std::env::temp_dir().join("MicrosoftEdgeWebview2Setup.exe");
-    let resp = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(600))
-        .build()
-        .and_then(|c| c.get(url).send())
-        .and_then(|r| r.error_for_status())
-        .and_then(|r| r.bytes());
+    let timeout = std::time::Duration::from_secs(600);
+    let client = crate::updater::http_client_builder(timeout)
+        .and_then(|b| b.build().map_err(|e| e.to_string()))
+        .or_else(|_| reqwest::blocking::Client::builder().timeout(timeout).build().map_err(|e| e.to_string()));
+    let resp = client
+        .and_then(|c| c.get(url).send().map_err(|e| e.to_string()))
+        .and_then(|r| r.error_for_status().map_err(|e| e.to_string()))
+        .and_then(|r| r.bytes().map_err(|e| e.to_string()));
     let bytes = match resp {
         Ok(b) if b.len() > 100_000 => b,
         _ => return false,

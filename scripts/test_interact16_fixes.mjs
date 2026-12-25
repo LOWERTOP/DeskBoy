@@ -10,8 +10,9 @@ const ok = (c, m) => { assert.ok(c, m); n++; };
 
 const lib = read('src-tauri/src/lib.rs');
 const win = read('src-tauri/src/win.rs');
-ok(lib.includes('panel.unminimize()'), 'open_panel 先 unminimize');
-ok(lib.includes('platform::bring_window_to_front(h);'), '同步 bring 不走 run_on_main_thread');
+ok(lib.includes('panel_c.unminimize()'), 'open_panel 先 unminimize');
+ok(lib.includes('platform::bring_window_to_front(hwnd.0 as isize);'), 'bring_window_to_front 在主线程同步执行');
+ok(lib.includes('done_rx.recv_timeout'), 'run_on_main_thread 等待完成后再派发事件');
 ok(!lib.includes('run_on_main_thread(move || platform::bring_window_to_front'), '无异步 bring 竞态');
 ok(win.includes('IsIconic(hwnd)'), 'bring 检查最小化');
 ok(win.includes('ShowWindow(hwnd, SW_RESTORE)'), '最小化先 SW_RESTORE');
