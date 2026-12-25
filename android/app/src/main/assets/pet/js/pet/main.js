@@ -1211,6 +1211,11 @@ export async function onPanelCmd(p) {
           bridge.setInstances(patch.pet.instances || 0).catch(() => 0);
         }
         await persist();
+        if (petChanged('follow') && S.cfg.pet.follow && bridge.isDesktop()) {
+          S._dockSent = -1;
+          syncDockTarget();
+          if (!S.panelOpen && !S.dragging && !S.phys && !S.snapHold) bridge.requestSeat();
+        }
       } finally {
         bridge.emit('panel-cmd', { cmd: 'applied', reqId: p.reqId || '' });
       }

@@ -117,7 +117,7 @@ export function onSeat(rect) {
 export function applySeat() {
   const rect = S.seat;
   if (!S.seatDirty || !rect || !S.ready || !S.cfg) return;
-  if (S.reloading || S.dragging || S.phys || S.remind || S.panelOpen || S.slide) return; // 重载或滑行中保留dirty，落定后主循环补
+  if (S.reloading || S.dragging || S.phys || S.remind || (bridge.isAndroid() && S.panelOpen) || S.slide) return; // 桌面不因面板打开冻结吸附（由 followPausedUntil 短暂缓冲）；安卓停靠期间保留dirty
   if (!S.cfg.pet.follow) { S.seatDirty = false; return; } // 关着吸附就别攒着，免得日后打开时按过期位置跳
   if (S.peek) return; // 贴边偷看中不被吸附拉走；退出偷看后保留的dirty再补上
   if (now() < S.followPausedUntil) return;

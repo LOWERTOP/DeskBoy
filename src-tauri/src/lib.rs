@@ -924,6 +924,9 @@ fn set_dragging(state: State<AppState>, window: WebviewWindow, on: bool) {
     {
         let pet_hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
         platform::set_pet_dragging(pet_hwnd, any_dragging);
+        if !any_dragging && pet_hwnd != 0 && !state.pin_topmost.load(Ordering::Relaxed) {
+            platform::ensure_above_taskbar(pet_hwnd, None, platform::taskbar_guard());
+        }
     }
     #[cfg(not(windows))]
     let _ = (&window, any_dragging);
