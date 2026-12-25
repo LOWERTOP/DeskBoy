@@ -254,8 +254,8 @@ for (const [id] of tabSeq) {
   ok(m && /role="tab"/.test(m[0]) && /aria-selected=/.test(m[0]) && !/tabindex="-1"/.test(m[0]),
     `${id} role=tab 且可键盘 Tab 聚焦`);
 }
-ok(/#editorSubbar \.subbar-row \{[^}]*flex-wrap: nowrap;[^}]*overflow-x: auto;/.test(html),
-  '窄窗口工具栏横向滚动不撑破页面');
+ok(/#editorSubbar \.subbar-row \{[^}]*flex-wrap: wrap;[^}]*overflow-x: auto;/.test(html),
+  '窄窗口工具栏可换行且横向兜底滚动不撑破页面');
 ok(/\.mode-tabs\{flex-wrap:nowrap;min-width:0\}\.mode-tabs button\{flex:1 1 auto;min-width:0/.test(html),
   '五页签 nowrap+min-width:0 可收缩');
 

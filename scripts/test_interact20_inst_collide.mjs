@@ -104,13 +104,13 @@ ok(page.includes("switchHtml(p.inst_collide !== 0, 'inst_collide', (p.instances 
 ok(page.indexOf('多只大壮') < page.indexOf('多只物理碰撞'), '开关在多只大壮附近');
 ok(page.includes("${mobile ? '' : `"), '多只与碰撞开关移动端不显示（同一桌面块）');
 
-// ---- 圆环文案：只改文本 ----
+// ---- 圆环文案：与实际触发时长 RING_DELAY = 0.35s 保持一致 ----
 const ring = read('src/js/panel/page_ring.js');
-ok(ring.includes('按住角色 3 秒左右出现圆环，拖到扇区松手即打开；拖到中心或「添加」回到本处'), '圆环页文案 3 秒左右且后半句保留');
+ok(ring.includes('按住角色身体约 0.35 秒出现圆环，拖到扇区松手即打开；拖到中心或「添加」回到本处'), '圆环页文案与实际 0.35 秒一致且后半句保留');
 const help = read('src/js/panel/page_help.js');
-ok(help.includes('长按身体部分不动 3 秒左右呼出径向菜单'), '帮助文案同步 3 秒左右');
+ok(help.includes('按住身体部分不动约 0.35 秒呼出径向菜单'), '帮助文案同步 0.35 秒');
 for (const [name, src] of [['page_ring', ring], ['page_help', help], ['page_interact', page]]) {
-  ok(!src.includes('0.35 秒'), `${name} 无残留 0.35 秒圆环文案`);
+  ok(!src.includes('3 秒左右'), `${name} 无误导性 3 秒左右圆环文案`);
 }
 
 console.log(`test_interact20_inst_collide: ${n} assertions passed`);

@@ -403,6 +403,7 @@ body.panel-page {
 .proxy-input { width: 230px; max-width: 100%; text-align: left; text-align-last: left; }
 textarea.input {
   text-align: left;
+  text-align-last: left;
   resize: vertical;
   min-height: 66px;
   line-height: 1.55;
@@ -707,6 +708,7 @@ dialog.modal-dialog::backdrop {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
+  align-items: end;
 }
 
 .form-field {

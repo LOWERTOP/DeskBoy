@@ -175,11 +175,15 @@ export function renderLook() {
       `;
     },
     bind(scope) {
+      let pendingFocusSelector = '';
       // F1 卡片键盘可达：Enter/Space 等同点击（拖拽排序仍走指针）
       scope.querySelectorAll('.char-card[data-char], .skin-card[data-skin]').forEach(el => {
         el.addEventListener('keydown', e => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
+            pendingFocusSelector = el.dataset.char
+              ? `.char-card[data-char="${el.dataset.char.replace(/"/g, '\\"')}"]`
+              : `.skin-card[data-skin="${el.dataset.skin.replace(/"/g, '\\"')}"]`;
             el.click();
           }
         });
@@ -197,13 +201,20 @@ export function renderLook() {
         el.addEventListener('click', () => {
           if (isCharDragging()) return;
           const id = el.dataset.char;
+          const focusSel = pendingFocusSelector;
+          pendingFocusSelector = '';
           // 点已选中的角色也重新下发切换：面板选中与运行时不一致时靠再点一次自愈
           // 先把当前角色未落盘的大小/配置防抖保存冲刷出去，避免切换角色时丢掉刚调好的大小
           if (PS.saveTimer) saveNow();
           PS.cfg.pet.character = id;
           syncActiveChar();
           saveNow();
-          render();
+          render().then(() => {
+            if (focusSel && PS.rootEl) {
+              const target = PS.rootEl.querySelector(focusSel);
+              if (target) target.focus();
+            }
+          });
         });
       });
 
@@ -227,18 +238,24 @@ export function renderLook() {
           toast('安卓端不支持导入文件夹，请用 ZIP 或 URL 导入', 2800);
           return;
         }
+        if (impDir.disabled) return;
+        impDir.disabled = true;
         try {
           const entry = await bridge.importCharacterFolder();
           if (entry) await switchToImported(entry);
         } catch (err) { toast('导入失败：' + err); }
+        finally { impDir.disabled = false; }
       });
 
       const impZip = scope.querySelector('#btn-imp-zip');
       if (impZip) impZip.addEventListener('click', async () => {
+        if (impZip.disabled) return;
+        impZip.disabled = true;
         try {
           const entry = await bridge.importCharacterZip();
           if (entry) await switchToImported(entry);
         } catch (err) { toast('导入失败：' + (err && err.message ? err.message : err), 3200); }
+        finally { impZip.disabled = false; }
       });
 
       const impUrl = scope.querySelector('#btn-imp-url');
@@ -259,7 +276,23 @@ export function renderLook() {
           return;
         }
         if (info.warnings.length) {
-          toast(`注意：${info.warnings.join('、')}，正在继续导入`, 2400);
+          const confirmed = await new Promise(resolve => {
+            let settled = false;
+            const done = v => { if (!settled) { settled = true; resolve(v); } };
+            const dlg = openModalDialog({
+              title: '安全提示：确认继续导入',
+              bodyHtml: `<p style="margin:0 0 8px;font-size:13px">检测到该地址存在以下风险：</p>
+                <ul class="help-list" style="margin:0 0 8px">${info.warnings.map(w => `<li><b>${esc(w)}</b></li>`).join('')}</ul>
+                <div class="hint" style="word-break:break-all">${esc(info.url)}</div>`,
+              footHtml: '<button type="button" class="btn ghost" id="url-warn-cancel" autofocus>取消</button><button type="button" class="btn danger" id="url-warn-ok">仍然导入</button>',
+              onMount(d) {
+                d.querySelector('#url-warn-cancel').addEventListener('click', () => { done(false); d.close('cancel'); });
+                d.querySelector('#url-warn-ok').addEventListener('click', () => { done(true); d.close('ok'); });
+              }
+            });
+            dlg.addEventListener('close', () => done(false));
+          });
+          if (!confirmed) return;
         }
         impUrl.disabled = true;
         try {
@@ -283,11 +316,14 @@ export function renderLook() {
 
       const expZip = scope.querySelector('#btn-exp-zip');
       if (expZip) expZip.addEventListener('click', async () => {
+        if (expZip.disabled) return;
+        expZip.disabled = true;
         try {
           toast('正在打包导出…', 1500);
           const res = await bridge.exportCharacterZip(PS.activeChar.id);
           if (res && res.fileName) toast(`已导出：${res.fileName}`, 2600);
         } catch (err) { toast('导出失败：' + (err && err.message ? err.message : err), 3200); }
+        finally { expZip.disabled = false; }
       });
 
       const resetBuiltinBtn = scope.querySelector('#btn-reset-builtin');
@@ -298,7 +334,10 @@ export function renderLook() {
           footHtml: '<button type="button" class="btn ghost" id="rb-cancel" autofocus>取消</button><button type="button" class="btn danger" id="rb-ok">确认恢复</button>',
           onMount(dlg) {
             dlg.querySelector('#rb-cancel').addEventListener('click', () => dlg.close('cancel'));
-            dlg.querySelector('#rb-ok').addEventListener('click', async () => {
+            const rbOk = dlg.querySelector('#rb-ok');
+            rbOk.addEventListener('click', async () => {
+              if (rbOk.disabled) return;
+              rbOk.disabled = true;
               try {
                 await bridge.resetBuiltinCharacter();
                 dlg.close('ok');
@@ -306,6 +345,7 @@ export function renderLook() {
                 await render();
                 toast('已恢复原装默认');
               } catch (err) { toast('恢复失败：' + err); }
+              finally { rbOk.disabled = false; }
             });
           }
         });
@@ -326,9 +366,12 @@ export function renderLook() {
             <button type="button" class="btn primary" id="nc-ok">选择图片并创建</button>`,
           onMount(dlg) {
             dlg.querySelector('#nc-cancel').addEventListener('click', () => dlg.close('cancel'));
-            dlg.querySelector('#nc-ok').addEventListener('click', async () => {
+            const ncOk = dlg.querySelector('#nc-ok');
+            ncOk.addEventListener('click', async () => {
+              if (ncOk.disabled) return;
               const name = dlg.querySelector('#new-char-name').value.trim();
               if (!name) return toast('请输入角色名称');
+              ncOk.disabled = true;
               try {
                 const entry = await bridge.createCharacter(name);
                 if (entry) {
@@ -336,6 +379,7 @@ export function renderLook() {
                   await switchToImported(entry);
                 }
               } catch (err) { toast('创建失败：' + err); }
+              finally { ncOk.disabled = false; }
             });
           }
         });
@@ -361,11 +405,14 @@ export function renderLook() {
             <button type="button" class="btn primary" id="rc-ok">保存名称</button>`,
           onMount(dlg) {
             const inp = dlg.querySelector('#rc-name');
+            const rcOk = dlg.querySelector('#rc-ok');
             inp.select();
             const submit = async () => {
+              if (rcOk.disabled) return;
               const nextName = inp.value.trim();
               if (!nextName) return toast('请输入角色名称');
               if (nextName === PS.activeChar.name) { dlg.close('cancel'); return; }
+              rcOk.disabled = true;
               try {
                 await bridge.renameCharacter(PS.activeChar.id, nextName);
                 dlg.close('ok');
@@ -374,10 +421,12 @@ export function renderLook() {
                 toast(`已重命名为「${nextName}」`);
               } catch (err) {
                 toast('重命名失败：' + err, 3200);
+              } finally {
+                rcOk.disabled = false;
               }
             };
             dlg.querySelector('#rc-cancel').addEventListener('click', () => dlg.close('cancel'));
-            dlg.querySelector('#rc-ok').addEventListener('click', submit);
+            rcOk.addEventListener('click', submit);
             inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
           }
         });
@@ -398,7 +447,10 @@ export function renderLook() {
             <button type="button" class="btn danger" id="dc-ok">确认删除</button>`,
           onMount(dlg) {
             dlg.querySelector('#dc-cancel').addEventListener('click', () => dlg.close('cancel'));
-            dlg.querySelector('#dc-ok').addEventListener('click', async () => {
+            const dcOk = dlg.querySelector('#dc-ok');
+            dcOk.addEventListener('click', async () => {
+              if (dcOk.disabled) return;
+              dcOk.disabled = true;
               try {
                 if (inUse) {
                   PS.cfg.pet.character = 'dazhuang';
@@ -418,6 +470,8 @@ export function renderLook() {
                 toast(`已删除角色「${delName}」`);
               } catch (err) {
                 toast('删除失败：' + (err && err.message ? err.message : err), 3600);
+              } finally {
+                dcOk.disabled = false;
               }
             });
           }
@@ -439,11 +493,18 @@ export function renderLook() {
         el.addEventListener('click', () => {
           if (isSkinDragging()) return;
           const v = el.dataset.skin;
+          const focusSel = pendingFocusSelector;
+          pendingFocusSelector = '';
           // 点已选中的皮肤也重新下发，同角色卡片的自愈路径
           PS.charState = setActiveCharState(PS.cfg, PS.activeChar, { variant: v });
           PS.cfg.pet.skin = v;
           saveNow();
-          render();
+          render().then(() => {
+            if (focusSel && PS.rootEl) {
+              const target = PS.rootEl.querySelector(focusSel);
+              if (target) target.focus();
+            }
+          });
         });
       });
       bindScaleRow(scope, 'look-scale');

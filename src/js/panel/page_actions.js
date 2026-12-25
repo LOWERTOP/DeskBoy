@@ -214,7 +214,9 @@ export function openActionEditorModal(existingAct) {
       dlg.querySelector('#clear-proj').addEventListener('click', () => { projectileSource = ''; renderFiles(); });
       dlg.querySelector('#act-cancel').addEventListener('click', () => dlg.close('cancel'));
 
-      dlg.querySelector('#act-save').addEventListener('click', async () => {
+      const actSaveBtn = dlg.querySelector('#act-save');
+      actSaveBtn.addEventListener('click', async () => {
+        if (actSaveBtn.disabled) return;
         const idRaw = dlg.querySelector('#act-id').value.trim();
         const label = dlg.querySelector('#act-label').value.trim() || idRaw;
         if (!idRaw) return toast('请填写动作 ID');
@@ -249,6 +251,7 @@ export function openActionEditorModal(existingAct) {
           },
         });
 
+        actSaveBtn.disabled = true;
         try {
           await stampEffectiveRefIfMissing();
           if (PS.activeChar.builtin && !PS.activeChar.hasOverride && PS.activeChar.raw) {
@@ -280,6 +283,8 @@ export function openActionEditorModal(existingAct) {
           toast(isNew ? '动作已添加并默认激活' : '动作已更新');
         } catch (err) {
           toast('保存动作失败：' + err);
+        } finally {
+          actSaveBtn.disabled = false;
         }
       });
     }
@@ -356,22 +361,31 @@ function openActionTimingModal(actId) {
       <button type="button" class="btn primary" id="tm-save">保存</button>`,
     onMount(dlg) {
       dlg.querySelector('#tm-cancel').addEventListener('click', () => dlg.close('cancel'));
-      dlg.querySelector('#tm-reset').addEventListener('click', async () => {
-        const nextDur = { ...(PS.charState.action_dur || {}) };
-        const nextDwell = { ...(PS.charState.action_dwell || {}) };
-        const nextWeight = { ...(PS.charState.action_weight || {}) };
-        delete nextDur[actId];
-        delete nextDwell[actId];
-        delete nextWeight[actId];
-        PS.charState = setActiveCharState(PS.cfg, PS.activeChar, {
-          action_dur: nextDur, action_dwell: nextDwell, action_weight: nextWeight
-        });
-        await saveNow();
-        dlg.close('ok');
-        await render();
-        toast('已恢复默认播放节奏');
+      const tmResetBtn = dlg.querySelector('#tm-reset');
+      tmResetBtn.addEventListener('click', async () => {
+        if (tmResetBtn.disabled) return;
+        tmResetBtn.disabled = true;
+        try {
+          const nextDur = { ...(PS.charState.action_dur || {}) };
+          const nextDwell = { ...(PS.charState.action_dwell || {}) };
+          const nextWeight = { ...(PS.charState.action_weight || {}) };
+          delete nextDur[actId];
+          delete nextDwell[actId];
+          delete nextWeight[actId];
+          PS.charState = setActiveCharState(PS.cfg, PS.activeChar, {
+            action_dur: nextDur, action_dwell: nextDwell, action_weight: nextWeight
+          });
+          await saveNow();
+          dlg.close('ok');
+          await render();
+          toast('已恢复默认播放节奏');
+        } finally {
+          tmResetBtn.disabled = false;
+        }
       });
-      dlg.querySelector('#tm-save').addEventListener('click', async () => {
+      const tmSaveBtn = dlg.querySelector('#tm-save');
+      tmSaveBtn.addEventListener('click', async () => {
+        if (tmSaveBtn.disabled) return;
         const durRaw = dlg.querySelector('#tm-dur').value.trim();
         const loRaw = dlg.querySelector('#tm-dwell-lo').value.trim();
         const hiRaw = dlg.querySelector('#tm-dwell-hi').value.trim();
@@ -409,13 +423,18 @@ function openActionTimingModal(actId) {
           nextWeight[actId] = Number(w.toFixed(2));
         }
 
-        PS.charState = setActiveCharState(PS.cfg, PS.activeChar, {
-          action_dur: nextDur, action_dwell: nextDwell, action_weight: nextWeight
-        });
-        await saveNow();
-        dlg.close('ok');
-        await render();
-        toast('播放节奏已保存');
+        tmSaveBtn.disabled = true;
+        try {
+          PS.charState = setActiveCharState(PS.cfg, PS.activeChar, {
+            action_dur: nextDur, action_dwell: nextDwell, action_weight: nextWeight
+          });
+          await saveNow();
+          dlg.close('ok');
+          await render();
+          toast('播放节奏已保存');
+        } finally {
+          tmSaveBtn.disabled = false;
+        }
       });
     }
   });
@@ -607,6 +626,7 @@ export function renderActions() {
           const nextLoop = order.filter(k => set.has(k));
           if (!nextLoop.length) {
             el.checked = true; // 至少保留一个循环动作
+            toast('至少需要保留一个循环动作');
             return;
           }
           PS.charState = setActiveCharState(PS.cfg, PS.activeChar, { loop: nextLoop, action_order: order });

@@ -1751,19 +1751,9 @@ pub fn upsert_action(
         } else {
             sanitize_rel_asset_input(&cs)?
         };
-        // 合并进现有 blink（保留 eyeFixed 等角色助手字段），不整对象替换；
-        // 闭眼帧写在 skinOverrides 槽位时同步该槽位的路径为拷入后的相对路径
-        let mut blink = action
-            .get("blink")
-            .and_then(|v| v.as_object())
-            .cloned()
-            .unwrap_or_default();
-        blink.insert("mode".to_string(), serde_json::json!("frame"));
-        blink.insert(
-            "closedFile".to_string(),
-            serde_json::Value::String(rel.clone()),
-        );
-        action["blink"] = serde_json::Value::Object(blink);
+        // 闭眼帧写在 skinOverrides 槽位时优先只更新该槽位，避免单皮肤修改污染其他变体；
+        // 未命中任何 override 或基础槽位本身匹配时，再合并进基础 action.blink（保留 eyeFixed）
+        let mut matched_ov = false;
         if let Some(ovs) = action
             .get_mut("skinOverrides")
             .and_then(|v| v.as_object_mut())
@@ -1775,9 +1765,28 @@ pub fn upsert_action(
                             "closedFile".to_string(),
                             serde_json::Value::String(rel.clone()),
                         );
+                        matched_ov = true;
                     }
                 }
             }
+        }
+        let base_matches = action
+            .get("blink")
+            .and_then(|v| v.get("closedFile"))
+            .and_then(|v| v.as_str())
+            == Some(cs.as_str());
+        if !matched_ov || base_matches {
+            let mut blink = action
+                .get("blink")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            blink.insert("mode".to_string(), serde_json::json!("frame"));
+            blink.insert(
+                "closedFile".to_string(),
+                serde_json::Value::String(rel.clone()),
+            );
+            action["blink"] = serde_json::Value::Object(blink);
         }
     }
 
@@ -1788,17 +1797,7 @@ pub fn upsert_action(
         } else {
             sanitize_rel_asset_input(&ps)?
         };
-        let mut proj = action
-            .get("projectile")
-            .and_then(|v| v.as_object())
-            .cloned()
-            .unwrap_or_default();
-        proj.insert("file".to_string(), serde_json::Value::String(rel.clone()));
-        proj.entry("launchFrame".to_string())
-            .or_insert_with(|| serde_json::json!(0));
-        proj.entry("origin".to_string())
-            .or_insert_with(|| serde_json::json!([0.3, 0.3]));
-        action["projectile"] = serde_json::Value::Object(proj);
+        let mut matched_ov = false;
         if let Some(ovs) = action
             .get_mut("skinOverrides")
             .and_then(|v| v.as_object_mut())
@@ -1810,9 +1809,28 @@ pub fn upsert_action(
                             "file".to_string(),
                             serde_json::Value::String(rel.clone()),
                         );
+                        matched_ov = true;
                     }
                 }
             }
+        }
+        let base_matches = action
+            .get("projectile")
+            .and_then(|v| v.get("file"))
+            .and_then(|v| v.as_str())
+            == Some(ps.as_str());
+        if !matched_ov || base_matches {
+            let mut proj = action
+                .get("projectile")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            proj.insert("file".to_string(), serde_json::Value::String(rel.clone()));
+            proj.entry("launchFrame".to_string())
+                .or_insert_with(|| serde_json::json!(0));
+            proj.entry("origin".to_string())
+                .or_insert_with(|| serde_json::json!([0.3, 0.3]));
+            action["projectile"] = serde_json::Value::Object(proj);
         }
     }
 

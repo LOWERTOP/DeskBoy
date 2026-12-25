@@ -182,17 +182,22 @@ class EffectsMixin {
     const maxTextW = Math.max(px * 4, this.W - padX * 2 - 8);
     const lines = [];
     let cur = '';
+    let truncated = false;
     for (const ch of String(s.text)) {
       if (cur && ctx.measureText(cur + ch).width > maxTextW) {
         lines.push(cur);
+        if (lines.length >= 3) {
+          truncated = true;
+          cur = '';
+          break;
+        }
         cur = ch;
-        if (lines.length >= 3) break;
       } else {
         cur += ch;
       }
     }
     if (lines.length < 3 && cur) lines.push(cur);
-    if (lines.length === 3 && ctx.measureText(lines[2]).width > maxTextW) {
+    if (truncated && lines.length === 3) {
       while (lines[2].length > 1 && ctx.measureText(lines[2] + '…').width > maxTextW) {
         lines[2] = lines[2].slice(0, -1);
       }
@@ -202,11 +207,12 @@ class EffectsMixin {
     const w = Math.min(this.W - 8, tw + padX * 2);
     const lh = Math.round(px * 1.35);
     const h = Math.round(lh * lines.length + px * 0.55);
-    // 锚点在头部点击处上方，钳制在画布内不遮出窗口
+    // 锚点在头部点击处上方，钳制在画布内不遮出窗口（底部预留尖尾高度 px * 0.42）
+    const tailDrop = Math.ceil(px * 0.42);
     const ax = clamp(s.nx, 0, 1) * this.W;
     const ay = this.headroom + clamp(s.ny, 0, 1) * this.petH;
     const x = clamp(ax - w / 2, 4, Math.max(4, this.W - w - 4));
-    const y = clamp(ay - h - px * 0.9, 4, Math.max(4, this.headroom + this.petH - h - 4));
+    const y = clamp(ay - h - px * 0.9, 4, Math.max(4, this.headroom + this.petH - h - tailDrop - 4));
     ctx.fillStyle = 'rgba(255,252,248,0.96)';
     ctx.strokeStyle = 'rgba(60,45,35,0.85)';
     ctx.lineWidth = Math.max(1.5, px * 0.09);

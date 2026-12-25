@@ -125,7 +125,10 @@ export async function initPanel(container, opts = {}) {
     }
     if (!PS.embedded && bridge.isDesktop()) bridge.closePanel();
   });
-  window.addEventListener('blur', () => { if (PS.endHoverPreview) PS.endHoverPreview(); });
+  window.addEventListener('blur', () => {
+    if (PS.endHoverPreview) PS.endHoverPreview();
+    if (PS.captureHotkey) cancelHotkeyCapture();
+  });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && PS.endHoverPreview) PS.endHoverPreview();
   });

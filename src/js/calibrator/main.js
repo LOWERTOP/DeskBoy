@@ -1996,9 +1996,12 @@ for (const id of ['chkBlinkOn', 'blinkGapMin', 'blinkGapMax', 'blinkDurMin', 'bl
 $('btnClearMicro').onclick = () => {
   const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!act || !act.effects) return;
-  // 只清当前页签分组：特效页签「清除特效」不得连带删掉微动选区，反之亦然
-  const clearFx = CS.editMode === 'fx';
   const slot = ensureEditableMicroCfg(act, CS.curFrameIdx);
+  // 若当前选中了微动/特效框（含在锚点/抓点/眼睛页签下点选），以选中框分组为准，
+  // 防止按钮显示「清除特效」却误删微动选区
+  const selReg = (CS.selectedBox && CS.selectedBox.kind === 'micro' && Array.isArray(slot.regions))
+    ? slot.regions[CS.selectedBox.index || 0] : null;
+  const clearFx = selReg ? isMicroFxMode(selReg.mode) : (CS.editMode === 'fx');
   const kept = (slot.regions || []).filter(r => isMicroFxMode(r && r.mode) !== clearFx);
   if (!kept.length) variantOverride(act, true).microMotion = { enabled: false };
   else {
@@ -2011,7 +2014,7 @@ $('btnClearMicro').onclick = () => {
   updateExportBox();
   drawEditor();
   markDirtyAndScheduleAutoSave();
-  setToast(CS.editMode === 'fx' ? '已清除特效区域' : '已清除微动区域');
+  setToast(clearFx ? '已清除特效区域' : '已清除微动区域');
 };
 $('btnClearEyes').onclick = () => {
   const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);

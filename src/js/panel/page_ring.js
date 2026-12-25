@@ -22,7 +22,7 @@ export function renderRing() {
       return `
       <div class="section setting-group" id="ring-section">
         <div class="section-title">圆环快捷菜单</div>
-        <div class="row"><div class="grow"><div class="label">按住出现圆环菜单</div><div class="desc">按住角色 3 秒左右出现圆环，拖到扇区松手即打开；拖到中心或「添加」回到本处</div></div>${switchHtml(!!PS.cfg.pet.ring_menu, 'ring_menu')}</div>
+        <div class="row"><div class="grow"><div class="label">按住出现圆环菜单</div><div class="desc">按住角色身体约 0.35 秒出现圆环，拖到扇区松手即打开；拖到中心或「添加」回到本处</div></div>${switchHtml(!!PS.cfg.pet.ring_menu, 'ring_menu')}</div>
         ${rows}
         <div class="btn-row">
           <button class="btn" id="ring-add-file">＋ 文件</button>
@@ -38,6 +38,14 @@ export function renderRing() {
         PS.cfg.pet[tag] = val ? 1 : 0;
         scheduleSave();
       });
+      const isValidRingHost = host => {
+        const h = String(host || '');
+        if (!h || /[\s%]/.test(h)) return false;
+        if (h === 'localhost') return true;
+        if (/^\[[0-9a-f:]+\]$/i.test(h)) return true;
+        if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return h.split('.').every(n => Number(n) >= 0 && Number(n) <= 255);
+        return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(h);
+      };
       const add = async (kind) => {
         if ((PS.cfg.ring || []).length >= 7) {
           toast('最多 7 个快捷方式');
@@ -46,23 +54,36 @@ export function renderRing() {
         let path = '';
         let name = '';
         if (kind === 'url') {
-          const v = await askText({
-            title: '添加快捷网址',
-            label: '网址（支持 https:// 、直接写域名也行）',
-            placeholder: 'https://example.com',
-            value: 'https://'
-          });
-          if (!v || !v.trim()) return;
-          path = v.trim();
-          if (!/^[a-z][a-z0-9+.-]*:/i.test(path)) path = 'https://' + path;
-          // 只填了 "https://" 这种空壳地址时不要造出一条没有名字的空快捷方式
-          let parsedUrl = null;
-          try { parsedUrl = new URL(path); } catch (_) { parsedUrl = null; }
-          if (!parsedUrl || !['http:', 'https:'].includes(parsedUrl.protocol) || !parsedUrl.hostname) {
-            toast('网址不完整，需要填上有效域名');
-            return;
+          let lastVal = 'https://';
+          while (true) {
+            const v = await askText({
+              title: '添加快捷网址',
+              label: '网址（支持 https:// 、直接写域名也行）',
+              placeholder: 'https://example.com',
+              value: lastVal
+            });
+            if (v === null) return;
+            lastVal = v;
+            const trimmed = v.trim();
+            if (!trimmed) {
+              toast('请输入有效的网址');
+              continue;
+            }
+            if (/\s/.test(trimmed)) {
+              toast('网址不能包含空格');
+              continue;
+            }
+            const candidate = /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? trimmed : ('https://' + trimmed);
+            let parsedUrl = null;
+            try { parsedUrl = new URL(candidate); } catch (_) { parsedUrl = null; }
+            if (!parsedUrl || !['http:', 'https:'].includes(parsedUrl.protocol) || !isValidRingHost(parsedUrl.hostname)) {
+              toast('网址不完整或域名无效，请重新填写');
+              continue;
+            }
+            path = parsedUrl.href;
+            name = parsedUrl.hostname || '网址';
+            break;
           }
-          name = parsedUrl.hostname || '网址';
         } else {
           const picked = await bridge.pickPath(kind);
           if (!picked) return;

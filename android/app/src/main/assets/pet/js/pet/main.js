@@ -1466,6 +1466,11 @@ export function tickInner(tIn) {
     }
   }
   if (S.holdStartAt) {
+    // 头部按压互动进行中不显示 3 秒长按进度圈、也不误弹设置面板（与玩法说明一致）
+    if (interactHeadPress() && S.cfg && S.cfg.pet && S.cfg.pet.interact
+      && S.cfg.pet.interact.enabled !== 0 && S.cfg.pet.interact.press !== 0) {
+      cancelHold();
+    } else {
     const el = t - S.holdStartAt;
     const p = Math.min(1, el / HOLD_DUR);
     if (S.holdRing) {
@@ -1492,6 +1497,7 @@ export function tickInner(tIn) {
       abortDrag();
       // 安卓「长按面板」开关即 right_click，关掉长按不开面板；桌面长按开面板不受右键开关影响
       if (bridge.isDesktop() || S.cfg.pet.right_click) bridge.openPanel('look');
+    }
     }
   }
   if (S.musicOn && t - S.audioAt > AUDIO_LOST) stopMusic(t);

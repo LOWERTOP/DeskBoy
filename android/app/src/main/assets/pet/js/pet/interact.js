@@ -202,10 +202,17 @@ function doPetHead(nx, ny) {
   syncChar();
   bumpStat('pet');
   angerRelieve(anger);
-  if (now() < anger.cryUntil) anger.cryUntil = 0; // 摸头安抚，提前结束哭
-  playSlot('pet', 2.6);
-  say('pet', 1.6, nx, ny);
   const t = now();
+  const wasCrying = t < anger.cryUntil;
+  if (wasCrying) anger.cryUntil = 0; // 摸头安抚，提前结束哭
+  const prevAct = engine.act;
+  playSlot('pet', 2.6);
+  // 角色未配置 pet/hover 槽位时 playSlot 不切动作：若刚安抚完哭泣，提前结束哭动作停留并尽快恢复原动作
+  if (wasCrying && engine.act === prevAct) {
+    engine.dwellUntil = Math.min(engine.dwellUntil, t + 0.2);
+    if (returnTo) returnTo.until = Math.min(returnTo.until, t + 0.1);
+  }
+  say('pet', 1.6, nx, ny);
   if (t - lastPetFxAt >= 0.45) {
     lastPetFxAt = t;
     particles('heart', nx, ny, 9);

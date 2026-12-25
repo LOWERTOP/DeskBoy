@@ -65,6 +65,6 @@ ok(downFn.includes('engine.headHitAtClient'), '按下无条件记录头部命中
 ok(!downFn.includes('cfg.enabled'), '头部记录不被互动总开关挡住');
 ok(!downFn.includes("allowed('poke')"), '头部记录不被打字/听歌/额外大壮抑制挡住');
 ok(main.includes('!interactHeadPress()'), '圆环展开仍以头部按下为门控（身体才呼出）');
-ok(help.includes('长按身体部分不动 3 秒左右呼出'), '帮助文案同步长按身体呼出圆环');
+ok(help.includes('按住身体部分不动约 0.35 秒呼出'), '帮助文案同步按住身体 0.35 秒呼出圆环');
 
 console.log(`test_appearance_switch_sync: ${n} assertions passed`);

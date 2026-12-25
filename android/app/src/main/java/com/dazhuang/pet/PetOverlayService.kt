@@ -449,16 +449,27 @@ class PetOverlayService : Service() {
         }
     }
 
-    /** 前端命中掩膜（w×h 网格，字符 0/1）→ 窗口可触摸区域；窗口本身尺寸位置不变 */
+    /** 前端命中掩膜（w×h 网格，字节值 0/1）→ 窗口可触摸区域；窗口本身尺寸位置不变 */
     fun setHitMask(w: Int, h: Int, cells: String) {
         if (w <= 0 || h <= 0 || cells.length < w * h) return
         val bytes = ByteArray(w * h)
         for (i in 0 until w * h) bytes[i] = if (cells[i].code != 0) 1 else 0
-        synchronized(this) {
+        val reg = synchronized(this) {
             hitMaskW = w
             hitMaskH = h
             hitMaskCells = bytes
-            rebuildTouchRegionLocked()
+            if (!running || fullscreenPanel) return@synchronized null
+            val d = resources.displayMetrics.density.let { if (it > 0f) it else 1f }
+            val cwDp = if (canvasW > 0) canvasW else 1
+            val chDp = if (canvasH > 0) canvasH else 1
+            val cW = if (cropW > 0) cropW else cwDp
+            val cH = if (cropH > 0) cropH else chDp
+            Pair(intArrayOf(cwDp, chDp, cW, cH, cropX, cropY), d)
+        }
+        val built = if (reg != null) buildTouchRegion(bytes, w, h, reg.first, reg.second) else null
+        synchronized(this) {
+            if (!running) return
+            touchRegion = built
         }
         main.post {
             try {
@@ -466,6 +477,39 @@ class PetOverlayService : Service() {
             } catch (_: Exception) {
             }
         }
+    }
+
+    private fun buildTouchRegion(
+        cells: ByteArray, w: Int, h: Int, dims: IntArray, d: Float
+    ): Region? {
+        val cwDp = dims[0]; val chDp = dims[1]; val cW = dims[2]; val cH = dims[3]
+        val cx = dims[4]; val cy = dims[5]
+        val winW = kotlin.math.round(cW * d).toInt()
+        val winH = kotlin.math.round(cH * d).toInt()
+        if (winW <= 0 || winH <= 0) return null
+        val cw = cwDp * d; val ch = chDp * d
+        val offX = cx * d; val offY = cy * d
+        val reg = Region()
+        var any = false
+        for (r in 0 until h) {
+            val base = r * w
+            var c = 0
+            while (c < w) {
+                if (cells[base + c].toInt() == 0) { c++; continue }
+                val c0 = c
+                while (c < w && cells[base + c].toInt() != 0) c++
+                val l = kotlin.math.max(0, kotlin.math.floor(c0 * cw / w - offX).toInt() - 1)
+                val rr = kotlin.math.min(winW, kotlin.math.ceil(c * cw / w - offX).toInt() + 1)
+                val t = kotlin.math.max(0, kotlin.math.floor(r * ch / h - offY).toInt() - 1)
+                val b = kotlin.math.min(winH, kotlin.math.ceil((r + 1) * ch / h - offY).toInt() + 1)
+                if (rr > l && b > t) {
+                    @Suppress("DEPRECATION")
+                    reg.op(l, t, rr, b, Region.Op.UNION)
+                    any = true
+                }
+            }
+        }
+        return if (any) reg else null
     }
 
     /** 掩膜网格 → 窗口坐标系的可触摸 Region（先按画布比例缩放到像素，再减去裁切偏移） */
@@ -483,41 +527,7 @@ class PetOverlayService : Service() {
         val chDp = if (canvasH > 0) canvasH else 1
         val cW = if (cropW > 0) cropW else cwDp
         val cH = if (cropH > 0) cropH else chDp
-        val winW = kotlin.math.round(cW * d).toInt()
-        val winH = kotlin.math.round(cH * d).toInt()
-        if (winW <= 0 || winH <= 0) {
-            touchRegion = null
-            return
-        }
-        val cw = cwDp * d
-        val ch = chDp * d
-        val offX = cropX * d
-        val offY = cropY * d
-        val reg = Region()
-        var any = false
-        for (r in 0 until h) {
-            val base = r * w
-            var c = 0
-            while (c < w) {
-                if (cells[base + c].toInt() == 0) {
-                    c++
-                    continue
-                }
-                val c0 = c
-                while (c < w && cells[base + c].toInt() != 0) c++
-                // 每段连续不透明像素并成一条矩形；外扩 1px 让像素边缘更好点中
-                val l = kotlin.math.max(0, kotlin.math.floor(c0 * cw / w - offX).toInt() - 1)
-                val rr = kotlin.math.min(winW, kotlin.math.ceil(c * cw / w - offX).toInt() + 1)
-                val t = kotlin.math.max(0, kotlin.math.floor(r * ch / h - offY).toInt() - 1)
-                val b = kotlin.math.min(winH, kotlin.math.ceil((r + 1) * ch / h - offY).toInt() + 1)
-                if (rr > l && b > t) {
-                    @Suppress("DEPRECATION")
-                    reg.op(l, t, rr, b, Region.Op.UNION)
-                    any = true
-                }
-            }
-        }
-        touchRegion = if (any) reg else null
+        touchRegion = buildTouchRegion(cells, w, h, intArrayOf(cwDp, chDp, cW, cH, cropX, cropY), d)
     }
 
     /** 反射注册隐藏 API OnComputeInternalInsetsListener：把窗口可触摸区域收缩为人物像素范围，

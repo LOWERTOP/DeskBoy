@@ -361,11 +361,14 @@ export function drawMicroOverlays(ctx, mf) {
     ctx.stroke();
     ctx.setLineDash([]);
     const angText = Math.abs(obb.deg || 0) >= 0.5 ? ` ${Math.round(obb.deg)}°` : '';
-    ctx.fillStyle = color;
     ctx.font = '600 12px "Microsoft YaHei UI", sans-serif';
     const fullLbl = label + angText;
-    const lx = clamp(corners[0][0] + 2, 4, Math.max(4, ctx.canvas.width - ctx.measureText(fullLbl).width - 6));
-    const ly = clamp(corners[0][1] - 6, 14, Math.max(14, ctx.canvas.height - 4));
+    const lblW = ctx.measureText(fullLbl).width;
+    const lx = clamp(corners[0][0] + 2, 6, Math.max(6, ctx.canvas.width - lblW - 8));
+    const ly = clamp(corners[0][1] - 6, 16, Math.max(16, ctx.canvas.height - 6));
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+    ctx.fillRect(lx - 3, ly - 12, lblW + 6, 16);
+    ctx.fillStyle = color;
     ctx.fillText(fullLbl, lx, ly);
     if (showHandles) {
       const topMid = localPt(0, -hh);
@@ -469,41 +472,37 @@ export function syncMicroInputs() {
   if (!act) return;
   const mm = effectiveMicroMotionCfg(act, CS.curFrameIdx) || {};
   const regs = microRegionsOf(mm);
-  const selReg = (CS.selectedBox && CS.selectedBox.kind === 'micro' && regs[CS.selectedBox.index || 0]) || regs[0] || mm;
-  $('chkMicroOn').checked = mm.enabled !== false && regs.length > 0 ? selReg.enabled !== false : !!mm.enabled;
-  // 微动/特效分组呈现：选中选区属于哪组，下拉就只露哪组（微动前四项 / 其余特效）
-  const _grp = MICRO_DEFORM_MODES.includes(selReg.mode || 'sway') ? 'micro' : 'fx';
-  if (CS.selectedBox && CS.selectedBox.kind === 'micro') {
-    // 锚点/抓点/眼睛页签直接点选特效框时不抢页签，但下拉分组必须跟随选区，
-    // 否则特效选项被 hidden/disabled、下拉值被清空；微动<->特效之间点选则自动切页签
-    if (CS.editMode === 'micro' || CS.editMode === 'fx') {
-      CS.editMode = _grp;
-      for (const [id, mode] of [['modeMicro','micro'],['modeFx','fx']]) {
-        const b = $(id);
-        if (b) { b.classList.toggle('active', _grp === mode); b.setAttribute('aria-selected', _grp === mode ? 'true' : 'false'); }
-      }
+  const hasSelectedMicro = !!(CS.selectedBox && CS.selectedBox.kind === 'micro' && regs[CS.selectedBox.index || 0]);
+  const selectedReg = hasSelectedMicro ? regs[CS.selectedBox.index || 0] : null;
+  const _selGrp = selectedReg ? (MICRO_DEFORM_MODES.includes(selectedReg.mode || 'sway') ? 'micro' : 'fx') : null;
+  const _curGrp = _selGrp || (CS.editMode === 'fx' ? 'fx' : 'micro');
+  if (hasSelectedMicro && (CS.editMode === 'micro' || CS.editMode === 'fx')) {
+    CS.editMode = _curGrp;
+    for (const [id, mode] of [['modeMicro','micro'],['modeFx','fx']]) {
+      const b = $(id);
+      if (b) { b.classList.toggle('active', _curGrp === mode); b.setAttribute('aria-selected', _curGrp === mode ? 'true' : 'false'); }
     }
-    const sel = $('microMode');
-    if (sel) for (const opt of sel.options) {
-      const inGroup = _grp === 'fx' ? !MICRO_DEFORM_MODES.includes(opt.value) : MICRO_DEFORM_MODES.includes(opt.value);
-      opt.hidden = !inGroup; opt.disabled = !inGroup;
-    }
-    const lbl = $('microOnLabel'); if (lbl) lbl.textContent = _grp === 'fx' ? '特效' : '微动';
-    const clr = $('btnClearMicro'); if (clr) clr.textContent = _grp === 'fx' ? '清除特效' : '清除微动';
   }
-  // 未选中选区时不把下拉拽回另一组：保持当前页签分组的默认项
-  const _curGrp = CS.editMode === 'fx' ? 'fx' : 'micro';
-  const _selMode = selReg.mode || 'sway';
-  $('microMode').value = (CS.selectedBox && CS.selectedBox.kind === 'micro') || _grp === _curGrp
-    ? _selMode : (_curGrp === 'fx' ? 'scratch' : 'sway');
-  $('microAmp').value = Number.isFinite(selReg.amp) ? selReg.amp : 6;
-  $('microPeriod').value = Number.isFinite(selReg.period) ? selReg.period : 3;
+  const groupRegs = regs.filter(r => (MICRO_DEFORM_MODES.includes((r && r.mode) || 'sway') ? 'micro' : 'fx') === _curGrp);
+  const selReg = selectedReg || groupRegs[0] || null;
+  $('chkMicroOn').checked = !!(selReg && mm.enabled !== false && selReg.enabled !== false);
+  // 微动/特效分组呈现：无论是否选中选区，下拉都只暴露当前分组选项，避免初始加载 13 项混排
+  const sel = $('microMode');
+  if (sel && sel.options) for (const opt of sel.options) {
+    const inGroup = _curGrp === 'fx' ? !MICRO_DEFORM_MODES.includes(opt.value) : MICRO_DEFORM_MODES.includes(opt.value);
+    opt.hidden = !inGroup; opt.disabled = !inGroup;
+  }
+  const lbl = $('microOnLabel'); if (lbl) lbl.textContent = _curGrp === 'fx' ? '特效' : '微动';
+  const clr = $('btnClearMicro'); if (clr) clr.textContent = _curGrp === 'fx' ? '清除特效' : '清除微动';
+  const modeNow = selReg ? (selReg.mode || (_curGrp === 'fx' ? 'scratch' : 'sway')) : (_curGrp === 'fx' ? 'scratch' : 'sway');
+  $('microMode').value = modeNow;
+  $('microAmp').value = (selReg && Number.isFinite(selReg.amp)) ? selReg.amp : 6;
+  $('microPeriod').value = (selReg && Number.isFinite(selReg.period)) ? selReg.period : 3;
   if ($('chkMicroAlwaysOn')) {
-    const modeNow = selReg.mode || 'sway';
     const isTrig = isMicroTriggeredFxMode(modeNow);
-    const lbl = $('chkMicroAlwaysOn').parentElement;
-    if (lbl && lbl.style) lbl.style.display = isTrig ? '' : 'none';
-    $('chkMicroAlwaysOn').checked = isTrig ? (selReg.alwaysOn === true) : false;
+    const lblAlways = $('chkMicroAlwaysOn').parentElement;
+    if (lblAlways && lblAlways.style) lblAlways.style.display = isTrig ? '' : 'none';
+    $('chkMicroAlwaysOn').checked = isTrig ? !!(selReg && selReg.alwaysOn === true) : false;
   }
   if ($('chkMicroPerFrame')) {
     const isMulti = Array.isArray(act.frames) && act.frames.length > 1;

@@ -100,7 +100,9 @@ export function renderRemind() {
           });
         });
       }
-      scope.querySelector('#rem-add').addEventListener('click', () => {
+      const addBtn = scope.querySelector('#rem-add');
+      addBtn.addEventListener('click', () => {
+        if (addBtn.disabled) return;
         const text = scope.querySelector('#rem-text').value.trim();
         const daily = scope.querySelector('#rem-daily').checked;
         if (!text) return toast('请填写提醒内容');
@@ -108,7 +110,7 @@ export function renderRemind() {
         if (mob) {
           const v = scope.querySelector('#rem-time').value.trim();
           due = v ? parseTimeText(v) : Date.now() / 1000 + 600;
-          if (!Number.isFinite(due)) return toast('时间请写成 10:30 这样');
+          if (!Number.isFinite(due)) return toast('请输入有效时间（如 10:30 或 2026-05-01 10:30）');
         } else {
           const dueStr = scope.querySelector('#rem-due').value;
           due = dueStr ? Date.parse(dueStr) / 1000 : NaN;
@@ -116,7 +118,8 @@ export function renderRemind() {
         }
         addReminder(text, due, daily);
         PS.remindPrefill = '';
-        saveNow({ reminders: true }).then(render);
+        addBtn.disabled = true;
+        saveNow({ reminders: true }).then(render).finally(() => { addBtn.disabled = false; });
       });
       scope.querySelectorAll('[data-del]').forEach(el => {
         el.addEventListener('click', () => {
@@ -137,17 +140,23 @@ export function briefly(scope, pageName) {
 
 export function parseTimeText(s) {
   const now = new Date();
-  const m = String(s).match(/^(\d{1,2}):(\d{2})$/);
+  const str = String(s).trim();
+  const m = str.match(/^(\d{1,2}):(\d{2})$/);
   if (m) {
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(),
-      Number(m[1]), Number(m[2]), 0, 0);
+    const hh = Number(m[1]), mm = Number(m[2]);
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return NaN;
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm, 0, 0);
     if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
     return d.getTime() / 1000;
   }
-  const full = String(s).match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})$/);
+  const full = str.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})$/);
   if (full) {
-    const d = new Date(Number(full[1]), Number(full[2]) - 1, Number(full[3]),
-      Number(full[4]), Number(full[5]), 0, 0);
+    const yy = Number(full[1]), mo = Number(full[2]), da = Number(full[3]);
+    const hh = Number(full[4]), mm = Number(full[5]);
+    if (mo < 1 || mo > 12 || da < 1 || da > 31 || hh < 0 || hh > 23 || mm < 0 || mm > 59) return NaN;
+    const d = new Date(yy, mo - 1, da, hh, mm, 0, 0);
+    if (d.getFullYear() !== yy || d.getMonth() !== mo - 1 || d.getDate() !== da
+        || d.getHours() !== hh || d.getMinutes() !== mm) return NaN;
     return d.getTime() / 1000;
   }
   return NaN;
