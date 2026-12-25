@@ -8,7 +8,7 @@ import { closeRing, updateRingCursor, syncDragSpinPad, finishRingDrag } from './
 import { openReminderWithClip, endRemind } from './reactions.js';
 import { clearPhysicsState, isInUserLoop, pickUserLoopAction, wakeTick, persist } from './main.js';
 import { instCollideEnabled, collideStep } from '../shared/inst_collide.js';
-import { interactPointerDown, interactPointerMove, interactPointerUp, interactCancel, interactSuppressDrag, interactReleaseSuppressDragIfFar } from './interact.js';
+import { interactPointerDown, interactPointerMove, interactPointerUp, interactCancel, interactSuppressDrag, interactReleaseSuppressDragIfFar, interactPressDragThreshold } from './interact.js';
 
 // ---------- 吸附屏幕边缘偷看 ----------
 // 多屏拼接时，相邻两块屏幕之间的公共接缝不是真正的屏幕外边，贴边偷看应避开接缝，
@@ -614,7 +614,7 @@ export function pollDragCursor() {
     if (!S.dragGrab.moved && interactSuppressDrag()
       && !interactReleaseSuppressDragIfFar(dist / Math.max(1, s))) return;
     if (!S.dragGrab.moved) {
-      if (dist < 6 * s) {
+      if (dist < interactPressDragThreshold() * s) {
         S.dragSamples = [{ t, x: cur[0], y: cur[1] }];
         return;
       }

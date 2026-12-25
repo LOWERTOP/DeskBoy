@@ -26,10 +26,16 @@ const pointOf = e => [
 let gesture = null;       // 本次按下手势 {t0, head, nx, ny, points, pressed, petting, suppressDrag}
 let hoverTrack = null;    // 桌面悬停摸头轨迹 {points, lastAt, lastPetAt}
 let lastPetFxAt = 0;
+let lastInteractAt = -Infinity;
 let guideShownThisRun = false;
+export const INTERACT_RESUME_DELAY = 3.0;
 // 点身体的轮换状态：先台词、后闭眼；台词按顺序往返，不随机会重复
 let bodyTapSpeak = true;
 let bodyLineIdx = 0;
+
+function noteInteractActivity(t = now()) {
+  lastInteractAt = Math.max(lastInteractAt, t);
+}
 
 export function interactGesture() { return gesture; }
 export function interactSuppressDrag() { return !!(gesture && gesture.suppressDrag); }
@@ -43,6 +49,19 @@ export function interactReleaseSuppressDragIfFar(distCss) {
   return true;
 }
 export function interactHeadPress() { return !!(gesture && gesture.head); }
+/** 按住头部等待触发按压抗议期间：适度放宽桌面拖拽起手阈值，避免轻微手抖 6px 就误切拖拽吞掉按压 */
+export function interactHeadPressPending() {
+  return !!(gesture && gesture.head && !gesture.pressed && !gesture.petting && allowed('press'));
+}
+export function interactPressDragThreshold() {
+  return interactHeadPressPending() ? (gestCfg().pressMaxDist + 2) : 6;
+}
+/** 互动进行中或停止互动后 3 秒内暂停自动动作切换计时 */
+export function isInteractPausingSwitch(t = now()) {
+  if (gesture && (gesture.pressed || gesture.petting)) return true;
+  if (t < anger.cryUntil) return true;
+  return t < lastInteractAt + INTERACT_RESUME_DELAY;
+}
 
 /** 当前生效互动配置（每次读 S.cfg，面板改完保存即时生效不用重启）。 */
 export function interactCfg() {
@@ -157,6 +176,7 @@ function doPokeHead(nx, ny) {
   bumpStat('poke');
   const cfg = interactCfg();
   const t = now();
+  noteInteractActivity(t);
   if (t < anger.cryUntil && cfg.escalate) {
     // 哭状态中再戳：不叠加计数，只续哭一小段；动作 dwell/returnTo 同步
     // 延长，否则哭状态还在、哭动作先被恢复拽走，视觉与状态脱节
@@ -198,6 +218,7 @@ function doPokeHead(nx, ny) {
 function doPressHead(nx, ny) {
   syncChar();
   bumpStat('press');
+  noteInteractActivity(now());
   engine.noteFxEvent('press', 1.8);
   playSlot('press', 1.8);
   say('press', 1.8, nx, ny);
@@ -208,6 +229,7 @@ function doPetHead(nx, ny) {
   bumpStat('pet');
   angerRelieve(anger);
   const t = now();
+  noteInteractActivity(t);
   const wasCrying = t < anger.cryUntil;
   if (wasCrying) anger.cryUntil = 0; // 摸头安抚，提前结束哭
   const prevAct = engine.act;
@@ -236,6 +258,7 @@ function bodyLines(cfg) {
 
 function doPokeBody(nx, ny) {
   bumpStat('poke');
+  noteInteractActivity(now());
   engine.noteFxEvent('body', 1.5);
   // 移动端：一下台词、一下闭眼交替，台词按顺序轮换（不再随机抽，避免「永远同一句」）
   if (!bridge.isAndroid()) {
@@ -312,6 +335,7 @@ export function interactPointerMove(e) {
     const t = now();
     if (t - lastPetFxAt >= 0.6) {
       lastPetFxAt = t;
+      noteInteractActivity(t);
       engine.noteFxEvent('pet', 1.4);
       particles('heart', gesture.nx, gesture.ny, 6);
       engine.dwellUntil = Math.max(engine.dwellUntil, t + 1.2);
@@ -326,10 +350,14 @@ export function interactPointerUp(e) {
   gesture = null;
   if (!g) return false;
   if (g.pressed) {
+    noteInteractActivity(now());
     engine.dwellUntil = Math.max(engine.dwellUntil, now() + 1.2);
     return true;
   }
-  if (g.petting) return true;
+  if (g.petting) {
+    noteInteractActivity(now());
+    return true;
+  }
   if (!allowed(g.head ? 'poke' : 'body')) return false;
   const points = (e && Number.isFinite(e.clientX))
     ? [...g.points, pointOf(e)] : g.points;
@@ -348,6 +376,7 @@ export function interactCancel() { gesture = null; hoverTrack = null; }
  *  到期会把刚加载的初始动作拽走 */
 export function interactResetForReload() {
   gesture = null; hoverTrack = null; returnTo = null;
+  lastInteractAt = -Infinity;
   anger.count = 0; anger.cryUntil = 0; anger.lastPokeAt = -Infinity;
 }
 
@@ -355,9 +384,12 @@ export function interactResetForReload() {
 export function updateInteract(t = now()) {
   // 按住摸头/按压进行中：恢复顺延到松手后，否则摸 2.5s/压 1.8s
   // 动作先被拽回原动作，手还在头上
-  if (returnTo && gesture && (gesture.petting || gesture.pressed)) {
-    returnTo.until = Math.max(returnTo.until, t + 0.3);
-    engine.dwellUntil = Math.max(engine.dwellUntil, t + 0.4);
+  if (gesture && (gesture.petting || gesture.pressed)) {
+    noteInteractActivity(t);
+    if (returnTo) {
+      returnTo.until = Math.max(returnTo.until, t + 0.3);
+      engine.dwellUntil = Math.max(engine.dwellUntil, t + 0.4);
+    }
   }
   if (returnTo && t >= returnTo.until) {
     const back = returnTo;

@@ -825,6 +825,25 @@ body.panel-page .toast { bottom: 54px; }
   border-top: 1px solid rgba(var(--line), 0.9);
 }
 
+.footer-cal-btn {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: rgb(var(--ink-2));
+  font-family: inherit;
+  font-weight: 400;
+  line-height: inherit;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.footer-cal-btn:hover,
+.footer-cal-btn:focus-visible {
+  background: rgba(var(--brand), 0.12);
+  color: rgb(var(--brand-3));
+  font-weight: 600;
+}
+
 .btn-row {
   display: flex;
   gap: 8px;

@@ -446,9 +446,15 @@ export async function render() {
         `<button class="${k === PS.page ? 'active' : ''}" data-page="${k}"${k === PS.page ? ' aria-current="page"' : ''}>${n}</button>`).join('')}</div>
       <div class="content" id="content"></div>
       <div class="scroll-thumb" id="scroll-thumb"></div>
-      <div class="footer"><span class="chip">${PS.embedded ? 'Android' : (window.__TAURI__ ? 'Desktop' : 'Preview')}</span><span>${verText}</span></div>
+      <div class="footer"><span class="chip">${PS.embedded ? 'Android' : (window.__TAURI__ ? 'Desktop' : 'Preview')}</span><span>${verText}</span>${PS.embedded ? '' : '<button type="button" class="chip footer-cal-btn" id="btn-footer-calibrator" title="打开角色助手">角色助手</button>'}</div>
     </div>`;
 
+  const footerCalBtn = PS.rootEl.querySelector('#btn-footer-calibrator');
+  if (footerCalBtn) {
+    footerCalBtn.addEventListener('click', () => {
+      bridge.openCalibrator(PS.activeChar.id).catch(() => toast('角色助手打开失败'));
+    });
+  }
   PS.rootEl.querySelectorAll('.nav button').forEach(btn => {
     btn.addEventListener('click', () => switchPage(btn.dataset.page));
   });

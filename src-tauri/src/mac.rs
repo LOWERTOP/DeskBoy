@@ -178,6 +178,7 @@ pub fn lbutton_down() -> bool {
 pub fn set_fx_hwnd(_hwnd: isize) {}
 pub fn set_sock_hwnd(_hwnd: isize) {}
 pub fn set_shot_hwnd(_hwnd: isize) {}
+pub fn apply_shot_rect(_hwnd: isize, _x: i32, _y: i32, _w: i32, _h: i32) {}
 pub fn bring_topmost_no_activate(_hwnd: isize) {}
 pub fn show_window_no_activate(_hwnd: isize, _topmost: bool, _click_through: bool) {}
 pub fn refresh_window_frame(_hwnd: isize) {}

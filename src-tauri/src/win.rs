@@ -807,6 +807,32 @@ pub fn set_hwnd_rect(hwnd: isize, x: i32, y: i32, w: i32, h: i32, resize: bool) 
     }
 }
 
+/// 将无边框截图覆盖窗强制展开到完整虚拟屏幕物理矩形（兼容异构 DPI / 负坐标副屏）。
+/// 跨屏移动时 Windows 可能触发 WM_DPICHANGED 改写窗口尺寸，这里校验 GetWindowRect 并在不符时立即重设一次。
+pub fn apply_shot_rect(hwnd: isize, x: i32, y: i32, w: i32, h: i32) {
+    if hwnd == 0 || w <= 0 || h <= 0 {
+        return;
+    }
+    let flags = SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        let style = GetWindowLongW(hwnd, GWL_STYLE);
+        // WS_MAXIMIZE (0x01000000) 会把无边框窗口限制在单屏工作区内
+        if (style & 0x0100_0000) != 0 {
+            SetWindowLongW(hwnd, GWL_STYLE, style & !0x0100_0000);
+        }
+        SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags);
+        let mut got = Rect::default();
+        if GetWindowRect(hwnd, &mut got) != 0
+            && (got.left != x || got.top != y || got.right - got.left != w || got.bottom - got.top != h)
+        {
+            SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags);
+        }
+    }
+}
+
 fn sync_window_topmost(hwnd: isize) {
     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS;
     unsafe {

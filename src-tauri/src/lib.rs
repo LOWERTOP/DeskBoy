@@ -32,6 +32,7 @@ mod platform {
     pub fn cursor_monitor_rect() -> Option<(i32, i32, i32, i32)> { None }
     pub fn set_fx_hwnd(_hwnd: isize) {}
     pub fn set_shot_hwnd(_hwnd: isize) {}
+    pub fn apply_shot_rect(_hwnd: isize, _x: i32, _y: i32, _w: i32, _h: i32) {}
     pub fn set_sock_hwnd(_hwnd: isize) {}
     pub fn set_pet_visible(_visible: bool) {}
     pub fn bring_topmost_no_activate(_hwnd: isize) {}
@@ -2485,7 +2486,7 @@ async fn start_shot(app: AppHandle, state: State<'_, AppState>) -> Result<bool, 
                     .shadow(false)
                     .always_on_top(true)
                     .skip_taskbar(true)
-                    .resizable(false)
+                    .resizable(true)
                     .focused(true)
                     .visible(false)
                     .inner_size(800.0, 600.0)
@@ -2510,21 +2511,74 @@ async fn start_shot(app: AppHandle, state: State<'_, AppState>) -> Result<bool, 
             };
             w
         };
-        let (x, y, w, h) = platform::virtual_screen().unwrap_or((shot.x, shot.y, shot.w, shot.h));
-        if let Ok(hwnd) = win.hwnd() {
-            platform::set_hwnd_rect(hwnd.0 as isize, x, y, w, h, true);
+        // 直接使用抓屏时对应的完整虚拟屏幕物理矩形，避免显示器插拔竞态或跨屏窗口与位图错位
+        let (x, y, w, h) = (shot.x, shot.y, shot.w, shot.h);
+        let win_c = win.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let scheduled = app.run_on_main_thread(move || {
+            if let Ok(hwnd) = win_c.hwnd() {
+                let h_win = hwnd.0 as isize;
+                platform::apply_shot_rect(h_win, x, y, w, h);
+                let _ = win_c.set_always_on_top(true);
+                let _ = win_c.show();
+                let _ = win_c.set_focus();
+                // 跨异构 DPI / 负坐标副屏显示后 Windows 可能触发 WM_DPICHANGED 缩回单屏，再校验重设一次
+                platform::apply_shot_rect(h_win, x, y, w, h);
+                platform::set_shot_hwnd(h_win);
+                platform::bring_topmost_no_activate(h_win);
+            } else {
+                let _ = win_c.set_position(PhysicalPosition::new(x, y));
+                let _ = win_c.set_size(tauri::PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
+                let _ = win_c.set_always_on_top(true);
+                let _ = win_c.show();
+                let _ = win_c.set_focus();
+            }
+            let _ = done_tx.send(());
+        });
+        if scheduled.is_ok() {
+            let _ = done_rx.recv_timeout(Duration::from_secs(2));
         } else {
-            let _ = win.set_position(PhysicalPosition::new(x, y));
-            let _ = win.set_size(tauri::PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
+            if let Ok(hwnd) = win.hwnd() {
+                platform::apply_shot_rect(hwnd.0 as isize, x, y, w, h);
+            }
+            let _ = win.set_always_on_top(true);
+            let _ = win.show();
+            let _ = win.set_focus();
+            if let Ok(hwnd) = win.hwnd() {
+                let h_win = hwnd.0 as isize;
+                platform::apply_shot_rect(h_win, x, y, w, h);
+                platform::set_shot_hwnd(h_win);
+                platform::bring_topmost_no_activate(h_win);
+            }
         }
-        let _ = win.set_always_on_top(true);
-        let _ = win.show();
-        let _ = win.set_focus();
-        if let Ok(hwnd) = win.hwnd() {
-            let h = hwnd.0 as isize;
-            platform::set_shot_hwnd(h);
-            platform::bring_topmost_no_activate(h);
-        }
+        // 延迟兜底：部分显卡驱动/Win11 多屏在首帧绘制后再派发一次 WM_DPICHANGED
+        let app_retry = app.clone();
+        let shot_seq = seq;
+        std::thread::spawn(move || {
+            for delay_ms in [60u64, 160u64] {
+                std::thread::sleep(Duration::from_millis(delay_ms));
+                let active = app_retry
+                    .state::<AppState>()
+                    .shot
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.as_ref().map(|d| d.seq == shot_seq))
+                    .unwrap_or(false);
+                if !active {
+                    break;
+                }
+                let app_mt = app_retry.clone();
+                let _ = app_retry.run_on_main_thread(move || {
+                    if let Some(w_shot) = app_mt.get_webview_window("shot") {
+                        if w_shot.is_visible().unwrap_or(false) {
+                            if let Ok(hwnd) = w_shot.hwnd() {
+                                platform::apply_shot_rect(hwnd.0 as isize, x, y, w, h);
+                            }
+                        }
+                    }
+                });
+            }
+        });
         let _ = app.emit_to("shot", "shot-open", serde_json::json!({}));
         Ok(true)
     }

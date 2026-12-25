@@ -8,7 +8,7 @@ import { setHidden, reportInstState, recordInstState, dockPetForPanel, layoutNow
 import { openRing, closeRing, updateRingCursor, syncDragSpinPad, finishRingDrag } from './ring.js';
 import { exitPeek, maybeSnapEdge, updatePeek, onFolderNew, onSummon, updateCollide, onPointerDown, onPointerMove, pollDragCursor, onPointerUp, onPointerCancel, abortDrag, cancelHold, watchViewport, updatePhysics } from './physics.js';
 import { onKey, onVolume, onAudio, stopMusic, onClip, endRemind, updateThrowMirror, throwGuardActive, updateRemind } from './reactions.js';
-import { updateInteract, interactHeadPress, interactHoverMove, interactCancel, interactResetForReload, interactCfg } from './interact.js';
+import { updateInteract, interactHeadPress, interactHoverMove, interactCancel, interactResetForReload, interactCfg, isInteractPausingSwitch } from './interact.js';
 import { applyReminderOps } from '../shared/save_merge.js';
 import { pickDistinct } from '../shared/inst_dedup.js';
 import { applyInstCollidePatch } from '../shared/inst_collide.js';
@@ -1398,7 +1398,15 @@ export function tickInner(tIn) {
       engine.setAction(pickUserLoopAction(S.dragPrev), t, { dwell: 2.5, dur: 0 });
     }
   }
-  if (!busy && t >= engine.dwellUntil && !S.musicOn) {
+  const prevTickAt = Number.isFinite(S._lastTickAt) ? S._lastTickAt : t;
+  const tickDt = Math.max(0, Math.min(1.0, t - prevTickAt));
+  S._lastTickAt = t;
+  const interactPaused = isInteractPausingSwitch(t);
+  if (interactPaused && S.ready && !S.hidden && !S.autoHidden && !S.reloading
+    && Number.isFinite(engine.dwellUntil) && engine.dwellUntil < 1e8) {
+    engine.dwellUntil += tickDt;
+  }
+  if (!busy && !interactPaused && t >= engine.dwellUntil && !S.musicOn) {
     if (S.typingActive && typingAct && engine.act === typingAct && t < S.typingUntil) engine.dwellUntil = S.typingUntil + 0.1;
     else if (S.shyActive && hoverAct && engine.act === hoverAct && t < S.shyUntil) engine.dwellUntil = S.shyUntil + 0.1;
     else engine.setAction(pickUserLoopAction(), t, {});
