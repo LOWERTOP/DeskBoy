@@ -1,7 +1,7 @@
 // 拖拽吸附、抛飞物理引擎、屏幕边缘偷看、多实例碰撞与传送演出
 import { bridge } from '../bridge.js';
 import { resolveAssetUrls } from '../character.js';
-import { canvas, engine, IS_MAIN, THROW_MIN, THROW_MAX, GRAVITY, BOUNCE_K, THROW_FRICTION, TUMBLE_HOLD, CLIP_EXPIRE, S, now, clamp, pushWindowRect, log , BODY_X0, BODY_X1, HOLD_RING_LEN, sleep } from './state.js';
+import { canvas, engine, IS_MAIN, THROW_MIN, THROW_MAX, GRAVITY, BOUNCE_K, THROW_FRICTION, TUMBLE_HOLD, CLIP_EXPIRE, S, now, clamp, pushWindowRect, log , BODY_X0, BODY_X1, HOLD_RING_LEN, sleep, syncDockTarget } from './state.js';
 import { updateLayoutMeta, monitorAt, currentScale, headLine, footLine, clampToVisibleMonitors, mySlot, seatAnchorY, seatBottomY } from './geometry.js';
 import { layoutNow, moveWindow } from './seat.js';
 import { closeRing, updateRingCursor, syncDragSpinPad, finishRingDrag } from './ring.js';
@@ -218,7 +218,7 @@ export async function onSummon(p) {
       const mon = monitorAt(p.x, p.y);
       const offY = mon.y - 240;
       bridge.sockStart(hx, hy, p.x, offY, engine.scale,
-        engine.variantId || S.cfg.pet.skin, spriteUrl);
+        engine.variantId || S.cfg.pet.skin, spriteUrl, '', proj && proj.flyDur);
       if (info) {
         bridge.fxSend({
           type: 'ball-fly', id: 'ball' + Date.now(), ox: info.x, oy: info.y, w: info.w, h: info.h,
@@ -482,6 +482,26 @@ export function onPointerDown(e) {
       S.dragGrab.startCurY = cur[1];
       S.dragSamples = [{ t: now(), x: cur[0], y: cur[1] }];
     }).catch(() => {});
+    // 放置一晚上后首拖脱离抓点：布局轮询空闲 10s 一次，显示器休眠/系统
+    // 睡眠唤醒后立刻拖拽时 monitors/coordScale 还是昨晚缓存，显示配置或
+    // 缩放变过则抓点偏移按过期 scale 算、整段首拖不贴光标（第二次自愈）。
+    // 布局超过 30s 未刷新才在按下时补要一份，刷新落定前 poll 不起拖。
+    if (Date.now() - (S.layoutAt || 0) > 30000) {
+      const wait = Promise.race([
+        bridge.getLayout().then(l => {
+          if (!l || !S.dragging || S.dragSeq !== seq || !S.dragGrab || S.dragGrab.moved) return;
+          updateLayoutMeta(l);
+          if (l.scale) { S.coordScale = l.scale; engine.setWinScale(l.scale); }
+          if (Number.isFinite(l.x) && Number.isFinite(l.y)) {
+            S.x = Math.round(l.x); S.y = Math.round(l.y);
+            S.dragGrab.startX = S.x; S.dragGrab.startY = S.y;
+          }
+          log('drag: stale layout refreshed scale=' + S.coordScale);
+        }).catch(() => {}),
+        sleep(400)
+      ]).finally(() => { if (S.dragLayoutWait === wait) S.dragLayoutWait = null; });
+      S.dragLayoutWait = wait;
+    }
   } else {
     S.dragGrab = {
       startX: S.x, startY: S.y,
@@ -575,6 +595,7 @@ export function onPointerMove(e) {
 
 export function pollDragCursor() {
   if (!S.dragging || !S.dragGrab || S.dragPolling || !Number.isFinite(S.dragGrab.startCurX)) return;
+  if (S.dragLayoutWait && !S.dragGrab.moved) return; // 等过期布局刷新落定再起拖
   const seq = S.dragSeq;
   S.dragPolling = true;
   bridge.cursorPos().then(cur => {
@@ -690,6 +711,7 @@ export function onPointerUp(e) {
     }
   }
   else if (wasMoved) S.attached = null;
+  syncDockTarget();
   S.snap = null; S.snapRect = null;
   const [vx, vy] = (snapped || !wasMoved) ? [0, 0] : dragVelocity(now());
   S.dragSamples = []; // 松手后清理样本，不留到下一次拖拽（M15）
@@ -784,6 +806,7 @@ export function abortDrag() {
   S.snap = null; S.snapRect = null;
   if (abortedSnap) {
     S.attached = abortedSnap.kind === 'taskbar' ? { kind: 'taskbar' } : { kind: 'window', id: (abortedSnap.rect && abortedSnap.rect.id) || 0 };
+    syncDockTarget();
     S.snapHold = {
       kind: abortedSnap.kind,
       id: (abortedSnap.rect && abortedSnap.rect.id) || 0,

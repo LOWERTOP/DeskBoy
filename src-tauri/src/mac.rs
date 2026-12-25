@@ -183,7 +183,10 @@ pub fn show_window_no_activate(_hwnd: isize, _topmost: bool, _click_through: boo
 pub fn refresh_window_frame(_hwnd: isize) {}
 pub fn set_pin_topmost(_on: bool) {}
 pub fn set_pet_visible(_visible: bool) {}
-pub fn set_pet_dragging(_on: bool) {}
+pub fn set_pet_dragging(_hwnd: isize, _on: bool) {}
+pub fn set_fullscreen(_on: bool) {}
+pub fn set_dock_target(_pet_hwnd: isize, _target_hwnd: isize) {}
+pub fn clear_dock_targets() {}
 pub fn force_pin_topmost(_hwnd: isize) {}
 pub fn demote_from_topmost(_hwnd: isize) {}
 pub fn rbutton_down() -> bool { false }

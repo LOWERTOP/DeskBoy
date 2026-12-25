@@ -36,7 +36,10 @@ mod platform {
     pub fn set_pet_visible(_visible: bool) {}
     pub fn bring_topmost_no_activate(_hwnd: isize) {}
     pub fn set_pin_topmost(_on: bool) {}
-    pub fn set_pet_dragging(_on: bool) {}
+    pub fn set_pet_dragging(_hwnd: isize, _on: bool) {}
+    pub fn set_fullscreen(_on: bool) {}
+    pub fn set_dock_target(_pet_hwnd: isize, _target_hwnd: isize) {}
+    pub fn clear_dock_targets() {}
     pub fn force_pin_topmost(_hwnd: isize) {}
     pub fn demote_from_topmost(_hwnd: isize) {}
     pub fn rbutton_down() -> bool { false }
@@ -494,9 +497,8 @@ fn apply_switches(state: &AppState, text: &str) {
         .store(ini_bool(text, "shot_enabled", false), Ordering::Relaxed);
     let pin = ini_bool(text, "pin_topmost", true);
     state.pin_topmost.store(pin, Ordering::Relaxed);
-    state
-        .follow_on
-        .store(ini_bool(text, "follow", false), Ordering::Relaxed);
+    let follow = ini_bool(text, "follow", false);
+    state.follow_on.store(follow, Ordering::Relaxed);
     let proxy_mode = config::ini_get(text, "pet", "proxy_mode").unwrap_or_else(|| "system".to_string());
     let proxy_url = config::ini_get(text, "pet", "proxy_url").unwrap_or_default();
     updater::set_proxy(proxy_mode, proxy_url);
@@ -505,6 +507,9 @@ fn apply_switches(state: &AppState, text: &str) {
         platform::set_key_enabled(key);
         platform::set_clip_enabled(clip);
         platform::set_pin_topmost(pin);
+        if !follow {
+            platform::clear_dock_targets();
+        }
     }
 }
 
@@ -915,9 +920,12 @@ fn set_dragging(state: State<AppState>, window: WebviewWindow, on: bool) {
         on
     };
     #[cfg(windows)]
-    platform::set_pet_dragging(any_dragging);
+    {
+        let pet_hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+        platform::set_pet_dragging(pet_hwnd, any_dragging);
+    }
     #[cfg(not(windows))]
-    let _ = any_dragging;
+    let _ = (&window, any_dragging);
 }
 
 #[tauri::command]
@@ -1129,6 +1137,7 @@ async fn sock_start(
     _sock_black: Option<bool>,
     sprite_url: Option<String>,
     sprite_urls: Option<Vec<String>>,
+    fly_dur: Option<f64>,
 ) -> Result<u64, String> {
     // 先取建窗锁，避免重叠调用之间交错写 owner / pending_sock
     let _g = async_lock(&SOCK_BUILD_LOCK).lock().await;
@@ -1141,6 +1150,7 @@ async fn sock_start(
         "x0": x0, "y0": y0, "tx": tx, "ty": ty,
         "scale": scale, "skin": skin,
         "spriteUrl": sprite_url, "spriteUrls": sprite_urls,
+        "flyDur": fly_dur.filter(|v| v.is_finite() && *v > 0.0),
         "source": source, "gen": gen
     });
     if let Ok(mut owner) = state.sock_owner.lock() {
@@ -2911,6 +2921,24 @@ fn set_taskbar_guard(on: bool) {
     let _ = on;
 }
 
+#[tauri::command]
+fn set_dock_target(window: WebviewWindow, state: State<AppState>, hwnd: i64) {
+    #[cfg(windows)]
+    {
+        let follow = state.follow_on.load(Ordering::Relaxed);
+        let target = if follow && hwnd > 0 { hwnd as isize } else { 0 };
+        if let Ok(pet_h) = window.hwnd() {
+            let ph = pet_h.0 as isize;
+            platform::set_dock_target(ph, target);
+            if !state.pin_topmost.load(Ordering::Relaxed) {
+                platform::ensure_above_taskbar(ph, None, platform::taskbar_guard());
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (window, state, hwnd);
+}
+
 // ---------- 多只大壮 ----------
 #[tauri::command]
 fn inst_report(
@@ -3441,6 +3469,8 @@ fn spawn_follow(app: AppHandle) {
 
             if is_fs != fullscreen {
                 fullscreen = is_fs;
+                #[cfg(windows)]
+                platform::set_fullscreen(fullscreen);
                 let fs_payload = serde_json::json!({ "on": fullscreen });
                 for (label, w) in app.webview_windows() {
                     if label.starts_with("pet") {
@@ -3876,6 +3906,7 @@ pub fn run() {
             copy_image,
             set_summon_menu,
             set_taskbar_guard,
+            set_dock_target,
             inst_report,
             inst_peers,
             set_instances,

@@ -25,18 +25,20 @@ export function renderSetup() {
         <div class="grid2">
           <div class="row"><div class="grow"><div class="label">剪贴板提醒</div></div>${switchHtml(!!p.clip, 'clip')}</div>
           <div class="row"><div class="grow"><div class="label">听歌检测</div></div>${switchHtml(!!p.music, 'music')}</div>
+          <div class="row"><div class="grow"><div class="label">性能模式</div><div class="desc">待机降帧、画面无变化不重绘、常开特效粒子减半，降低 CPU 与发热；待机动画略不如全帧顺滑，拖拽/抛飞/互动/提醒/预览自动恢复全帧</div></div>${switchHtml(!!p.perf_mode, 'perf_mode')}</div>
         </div>
       </div>` : `
       <div class="section setting-group">
         <div class="section-title">交互与显示</div>
         <div class="row"><div class="grow"><div class="label">右键菜单</div><div class="desc">右键角色打开本设置面板</div></div>${switchHtml(p.right_click !== 0, 'right_click')}</div>
         <div class="row"><div class="grow"><div class="label">吸附窗口</div><div class="desc">坐到前台窗口上边缘并跟随移动，关闭则固定在原地</div></div>${switchHtml(!!p.follow, 'follow')}</div>
-        <div class="row${p.pin_topmost !== 0 ? ' ia-disabled' : ''}" id="taskbar-guard-row"><div class="grow"><div class="label">任务栏遮挡保护</div><div class="desc" id="taskbar-guard-desc">${p.pin_topmost !== 0 ? '已开启全屏置顶，默认压在任务栏之上；关闭全屏置顶后可调整' : '仅在未有应用窗口遮挡桌宠时压在任务栏之上，被应用遮挡时会让位于该应用'}</div></div>${switchHtml(p.taskbar_guard !== 0, 'taskbar_guard', p.pin_topmost !== 0)}</div>
-        <div class="row"><div class="grow"><div class="label">全屏置顶</div><div class="desc">置于所有应用（含全屏与任务栏）之上；关闭后不再置于其他窗口或应用上方</div></div>${switchHtml(p.pin_topmost !== 0, 'pin_topmost')}</div>
+        <div class="row${p.pin_topmost !== 0 ? ' ia-disabled' : ''}" id="taskbar-guard-row"><div class="grow"><div class="label">任务栏遮挡保护</div><div class="desc" id="taskbar-guard-desc">${p.pin_topmost !== 0 ? '已开启全屏置顶，默认压在任务栏之上；关闭全屏置顶后可调整' : '桌宠与任务栏重叠时保持在任务栏之上（遇到全屏应用自动让位）'}</div></div>${switchHtml(p.taskbar_guard !== 0, 'taskbar_guard', p.pin_topmost !== 0)}</div>
+        <div class="row"><div class="grow"><div class="label">全屏置顶</div><div class="desc">置于所有应用（含全屏与任务栏）之上；关闭后吸附窗口仅高于目标窗口，自由放置不挡全屏</div></div>${switchHtml(p.pin_topmost !== 0, 'pin_topmost')}</div>
         <div class="row"><div class="grow"><div class="label">贴边偷看</div><div class="desc">靠近屏幕四边时半露头偷偷眨眼，点击或拖出即恢复</div></div>${switchHtml(!!p.snap_edge, 'snap_edge')}</div>
         <div class="row"><div class="grow"><div class="label">键盘监听</div><div class="desc">敲键盘时切换打字互动（关闭可降低 CPU 占用）</div></div>${switchHtml(p.key_log !== 0, 'key_log')}</div>
         <div class="row"><div class="grow"><div class="label">听歌检测</div><div class="desc">扬声器播放声音时自动戴耳机（仅 Windows）</div></div>${switchHtml(!!p.music, 'music')}</div>
         <div class="row"><div class="grow"><div class="label">剪贴板提醒</div><div class="desc">复制文字后点击角色快速添加提醒</div></div>${switchHtml(!!p.clip, 'clip')}</div>
+        <div class="row"><div class="grow"><div class="label">性能模式</div><div class="desc">待机降到约 14fps、画面无变化不重绘、微动低频更新、常开特效粒子减半，Surface/核显/打游戏时更省 CPU 与电量；代价是待机动画略不如全帧顺滑，拖拽/抛飞/互动/提醒/预览自动恢复全帧，结束回落</div></div>${switchHtml(!!p.perf_mode, 'perf_mode')}</div>
       </div>
       <div class="section setting-group">
         <div class="section-title">快捷键与截图</div>
@@ -113,7 +115,7 @@ export function renderSetup() {
           if (desc) {
             desc.textContent = pinned
               ? '已开启全屏置顶，默认压在任务栏之上；关闭全屏置顶后可调整'
-              : '仅在未有应用窗口遮挡桌宠时压在任务栏之上，被应用遮挡时会让位于该应用';
+              : '桌宠与任务栏重叠时保持在任务栏之上（遇到全屏应用自动让位）';
           }
         }
         if (tag === 'shot_enabled') {

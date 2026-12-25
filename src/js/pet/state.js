@@ -75,6 +75,17 @@ export const wall = () => Date.now() / 1000;
 export const now = () => performance.now() / 1000;
 export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
+export function syncDockTarget() {
+  if (!bridge.isDesktop()) return;
+  const follow = !!(S.cfg && S.cfg.pet && S.cfg.pet.follow);
+  const id = (follow && S.attached && S.attached.kind === 'window' && Number(S.attached.id) > 0)
+    ? (Number(S.attached.id) || 0)
+    : 0;
+  if (S._dockSent === id) return;
+  S._dockSent = id;
+  bridge.setDockTarget(id);
+}
+
 let rectPending = null;
 let rectInFlight = false;
 let rectPromise = Promise.resolve();
