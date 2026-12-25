@@ -9525,7 +9525,8 @@
         "origin": [
           0.26,
           0.28
-        ]
+        ],
+        "flyDur": 0.5
       },
       "skinOverrides": {
         "std_black": {
@@ -10028,13 +10029,13 @@
       "playback": "loop",
       "skinOverrides": {
         "std_black": {
-          "ax": 412,
-          "ay": 596,
+          "ax": 413,
+          "ay": 591,
           "frames": [
             null,
             {
-              "ax": 412,
-              "ay": 596,
+              "ax": 413,
+              "ay": 593,
               "flipX": false,
               "flipY": false,
               "noLegacyRef": true,
@@ -10043,8 +10044,8 @@
               "s": 0.63
             },
             {
-              "ax": 412,
-              "ay": 596,
+              "ax": 411,
+              "ay": 594,
               "flipX": false,
               "flipY": false,
               "noLegacyRef": true,
@@ -10053,12 +10054,12 @@
               "s": 0.63
             },
             {
-              "ax": 412,
-              "ay": 596,
+              "ax": 223,
+              "ay": 375,
               "flipX": false,
               "flipY": false,
               "rot": 0,
-              "s": 0.63
+              "s": 1.1744
             }
           ],
           "microMotion": {
@@ -10170,14 +10171,28 @@
             "mode": "off",
             "userEdited": true
           },
+          "frames": [
+            null,
+            null,
+            {
+              "ax": 418,
+              "ay": 596,
+              "flipX": false,
+              "flipY": false,
+              "noLegacyRef": true,
+              "proxySize": 768,
+              "rot": 0,
+              "s": 0.6558
+            }
+          ],
           "microMotion": {
             "amp": 6,
             "angle": 0,
             "box": [
-              0.001,
-              -0.003,
-              0.999,
-              0.424
+              0.156,
+              0,
+              0.956,
+              0.412
             ],
             "enabled": true,
             "mode": "notes",
@@ -10188,10 +10203,10 @@
                 "amp": 6,
                 "angle": 0,
                 "box": [
-                  0.001,
-                  -0.003,
-                  0.999,
-                  0.424
+                  0.156,
+                  0,
+                  0.956,
+                  0.412
                 ],
                 "enabled": true,
                 "mode": "notes",
@@ -10234,17 +10249,35 @@
           "userEdited": true
         },
         "summer_black_socks": {
+          "ax": 198,
+          "ay": 406,
           "frames": [
             null,
             {
-              "ax": 416,
-              "ay": 590,
+              "ax": 410,
+              "ay": 592,
               "flipX": false,
               "flipY": false,
               "noLegacyRef": true,
               "proxySize": 768,
               "rot": 0,
-              "s": 0.6485
+              "s": 0.59
+            },
+            {
+              "ax": 198,
+              "ay": 408,
+              "flipX": false,
+              "flipY": false,
+              "rot": 0,
+              "s": 0.89
+            },
+            {
+              "ax": 221,
+              "ay": 375,
+              "flipX": false,
+              "flipY": false,
+              "rot": 0,
+              "s": 1.1
             }
           ],
           "microMotion": {
@@ -10276,6 +10309,7 @@
               }
             ]
           },
+          "s": 0.89,
           "userEdited": true
         },
         "summer_white_inner": {
@@ -10491,7 +10525,7 @@
             "box": [
               0.572,
               0.001,
-              0.942,
+              1.037,
               0.193
             ],
             "enabled": true,
@@ -10505,7 +10539,7 @@
                 "box": [
                   0.572,
                   0.001,
-                  0.942,
+                  1.037,
                   0.193
                 ],
                 "enabled": true,
@@ -11631,13 +11665,18 @@
   "bindings": {
     "default": "glance",
     "drag": "struggle",
+    "throwFly": "fall",
+    "throwLand": "tumble",
+    "typing": "typing",
     "hover": "shy",
     "music": "music",
     "remindBoard": "sign",
     "remindThrow": "sock",
-    "throwFly": "fall",
-    "throwLand": "tumble",
-    "typing": "typing"
+    "poke": "blank",
+    "pet": "shy",
+    "press": "bored",
+    "angry": "scratch",
+    "cry": "huglegs"
   },
   "canvas": {
     "anchorX": 284,
