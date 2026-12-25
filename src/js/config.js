@@ -1,4 +1,5 @@
 // 配置与动作定义：与旧版 pet.ini 完全兼容（单文件、可迁移）
+import { normalizeInteractConfig, defaultInteractConfig } from './shared/interact_logic.js';
 // 统一动作画布与“着地/屁股”定位基准（所有动作切换、拖拽放手均以 (anchorX, anchorY) 落坐对齐）
 export const POSE_CANVAS = { W: 600, H: 712, anchorX: 284, anchorY: 496 };
 // 被拎起（struggle）时捏起尖端/抓点在原图中的精确坐标，拖拽时锁定跟随鼠标
@@ -475,11 +476,15 @@ export const DEFAULTS = {
     summon_menu: 0,
     // 额外的大壮数量（0~5）
     instances: 0,
+    // 多只大壮物理碰撞（默认开启，与加开关前常开行为一致；关闭可重叠）
+    inst_collide: 1,
     // 网络代理设置（system: 跟随系统代理 / direct: 直连 / custom: 自定义代理）
     proxy_mode: 'system',
-    proxy_url: ''
+    proxy_url: '',
+    // 头部互动（戳/按压/摸头/连戳）：开关、阈值、自定义台词、动作槽覆盖
+    interact: defaultInteractConfig()
   },
-  stat: { date: '', touch: 0, keys: 0, secs: 0, total: 0 },
+  stat: { date: '', touch: 0, keys: 0, secs: 0, total: 0, poke: 0, pet: 0, press: 0, cry: 0 },
   chars: {},
   ring: [],
   inst: {}
@@ -487,7 +492,7 @@ export const DEFAULTS = {
 
 const BOOL_KEYS = new Set(['follow', 'pin', 'seq', 'clip', 'music', 'remember',
   'sock_black', 'autostart', 'right_click', 'key_log', 'pin_topmost', 'beta_update',
-  'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_enabled', 'summon_menu']);
+  'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_enabled', 'summon_menu', 'inst_collide']);
 const NUM_KEYS = new Set(['ver', 'x', 'y', 'scale', 'hip', 'music_peak',
   'backlight', 'instances', 'panel_w', 'panel_h', 'panel_x', 'panel_y']);
 const LIST_KEYS = new Set(['loop', 'action_order', 'char_order']);
@@ -703,12 +708,23 @@ export function loadConfig(text, availableKeys) {
   cfg.pet.sign_phrases = (typeof pet.sign_phrases === 'string' && pet.sign_phrases.length > 0)
     ? decodeIniText(pet.sign_phrases).split(/\r?\n/).map(s => s.trim()).filter(Boolean)
     : [];
+  // 头部互动配置：JSON 单行存储；旧配置无此字段/损坏时全默认（向后兼容）
+  cfg.pet.interact = defaultInteractConfig();
+  if (typeof pet.interact === 'string' && pet.interact.trim()) {
+    try {
+      cfg.pet.interact = normalizeInteractConfig(JSON.parse(decodeIniText(pet.interact)));
+    } catch (_) { /* 损坏则保持默认，不丢其他配置 */ }
+  }
 
   const st = ini.sections.stat || {};
   cfg.stat = {
     date: st.date || '', touch: parseInt(st.touch || '0', 10) || 0,
     keys: parseInt(st.keys || '0', 10) || 0,
-    secs: parseFloat(st.secs || '0') || 0, total: parseFloat(st.total || '0') || 0
+    secs: parseFloat(st.secs || '0') || 0, total: parseFloat(st.total || '0') || 0,
+    poke: parseInt(st.poke || '0', 10) || 0,
+    pet: parseInt(st.pet || '0', 10) || 0,
+    press: parseInt(st.press || '0', 10) || 0,
+    cry: parseInt(st.cry || '0', 10) || 0
   };
 
   cfg.reminders = [];
@@ -839,13 +855,17 @@ export function getActiveCharState(cfg, charSpec) {
   const manifestOrderAt = Number(charSpec && charSpec.orderUpdatedAt) || 0;
   const localOrderAt = Number(cur.order_synced_at) || 0;
   const useManifestOrder = manifestOrderAt > localOrderAt;
-  const prevOrder = (!useManifestOrder && Array.isArray(cur.action_order)) ? cur.action_order : [];
-  const prevKnown = new Set(prevOrder);
+  const savedOrder = Array.isArray(cur.action_order) ? cur.action_order : [];
+  const prevOrder = useManifestOrder ? [] : savedOrder;
+  // 已知动作以保存过的 action_order 为准：校准器重排/删除 bump orderUpdatedAt
+  // 后 prevOrder 清空曾让全部动作变 newlyAdded、取消勾选被全量补回 loop；
+  // 无保存 order 时无法区分新动作与取消勾选，宁可不自动补
+  const prevKnown = new Set(savedOrder);
   const hasSavedLoop = Array.isArray(cur.loop) && cur.loop.length > 0;
   let order = useManifestOrder
     ? allIds.slice()
     : prevOrder.filter((k, i, a) => allowed.has(k) && a.indexOf(k) === i);
-  const newlyAdded = allIds.filter(k => !prevKnown.has(k));
+  const newlyAdded = savedOrder.length ? allIds.filter(k => !prevKnown.has(k)) : [];
   if (!useManifestOrder) order = order.concat(newlyAdded);
   let loop = Array.isArray(cur.loop)
     ? cur.loop.filter((k, i, a) => allowed.has(k) && a.indexOf(k) === i)
@@ -981,8 +1001,10 @@ export function serializeConfig(cfg) {
   push('shot_key', p.shot_key || 'Ctrl+Alt+S');
   push('summon_menu', p.summon_menu ? '1' : '0');
   push('instances', Math.min(5, Math.max(0, Math.round(Number(p.instances) || 0))));
+  push('inst_collide', p.inst_collide !== 0 ? '1' : '0');
   push('proxy_mode', ['system', 'direct', 'custom'].includes(p.proxy_mode) ? p.proxy_mode : 'system');
   push('proxy_url', p.proxy_url || '');
+  lines.push(`interact = ${encodeIniText(JSON.stringify(normalizeInteractConfig(p.interact)))}`);
   for (const k of ['panel_w', 'panel_h', 'panel_x', 'panel_y']) {
     if (Number.isFinite(Number(p[k])) && p[k] !== undefined && p[k] !== null && p[k] !== '') push(k, Math.round(Number(p[k])));
   }
@@ -992,6 +1014,10 @@ export function serializeConfig(cfg) {
   lines.push(`keys = ${cfg.stat.keys | 0}`);
   lines.push(`secs = ${(cfg.stat.secs || 0).toFixed(1)}`);
   lines.push(`total = ${(cfg.stat.total || 0).toFixed(1)}`);
+  lines.push(`poke = ${cfg.stat.poke | 0}`);
+  lines.push(`pet = ${cfg.stat.pet | 0}`);
+  lines.push(`press = ${cfg.stat.press | 0}`);
+  lines.push(`cry = ${cfg.stat.cry | 0}`);
   for (const cid of Object.keys(cfg.chars || {})) {
     const cs = cfg.chars[cid];
     if (!cs) continue;

@@ -371,6 +371,13 @@ export const bridge = {
     }
   },
 
+  // 安卓：静态裁切矩形（相对画布左上角，逻辑 dp），窗口收缩到人物并集范围，透明留白不挡点击
+  setCropRect(x, y, w, h) {
+    if (hasAndroid && window.PetBridge && window.PetBridge.setCropRect) {
+      try { window.PetBridge.setCropRect(x | 0, y | 0, w | 0, h | 0); } catch (_) {}
+    }
+  },
+
   async setIgnoreCursor(ignore) {
     if (hasTauri) return await TAURI.core.invoke('set_ignore_cursor', { ignore });
   },
@@ -392,8 +399,13 @@ export const bridge = {
   },
 
   async setPetsHidden(hidden) {
-    if (!hasTauri) return;
-    try { await TAURI.core.invoke('set_pets_hidden', { hidden: !!hidden }); } catch (e) { /* 忽略 */ }
+    if (hasTauri) {
+      try { await TAURI.core.invoke('set_pets_hidden', { hidden: !!hidden }); } catch (e) { /* 忽略 */ }
+      return;
+    }
+    // 安卓只有一个悬浮窗（主宠 IS_MAIN）：setHidden 走的是 setPetsHidden 而不是 showPet，
+    // 这里原先直接 return，导致「隐藏」只改了内存状态、窗口一直可见
+    if (hasAndroid && window.PetBridge.showPet) window.PetBridge.showPet(!hidden);
   },
 
   async snapTarget(x0, x1, y, tol) {
@@ -584,7 +596,56 @@ export const bridge = {
     return null;
   },
 
+  async setPanelTitle(title) {
+    if (hasTauri) return await TAURI.core.invoke('set_panel_title', { title: String(title || '') });
+  },
+
   async saveCharacterAsset(charId, relPath, bytes, emitEvent = true) {
+    if (hasAndroid && window.PetBridge && (window.PetBridge.saveCharacterAssetBegin || window.PetBridge.saveCharacterAsset)) {
+      const MAX_ANDROID_ASSET_BYTES = 16 * 1024 * 1024;
+      const CHUNK_BYTES = 384 * 1024; // 3 的倍数，避免分片 base64 出现中间 '=' 填充
+      const SUB_SLICE = 0x2000;
+      const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      if (!buf.byteLength) throw new Error('素材内容为空');
+      if (buf.byteLength > MAX_ANDROID_ASSET_BYTES) {
+        throw new Error('素材过大（安卓端上限 16MB），请压缩后或改用 ZIP 导入');
+      }
+      const encodeB64 = view => {
+        let bin = '';
+        for (let i = 0; i < view.length; i += SUB_SLICE) {
+          bin += String.fromCharCode.apply(null, view.subarray(i, i + SUB_SLICE));
+        }
+        return btoa(bin);
+      };
+      const cid = String(charId || '');
+      const rel = String(relPath || '');
+      const parseRes = raw => {
+        const res = JSON.parse(raw || '{}');
+        if (res && res.__error) throw new Error(res.__error);
+        return res;
+      };
+      if (window.PetBridge.saveCharacterAssetBegin
+          && window.PetBridge.saveCharacterAssetChunk
+          && window.PetBridge.saveCharacterAssetCommit) {
+        parseRes(window.PetBridge.saveCharacterAssetBegin(cid, rel));
+        try {
+          for (let offset = 0; offset < buf.byteLength; offset += CHUNK_BYTES) {
+            const chunk = buf.subarray(offset, Math.min(offset + CHUNK_BYTES, buf.byteLength));
+            parseRes(window.PetBridge.saveCharacterAssetChunk(cid, rel, encodeB64(chunk)));
+            if (offset + CHUNK_BYTES < buf.byteLength) {
+              await new Promise(resolve => setTimeout(resolve, 0));
+            }
+          }
+          return parseRes(window.PetBridge.saveCharacterAssetCommit(cid, rel));
+        } catch (err) {
+          if (window.PetBridge.saveCharacterAssetAbort) {
+            try { window.PetBridge.saveCharacterAssetAbort(cid, rel); } catch (_) { /* 清理失败忽略 */ }
+          }
+          throw err;
+        }
+      }
+      return parseRes(window.PetBridge.saveCharacterAsset(cid, rel, encodeB64(buf)));
+    }
     if (hasTauri) {
       const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
       return await TAURI.core.invoke('save_character_asset', buf, {

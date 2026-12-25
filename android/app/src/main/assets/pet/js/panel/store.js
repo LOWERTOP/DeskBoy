@@ -6,18 +6,20 @@ import {
   SIZE_MIN, SIZE_MAX, DEFAULT_SIZE, SIZE_PX_PER_UNIT, resolveCharEffectiveMetrics, sizeToScale
 } from '../config.js';
 import {
-  BUILTIN_DAZHUANG, BINDING_SLOTS, CharacterRegistry,
-  resolveAvatarUrl, resolveAvatarUrls
+  BUILTIN_DAZHUANG, BINDING_SLOTS, CharacterRegistry
 } from '../character.js';
 import { esc, openModalDialog as _openModal, askText as _askText } from '../shared/modal.js';
 import { snapshotPanelState, diffPanelPatch, applyReminderOps, mergeBaselineWithPatch } from '../shared/save_merge.js';
 
 export { esc };
 
+// 导航菜单（导入皮肤在「外观」页，氛围/多只在「互动」页）
 export const PAGES = [
-  ['look', '外观'], ['actions', '动作'],
-  ['calibrator', '角色助手'], ['remind', '提醒'], ['setup', '设置']
+  ['look', '外观'], ['actions', '动作'], ['interact', '互动'],
+  ['ring', '圆环'], ['remind', '提醒'], ['setup', '设置']
 ];
+// 移动端不显示圆环页（kaiwen 2026-12-21：长按冲突且没必要配置）
+export const visiblePages = () => PAGES.filter(([k]) => k !== 'ring' || !bridge.isAndroid());
 export const HOVER_PREVIEW_DELAY = 600;
 
 export const PS = {
@@ -176,9 +178,17 @@ export function reload() {
   const run = async () => {
     try {
       if (PS.saveTimer) saveNow(); // 防抖待保存的编辑先冲刷，防 reload 回读刷掉未落盘勾选
-      await PS.saveChain; // 等在途保存落盘再回读，防读到旧 ini 把刚勾选的动作刷掉
-      await PS.registry.refresh();
-      const text = await bridge.loadConfig();
+      // 等保存链稳定再回读：导入时 characters-changed 先于 switchToImported 到达，
+      // reload 若在新保存入队前捕获旧链、又在桌宠落盘前读 ini，会把面板刚切换的
+      // 角色覆盖回旧角色（面板/运行时/配置三方不一致）。链在回读期间变化就重读。
+      let text = '';
+      for (let attempt = 0; attempt < 4; attempt++) {
+        let chain;
+        do { chain = PS.saveChain; await chain; } while (chain !== PS.saveChain);
+        await PS.registry.refresh();
+        text = await bridge.loadConfig();
+        if (PS.saveChain === chain) break;
+      }
       PS.cfg = loadConfig(text, []);
       syncActiveChar();
       await syncAutostartFromSystem();
@@ -344,7 +354,8 @@ export function save(opts = {}) {
         await bridge.emit('panel-cmd', { cmd: 'reload', reqId }).catch(() => {});
         return;
       }
-      const wait = waitApplied(reqId);
+      // 换角色/皮肤要等桌宠解码整包素材，2.5s 确认窗不够会误报未确认且基线不更新
+      const wait = waitApplied(reqId, patch.pet.character ? 15000 : 2500);
       await bridge.emit('panel-cmd', { cmd: 'apply', patch, reqId });
       const ok = await wait;
       if (ok) {
@@ -373,7 +384,7 @@ export function switchPage(p) {
     return;
   }
   if (p === 'ring') {
-    PS.page = 'setup';
+    PS.page = bridge.isAndroid() ? 'setup' : 'ring';
   } else if (p === 'help') {
     PS.page = 'setup';
     render();
@@ -387,6 +398,8 @@ export function switchPage(p) {
 
 export async function render() {
   if (!PS.cfg) return;
+  // 离开互动页（或重绘）时停掉统计轮询，避免后台一直回读配置
+  if (PS.statSyncTimer) { clearInterval(PS.statSyncTimer); PS.statSyncTimer = null; }
   if (PS.endHoverPreview) PS.endHoverPreview();
   PS.endHoverPreview = null;
   // 保留当前滚动位置，取消所有设置项点击重绘后自动返回顶端的行为
@@ -402,14 +415,20 @@ export async function render() {
   const targetTop = samePage ? prevTop : (Number.isFinite(PS.scrollByPage[PS.page]) ? PS.scrollByPage[PS.page] : 0);
   const targetLeft = samePage ? prevLeft : 0;
   syncActiveChar();
+  // 电脑端设置页标题与角色名字一致（托盘/app 名不变）；换角色/改名后 render 同步
+  if (bridge.isDesktop()) {
+    const title = PS.activeChar.name || '大壮';
+    if (document.title !== title) document.title = title;
+    if (PS._panelTitle !== title) {
+      PS._panelTitle = title;
+      bridge.setPanelTitle(title).catch(() => {});
+    }
+  }
   const v = bridge.version();
   const verText = `全平台版 v${esc(v)}`;
-  const avatarUrls = resolveAvatarUrls(PS.activeChar, PS.charState.variant);
-  const avatarUrl = avatarUrls[0] || resolveAvatarUrl(PS.activeChar, PS.charState.variant);
   PS.rootEl.innerHTML = `
     <div class="card">
       <div class="header">
-        <img class="avatar" src="${esc(avatarUrl)}" data-fallbacks="${esc(JSON.stringify(avatarUrls))}" alt="" title="${esc(PS.activeChar.name)}">
         <div class="header-text">
           <div class="title">${esc(PS.activeChar.name)}</div>
           <div class="sub">${PS.embedded ? '安卓悬浮桌宠' : verText}</div>
@@ -418,12 +437,12 @@ export async function render() {
         <div class="header-actions">
           <button class="hbtn" id="btn-hide" title="隐藏桌宠">隐藏</button>
           <button class="hbtn" id="btn-recall" title="把大壮叫回来">召回</button>
-          <button class="hbtn quit" id="btn-quit" title="退出程序">退出</button>
+          <button class="hbtn quit quit-red" id="btn-quit" title="退出程序">退出</button>
         </div>
-        ${PS.embedded ? '<button class="icon-btn" id="btn-close" title="关闭">✕</button>' : ''}
+        ${PS.embedded ? '<button class="icon-btn" id="btn-close" title="关闭" aria-label="关闭面板">✕</button>' : ''}
       </div>
-      <div class="nav">${PAGES.filter(([k]) => !(bridge.isAndroid() && k === 'calibrator')).map(([k, n]) =>
-        `<button class="${k === PS.page ? 'active' : ''}" data-page="${k}">${n}</button>`).join('')}</div>
+      <div class="nav" role="navigation" aria-label="设置页面">${visiblePages().map(([k, n]) =>
+        `<button class="${k === PS.page ? 'active' : ''}" data-page="${k}"${k === PS.page ? ' aria-current="page"' : ''}>${n}</button>`).join('')}</div>
       <div class="content" id="content"></div>
       <div class="scroll-thumb" id="scroll-thumb"></div>
       <div class="footer"><span class="chip">${PS.embedded ? 'Android' : (window.__TAURI__ ? 'Desktop' : 'Preview')}</span><span>${verText}</span></div>
@@ -503,16 +522,22 @@ export async function render() {
   PS.lastRenderedPage = PS.page;
 }
 
-export const switchHtml = (on, tag) =>
-  `<button class="switch ${on ? 'on' : ''}" data-tag="${tag}"></button>`;
+export const switchHtml = (on, tag, disabled = false) =>
+  `<button type="button" class="switch ${on ? 'on' : ''}" role="switch" aria-checked="${on ? 'true' : 'false'}" data-tag="${tag}"${disabled ? ' disabled aria-disabled="true"' : ''}></button>`;
 
 export function bindSwitches(scope, onChange, excludeSelector = '') {
   scope.querySelectorAll('.switch').forEach(el => {
     if (excludeSelector && el.closest(excludeSelector)) return;
+    if (!el.getAttribute('aria-label')) {
+      const row = el.closest('.row');
+      const label = row && row.querySelector('.label');
+      if (label) el.setAttribute('aria-label', label.textContent.trim());
+    }
     el.addEventListener('click', () => {
       const tag = el.dataset.tag;
       const val = !el.classList.contains('on');
       el.classList.toggle('on', val);
+      el.setAttribute('aria-checked', val ? 'true' : 'false');
       onChange(tag, val);
     });
   });
@@ -527,10 +552,30 @@ export function scaleRow(id) {
     <div class="row"><div class="grow">
       <div class="label">桌宠大小</div>
       <div class="slider-row">
-        <input type="range" id="${id}" min="${SIZE_MIN}" max="${SIZE_MAX}" step="1" value="${curSize}">
-        <input type="number" id="${id}-num" min="${SIZE_MIN}" max="${SIZE_MAX}" step="1" value="${curSize}" style="width:62px;text-align:right" title="直接输入大小数值（${SIZE_MIN} ~ ${SIZE_MAX}，10 = 1 倍 Win10 任务栏高度 ${10 * SIZE_PX_PER_UNIT}px，默认 ${DEFAULT_SIZE}）">
+        <input type="range" aria-label="桌宠大小" id="${id}" min="${SIZE_MIN}" max="${SIZE_MAX}" step="1" value="${curSize}">
+        <input class="input num-inline" type="number" aria-label="桌宠大小数值" id="${id}-num" min="${SIZE_MIN}" max="${SIZE_MAX}" step="1" value="${curSize}" title="直接输入大小数值（${SIZE_MIN} ~ ${SIZE_MAX}，10 = 1 倍 Win10 任务栏高度 ${10 * SIZE_PX_PER_UNIT}px，默认 ${DEFAULT_SIZE}）">
       </div>
     </div></div>`;
+}
+
+// 桌宠侧外部改大小（Ctrl+滚轮）同步面板：更新状态+保存基线+滑杆 DOM，
+// 基线同步保证面板后续保存不把旧大小写回桌宠
+export function applyExternalSize(size, scale) {
+  const sz = Math.round(Math.max(SIZE_MIN, Math.min(SIZE_MAX, Number(size))));
+  if (!PS.cfg || !Number.isFinite(sz)) return;
+  const sc = Number.isFinite(Number(scale)) ? Number(scale)
+    : Math.round(sizeToScale(sz, resolveCharEffectiveMetrics(PS.activeChar)) * 1000) / 1000;
+  PS.cfg.pet.size = sz;
+  PS.cfg.pet.scale = sc;
+  PS.charState = setActiveCharState(PS.cfg, PS.activeChar, { size: sz, scale: sc });
+  if (PS.saveBaseline && PS.saveBaseline.pet) {
+    PS.saveBaseline.pet.size = sz;
+    PS.saveBaseline.pet.scale = sc;
+  }
+  const range = document.getElementById('look-' + 'scale') // scaleRow('look-scale') 动态生成 id;
+  const num = document.getElementById('look-' + 'scale-num');
+  if (range) range.value = String(sz);
+  if (num && document.activeElement !== num) num.value = String(sz);
 }
 
 export function bindScaleRow(scope, id) {
