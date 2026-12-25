@@ -873,7 +873,12 @@
     "default": "image_2_1_00111",
     "drag": "image_2_1_7",
     "throwFly": "image_2_1_8",
-    "throwLand": "image_2_1_9"
+    "throwLand": "image_2_1_9",
+    "poke": "image_2_1_3",
+    "pet": "image_2_1_00111",
+    "press": "image_2_1_2",
+    "angry": "image_2_1_4",
+    "cry": "image_2_1"
   },
   "canvas": {
     "width": 600,

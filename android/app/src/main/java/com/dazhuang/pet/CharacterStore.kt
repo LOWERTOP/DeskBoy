@@ -24,6 +24,14 @@ import java.util.zip.ZipOutputStream
  */
 object CharacterStore {
     private val IMAGE_EXTS = setOf("png", "webp", "gif", "jpg", "jpeg")
+    private val BLOCKED_ASSET_EXTS = setOf(
+        "html", "htm", "xhtml", "svg", "js", "mjs", "cjs", "css",
+        "apk", "dex", "so", "jar", "sh", "bat", "cmd", "exe", "part"
+    )
+    private const val MAX_ASSET_BYTES = 16 * 1024 * 1024
+    private const val MAX_BASE64_CHARS = ((MAX_ASSET_BYTES + 2) / 3) * 4 + 1024
+    private const val ASSET_CHUNK_BYTES = 384 * 1024
+    private const val MAX_CHUNK_BASE64_CHARS = ((ASSET_CHUNK_BYTES + 2) / 3) * 4 + 1024
 
     fun charactersDir(ctx: Context): File =
         File(ctx.applicationContext.filesDir, "characters").apply { mkdirs() }
@@ -104,6 +112,114 @@ object CharacterStore {
             JSONObject().put("ok", true).toString()
         } catch (e: Exception) {
             JSONObject().put("__error", e.message ?: "保存角色清单失败").toString()
+        }
+    }
+
+    private fun resolveSafeAssetFile(ctx: Context, charId: String, relPath: String): File {
+        val dir = safeCharDir(ctx, charId)
+        dir.mkdirs()
+        val rel = relPath.replace('\\', '/').trim('/')
+        require(rel.isNotEmpty() && !rel.contains('\u0000') && !rel.split('/').any { it == ".." || it == "." }) {
+            "无效的素材路径"
+        }
+        val ext = rel.substringAfterLast('.', "").lowercase(Locale.US)
+        require(ext !in BLOCKED_ASSET_EXTS) { "不支持的素材文件类型" }
+        val target = File(dir, rel)
+        val dirCanonical = dir.canonicalPath + File.separator
+        require(target.canonicalPath.startsWith(dirCanonical)) { "无效的素材路径" }
+        return target
+    }
+
+    private fun assetPartFile(target: File): File = File(target.parentFile, target.name + ".part")
+
+    /** URL 导入落盘（兼容单次 base64 接口）：严格限制大小（解码前+解码后）并经 .part 原子写入 */
+    fun saveCharacterAsset(ctx: Context, charId: String, relPath: String, base64: String): String {
+        var part: File? = null
+        return try {
+            require(base64.isNotEmpty()) { "素材内容为空" }
+            require(base64.length <= MAX_BASE64_CHARS) { "素材过大（安卓端上限 16MB），请压缩后或改用 ZIP 导入" }
+            val target = resolveSafeAssetFile(ctx, charId, relPath)
+            val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+            require(bytes.isNotEmpty()) { "素材内容为空" }
+            require(bytes.size <= MAX_ASSET_BYTES) { "素材过大（安卓端上限 16MB），请压缩后或改用 ZIP 导入" }
+            target.parentFile?.mkdirs()
+            part = assetPartFile(target)
+            part.writeBytes(bytes)
+            if (target.exists()) target.delete()
+            if (!part.renameTo(target)) {
+                part.copyTo(target, overwrite = true)
+                part.delete()
+            }
+            JSONObject().put("ok", true).toString()
+        } catch (e: Exception) {
+            try { part?.delete() } catch (_: Exception) {}
+            JSONObject().put("__error", e.message ?: "保存素材失败").toString()
+        }
+    }
+
+    /** URL 导入分片落盘（避免大文件一次性 btoa/Base64.decode 导致主线程卡顿与 OOM） */
+    fun saveCharacterAssetBegin(ctx: Context, charId: String, relPath: String): String {
+        return try {
+            val target = resolveSafeAssetFile(ctx, charId, relPath)
+            target.parentFile?.mkdirs()
+            val part = assetPartFile(target)
+            if (part.exists()) part.delete()
+            part.createNewFile()
+            JSONObject().put("ok", true).toString()
+        } catch (e: Exception) {
+            JSONObject().put("__error", e.message ?: "初始化素材写入失败").toString()
+        }
+    }
+
+    fun saveCharacterAssetChunk(ctx: Context, charId: String, relPath: String, base64: String): String {
+        var part: File? = null
+        return try {
+            require(base64.isNotEmpty()) { "素材分片为空" }
+            require(base64.length <= MAX_CHUNK_BASE64_CHARS) { "素材分片过大" }
+            val target = resolveSafeAssetFile(ctx, charId, relPath)
+            part = assetPartFile(target)
+            require(part.isFile) { "素材写入会话未初始化" }
+            val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+            require(bytes.isNotEmpty()) { "素材分片为空" }
+            if (part.length() + bytes.size > MAX_ASSET_BYTES) {
+                part.delete()
+                throw IllegalArgumentException("素材过大（安卓端上限 16MB），请压缩后或改用 ZIP 导入")
+            }
+            FileOutputStream(part, true).use { it.write(bytes) }
+            JSONObject().put("ok", true).toString()
+        } catch (e: Exception) {
+            try { part?.delete() } catch (_: Exception) {}
+            JSONObject().put("__error", e.message ?: "写入素材分片失败").toString()
+        }
+    }
+
+    fun saveCharacterAssetCommit(ctx: Context, charId: String, relPath: String): String {
+        var part: File? = null
+        return try {
+            val target = resolveSafeAssetFile(ctx, charId, relPath)
+            part = assetPartFile(target)
+            require(part.isFile && part.length() > 0L) { "素材内容为空" }
+            require(part.length() <= MAX_ASSET_BYTES) { "素材过大（安卓端上限 16MB），请压缩后或改用 ZIP 导入" }
+            if (target.exists()) target.delete()
+            if (!part.renameTo(target)) {
+                part.copyTo(target, overwrite = true)
+                part.delete()
+            }
+            JSONObject().put("ok", true).toString()
+        } catch (e: Exception) {
+            try { part?.delete() } catch (_: Exception) {}
+            JSONObject().put("__error", e.message ?: "提交素材失败").toString()
+        }
+    }
+
+    fun saveCharacterAssetAbort(ctx: Context, charId: String, relPath: String): String {
+        return try {
+            val target = resolveSafeAssetFile(ctx, charId, relPath)
+            val part = assetPartFile(target)
+            if (part.exists()) part.delete()
+            JSONObject().put("ok", true).toString()
+        } catch (e: Exception) {
+            JSONObject().put("__error", e.message ?: "清理临时素材失败").toString()
         }
     }
 

@@ -7,7 +7,8 @@ import { thumbTransformCss } from '../shared/math.js';
 import { CS, assetKey, clamp, currentVariantLabel, editedAssets, effectiveFrameDur, effectiveFrameFile, effectiveFrameParams, effectiveGrabPoint, effectiveProjectile, ensureWritableFrameParams, escHtml, frameMatteMap, isMultiVariantSpec, pendingRawBlobs, registry, sanitizeId, sessionChars, setBlobMapUrl, setToast, syncSkinFramesDelete, syncSkinFramesSwap, variantOverride , $ } from './state.js';
 import { assetRootFor, getActionMedia, getRawActionMedia, loadMatteStateForCurrentFrame, normalizeUploadedStaticProxy, syncMatteStatusBadge } from './media.js';
 import { fitZoomToView, markDirtyAndScheduleAutoSave, syncCanvasInputs, updateExportBox, updateSaveUI } from './history.js';
-import { effectiveBlinkCfg, syncMicroInputs } from './geometry.js';
+import { effectiveBlinkCfg, effectiveMicroMotionCfg, microRegionsOf, syncMicroInputs } from './geometry.js';
+import { isMicroFxMode } from '../shared/micro_fx.js';
 import { drawEditor, drawPreviews, drawSeatPreview } from './renderer.js';
 import { openConfirmDialog } from './io.js';
 
@@ -333,7 +334,34 @@ export async function selectAction(actId, fitView = false) {
   drawPreviews();
 }
 
+
+// 微动/特效分组：微动只留前四项（左右摆/上下点头/旋转/呼吸），其余（含冒爱心/点击出汗）归特效
+export const MICRO_TAB_MODES = ['sway', 'nod', 'rotate', 'breath'];
+export function applyMicroGroupUI(group) {
+  const sel = $('microMode');
+  if (sel) {
+    for (const opt of sel.options) {
+      const inGroup = group === 'fx' ? !MICRO_TAB_MODES.includes(opt.value) : MICRO_TAB_MODES.includes(opt.value);
+      opt.hidden = !inGroup;
+      opt.disabled = !inGroup;
+    }
+    if (group === 'fx' && MICRO_TAB_MODES.includes(sel.value)) sel.value = 'scratch';
+    if (group !== 'fx' && !MICRO_TAB_MODES.includes(sel.value)) sel.value = 'sway';
+  }
+  const lbl = $('microOnLabel');
+  if (lbl) lbl.textContent = group === 'fx' ? '特效' : '微动';
+  const clr = $('btnClearMicro');
+  if (clr) clr.textContent = group === 'fx' ? '清除特效' : '清除微动';
+}
+
 export async function setEditMode(m) {
+  // 显式切微动/特效页签时清掉异组选中选区，否则 syncMicroInputs 会按选中选区
+  // 把页签拽回另一组，用户点微动页签却停在特效（点选选区自动切页签走 syncMicroInputs，不受影响）
+  if ((m === 'micro' || m === 'fx') && CS.selectedBox && CS.selectedBox.kind === 'micro') {
+    const act0 = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
+    const reg0 = act0 ? microRegionsOf(effectiveMicroMotionCfg(act0, CS.curFrameIdx))[CS.selectedBox.index || 0] : null;
+    if (reg0 && isMicroFxMode(reg0.mode) !== (m === 'fx')) CS.selectedBox = null;
+  }
   CS.editMode = m;
   $('modeAnchor').classList.toggle('active', m === 'anchor');
   $('modeGrab').classList.toggle('active', m === 'grab');
@@ -343,6 +371,13 @@ export async function setEditMode(m) {
   $('modeRestore').classList.toggle('active', m === 'restore');
   const microBtn = $('modeMicro');
   if (microBtn) microBtn.classList.toggle('active', m === 'micro');
+  const fxBtn = $('modeFx');
+  if (fxBtn) fxBtn.classList.toggle('active', m === 'fx');
+  for (const [id, mode] of [['modeAnchor','anchor'],['modeGrab','grab'],['modeEyes','eyes'],['modeMicro','micro'],['modeFx','fx']]) {
+    const b = $(id);
+    if (b) b.setAttribute('aria-selected', m === mode ? 'true' : 'false');
+  }
+  if (m === 'micro' || m === 'fx') applyMicroGroupUI(m);
   const eyesBtn = $('modeEyes');
   if (eyesBtn) eyesBtn.classList.toggle('active', m === 'eyes');
   $('brushSizeWrap').style.display = (m === 'erase' || m === 'restore') ? 'flex' : 'none';

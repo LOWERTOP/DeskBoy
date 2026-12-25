@@ -108,7 +108,7 @@ export async function applyPointClick(px, py, isDown, ev = null) {
   if (!act) return;
 
   // 微动区域 / 眼睛范围：支持拖框新建、选中、平移、8角缩放、顶部旋转手柄
-  if (CS.editMode === 'micro' || CS.editMode === 'eyes') {
+  if (CS.editMode === 'micro' || CS.editMode === 'fx' || CS.editMode === 'eyes') {
     const downSeq = isDown ? ++_pointerDownSeq : _pointerDownSeq;
     const media = await getActionMedia(CS.curSpec, CS.curVariant, act);
     const mf = media[Math.min(CS.curFrameIdx, media.length - 1)];
@@ -135,7 +135,9 @@ export async function applyPointClick(px, py, isDown, ev = null) {
         return;
       }
       CS.selectedBox = null;
-      syncMicroInputs();
+      // 只清选中态角度 UI，不 syncMicroInputs：否则用户预选的新选区类型/幅度/周期
+      // 会被第 1 个选区参数覆盖，拖出的新框类型与下拉所选不一致
+      syncBoxAngleUI();
       const [cx0, cy0] = imgToCanvasPt(px, py);
       CS.boxInteract = { op: 'create', mode: CS.editMode, x0: px, y0: py, x1: px, y1: py, cx0, cy0, cx1: cx0, cy1: cy0, mf };
       drawEditor();
@@ -380,7 +382,7 @@ $('editCanvas').addEventListener('pointermove', async ev => {
   if (CS.draggingPt && !['eyedropper', 'hole'].includes(CS.editMode)) {
     applyPointClick(x, y, false, ev);
   } else {
-    if (['micro','eyes','anchor','grab'].includes(CS.editMode)) {
+    if (['micro','fx','eyes','anchor','grab'].includes(CS.editMode)) {
       const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
       const media = act ? await getActionMedia(CS.curSpec, CS.curVariant, act) : [];
       const mf = media[Math.min(CS.curFrameIdx, media.length - 1)];
@@ -503,23 +505,27 @@ export async function finishBoxCreate(drag) {
     return;
   }
   act.userEdited = true;
-  if (drag.mode === 'micro') {
+  if (drag.mode === 'micro' || drag.mode === 'fx') {
     const slot = ensureEditableMicroCfg(act, CS.curFrameIdx);
     if (!slot.regions.length) slot.regions = [];
     if (slot.regions.length >= 16) { setToast('微动选区最多 16 个', true); drawEditor(); return; }
     const uiMode = $('microMode') ? $('microMode').value : '';
     const prevReg = slot.regions[slot.regions.length - 1] || {};
-    const newMode = uiMode || prevReg.mode || slot.mode || 'sway';
+    // 建框类型必须属于当前页签分组：下拉残留另一组/未知值时回退本组默认，不串组
+    let newMode = uiMode || prevReg.mode || slot.mode || 'sway';
+    if (drag.mode === 'fx' ? !isMicroFxMode(newMode) : isMicroFxMode(newMode)) {
+      newMode = drag.mode === 'fx' ? 'scratch' : 'sway';
+    }
     slot.regions.push({ enabled: true, mode: newMode,
       ...(isMicroTriggeredFxMode(newMode) ? { alwaysOn: newMode === 'board' ? true : ($('chkMicroAlwaysOn') ? !!$('chkMicroAlwaysOn').checked : false) } : {}),
-      amp: Number($('microAmp')?.value) || prevReg.amp || slot.amp || 6,
-      period: Number($('microPeriod')?.value) || prevReg.period || slot.period || 3, angle: boxAngle,
+      amp: clamp(Number($('microAmp')?.value) || prevReg.amp || slot.amp || 6, 0.5, 200),
+      period: clamp(Number($('microPeriod')?.value) || prevReg.period || slot.period || 3, 0.3, 30), angle: boxAngle,
       box: [Math.round((x0 / mf.w) * 1000) / 1000, Math.round((y0 / mf.h) * 1000) / 1000,
         Math.round((x1 / mf.w) * 1000) / 1000, Math.round((y1 / mf.h) * 1000) / 1000] });
     slot.enabled = true;
     syncMicroCompat(slot);
     CS.selectedBox = { kind: 'micro', index: slot.regions.length - 1 };
-    setToast(`已添加微动选区 ${slot.regions.length}，可继续拖框添加或拖动角点缩放/旋转`);
+    setToast(`已添加${drag.mode === 'fx' ? '特效' : '微动'}选区 ${slot.regions.length}，可继续拖框添加或拖动角点缩放/旋转`);
   } else {
     const list = ensureEditableEyeList(act, CS.curFrameIdx);
     if (list.length >= MAX_EYE_BOXES) {
@@ -1869,10 +1875,10 @@ export function deleteSelectedBox() {
   act.userEdited = true;
   if (CS.selectedBox.kind === 'micro') {
     const slot = ensureEditableMicroCfg(act, CS.curFrameIdx);
-    slot.regions.splice(CS.selectedBox.index || 0, 1);
+    const removed = slot.regions.splice(CS.selectedBox.index || 0, 1)[0];
     if (!slot.regions.length) variantOverride(act, true).microMotion = { enabled: false };
     else { slot.enabled = slot.regions.some(r => r.enabled !== false); syncMicroCompat(slot); }
-    setToast('已删除该微动选区');
+    setToast(isMicroFxMode(removed && removed.mode) ? '已删除该特效选区' : '已删除该微动选区');
   } else if (CS.selectedBox.kind === 'eye') {
     const list = ensureEditableEyeList(act, CS.curFrameIdx);
     if (!Array.isArray(list)) return false;
@@ -1895,6 +1901,19 @@ export function deleteSelectedBox() {
 $('modeAnchor').onclick = () => setEditMode('anchor');
 $('modeGrab').onclick = () => setEditMode('grab');
 $('modeMicro').onclick = () => setEditMode('micro');
+$('modeFx').onclick = () => setEditMode('fx');
+// 页签左右方向键切换（tab 语义）
+for (const _tid of ['modeAnchor','modeGrab','modeEyes','modeMicro','modeFx']) {
+  const _tb = $(_tid);
+  if (_tb) _tb.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft') return;
+    const ids = ['modeAnchor','modeGrab','modeEyes','modeMicro','modeFx'];
+    const modes = ['anchor','grab','eyes','micro','fx'];
+    const i = ids.indexOf(_tid);
+    const n = (i + (ev.key === 'ArrowRight' ? 1 : ids.length - 1)) % ids.length;
+    setEditMode(modes[n]); $(ids[n]).focus(); ev.preventDefault();
+  });
+}
 $('modeEyes').onclick = () => setEditMode('eyes');
 if ($('inBoxAngle')) {
   $('inBoxAngle').addEventListener('input', () => setActiveBoxAngle($('inBoxAngle').value));
@@ -1977,19 +1996,29 @@ for (const id of ['chkBlinkOn', 'blinkGapMin', 'blinkGapMax', 'blinkDurMin', 'bl
 $('btnClearMicro').onclick = () => {
   const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!act || !act.effects) return;
-  variantOverride(act, true).microMotion = { enabled: false };
+  // 只清当前页签分组：特效页签「清除特效」不得连带删掉微动选区，反之亦然
+  const clearFx = CS.editMode === 'fx';
+  const slot = ensureEditableMicroCfg(act, CS.curFrameIdx);
+  const kept = (slot.regions || []).filter(r => isMicroFxMode(r && r.mode) !== clearFx);
+  if (!kept.length) variantOverride(act, true).microMotion = { enabled: false };
+  else {
+    slot.regions = kept;
+    slot.enabled = kept.some(r => r.enabled !== false);
+    syncMicroCompat(slot);
+  }
   if (CS.selectedBox && CS.selectedBox.kind === 'micro') CS.selectedBox = null;
   syncMicroInputs();
   updateExportBox();
   drawEditor();
   markDirtyAndScheduleAutoSave();
-  setToast('已清除微动区域');
+  setToast(CS.editMode === 'fx' ? '已清除特效区域' : '已清除微动区域');
 };
 $('btnClearEyes').onclick = () => {
   const act = CS.curSpec && CS.curSpec.actionMap.get(CS.curActId);
   if (!act) return;
   const prevBlink = variantOverride(act, true).blink || {};
-  variantOverride(act, true).blink = { mode: 'auto', userEdited: true, gap: prevBlink.gap ?? null, dur: prevBlink.dur ?? null };
+  // eyeFixed: [] 明确覆盖动作自带/内置表眼框，否则清除后 effective 会回落复活旧眼框
+  variantOverride(act, true).blink = { mode: 'auto', userEdited: true, eyeFixed: [], gap: prevBlink.gap ?? null, dur: prevBlink.dur ?? null };
   if (CS.selectedBox && CS.selectedBox.kind === 'eye') CS.selectedBox = null;
   CS.previewBlinkCache = { key: '', canvas: null };
   syncMicroInputs();

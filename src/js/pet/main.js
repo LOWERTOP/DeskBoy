@@ -2,18 +2,52 @@
 import { bridge } from '../bridge.js';
 import { loadConfig, serializeConfig, getActiveCharState, setActiveCharState, todayStr, DEFAULT_SKIN, SCALE_MIN, SCALE_MAX, SIZE_MIN, SIZE_MAX, DEFAULT_SIZE, effectiveScaleBoundsForMetrics, resolveCharEffectiveMetrics } from '../config.js';
 import { BUILTIN_DAZHUANG, isTriggerAction } from '../character.js';
-import { canvas, engine, registry, INST, LABEL, IS_MAIN, HOVER_DELAY, HOVER_KEEP, CLIP_EXPIRE, MUSIC_START, MUSIC_STOP, NOTE_GAP, AUDIO_LOST, S, wall, now, clamp, enqueuePanelCmd, pushWindowRect, log , CLAMP_FRAC, HOLD_DUR, HOLD_RING_LEN, RING_DELAY, sleep, isRectBusy } from './state.js';
-import { fallbackMonitor, updateLayoutMeta, monitorAt, currentScale, hasMonitorOverlap, headLine, footLine, petReachable, defaultSeat, mySlot, recallPet, seatBottomY, applyResizeKeepAnchor, rollDailyStatsIfNeeded } from './geometry.js';
+import { canvas, engine, registry, INST, LABEL, IS_MAIN, CLIP_EXPIRE, MUSIC_START, MUSIC_STOP, NOTE_GAP, AUDIO_LOST, S, wall, now, clamp, enqueuePanelCmd, pushWindowRect, log , CLAMP_FRAC, HOLD_DUR, HOLD_RING_LEN, RING_DELAY, sleep, isRectBusy } from './state.js';
+import { fallbackMonitor, updateLayoutMeta, monitorAt, currentScale, hasMonitorOverlap, headLine, footLine, petReachable, defaultSeat, mySlot, recallPet, seatBottomY, applyResizeKeepAnchor, rollDailyStatsIfNeeded, clampToVisibleMonitors } from './geometry.js';
 import { setHidden, reportInstState, recordInstState, dockPetForPanel, layoutNow, moveWindow, onSeat, applySeat, onHover } from './seat.js';
 import { openRing, closeRing, updateRingCursor, syncDragSpinPad, finishRingDrag } from './ring.js';
-import { exitPeek, maybeSnapEdge, updatePeek, onFolderNew, onSummon, updateCollide, onPointerDown, onPointerMove, pollDragCursor, onPointerUp, abortDrag, cancelHold, watchViewport, updatePhysics } from './physics.js';
+import { exitPeek, maybeSnapEdge, updatePeek, onFolderNew, onSummon, updateCollide, onPointerDown, onPointerMove, pollDragCursor, onPointerUp, onPointerCancel, abortDrag, cancelHold, watchViewport, updatePhysics } from './physics.js';
 import { onKey, onVolume, onAudio, stopMusic, onClip, endRemind, updateThrowMirror, throwGuardActive, updateRemind } from './reactions.js';
+import { updateInteract, interactHeadPress, interactHoverMove, interactCancel, interactResetForReload } from './interact.js';
 import { applyReminderOps } from '../shared/save_merge.js';
+import { pickDistinct } from '../shared/inst_dedup.js';
+import { applyInstCollidePatch } from '../shared/inst_collide.js';
 
-engine._onDragSpinPadSync = () => syncDragSpinPad(true);
+// 只有桌面端常驻旋转留白；移动端每帧扩窗会让悬浮窗在拖拽中抖动、偏离手指
+engine._onDragSpinPadSync = () => { if (bridge.isDesktop()) syncDragSpinPad(true); };
 // 桌面端常驻拖拽旋转留白：抓起/松手不再动态扩缩 Win32 窗口和偏移画布原点，
 // 从根源消除 DWM 与 WebView2 异步合成导致的左上移位消失、松手右下瞬移裁切
 if (bridge.isDesktop()) engine.alwaysSpinPad = true;
+
+// ---------- 安卓透明区域穿透：静态裁切窗口到人物并集包围盒 ----------
+// 安卓悬浮窗只能按矩形拦截触摸。裁切范围取「所有动作帧的并集」并只在换缩放/换皮肤/换角色时变化，
+// 换动作/换帧窗口尺寸不变；窗口内部透明处再由原生 TouchableRegion 按人物像素穿透。
+// 顶部保留画布上沿以容纳气泡/音符/举牌等特效。
+const CROP_MARGIN = 4;
+function computeAndroidCrop() {
+  if (!bridge.isAndroid() || !S.ready || S.hidden || S.ring || S.ringOpening) return null;
+  const lay = layoutNow();
+  if (lay.padL || lay.padR || lay.padT || lay.padB) return null;
+  const box = engine.unionContentBox ? engine.unionContentBox() : null;
+  if (!box) return null;
+  const x = Math.max(0, Math.floor(box.x * lay.W) - CROP_MARGIN);
+  const x2 = Math.min(lay.W, Math.ceil((box.x + box.w) * lay.W) + CROP_MARGIN);
+  const y = 0;
+  const y2 = Math.min(lay.H, Math.ceil((box.y + box.h) * lay.H) + CROP_MARGIN);
+  return { x, y, w: Math.max(1, x2 - x), h: Math.max(1, y2 - y) };
+}
+
+function applyCrop(next) {
+  const prev = S.crop;
+  if (prev === next) return false;
+  if (prev && next && prev.x === next.x && prev.y === next.y && prev.w === next.w && prev.h === next.h) return false;
+  S.crop = next;
+  const lay = layoutNow();
+  if (next) bridge.setCropRect(next.x, next.y, next.w, next.h);
+  else bridge.setCropRect(0, 0, lay.W, lay.H);
+  pushWindowRect(S.x, S.y, lay.W, lay.H);
+  return true;
+}
 
 export async function boot() {
   log('boot: start');
@@ -57,10 +91,20 @@ export async function boot() {
       ? S.charSpec.variants : [{ id: initCs.variant }];
     const actionIds = S.charSpec.actions.map(a => a.id);
     const loop = initCs.loop.length ? initCs.loop : [initCs.action];
-    const nextVariant = variants.some(v => v.id === saved.variant)
-      ? saved.variant : variants[Math.floor(Math.random() * variants.length)].id;
-    const nextAction = (saved.action && actionIds.includes(saved.action))
-      ? saved.action : loop[Math.floor(Math.random() * loop.length)];
+    // 去重：避开主宠当前皮肤/动作与 cfg.inst 里其他额外大壮的存档，池子不够才允许重复
+    const takenVariants = new Set([initCs.variant]);
+    const takenActions = new Set([initCs.action]);
+    for (const [k, v] of Object.entries(S.cfg.inst || {})) {
+      if (String(k) === String(INST) || !v) continue;
+      if (v.variant) takenVariants.add(v.variant);
+      if (v.action) takenActions.add(v.action);
+    }
+    const instSeed = Number(INST) || 2;
+    const nextVariant = pickDistinct(variants.map(v => v.id), takenVariants,
+      variants.some(v => v.id === saved.variant) ? saved.variant : '', instSeed);
+    const loopPool = loop.filter(a => actionIds.includes(a));
+    const nextAction = pickDistinct(loopPool.length ? loopPool : actionIds, takenActions,
+      (saved.action && actionIds.includes(saved.action)) ? saved.action : '', instSeed + 1);
     const k = 0.9 + Math.random() * 0.2;
     const nextScale = Number.isFinite(saved.scale)
       ? clamp(saved.scale, Math.max(SCALE_MIN, engine.minScale || SCALE_MIN), Math.min(SCALE_MAX, engine.maxScale || SCALE_MAX)) : Math.round(initCs.scale * k * 1000) / 1000;
@@ -117,6 +161,19 @@ export async function boot() {
       { x: pm.work_x, y: pm.work_y, w: pm.work_w, h: pm.work_h },
       layout, S.coordScale
     );
+  }
+
+  // 启动恢复先钳回工作区：上次坐在任务栏上（锚点贴工作区底边）时，
+  // 若任务栏高度/分辨率/DPI 变了或保存坐标已沉到任务栏下方，旧实现只查
+  // 「还看不看得见」不钳制，重启后就一直陷在任务栏下面。钳制后锚点
+  // 至多贴底边，坐姿不下沉；坐标同步回配置，下次保存即为修正值。
+  {
+    const [cx, cy] = clampToVisibleMonitors(S.x, S.y, layout);
+    if (cx !== S.x || cy !== S.y) {
+      log('boot: clamp into work area ' + S.x + ',' + S.y + ' -> ' + cx + ',' + cy);
+      S.x = cx; S.y = cy;
+      if (IS_MAIN) { S.cfg.pet.x = cx; S.cfg.pet.y = cy; S.dirty = true; }
+    }
   }
 
   // 上次退出时停在看不见的地方（贴边偷看位置、换了分辨率、拔掉第二块屏…）：
@@ -331,6 +388,7 @@ export async function applyConfig(cfg, initial) {
     S.skipNextSeatFall = true;
     S.hoverPreview = null;
     S.previewUntil = 0;
+    interactResetForReload();
     engine.forceLoop = false;
     engine.blend = null;
     engine.dwellUntil = now() + 1e9;
@@ -413,7 +471,7 @@ export async function applyConfig(cfg, initial) {
   }
 
   if (S.dragging && S.dragGrab && S.dragGrab.moved) {
-    syncDragSpinPad(true);
+    if (bridge.isDesktop()) syncDragSpinPad(true);
     const layAfter = layoutNow();
     if (S.dragFromPeek) {
       S.dragGrab.fx = clamp((Number.isFinite(S.dragGrab.fx) ? S.dragGrab.fx : 0.5), 0, 1);
@@ -481,7 +539,7 @@ export async function applyConfig(cfg, initial) {
     }
     S.maskForce = true;
     S.lastMaskKey = '';
-    if (bridge.isDesktop() && !S.hidden && engine._stageRendered) {
+    if ((bridge.isDesktop() || bridge.isAndroid()) && !S.hidden && engine._stageRendered) {
       const m = engine.hitMask(144, 216);
       if (m && m.data && m.data.some(v => v)) {
         S.lastMask = new Uint8Array(m.data);
@@ -522,6 +580,16 @@ export async function applyConfig(cfg, initial) {
     S.snapEdgeApplied = snapEdgeOn;
     if (snapEdgeChanged && !snapEdgeOn && S.peek) exitPeek(true);
     else if (snapEdgeChanged && snapEdgeOn && !S.peek && !S.dragging && !S.phys && !firstLoad) maybeSnapEdge(true);
+  }
+
+  // 改设置（大小/锚点/吸附等）后立即按边界钳制当前位置，不等重启/拖拽
+  if (!firstLoad && S.ready && bridge.isDesktop() && !S.dragging && !S.phys
+    && !S.peek && !S.show && !S.ring && !S.slide) {
+    const [cx, cy] = clampToVisibleMonitors(S.x, S.y, layoutNow());
+    if (cx !== S.x || cy !== S.y) {
+      moveWindow(cx, cy);
+      if (IS_MAIN) { S.cfg.pet.x = S.x; S.cfg.pet.y = S.y; S.dirty = true; }
+    }
   }
 
   if (S.fullscreen && pet.pin_topmost && S.autoHidden) {
@@ -569,6 +637,7 @@ export function bindEvents() {
   canvas.addEventListener('pointermove', ptrMove);
   document.addEventListener('mousemove', e => {
     if (S.dragging) mouseMove(e);
+    else interactHoverMove(e); // 桌面悬停摸头
   }, true);
   canvas.addEventListener('pointerup', ptrUp);
   document.addEventListener('mouseup', e => {
@@ -577,18 +646,18 @@ export function bindEvents() {
     if (t && t.closest && t.closest('#panel-root')) return;
     mouseUp(e);
   }, true);
-  canvas.addEventListener('pointercancel', ptrUp);
+  canvas.addEventListener('pointercancel', () => onPointerCancel());
   window.addEventListener('pointerup', e => {
     if (S.dragging) onPointerUp(e);
   }, true);
-  window.addEventListener('pointercancel', e => {
-    if (S.dragging) onPointerUp(e);
+  window.addEventListener('pointercancel', () => {
+    if (S.dragging || S.ring) onPointerCancel();
   }, true);
   window.addEventListener('touchend', () => {
     if (S.dragging && !bridge.isDesktop()) onPointerUp();
   }, true);
   window.addEventListener('touchcancel', () => {
-    if (S.dragging && !bridge.isDesktop()) onPointerUp();
+    if (S.dragging && !bridge.isDesktop()) onPointerCancel();
   }, true);
   window.__petNativeTouchEnd = () => {
     if (S.dragging) onPointerUp();
@@ -612,7 +681,7 @@ export function bindEvents() {
   window.addEventListener('blur', onDragInterrupt);
   document.addEventListener('visibilitychange', () => { if (document.hidden) abortDrag(); });
   const openSettingsFromRightClick = () => {
-    if (!IS_MAIN) return;
+    // 多只大壮：点任意一只右键都能出菜单（面板为全局设置）
     if (!S.cfg || !S.cfg.pet.right_click) return;
     const t = now();
     if (t - (S.lastRightOpenAt || 0) < 0.25) return;
@@ -636,7 +705,7 @@ export function bindEvents() {
     if (e.button !== 2) return;
     const t = e.target;
     if (t && t.closest && t.closest('#panel-root')) return;
-    if (!IS_MAIN || !S.cfg || !S.cfg.pet.right_click) return;
+    if (!S.cfg || !S.cfg.pet.right_click) return;
     if (now() - (S.rightDownAt || 0) > 1.5) return;
     S.rightDownAt = 0;
     setTimeout(() => {
@@ -703,7 +772,7 @@ export function bindEvents() {
   });
   bridge.on('panel-open', () => {
     if (!IS_MAIN) return;
-    S.panelOpen = bridge.isAndroid();
+    S.panelOpen = true; // 桌面也要置位：悬停摸头抑制/全屏自动隐藏守卫靠它，跟随冻结由 followPausedUntil 单独控制
     S.followPausedUntil = now() + (bridge.isAndroid() ? 600 : 0.6); // 桌面不永久冻结窗口跟随；安卓停靠期间暂停
   });
   bridge.on('panel-close', () => {
@@ -745,8 +814,12 @@ export function bindEvents() {
       await registry.refresh();
       if (S.cfg) {
         if (S.cfg.chars) {
+          // 只删明确删除的角色：清单暂时解析失败/被占用时 registry 无此角色，
+          // 旧逻辑直接删存档并落盘，包修好 loop/大小/皮肤也回不来
+          const errIds = new Set((registry.errors || []).map(e => e && e.id));
           for (const cid of Object.keys(S.cfg.chars)) {
-            if (cid !== 'dazhuang' && !registry.map.has(cid)) {
+            if (cid !== 'dazhuang' && !registry.map.has(cid) && !errIds.has(cid)
+              && p && p.deleted === cid) {
               delete S.cfg.chars[cid];
               S.dirty = true;
             }
@@ -792,6 +865,77 @@ export function bindEvents() {
 }
 
 
+// ---------- 多只大壮 peer 同步（动作/皮肤去重） ----------
+const MY_INST = IS_MAIN ? 1 : (Number(INST) || 2);
+function emitPeerState() {
+  if (!bridge.isDesktop() || !S.cfg || (S.cfg.pet.instances || 0) <= 0) return;
+  S._peerSent = `${engine.variantId}|${engine.act}`;
+  bridge.emit('panel-cmd', {
+    cmd: 'inst-peer', inst: MY_INST,
+    variant: engine.variantId, action: engine.act,
+  }).catch(() => {});
+}
+function peerTaken() {
+  const variants = new Set();
+  const actions = new Set();
+  const t = now();
+  for (const [k, v] of Object.entries(S.peerStates || {})) {
+    if (Number(k) === MY_INST || !v || t - v.at > 15) continue;
+    if (v.variant) variants.add(v.variant);
+    if (v.action) actions.add(v.action);
+  }
+  return { variants, actions };
+}
+// 优先级：主宠(1) > 额外 2 > 3…；与更高优先级大壮撞皮肤/动作时由本只让开
+function higherPriorityConflict() {
+  const t = now();
+  let variantHit = false;
+  let actionHit = false;
+  for (const [k, v] of Object.entries(S.peerStates || {})) {
+    if (Number(k) >= MY_INST || !v || t - v.at > 15) continue;
+    if (v.variant && v.variant === engine.variantId) variantHit = true;
+    if (v.action && v.action === engine.act) actionHit = true;
+  }
+  return { variantHit, actionHit };
+}
+function updatePeerAvoidance() {
+  const { actions } = peerTaken();
+  engine.avoidActions = actions;
+  if (IS_MAIN || !S.cfg) return;
+  const t = now();
+  if (t - (S._peerYieldAt || 0) < 8) return; // 让开冷却，防来回横跳
+  const { variantHit, actionHit } = higherPriorityConflict();
+  const busy = S.dragging || S.phys || S.slide || S.peek || S.show || S.ring || S.remind || S.reloading;
+  if (busy) return;
+  if (variantHit) {
+    const variants = (S.charSpec.variants && S.charSpec.variants.length)
+      ? S.charSpec.variants.map(v => v.id) : [];
+    const { variants: taken } = peerTaken();
+    const next = pickDistinct(variants, taken, '', MY_INST);
+    if (next && next !== engine.variantId) {
+      S._peerYieldAt = t;
+      setActiveCharState(S.cfg, S.charSpec, { variant: next });
+      S.cfg.pet.skin = next;
+      if (S.instSaved) S.instSaved.variant = next;
+      enqueuePanelCmd(() => applyConfig(S.cfg, false));
+      reportInstState();
+      emitPeerState();
+      return;
+    }
+  }
+  if (actionHit) {
+    const next = engine.pickNext();
+    if (next && next !== engine.act) {
+      S._peerYieldAt = t;
+      // 按序号错开 dwell，避免多只同时让开又撞到一起
+      engine.setAction(next, t, { dwell: 4 + MY_INST * 0.9 });
+      if (S.instSaved) S.instSaved.action = next;
+      reportInstState();
+      emitPeerState();
+    }
+  }
+}
+
 // ---------- 面板命令 ----------
 export async function onPanelCmd(p) {
   if (!p) return;
@@ -816,6 +960,66 @@ export async function onPanelCmd(p) {
   }
   if (p.cmd === 'inst-state-request') {
     if (!IS_MAIN) reportInstState();
+    emitPeerState();
+    return;
+  }
+  if (p.cmd === 'inst-peer') {
+    const n = Number(p.inst);
+    if (Number.isInteger(n) && n >= 1 && n <= 6 && n !== MY_INST) {
+      if (!S.peerStates) S.peerStates = {};
+      S.peerStates[n] = {
+        variant: typeof p.variant === 'string' ? p.variant : '',
+        action: typeof p.action === 'string' ? p.action : '',
+        at: now(),
+      };
+      updatePeerAvoidance();
+    }
+    return;
+  }
+  // 碰撞开关全实例实时同步（interact.21）：额外大壮不走完整 apply，
+  // 但 inst_collide 必须收到——此前广播隔离把 apply 挡在主宠，
+  // 开关打开额外只不弹开、关闭额外只还继续推。收到即清节流，
+  // 下一帧 updateCollide 立即分离/停止，不等拖拽移动。
+  if (!IS_MAIN && (p.cmd === 'apply' || p.cmd === 'reload') && S.cfg && S.cfg.pet) {
+    let patchPet = p.patch && p.patch.pet;
+    let patchRing = p.patch && p.patch.ring;
+    if (p.cmd === 'reload') {
+      try {
+        const fresh = loadConfig(await bridge.loadConfig(), []);
+        patchPet = fresh.pet; patchRing = fresh.ring;
+      } catch (e) { patchPet = null; }
+    }
+    if (patchPet) {
+      // 全局设置全实例同步（旧隔离只透传 inst_collide，其余停留在启动快照：
+      // 取消勾选动作额外只继续轮播、关圆环/右键/贴边额外只不生效）。
+      // 角色/皮肤/大小/位置是每只独立状态，不跟随主宠。
+      const PER_INST = ['character', 'size', 'scale', 'skin', 'hip', 'x', 'y', 'action', 'sock_black'];
+      for (const k of Object.keys(patchPet)) {
+        if (!PER_INST.includes(k) && k in S.cfg.pet) S.cfg.pet[k] = patchPet[k];
+      }
+      // loop 类字段在 char state 里，同步到本只角色的存档并刷新引擎轮换池
+      const cs = getActiveCharState(S.cfg, S.charSpec);
+      let loopDirty = false;
+      for (const k of ['loop', 'action_order', 'action_dur', 'action_dwell', 'action_weight']) {
+        if (k in patchPet) { cs[k] = Array.isArray(patchPet[k]) ? patchPet[k].slice() : patchPet[k]; loopDirty = true; }
+      }
+      if (loopDirty || 'seq' in patchPet || 'switch_min' in patchPet
+        || 'switch_max' in patchPet || 'frame_speed' in patchPet || 'sign_phrases' in patchPet) {
+        engine.setLoop(cs.loop, cs.action_order, S.cfg.pet.seq, {
+          dur: cs.action_dur, dwell: cs.action_dwell, weight: cs.action_weight,
+          switchMin: Number(S.cfg.pet.switch_min) || 8,
+          switchMax: Number(S.cfg.pet.switch_max) || 20,
+          frameSpeed: Number(S.cfg.pet.frame_speed) || 1.0,
+          signPhrases: Array.isArray(S.cfg.pet.sign_phrases) ? S.cfg.pet.sign_phrases : [],
+        });
+      }
+      if ('zzz' in patchPet) engine.zzzEnabled = !!patchPet.zzz;
+    }
+    if (Array.isArray(patchRing)) S.cfg.ring = patchRing.slice(0, 7);
+    if (applyInstCollidePatch(S.cfg.pet, patchPet)) {
+      S.instAt = 0;
+      if (S.cfg.pet.inst_collide === 0) S.collide.vx = 0;
+    }
     return;
   }
   if (p.cmd === 'recall' || p.cmd === 'show') {
@@ -838,7 +1042,8 @@ export async function onPanelCmd(p) {
       break;
     }
     case 'preview':
-      if (p.action && engine.hasAction(p.action)) {
+      // 与 preview-hover 同守卫：拖拽/抛飞/提醒中点击预览不抢动作
+      if (p.action && engine.hasAction(p.action) && !S.dragging && !S.phys && !S.remind) {
         S.hoverPreview = null;
         engine.forceLoop = false;
         S.typingActive = false;
@@ -939,7 +1144,7 @@ export async function onPanelCmd(p) {
         if (patch.reminderOps) S.cfg.reminders = applyReminderOps(S.cfg.reminders, patch.reminderOps);
         else if (Array.isArray(patch.reminders)) S.cfg.reminders = patch.reminders;
         if (patch.nextRemindId) S.cfg.nextRemindId = Math.max(S.cfg.nextRemindId || 0, patch.nextRemindId);
-        if (Array.isArray(patch.ring)) S.cfg.ring = patch.ring.slice(0, 8);
+        if (Array.isArray(patch.ring)) S.cfg.ring = patch.ring.slice(0, 7); // 与面板/圆环上限一致，第 8 项曾可见不可选
         if (S.remind && (charChanged || !S.cfg.reminders.some(r => r.id === S.remind.id))) {
           endRemind(false);
         }
@@ -969,6 +1174,10 @@ export async function onPanelCmd(p) {
           bridge.setSummonMenu(want).then(ok => {
             if (want && !ok) engine.setOSD('info', '右键菜单注册失败', 0, 2.4);
           }).catch(() => {});
+        }
+        if (petChanged('inst_collide')) {
+          S.instAt = 0; // 开关打开瞬间下一帧立即分离，不等移动
+          if (S.cfg.pet.inst_collide === 0) S.collide.vx = 0;
         }
         if (petChanged('instances')) {
           bridge.setInstances(patch.pet.instances || 0).catch(() => 0);
@@ -1008,6 +1217,9 @@ export function changeScale(dir) {
   setActiveCharState(S.cfg, S.charSpec, { size: nextSize, scale: nextScale });
   applyResizeKeepAnchor(oldLay, oldScale);
   S.dirty = true;
+  // 面板打开期间滚轮调大小要实时同步面板数值（此前只落盘，面板滑杆不动，
+  // 面板再保存还可能把旧大小写回）
+  if (IS_MAIN) bridge.emit('pet-size', { size: nextSize, scale: nextScale }).catch(() => {}); // 额外只滚轮不污染面板主宠大小
 }
 
 // ---------- 主循环 ----------
@@ -1035,10 +1247,12 @@ export function wakeTick() {
   }
   if (!S._rafId) S._rafId = requestAnimationFrame(tick);
 }
-export function tick() {
+export function tick(rafTs) {
   S._rafId = 0;
   try {
-    tickInner();
+    // 用 rAF 的 vsync 时间戳而非回调执行时刻的 performance.now()：
+    // 后者含回调排队抖动，抛飞 dt 忽大忽小、位移不均匀
+    tickInner(Number.isFinite(rafTs) && rafTs > 0 ? rafTs / 1000 : now());
   } catch (e) {
     if (!S.tickErr) {
       S.tickErr = true;
@@ -1056,13 +1270,13 @@ export function maskChanged(data) {
   return false;
 }
 
-export function tickInner() {
+export function tickInner(tIn) {
   if (!S.ready) return;
   if (!S.frameLogged) {
     S.frameLogged = true;
     log('tick: first frame');
   }
-  const t = now();
+  const t = Number.isFinite(tIn) ? tIn : now();
 
   if (S.clipText && t - S.clipAt > CLIP_EXPIRE) {
     S.clipText = '';
@@ -1139,18 +1353,7 @@ export function tickInner() {
     else engine.setAction(pickUserLoopAction(), t, {});
   }
 
-  // 悬停害羞
-  if (S.hoverInside && S.hoverT0 && t - S.hoverT0 >= HOVER_DELAY
-    && t >= S.typingUntil && !S.remind && !S.dragging) {
-    S.shyUntil = t + HOVER_KEEP;
-    if (hoverAct && engine.act === hoverAct) {
-      S.shyActive = true;
-    } else if (!busy && hoverAct && !throwGuardActive(t)) {
-      S.shyActive = true;
-      engine.setAction(hoverAct, t, { dwell: 1e9 });
-    }
-    S.hoverT0 = t;
-  }
+  // 悬停害羞已移除（kaiwen 2026-12-24）：鼠标停留不再切害羞挠头，避免与摸头/按压冲突
 
   // 打字姿态守护：按键窗口内若动作未切过去或被其它状态打断后恢复，立刻切回打字；超时退出
   if (t < S.typingUntil && !S.reloading && !S.hidden && !S.phys && !S.remind && !S.dragging && !S.show && !S.peek
@@ -1239,6 +1442,7 @@ export function tickInner() {
       if (cur) updateRingCursor(cur[0], cur[1]);
       return bridge.lbuttonDown().then(down => {
         if (S.ring && !S.ringResolving && !down) {
+          interactCancel();
           cancelHold();
           finishRingDrag(S.dragGrab);
         }
@@ -1248,9 +1452,18 @@ export function tickInner() {
 
   updateRemind(t);
   updateThrowMirror(t);
+  updateInteract(t);
   if (!IS_MAIN && t - (S.instReportAt || 0) > 5) {
     S.instReportAt = t;
     reportInstState();
+  }
+  if (bridge.isDesktop() && S.cfg && (S.cfg.pet.instances || 0) > 0) {
+    const cur = `${engine.variantId}|${engine.act}`;
+    if (cur !== S._peerSent || t - (S._peerAt || 0) > 5) {
+      S._peerAt = t;
+      emitPeerState();
+      updatePeerAvoidance();
+    }
   }
   if (S.holdStartAt) {
     const el = t - S.holdStartAt;
@@ -1260,8 +1473,10 @@ export function tickInner() {
       if (fg) fg.style.strokeDashoffset = String(HOLD_RING_LEN * (1 - p));
     }
     // 按住 0.35 秒且没怎么移动 → 展开圆环快捷菜单（3 秒长按开面板保持不变）
+    // 头部按下优先给按压互动，不展开圆环；身体按下照旧
     if (!S.ring && !S._ringTried && el >= RING_DELAY && !(S.dragGrab && S.dragGrab.moved)
-      && IS_MAIN && bridge.isDesktop() && S.cfg.pet.ring_menu) {
+      && !interactHeadPress()
+      && bridge.isDesktop() && S.cfg.pet.ring_menu) {
       S._ringTried = true;
       bridge.cursorPos().then(cur => {
         if (cur && S.holdStartAt && !S.ring && S.dragging) openRing(cur[0], cur[1]);
@@ -1275,14 +1490,38 @@ export function tickInner() {
         moveWindow(grab.startX, grab.startY);
       }
       abortDrag();
-      bridge.openPanel('look');
+      // 安卓「长按面板」开关即 right_click，关掉长按不开面板；桌面长按开面板不受右键开关影响
+      if (bridge.isDesktop() || S.cfg.pet.right_click) bridge.openPanel('look');
     }
   }
   if (S.musicOn && t - S.audioAt > AUDIO_LOST) stopMusic(t);
 
   const highRate = !!(S.dragging || S.slide || S.phys || engine.blend);
+  // 抛飞期间画面没变（同动作帧、无粒子/气泡/压扁/淡化）就跳过全画布重绘：
+  // 窗口在动、图不动时每帧两遍全图 drawImage 只会挤占帧预算、放大卡帧
+  let physVisualSame = false;
+  if (S.phys && !engine.blend && !engine._dirty && engine.squashK >= 0.995
+    && !engine.portal && !engine.say && !engine.osd
+    && !(engine.particles && engine.particles.length)
+    && !(engine.fx && engine.fx.length)
+    && !(engine.bubbles && engine.bubbles.length)
+    && !(engine.notes && engine.notes.length)) {
+    // 常开特效选区（冒爱心/点击出汗等勾了常开）是时间驱动动画，不能冻住
+    const meta = engine.getActionMeta ? engine.getActionMeta(engine.act) : null;
+    const regs = meta && meta.effects && meta.effects.microMotion
+      && Array.isArray(meta.effects.microMotion.regions)
+      ? meta.effects.microMotion.regions : [];
+    if (!regs.some(r => r && r.alwaysOn === true && r.enabled !== false)) {
+    const fr = engine.currentFrame ? engine.currentFrame(t) : null;
+    const key = `${engine.act}#${fr ? fr.idx : -1}|${engine.scale}`;
+    physVisualSame = key === S._physRenderKey;
+    S._physRenderKey = key;
+    }
+  } else if (!S.phys) {
+    S._physRenderKey = '';
+  }
   let rendered = false;
-  if (!S.hidden && (highRate || S.maskForce || (t - S.lastRenderAt >= 1 / 30 && engine.needsRender(t)))) {
+  if (!S.hidden && !physVisualSame && (highRate || S.maskForce || (t - S.lastRenderAt >= 1 / 30 && engine.needsRender(t)))) {
     S.lastRenderAt = t;
     engine.render(t);
     if (!engine._dragPadDeferred && !engine._reloadResizeDeferred && engine._stageRendered) {
@@ -1312,7 +1551,15 @@ export function tickInner() {
     || engine.act !== S.lastMaskAct
     || engine.scale !== S.lastMaskScale
     || (frameMaskChanged && (!curMaskKey ? (dynamicMask && t - S.maskAt > 0.2) : true));
-  if (bridge.isDesktop() && !S.hidden && !S.dragging && !S.reloading
+  // 抛飞期间不回读命中掩膜：getImageData 全图回读+IPC 每 0.2s 一次是周期性顿挫源，
+  // 飞行中光标命中无意义，落定 finishThrow 已置 maskForce 立即补
+  // 命中掩膜：桌面用于原生逐像素点击穿透；安卓用于原生 TouchableRegion（窗口尺寸不变）
+  const maskPlatform = bridge.isDesktop() || bridge.isAndroid();
+  // 桌面抛飞/拖拽期间不回读掩膜（全图回读 + IPC 是周期性顿挫源）；安卓再额外按帧率节流
+  const maskBlocked = bridge.isAndroid()
+    ? (S.dragging || S.phys || engine.blend || t - (S.maskAt || 0) < 0.12)
+    : (S.dragging || S.phys);
+  if (maskPlatform && !S.hidden && !maskBlocked && !S.reloading
     && !engine._reloadResizeDeferred && !engine._dragPadDeferred
     && engine._stageRendered && maskDue && rendered) {
     S.maskForce = false;
@@ -1325,6 +1572,15 @@ export function tickInner() {
       S.lastMask = new Uint8Array(m.data);
       bridge.setHitMask(m.w, m.h, m.data);
     }
+  }
+
+  // 安卓：静态裁切窗口到人物并集范围（只在换缩放/换皮肤/换角色时变化，换动作不弹跳）。
+  // 拖拽/抛飞期间冻结：此时改窗口矩形（尺寸或裁切偏移）会让画面整体跳一下，
+  // 表现为「拖到一半人物瞬移到别处」
+  if (bridge.isAndroid() && S.ready && !S.hidden && !S.dragging && !S.phys
+    && !S.ring && !S.ringOpening && t - (S.cropAt || 0) > 0.15) {
+    S.cropAt = t;
+    applyCrop(computeAndroidCrop());
   }
 
   // 配置落盘
@@ -1408,6 +1664,15 @@ async function syncLayoutOnce() {
       if (Math.abs(lx - S.x) > 1 || Math.abs(ly - S.y) > 1) {
         S.x = lx;
         S.y = ly;
+      }
+      // 任务栏高度/分辨率/DPI 变化后锚点可能已沉到工作区底边以下：
+      // 轮询发现就钳回（坐任务栏时锚点贴底边，不会被误推）
+      if (bridge.isDesktop()) {
+        const [cx, cy] = clampToVisibleMonitors(S.x, S.y, layoutNow());
+        if (cx !== S.x || cy !== S.y) {
+          moveWindow(cx, cy);
+          if (IS_MAIN) { S.cfg.pet.x = S.x; S.cfg.pet.y = S.y; S.dirty = true; }
+        }
       }
     }
   } catch (e) { /* ignore */ }
