@@ -297,6 +297,7 @@ export function renderLook() {
         impUrl.disabled = true;
         try {
           const pkg = await fetchRemoteCharacterPackage(info.url, {
+            fetchImpl: (u, o) => bridge.fetchWithProxy(u, o),
             onProgress: msg => toast(msg, 1800)
           });
           await PS.registry.refresh();

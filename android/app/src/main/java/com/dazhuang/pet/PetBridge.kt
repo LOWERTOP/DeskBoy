@@ -32,7 +32,7 @@ class PetBridge(
 ) {
 
     companion object {
-        const val VERSION = "3.0.0-0-Dev.69"
+        const val VERSION = "3.0.0-0-Dev.70"
         // 在线更新地址固定内置，不再暴露给用户配置
         const val UPDATE_URL = "https://kejiruanku.cc.cd/dazhuang/latest.json"
 
@@ -47,8 +47,8 @@ class PetBridge(
         // ================================================================
         const val BETA_REPO_API =
             "https://api.github.com/repos/LOWERTOP/DeskBoy/releases?per_page=10"
-        // 直连超过 1s 无响应即切加速节点；仓库文件优先 jsDelivr，Release 二进制/API 由 gh-proxy / ghfast 兜底
-        const val DIRECT_FAST_TIMEOUT_MS = 1000
+        // 官方源故障或超过 10s 无响应才切加速节点；仓库文件优先 jsDelivr，Release 二进制/API 由 gh-proxy / ghfast 兜底
+        const val DIRECT_FAST_TIMEOUT_MS = 10000
         val BETA_CDN_PREFIXES = listOf("https://gh-proxy.com/", "https://ghfast.top/")
 
         // checkUpdate 已选定的更新（版本/地址/校验）：downloadUpdate 直接用它，
@@ -283,6 +283,56 @@ class PetBridge(
         CoroutineScope(Dispatchers.IO).launch {
             val res = CharacterStore.exportCharacterZip(ctx, charId)
             webRef.get()?.let { resolveAsync(it, cbId, res) }
+        }
+    }
+
+    /** 远程角色包/素材按 pet.ini 内置代理配置抓取（单文件上限 16MB，避免 WebView 绕过自定义代理） */
+    @JavascriptInterface
+    fun proxyFetch(url: String, maxBytes: Int, timeoutMs: Int, cbId: String) {
+        CoroutineScope(Dispatchers.IO).launch {
+            val resJson = try {
+                val trimmed = url.trim()
+                val low = trimmed.lowercase()
+                if (!low.startsWith("https://") && !low.startsWith("http://")) {
+                    throw Exception("仅支持 http:// 或 https:// 地址")
+                }
+                val limit = maxBytes.coerceIn(1, 16 * 1024 * 1024)
+                val tmo = timeoutMs.coerceIn(1000, 120000)
+                val conn = openHttp(trimmed).apply {
+                    connectTimeout = tmo
+                    readTimeout = tmo
+                    setRequestProperty("User-Agent", "DeskBoy")
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        throw Exception("HTTP $code")
+                    }
+                    val cl = conn.contentLengthLong
+                    if (cl > limit.toLong()) {
+                        throw Exception("文件过大（上限 ${limit / (1024 * 1024)}MB）")
+                    }
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    conn.inputStream.use { input ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            if (out.size() + n > limit) {
+                                throw Exception("文件过大（上限 ${limit / (1024 * 1024)}MB）")
+                            }
+                            out.write(buf, 0, n)
+                        }
+                    }
+                    val b64 = android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+                    JSONObject().put("ok", true).put("status", code).put("b64", b64).toString()
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: Exception) {
+                JSONObject().put("__error", e.message ?: "网络请求失败").toString()
+            }
+            webRef.get()?.let { resolveAsync(it, cbId, resJson) }
         }
     }
 

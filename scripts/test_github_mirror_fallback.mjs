@@ -18,7 +18,7 @@ const ok = (c, m) => { assert.ok(c, m); n++; };
 const eq = (a, b, m) => { assert.deepEqual(a, b, m); n++; };
 
 // 1. 常量与 URL 转换
-eq(DIRECT_FAST_TIMEOUT_MS, 1000, '直连快速切换阈值应为 1000ms');
+eq(DIRECT_FAST_TIMEOUT_MS, 10000, '官方源故障切换超时应为 10000ms（避免 1s 误切）');
 eq(GITHUB_CDN_PREFIXES, ['https://gh-proxy.com/', 'https://ghfast.top/'], 'gh-proxy 与 ghfast 应保持为备选的备选');
 
 eq(
@@ -216,16 +216,23 @@ const riSrc = read('src/js/shared/remote_import.js');
 const riMirror = read('android/app/src/main/assets/pet/js/shared/remote_import.js');
 
 ok(riSrc === riMirror, 'remote_import.js 与 Android 镜像必须逐字一致');
-ok(updaterRs.includes('const DIRECT_FAST_TIMEOUT_MS: u64 = 1000;'), 'updater.rs 直连快切阈值应为 1000ms');
+ok(updaterRs.includes('const DIRECT_FAST_TIMEOUT_MS: u64 = 10000;'), 'updater.rs 官方源故障切换超时应为 10000ms');
+ok(updaterRs.includes('pub fn proxy_fetch_bytes('), 'updater.rs 应提供走内置代理的 proxy_fetch_bytes');
 ok(updaterRs.includes('pub fn to_jsdelivr_url(') && updaterRs.includes('https://cdn.jsdelivr.net/gh/'),
   'updater.rs 应提供 jsDelivr 转换');
 ok(updaterRs.includes('const BETA_CDN_PREFIXES: [&str; 2] = ["https://gh-proxy.com/", "https://ghfast.top/"];'),
   'updater.rs 保留 gh-proxy / ghfast 为备选的备选');
 ok(updaterRs.includes('https://api.github.com/repos/LOWERTOP/DeskBoy/releases?per_page=10'),
   'updater.rs BETA_REPO_API 不得更改');
-ok(updaterRs.includes('send_with_header_timeout('), 'updater.rs 下载应使用响应头 1s 超时而非截断整包下载');
+ok(updaterRs.includes('send_with_header_timeout('), 'updater.rs 下载应使用响应头超时而非截断整包下载');
 
-ok(petBridgeKt.includes('const val DIRECT_FAST_TIMEOUT_MS = 1000'), 'PetBridge.kt 直连快切阈值应为 1000ms');
+const libRs = read('src-tauri/src/lib.rs');
+ok(libRs.includes('async fn proxy_fetch(') && libRs.includes('updater::proxy_fetch_bytes('),
+  'lib.rs 应暴露并注册走内置代理的 proxy_fetch 命令');
+
+ok(petBridgeKt.includes('const val DIRECT_FAST_TIMEOUT_MS = 10000'), 'PetBridge.kt 官方源故障切换超时应为 10000ms');
+ok(petBridgeKt.includes('fun proxyFetch(') && petBridgeKt.includes('openHttp(trimmed)'),
+  'PetBridge.kt 应提供走内置代理的 proxyFetch');
 ok(petBridgeKt.includes('private fun toJsDelivrUrl(') && petBridgeKt.includes('https://cdn.jsdelivr.net/gh/'),
   'PetBridge.kt 应提供 jsDelivr 转换');
 ok(petBridgeKt.includes('val BETA_CDN_PREFIXES = listOf("https://gh-proxy.com/", "https://ghfast.top/")'),
@@ -233,5 +240,12 @@ ok(petBridgeKt.includes('val BETA_CDN_PREFIXES = listOf("https://gh-proxy.com/",
 ok(petBridgeKt.includes('c.readTimeout = 120000'), 'PetBridge.kt 收到响应头后应放宽读超时至 120s');
 ok(petBridgeKt.includes('https://api.github.com/repos/LOWERTOP/DeskBoy/releases?per_page=10'),
   'PetBridge.kt BETA_REPO_API 不得更改');
+
+const animDec = read('src/js/anim_decoder.js');
+const bridgeJs = read('src/js/bridge.js');
+ok(bridgeJs.includes('async proxyFetch(') && bridgeJs.includes('globalThis.__deskboyProxyFetch'),
+  'bridge.js 应提供 proxyFetch 并挂载全局代理抓取入口');
+ok(animDec.includes('globalThis.__deskboyProxyFetch') && animDec.includes('githubUrlCandidates(url)'),
+  'anim_decoder.js 应支持远程 GitHub 图片走内置代理并故障回退 CDN');
 
 console.log(`test_github_mirror_fallback: ${n} assertions passed`);

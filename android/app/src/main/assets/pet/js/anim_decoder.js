@@ -1,4 +1,5 @@
 // 动图与静图统一加载器：支持 PNG / JPG / 静态 WebP 以及动态 GIF / WebP 多帧解码
+import { githubUrlCandidates } from './shared/remote_import.js';
 
 const ANIM_EXT_MIME = {
   gif: 'image/gif',
@@ -176,6 +177,58 @@ export async function loadMediaFrames(urls, hintName = '', opts = {}) {
   for (const url of list) {
     const ext = extOf(url) || extOf(hintName);
     const animMime = ANIM_EXT_MIME[ext];
+    // 远程 http(s) 图片（含 GitHub 在线示例）：优先走内置代理（pet.ini），
+    // 官方源故障时才按 jsDelivr -> gh-proxy -> ghfast 回退，避免 WebView 绕过代理导致皮肤加载失败
+    if (/^https?:\/\//i.test(url) && typeof globalThis !== 'undefined' && typeof globalThis.__deskboyProxyFetch === 'function') {
+      const cands = githubUrlCandidates(url);
+      let loadedViaProxy = false;
+      for (const cand of cands) {
+        try {
+          const p = globalThis.__deskboyProxyFetch(cand, {
+            maxBytes: MAX_BLOB_BYTES,
+            timeoutMs: FETCH_TIMEOUT_MS
+          });
+          if (!p) break;
+          loadedViaProxy = true;
+          const resp = await p;
+          if (!resp || resp.status === 404 || resp.status === 403) {
+            if (resp && resp.status === 404) break;
+            continue;
+          }
+          if (resp.ok) {
+            const buf = await resp.arrayBuffer();
+            if (buf && buf.byteLength > 0 && buf.byteLength <= MAX_BLOB_BYTES) {
+              const blob = new Blob([buf], { type: animMime || 'image/png' });
+              if (!staticOnly) {
+                const decoded = await decodeBlobMedia(blob, hintName || cand);
+                if (decoded) return { ...decoded, url };
+              } else {
+                const objUrl = URL.createObjectURL(blob);
+                const img = await loadImageElement(objUrl);
+                if (img) {
+                  const nw = img.naturalWidth || img.width, nh = img.naturalHeight || img.height;
+                  const k = Math.min(1, MAX_CANVAS_DIM / Math.max(1, nw), MAX_CANVAS_DIM / Math.max(1, nh));
+                  const source = makeFrameCanvas(img, Math.round(nw * k), Math.round(nh * k));
+                  URL.revokeObjectURL(objUrl);
+                  return {
+                    animated: false,
+                    mime: animMime || 'image/png',
+                    width: source.width,
+                    height: source.height,
+                    url,
+                    frames: [{ source, dur: null }]
+                  };
+                }
+                URL.revokeObjectURL(objUrl);
+              }
+            }
+          }
+        } catch (_) {
+          // 当前节点失败则继续尝试下一备选 CDN
+        }
+      }
+      if (loadedViaProxy) continue;
+    }
     // 只有对 .gif / .webp / .apng 且支持 ImageDecoder（且非静态资源）时尝试 fetch 多帧解码
     if (!staticOnly && animMime && typeof ImageDecoder !== 'undefined' && !url.startsWith('file:')) {
       try {

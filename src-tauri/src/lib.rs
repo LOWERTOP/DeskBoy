@@ -1658,6 +1658,29 @@ async fn check_update(state: State<'_, AppState>) -> Result<Option<updater::Upda
 }
 
 #[tauri::command]
+async fn proxy_fetch(
+    state: State<'_, AppState>,
+    url: String,
+    max_bytes: Option<u64>,
+    timeout_ms: Option<u64>,
+) -> Result<tauri::ipc::Response, String> {
+    let text = config::read(state.cfg_path());
+    let proxy_mode = config::ini_get(&text, "pet", "proxy_mode").unwrap_or_else(|| "system".to_string());
+    let proxy_url = config::ini_get(&text, "pet", "proxy_url").unwrap_or_default();
+    updater::set_proxy(proxy_mode, proxy_url);
+    let cap = max_bytes
+        .unwrap_or(64 * 1024 * 1024)
+        .min(256 * 1024 * 1024) as usize;
+    let timeout = timeout_ms.unwrap_or(30_000).clamp(1_000, 120_000);
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        updater::proxy_fetch_bytes(&url, cap, timeout)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
 async fn download_update(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     let text = config::read(state.cfg_path());
     let proxy_mode = config::ini_get(&text, "pet", "proxy_mode").unwrap_or_else(|| "system".to_string());
@@ -3926,6 +3949,7 @@ pub fn run() {
             get_autostart,
             set_autostart,
             check_update,
+            proxy_fetch,
             download_update,
             install_update,
             list_characters,

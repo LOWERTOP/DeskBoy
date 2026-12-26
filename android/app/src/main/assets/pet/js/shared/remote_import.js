@@ -143,7 +143,7 @@ async function fetchWithLimit(items, limit, worker) {
 }
 
 const REMOTE_FETCH_TIMEOUT_MS = 60000;
-export const DIRECT_FAST_TIMEOUT_MS = 1000;
+export const DIRECT_FAST_TIMEOUT_MS = 10000;
 export const GITHUB_CDN_PREFIXES = ['https://gh-proxy.com/', 'https://ghfast.top/'];
 
 // 将 GitHub 仓库文件地址转换为 jsDelivr 加速地址（Release 二进制与 REST API 不支持 jsDelivr，返回 null）

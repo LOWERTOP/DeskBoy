@@ -210,6 +210,34 @@ fn strict_https_client(timeout: Duration) -> Result<reqwest::blocking::Client, S
         .map_err(|e| e.to_string())
 }
 
+pub fn proxy_fetch_bytes(url: &str, max_bytes: usize, timeout_ms: u64) -> Result<Vec<u8>, String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("https://") && !lower.starts_with("http://") {
+        return Err("仅支持 http:// 或 https:// 地址".into());
+    }
+    let timeout = Duration::from_millis(timeout_ms.clamp(1000, 120_000));
+    let client = http_client_builder(timeout)?
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client.get(trimmed).send().map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status().as_u16()));
+    }
+    if let Some(cl) = resp.content_length() {
+        if cl > max_bytes as u64 {
+            return Err(format!("文件过大（上限 {}MB）", max_bytes / (1024 * 1024)));
+        }
+    }
+    let mut buf = Vec::new();
+    let mut limited = resp.take((max_bytes as u64).saturating_add(1));
+    limited.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    if buf.len() > max_bytes {
+        return Err(format!("文件过大（上限 {}MB）", max_bytes / (1024 * 1024)));
+    }
+    Ok(buf)
+}
+
 pub fn fetch(url: &str) -> Result<Manifest, String> {
     if url.trim().is_empty() {
         return Err("未配置更新地址".into());
@@ -791,8 +819,8 @@ pub fn install(app: &AppHandle, path: &str) -> Result<(), String> {
 // ============================================================================
 const BETA_REPO_API: &str =
     "https://api.github.com/repos/LOWERTOP/DeskBoy/releases?per_page=10";
-const DIRECT_FAST_TIMEOUT_MS: u64 = 1000;
-// GitHub 加速 CDN 前缀（直连失败或响应超过 1s 时自动切换：仓库文件优先 jsDelivr，Release 二进制/API 回退 gh-proxy / ghfast）
+const DIRECT_FAST_TIMEOUT_MS: u64 = 10000;
+// GitHub 加速 CDN 前缀（官方源故障或超过 10s 无响应时自动切换：仓库文件优先 jsDelivr，Release 二进制/API 回退 gh-proxy / ghfast）
 const BETA_CDN_PREFIXES: [&str; 2] = ["https://gh-proxy.com/", "https://ghfast.top/"];
 static LAST_GOOD_CDN: OnceLock<Mutex<Option<&'static str>>> = OnceLock::new();
 

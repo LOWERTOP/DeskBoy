@@ -701,6 +701,7 @@ export async function loadFromRemoteUrl(url) {
   if (btn) btn.disabled = true;
   try {
     const pkg = await fetchRemoteCharacterPackage(clean, {
+      fetchImpl: (u, o) => bridge.fetchWithProxy(u, o),
       onProgress: msg => setToast(msg)
     });
     const spec = normalizeManifest(pkg.manifest, {
@@ -1062,7 +1063,7 @@ $('btnExportZip').onclick = async () => {
       for (const u of urls) {
         try {
           if (/^https?:\/\/(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|localhost|\[::1\])/i.test(u)) continue;
-          const { bytes } = await fetchBytesLimited(fetch, u, MAX_ENTRY_BYTES, '素材', { timeoutMs: 15000 });
+          const { bytes } = await fetchBytesLimited((fu, fo) => bridge.fetchWithProxy(fu, fo), u, MAX_ENTRY_BYTES, '素材', { timeoutMs: 15000 });
           if (bytes.length && await addExportEntry(zipPath, bytes, null, [diskRel])) return;
         } catch (_) {}
       }

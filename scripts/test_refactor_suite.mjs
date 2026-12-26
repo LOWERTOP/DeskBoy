@@ -2675,10 +2675,10 @@ test('Dev.68 回归：安卓 URL 导入一致性、confirmModal onCancel/ESC、f
     '角色助手不安全 URL 提示应复用 openConfirmDialog 的 onConfirm/onCancel');
   assert.ok(ioSrc.includes("if ($('btnPickDir')) $('btnPickDir').hidden = true;"),
     '安卓端角色助手仍须隐藏文件夹导入入口');
-  assert.ok(ioSrc.includes('fetchBytesLimited(fetch, u, MAX_ENTRY_BYTES, \'素材\', { timeoutMs: 15000 })'),
-    'calibrator/io.js 导出抓图应复用流式大小上限');
-  assert.ok(histSrc.includes('fetchBytesLimited(fetch, u, MAX_ENTRY_BYTES, \'素材\', { timeoutMs: 30000 })'),
-    'calibrator/history.js 保存抓图应复用超时与流式大小上限');
+  assert.ok(ioSrc.includes('bridge.fetchWithProxy(fu, fo)'),
+    'calibrator/io.js 导出抓图应复用内置代理与流式大小上限');
+  assert.ok(histSrc.includes('bridge.fetchWithProxy(fu, fo)'),
+    'calibrator/history.js 保存抓图应复用内置代理、超时与流式大小上限');
   assert.ok(decSrc.includes('resp.body.getReader()') && decSrc.includes('blob.size > MAX_BLOB_BYTES'),
     'anim_decoder.js 动图抓取应流式限流并在回退分支复核 blob.size');
   assert.ok(petMainSrc.includes('if (!S.panelOpen && !S.dragging && !S.phys && !S.snapHold) bridge.requestSeat();'),

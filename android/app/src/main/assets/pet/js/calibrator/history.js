@@ -424,7 +424,7 @@ export async function saveAllChanges({ manual = false, silent = false } = {}) {
               });
               for (const u of urls) {
                 try {
-                  const { bytes } = await fetchBytesLimited(fetch, u, MAX_ENTRY_BYTES, '素材', { timeoutMs: 30000 });
+                  const { bytes } = await fetchBytesLimited((fu, fo) => bridge.fetchWithProxy(fu, fo), u, MAX_ENTRY_BYTES, '素材', { timeoutMs: 30000 });
                   if (bytes.length) {
                     await bridge.saveCharacterAsset(CS.curSpec.id, diskRel, bytes, false);
                     uploadedRels.add(diskRel);

@@ -747,6 +747,71 @@ export const bridge = {
     if (hasAndroid && window.PetBridge.quit) return window.PetBridge.quit();
   },
 
+  async proxyFetch(url, { maxBytes = 64 * 1024 * 1024, timeoutMs = 30000 } = {}) {
+    const clean = String(url || '').trim();
+    const mkErrResp = status => ({
+      ok: false,
+      status,
+      headers: { get: () => null },
+      body: null,
+      async arrayBuffer() { return new ArrayBuffer(0); }
+    });
+    const mkOkResp = bytes => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      body: null,
+      async arrayBuffer() {
+        return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+          ? bytes.buffer
+          : bytes.slice().buffer;
+      }
+    });
+    if (hasTauri) {
+      try {
+        const res = await TAURI.core.invoke('proxy_fetch', {
+          url: clean,
+          maxBytes: Math.min(256 * 1024 * 1024, Math.max(1, Math.round(maxBytes))),
+          timeoutMs: Math.min(120000, Math.max(1000, Math.round(timeoutMs)))
+        });
+        const bytes = res instanceof Uint8Array
+          ? res
+          : (res instanceof ArrayBuffer ? new Uint8Array(res) : new Uint8Array(res || []));
+        return mkOkResp(bytes);
+      } catch (err) {
+        const msg = String(err && err.message ? err.message : err);
+        const m = msg.match(/^HTTP (\d{3})$/);
+        if (m) return mkErrResp(Number(m[1]));
+        throw err;
+      }
+    }
+    if (hasAndroid && window.PetBridge && window.PetBridge.proxyFetch && maxBytes <= 16 * 1024 * 1024) {
+      try {
+        const cap = Math.min(16 * 1024 * 1024, Math.max(1, Math.round(maxBytes)));
+        const tmo = Math.min(120000, Math.max(1000, Math.round(timeoutMs)));
+        const res = await runAndroidAsync(cbId => window.PetBridge.proxyFetch(clean, cap, tmo, cbId), tmo + 5000);
+        const bin = atob((res && res.b64) || '');
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return mkOkResp(bytes);
+      } catch (err) {
+        const msg = String(err && err.message ? err.message : err);
+        const m = msg.match(/^HTTP (\d{3})$/);
+        if (m) return mkErrResp(Number(m[1]));
+        throw err;
+      }
+    }
+    return fetch(clean);
+  },
+
+  fetchWithProxy(url, opts = {}) {
+    const clean = String(url || '').trim();
+    if (/^https?:\/\//i.test(clean) && (hasTauri || (hasAndroid && window.PetBridge && window.PetBridge.proxyFetch))) {
+      return this.proxyFetch(clean, opts);
+    }
+    return fetch(clean, opts);
+  },
+
   version() {
     return (this.info && this.info.version) || 'preview';
   },
@@ -754,3 +819,13 @@ export const bridge = {
   isDesktop() { return this.platform === 'desktop'; },
   isAndroid() { return this.platform === 'android'; }
 };
+
+if (typeof globalThis !== 'undefined') {
+  globalThis.__deskboyProxyFetch = (url, opts) => {
+    if (/^https?:\/\//i.test(String(url || '').trim())
+      && (hasTauri || (hasAndroid && window.PetBridge && window.PetBridge.proxyFetch))) {
+      return bridge.proxyFetch(url, opts);
+    }
+    return null;
+  };
+}
