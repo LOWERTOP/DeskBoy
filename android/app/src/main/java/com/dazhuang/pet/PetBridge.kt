@@ -47,7 +47,8 @@ class PetBridge(
         // ================================================================
         const val BETA_REPO_API =
             "https://api.github.com/repos/LOWERTOP/DeskBoy/releases?per_page=10"
-        // GitHub 加速 CDN 前缀（直连失败时自动切换，顺序即优先级）
+        // 直连超过 1s 无响应即切加速节点；仓库文件优先 jsDelivr，Release 二进制/API 由 gh-proxy / ghfast 兜底
+        const val DIRECT_FAST_TIMEOUT_MS = 1000
         val BETA_CDN_PREFIXES = listOf("https://gh-proxy.com/", "https://ghfast.top/")
 
         // checkUpdate 已选定的更新（版本/地址/校验）：downloadUpdate 直接用它，
@@ -353,21 +354,86 @@ class PetBridge(
         }
     }
 
-    /** GitHub 直连地址的「直连 + CDN 加速」尝试顺序 */
+    /** 将 GitHub 仓库文件地址转换为 jsDelivr（Release 二进制与 REST API 不支持，返回 null） */
+    private fun toJsDelivrUrl(rawUrl: String): String? {
+        return try {
+            val u = URL(rawUrl.trim())
+            if (!u.protocol.equals("https", ignoreCase = true)) return null
+            val host = u.host.lowercase()
+            val path = u.path ?: return null
+            if (path.isEmpty() || path.contains("..")) return null
+            val query = if (u.query.isNullOrEmpty()) "" else "?${u.query}"
+            val m = when (host) {
+                "raw.githubusercontent.com" ->
+                    Regex("^/([^/]+)/([^/]+)/refs/(?:heads|tags)/([^/]+)/(.+)$").find(path)
+                        ?: Regex("^/([^/]+)/([^/]+)/([^/]+)/(.+)$").find(path)
+                "github.com" ->
+                    Regex("^/([^/]+)/([^/]+)/(?:raw|blob)/refs/(?:heads|tags)/([^/]+)/(.+)$").find(path)
+                        ?: Regex("^/([^/]+)/([^/]+)/(?:raw|blob)/([^/]+)/(.+)$").find(path)
+                else -> null
+            } ?: return null
+            val owner = m.groupValues[1]
+            val repo = m.groupValues[2]
+            val ref = m.groupValues[3]
+            val rel = m.groupValues[4]
+            if (owner.isEmpty() || repo.isEmpty() || ref.isEmpty() || rel.isEmpty()) null
+            else "https://cdn.jsdelivr.net/gh/$owner/$repo@$ref/$rel$query"
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** GitHub 直连地址的尝试顺序：直连(1s) -> jsDelivr(仅仓库文件) -> gh-proxy -> ghfast */
     private fun betaCandidates(url: String): List<String> {
         val v = mutableListOf(url)
-        if (url.startsWith("https://github.com/") || url.startsWith("https://api.github.com/")) {
-            BETA_CDN_PREFIXES.forEach { v.add(it + url) }
+        val jsd = toJsDelivrUrl(url)
+        if (jsd != null && !v.contains(jsd)) v.add(jsd)
+        if (url.startsWith("https://raw.githubusercontent.com/")
+            || url.startsWith("https://github.com/")
+            || url.startsWith("https://api.github.com/")) {
+            BETA_CDN_PREFIXES.forEach {
+                val cand = it + url
+                if (!v.contains(cand)) v.add(cand)
+            }
         }
         return v
     }
 
+    private fun httpGetWithTimeout(url: String, timeoutMs: Int): String {
+        val conn = openHttp(url).apply {
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
+            setRequestProperty("User-Agent", "DeskBoy")
+        }
+        return try {
+            val code = conn.responseCode
+            if (code !in 200..299) throw Exception("服务器返回 $code")
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun httpGetFallback(url: String): String {
+        val cands = betaCandidates(url)
         var last: Exception? = null
-        for (u in betaCandidates(url)) {
-            try { return httpGet(u) }
-            catch (e: ProxyConfigException) { throw e }
-            catch (e: Exception) { last = e }
+        var directTimedOut = false
+        for (i in cands.indices) {
+            val u = cands[i]
+            val isFastDirect = (i == 0 && cands.size > 1 && u == url)
+            try {
+                return if (isFastDirect) httpGetWithTimeout(u, DIRECT_FAST_TIMEOUT_MS) else httpGet(u)
+            } catch (e: ProxyConfigException) {
+                throw e
+            } catch (e: java.net.SocketTimeoutException) {
+                if (isFastDirect) directTimedOut = true
+                last = e
+            } catch (e: Exception) {
+                last = e
+            }
+        }
+        if (directTimedOut && cands.size > 1) {
+            return httpGet(url)
         }
         throw last ?: Exception("网络请求失败")
     }
@@ -510,39 +576,74 @@ class PetBridge(
 
                 val alreadyComplete = total > 0 && existing == total
                 if (!alreadyComplete) {
-                    // 直连失败自动切 CDN 加速地址重试，并携带 Range 头续传
+                    // 直连失败或超过 1s 无响应即切加速节点（仓库文件优先 jsDelivr，Release 二进制回退 gh-proxy / ghfast），并携带 Range 头续传
+                    val cands = betaCandidates(apkUrl)
                     var picked: HttpURLConnection? = null
                     var isPartial = false
                     var lastErr: Exception? = null
-                    for (u in betaCandidates(apkUrl)) {
-                        try {
-                            var c = openHttp(u).apply {
-                                connectTimeout = 20000
-                                readTimeout = 120000
+                    var directTimedOut = false
+                    fun openAttempt(u: String, connectMs: Int, headerReadMs: Int): Pair<HttpURLConnection?, Boolean> {
+                        var c = openHttp(u).apply {
+                            connectTimeout = connectMs
+                            readTimeout = headerReadMs
+                            setRequestProperty("User-Agent", "DeskBoy")
+                            if (existing > 0) setRequestProperty("Range", "bytes=$existing-")
+                        }
+                        if (c.responseCode == 416 && existing > 0) {
+                            c.disconnect()
+                            part.delete()
+                            metaFile.delete()
+                            existing = 0L
+                            c = openHttp(u).apply {
+                                connectTimeout = connectMs
+                                readTimeout = headerReadMs
                                 setRequestProperty("User-Agent", "DeskBoy")
-                                if (existing > 0) setRequestProperty("Range", "bytes=$existing-")
                             }
-                            if (c.responseCode == 416 && existing > 0) {
-                                c.disconnect()
-                                part.delete()
-                                metaFile.delete()
-                                existing = 0L
-                                c = openHttp(u).apply {
-                                    connectTimeout = 20000
-                                    readTimeout = 120000
-                                    setRequestProperty("User-Agent", "DeskBoy")
-                                }
+                        }
+                        val code = c.responseCode
+                        if (code in 200..299) {
+                            c.readTimeout = 120000
+                            return Pair(c, code == 206 && existing > 0)
+                        }
+                        lastErr = Exception("下载失败：HTTP $code")
+                        c.disconnect()
+                        return Pair(null, false)
+                    }
+                    for (i in cands.indices) {
+                        val u = cands[i]
+                        val isFastDirect = (i == 0 && cands.size > 1 && u == apkUrl)
+                        try {
+                            val (c, partial) = if (isFastDirect) {
+                                openAttempt(u, DIRECT_FAST_TIMEOUT_MS, DIRECT_FAST_TIMEOUT_MS)
+                            } else {
+                                openAttempt(u, 20000, 120000)
                             }
-                            if (c.responseCode in 200..299) {
-                                isPartial = (c.responseCode == 206 && existing > 0)
+                            if (c != null) {
                                 picked = c
+                                isPartial = partial
                                 break
                             }
-                            lastErr = Exception("下载失败：HTTP " + c.responseCode)
-                            c.disconnect()
+                        } catch (e: ProxyConfigException) {
+                            throw e
+                        } catch (e: java.net.SocketTimeoutException) {
+                            if (isFastDirect) directTimedOut = true
+                            lastErr = e
+                        } catch (e: Exception) {
+                            lastErr = e
                         }
-                        catch (e: ProxyConfigException) { throw e }
-                        catch (e: Exception) { lastErr = e }
+                    }
+                    if (picked == null && directTimedOut && cands.size > 1) {
+                        try {
+                            val (c, partial) = openAttempt(apkUrl, 20000, 120000)
+                            if (c != null) {
+                                picked = c
+                                isPartial = partial
+                            }
+                        } catch (e: ProxyConfigException) {
+                            throw e
+                        } catch (e: Exception) {
+                            lastErr = e
+                        }
                     }
                     conn = picked ?: throw (lastErr ?: Exception("下载失败"))
                     metaFile.writeText(expectedMeta)

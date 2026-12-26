@@ -974,7 +974,7 @@ await test('回归测试：多帧 WebP 预览跟随显示尺寸、文案改名�
   assert.ok(
     ktBridge.includes('update.apk.part.meta')
     && ktBridge.includes('setRequestProperty("Range", "bytes=$existing-")')
-    && ktBridge.includes('c.responseCode == 206')
+    && (ktBridge.includes('c.responseCode == 206') || ktBridge.includes('code == 206'))
     && ktBridge.includes('c.responseCode == 416')
     && ktBridge.includes('FileOutputStream(part, isPartial)'),
     'PetBridge.kt 必须支持 .meta 归属校验与 HTTP Range 断点续传'

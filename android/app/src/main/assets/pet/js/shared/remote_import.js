@@ -143,14 +143,108 @@ async function fetchWithLimit(items, limit, worker) {
 }
 
 const REMOTE_FETCH_TIMEOUT_MS = 60000;
-// 远程抓取必须有超时与大小上限：此前无 signal 时服务器挂起会让导入按钮
-// 永久禁用，arrayBuffer 无上限时超大响应在 parseZipBlob 的 256MB 检查
-// 之前就已整包进内存。content-length 可用时先拒，下载后再复核实际字节。
-export async function fetchBytesLimited(doFetch, url, maxBytes, label, { timeoutMs = REMOTE_FETCH_TIMEOUT_MS } = {}) {
-  const signal = (typeof AbortSignal !== 'undefined' && AbortSignal.timeout)
-    ? AbortSignal.timeout(timeoutMs) : undefined;
-  const resp = await doFetch(url, signal ? { signal } : undefined);
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+export const DIRECT_FAST_TIMEOUT_MS = 1000;
+export const GITHUB_CDN_PREFIXES = ['https://gh-proxy.com/', 'https://ghfast.top/'];
+
+// 将 GitHub 仓库文件地址转换为 jsDelivr 加速地址（Release 二进制与 REST API 不支持 jsDelivr，返回 null）
+export function toJsDelivrUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || '').trim());
+  } catch (_) {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') return null;
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname || '';
+  if (!path || path.includes('..')) return null;
+  const query = parsed.search || '';
+  let m = null;
+  if (host === 'raw.githubusercontent.com') {
+    m = path.match(/^\/([^/]+)\/([^/]+)\/refs\/(?:heads|tags)\/([^/]+)\/(.+)$/)
+      || path.match(/^\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/);
+  } else if (host === 'github.com') {
+    m = path.match(/^\/([^/]+)\/([^/]+)\/(?:raw|blob)\/refs\/(?:heads|tags)\/([^/]+)\/(.+)$/)
+      || path.match(/^\/([^/]+)\/([^/]+)\/(?:raw|blob)\/([^/]+)\/(.+)$/);
+  }
+  if (!m) return null;
+  const [, owner, repo, ref, rel] = m;
+  if (!owner || !repo || !ref || !rel) return null;
+  return `https://cdn.jsdelivr.net/gh/${owner}/${repo}@${ref}/${rel}${query}`;
+}
+
+export function githubUrlCandidates(rawUrl) {
+  const clean = String(rawUrl || '').trim();
+  const out = [clean];
+  const seen = new Set(out);
+  const add = u => {
+    if (u && !seen.has(u)) {
+      seen.add(u);
+      out.push(u);
+    }
+  };
+  let parsed;
+  try {
+    parsed = new URL(clean);
+  } catch (_) {
+    return out;
+  }
+  if (parsed.protocol !== 'https:') return out;
+  const host = parsed.hostname.toLowerCase();
+  const jsd = toJsDelivrUrl(clean);
+  if (jsd) add(jsd);
+  if (host === 'raw.githubusercontent.com' || host === 'github.com' || host === 'api.github.com') {
+    for (const prefix of GITHUB_CDN_PREFIXES) {
+      add(`${prefix}${clean}`);
+    }
+  }
+  return out;
+}
+
+function routeKeyForUrl(originalUrl, candidateUrl) {
+  if (candidateUrl === originalUrl) return 'direct';
+  if (candidateUrl.startsWith('https://cdn.jsdelivr.net/gh/')) return 'jsdelivr';
+  for (const prefix of GITHUB_CDN_PREFIXES) {
+    if (candidateUrl.startsWith(prefix)) return prefix;
+  }
+  return 'direct';
+}
+
+function orderCandidatesByRoute(candidates, originalUrl, preferredRoute) {
+  if (!preferredRoute || preferredRoute === 'direct' || candidates.length <= 1) return candidates;
+  const hit = candidates.find(u => routeKeyForUrl(originalUrl, u) === preferredRoute);
+  if (!hit) return candidates;
+  return [hit, ...candidates.filter(u => u !== hit)];
+}
+
+async function fetchResponseWithHeaderTimeout(doFetch, url, headerTimeoutMs) {
+  const hasAbort = typeof AbortController !== 'undefined';
+  if (!hasAbort || !(headerTimeoutMs > 0)) {
+    const resp = await doFetch(url, undefined);
+    return { resp };
+  }
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, headerTimeoutMs);
+  try {
+    const resp = await doFetch(url, { signal: ctrl.signal });
+    return { resp };
+  } catch (err) {
+    if (timedOut) {
+      const e = new Error(`响应超过 ${Math.round(headerTimeoutMs)}ms`);
+      e.isFastTimeout = true;
+      throw e;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readResponseBytesLimited(resp, maxBytes, label) {
   const tooLargeMsg = () => `${label}过大（上限 ${Math.round(maxBytes / (1024 * 1024))}MB）`;
   const declared = Number(resp.headers && resp.headers.get
     ? resp.headers.get('content-length') : NaN);
@@ -158,7 +252,9 @@ export async function fetchBytesLimited(doFetch, url, maxBytes, label, { timeout
     if (resp.body && typeof resp.body.cancel === 'function') {
       try { await resp.body.cancel(); } catch (_) {}
     }
-    throw new Error(tooLargeMsg());
+    const err = new Error(tooLargeMsg());
+    err.fatal = true;
+    throw err;
   }
   if (resp.body && typeof resp.body.getReader === 'function') {
     const reader = resp.body.getReader();
@@ -173,7 +269,9 @@ export async function fetchBytesLimited(doFetch, url, maxBytes, label, { timeout
         total += chunk.byteLength;
         if (total > maxBytes) {
           try { await reader.cancel(); } catch (_) {}
-          throw new Error(tooLargeMsg());
+          const err = new Error(tooLargeMsg());
+          err.fatal = true;
+          throw err;
         }
         chunks.push(chunk);
       }
@@ -186,20 +284,89 @@ export async function fetchBytesLimited(doFetch, url, maxBytes, label, { timeout
       bytes.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    return { resp, bytes };
+    return bytes;
   }
   const bytes = new Uint8Array(await resp.arrayBuffer());
   if (bytes.length > maxBytes) {
-    throw new Error(tooLargeMsg());
+    const err = new Error(tooLargeMsg());
+    err.fatal = true;
+    throw err;
   }
-  return { resp, bytes };
+  return bytes;
 }
 
-export async function fetchRemoteCharacterPackage(rawUrl, { onProgress, fetchImpl } = {}) {
+// 远程抓取必须有超时与大小上限，并对 GitHub raw 等地址提供「直连(1s) -> jsDelivr -> gh-proxy -> ghfast」回退。
+// 若所有快速/镜像尝试均失败且首轮因 1s 响应超时放弃了直连，最后用完整超时再兜底一次直连。
+export async function fetchBytesLimited(
+  doFetch,
+  url,
+  maxBytes,
+  label,
+  {
+    timeoutMs = REMOTE_FETCH_TIMEOUT_MS,
+    fastTimeoutMs = DIRECT_FAST_TIMEOUT_MS,
+    enableFallback = true,
+    preferredRoute = null,
+    onRouteSelected = null,
+  } = {}
+) {
+  const baseCandidates = enableFallback ? githubUrlCandidates(url) : [String(url || '').trim()];
+  const candidates = orderCandidatesByRoute(baseCandidates, baseCandidates[0], preferredRoute);
+  let lastErr = null;
+  let directTimedOut = false;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const cand = candidates[i];
+    const hasMore = i + 1 < candidates.length;
+    const isFastDirect = hasMore && cand === baseCandidates[0] && fastTimeoutMs > 0 && fastTimeoutMs < timeoutMs;
+    const headerTimeout = isFastDirect ? fastTimeoutMs : timeoutMs;
+    try {
+      const { resp } = await fetchResponseWithHeaderTimeout(doFetch, cand, headerTimeout);
+      if (!resp.ok) {
+        const err = new Error(`HTTP ${resp.status}`);
+        // 404 为目标文件缺失（如可选闭眼图），直接结束不再空转镜像
+        if (resp.status === 404) {
+          err.fatal = true;
+          throw err;
+        }
+        throw err;
+      }
+      const bytes = await readResponseBytesLimited(resp, maxBytes, label);
+      if (typeof onRouteSelected === 'function') {
+        onRouteSelected(routeKeyForUrl(baseCandidates[0], cand), cand);
+      }
+      return { resp, bytes, url: cand };
+    } catch (err) {
+      if (err && err.fatal) throw err;
+      if (err && err.isFastTimeout && cand === baseCandidates[0]) {
+        directTimedOut = true;
+      }
+      lastErr = err;
+    }
+  }
+
+  if (directTimedOut && baseCandidates.length > 1) {
+    const { resp } = await fetchResponseWithHeaderTimeout(doFetch, baseCandidates[0], timeoutMs);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const bytes = await readResponseBytesLimited(resp, maxBytes, label);
+    if (typeof onRouteSelected === 'function') {
+      onRouteSelected('direct', baseCandidates[0]);
+    }
+    return { resp, bytes, url: baseCandidates[0] };
+  }
+
+  throw lastErr || new Error('下载失败');
+}
+
+export async function fetchRemoteCharacterPackage(rawUrl, { onProgress, fetchImpl, fastTimeoutMs = DIRECT_FAST_TIMEOUT_MS } = {}) {
   const cleanUrl = validateRemoteCharacterUrl(rawUrl);
   const doFetch = fetchImpl || fetch;
   if (typeof onProgress === 'function') onProgress('正在获取远程清单…');
-  const { resp, bytes } = await fetchBytesLimited(doFetch, cleanUrl, MAX_ZIP_BYTES, '远程角色包');
+  let preferredRoute = null;
+  const { resp, bytes } = await fetchBytesLimited(doFetch, cleanUrl, MAX_ZIP_BYTES, '远程角色包', {
+    fastTimeoutMs,
+    onRouteSelected: route => { preferredRoute = route; }
+  });
   const contentType = resp.headers && resp.headers.get ? resp.headers.get('content-type') : '';
 
   if (isZipPayload(cleanUrl, contentType, bytes)) {
@@ -251,7 +418,11 @@ export async function fetchRemoteCharacterPackage(rawUrl, { onProgress, fetchImp
       const assetUrl = new URL(rel, baseUrl).href;
       try {
         try {
-          const { bytes: buf } = await fetchBytesLimited(doFetch, assetUrl, MAX_ENTRY_BYTES, '远程素材');
+          const { bytes: buf } = await fetchBytesLimited(doFetch, assetUrl, MAX_ENTRY_BYTES, '远程素材', {
+            fastTimeoutMs,
+            preferredRoute,
+            onRouteSelected: route => { preferredRoute = route; }
+          });
           if (buf.length) rawFileMap.set(rel, buf);
         } catch (err) {
           // 404 是可选素材缺失（闭眼图等），不算失败；其余（超时/过大/HTTP）记录

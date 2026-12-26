@@ -280,13 +280,34 @@ pub fn download(app: &AppHandle, info: &UpdateInfo) -> Result<PathBuf, String> {
         return Err("更新正在下载中，请勿重复点击".into());
     }
     let _guard = DownloadGuard;
-    // 测试版资产在 GitHub 上：直连失败（网络问题/非 2xx）自动切
-    // CDN 加速地址重试；正式通道地址不在 github.com 下，只尝试直连一次。
+    // 测试版资产在 GitHub 上：直连失败或响应超过 1s 自动切加速地址重试
+    // （仓库文件优先 jsDelivr，Release 二进制/API 不被 jsDelivr 支持，回退 gh-proxy / ghfast）。
+    let candidates = download_url_candidates(&info.url);
     let mut last_err = String::new();
-    for cand_url in download_url_candidates(&info.url) {
-        match download_from(app, info, &cand_url) {
-            Ok(p) => return Ok(p),
-            Err(e) => last_err = e,
+    let mut direct_timed_out = false;
+    for (idx, cand_url) in candidates.iter().enumerate() {
+        let is_fast_direct = idx == 0 && candidates.len() > 1 && cand_url == &info.url;
+        let fast_ms = if is_fast_direct { Some(DIRECT_FAST_TIMEOUT_MS) } else { None };
+        match download_from(app, info, cand_url, fast_ms) {
+            Ok(p) => {
+                record_good_cdn(&info.url, cand_url);
+                return Ok(p);
+            }
+            Err((e, timed_out)) => {
+                if is_fast_direct && timed_out {
+                    direct_timed_out = true;
+                }
+                last_err = e;
+            }
+        }
+    }
+    if direct_timed_out && candidates.len() > 1 {
+        match download_from(app, info, &info.url, None) {
+            Ok(p) => {
+                record_good_cdn(&info.url, &info.url);
+                return Ok(p);
+            }
+            Err((e, _)) => last_err = e,
         }
     }
     // 桌面端此前只发 download-done、失败靠 invoke rejection，
@@ -339,11 +360,31 @@ fn parse_content_range_total(header_val: &str) -> Option<u64> {
     total_part.parse::<u64>().ok()
 }
 
-fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBuf, String> {
-    let client = strict_https_client(Duration::from_secs(600))?;
+fn send_with_header_timeout(
+    req: reqwest::blocking::RequestBuilder,
+    header_timeout_ms: u64,
+) -> Result<reqwest::blocking::Response, (String, bool)> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(req.send().map_err(|e| e.to_string()));
+    });
+    match rx.recv_timeout(Duration::from_millis(header_timeout_ms)) {
+        Ok(Ok(resp)) => Ok(resp),
+        Ok(Err(e)) => Err((e, false)),
+        Err(_) => Err((format!("直连响应超过 {}ms", header_timeout_ms), true)),
+    }
+}
+
+fn download_from(
+    app: &AppHandle,
+    info: &UpdateInfo,
+    url: &str,
+    fast_header_ms: Option<u64>,
+) -> Result<PathBuf, (String, bool)> {
+    let client = strict_https_client(Duration::from_secs(600)).map_err(|e| (e, false))?;
     let ext = asset_ext_from_url(&info.url);
     let dir = std::env::temp_dir().join("dazhuang-update");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| (e.to_string(), false))?;
     // version 来自远程清单，拼进文件名时只保留安全字符，防 ../ 穿越临时目录
     let safe_ver: String = info
         .version
@@ -361,7 +402,7 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
 
     let expected_sha = info.sha256.trim();
     if expected_sha.len() != 64 || !expected_sha.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err("安装包缺少有效的 SHA256 校验信息，已拒绝下载".into());
+        return Err(("安装包缺少有效的 SHA256 校验信息，已拒绝下载".into(), false));
     }
     // 断点续传：复用同版本 .part 临时文件；若已下满且校验通过直接完成
     let mut existing = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
@@ -383,7 +424,7 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
                 },
             );
             let _ = std::fs::remove_file(&path);
-            std::fs::rename(&part_path, &path).map_err(|e| e.to_string())?;
+            std::fs::rename(&part_path, &path).map_err(|e| (e.to_string(), false))?;
             return Ok(path);
         }
         let _ = std::fs::remove_file(&part_path);
@@ -394,14 +435,17 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
     if existing > 0 {
         req = req.header(reqwest::header::RANGE, format!("bytes={}-", existing));
     }
-    let mut resp = req.send().map_err(|e| e.to_string())?;
+    let mut resp = match fast_header_ms {
+        Some(ms) => send_with_header_timeout(req, ms)?,
+        None => req.send().map_err(|e| (e.to_string(), false))?,
+    };
     if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && existing > 0 {
         let _ = std::fs::remove_file(&part_path);
         existing = 0;
-        resp = client.get(url).send().map_err(|e| e.to_string())?;
+        resp = client.get(url).send().map_err(|e| (e.to_string(), false))?;
     }
     if !resp.status().is_success() {
-        return Err(format!("下载失败：{}", resp.status()));
+        return Err((format!("下载失败：{}", resp.status()), false));
     }
 
     let is_partial = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT && existing > 0;
@@ -421,9 +465,9 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
             .create(true)
             .append(true)
             .open(&part_path)
-            .map_err(|e| e.to_string())?
+            .map_err(|e| (e.to_string(), false))?
     } else {
-        std::fs::File::create(&part_path).map_err(|e| e.to_string())?
+        std::fs::File::create(&part_path).map_err(|e| (e.to_string(), false))?
     };
     if received > 0 {
         let _ = app.emit_to("panel", "update-progress", Progress { received, total });
@@ -437,7 +481,7 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
             Err(e) => {
                 // 网络中断时保留 .part 文件，便于切镜像或再次点击时断点续传
                 drop(file);
-                return Err(e.to_string());
+                return Err((e.to_string(), false));
             }
         };
         if n == 0 {
@@ -446,7 +490,7 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
         if let Err(e) = file.write_all(&buf[..n]) {
             drop(file);
             let _ = std::fs::remove_file(&part_path);
-            return Err(e.to_string());
+            return Err((e.to_string(), false));
         }
         received += n as u64;
         if last_emit.elapsed() >= Duration::from_millis(100) {
@@ -458,22 +502,25 @@ fn download_from(app: &AppHandle, info: &UpdateInfo, url: &str) -> Result<PathBu
     let _ = app.emit_to("panel", "update-progress", Progress { received, total });
     if received == 0 {
         let _ = std::fs::remove_file(&part_path);
-        return Err("下载文件为空，请重试".into());
+        return Err(("下载文件为空，请重试".into(), false));
     }
     // 连接中途断开时 read 返回 0 也会走到这里：保留 .part 供下次续传
     if total > 0 && received < total {
-        return Err(format!(
-            "下载中断（已下载 {}/{} 字节），重试将自动断点续传",
-            received, total
+        return Err((
+            format!(
+                "下载中断（已下载 {}/{} 字节），重试将自动断点续传",
+                received, total
+            ),
+            false,
         ));
     }
-    let digest = sha256_file(&part_path)?;
+    let digest = sha256_file(&part_path).map_err(|e| (e, false))?;
     if !digest.eq_ignore_ascii_case(expected_sha) {
         let _ = std::fs::remove_file(&part_path);
-        return Err("安装包校验失败（SHA256 不匹配）".into());
+        return Err(("安装包校验失败（SHA256 不匹配）".into(), false));
     }
     let _ = std::fs::remove_file(&path);
-    std::fs::rename(&part_path, &path).map_err(|e| e.to_string())?;
+    std::fs::rename(&part_path, &path).map_err(|e| (e.to_string(), false))?;
     // 由 lib.rs:download_update 在记录 verified_installer_path 后用规范化长路径统一发 download-done
     Ok(path)
 }
@@ -744,9 +791,64 @@ pub fn install(app: &AppHandle, path: &str) -> Result<(), String> {
 // ============================================================================
 const BETA_REPO_API: &str =
     "https://api.github.com/repos/LOWERTOP/DeskBoy/releases?per_page=10";
-// GitHub 加速 CDN 前缀（直连失败时自动切换，顺序即优先级）
+const DIRECT_FAST_TIMEOUT_MS: u64 = 1000;
+// GitHub 加速 CDN 前缀（直连失败或响应超过 1s 时自动切换：仓库文件优先 jsDelivr，Release 二进制/API 回退 gh-proxy / ghfast）
 const BETA_CDN_PREFIXES: [&str; 2] = ["https://gh-proxy.com/", "https://ghfast.top/"];
 static LAST_GOOD_CDN: OnceLock<Mutex<Option<&'static str>>> = OnceLock::new();
+
+/// 将 GitHub 仓库文件地址转换为 jsDelivr 加速地址（Release 二进制与 REST API 不支持 jsDelivr，返回 None）
+pub fn to_jsdelivr_url(raw_url: &str) -> Option<String> {
+    let clean = raw_url.trim();
+    let after_scheme = clean.strip_prefix("https://")?;
+    let (no_hash, _) = match after_scheme.split_once('#') {
+        Some((a, b)) => (a, Some(b)),
+        None => (after_scheme, None),
+    };
+    let (host_and_path, query) = match no_hash.split_once('?') {
+        Some((hp, q)) => (hp, format!("?{q}")),
+        None => (no_hash, String::new()),
+    };
+    let (host, path) = host_and_path.split_once('/')?;
+    if path.is_empty() || path.contains("..") {
+        return None;
+    }
+    let host_low = host.to_ascii_lowercase();
+    let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let (owner, repo, ref_name, rel_parts) = if host_low == "raw.githubusercontent.com" {
+        if parts.len() >= 6 && parts[2] == "refs" && (parts[3] == "heads" || parts[3] == "tags") {
+            (parts[0], parts[1], parts[4], &parts[5..])
+        } else if parts.len() >= 4 {
+            (parts[0], parts[1], parts[2], &parts[3..])
+        } else {
+            return None;
+        }
+    } else if host_low == "github.com" {
+        if parts.len() >= 7
+            && (parts[2] == "raw" || parts[2] == "blob")
+            && parts[3] == "refs"
+            && (parts[4] == "heads" || parts[4] == "tags")
+        {
+            (parts[0], parts[1], parts[5], &parts[6..])
+        } else if parts.len() >= 5 && (parts[2] == "raw" || parts[2] == "blob") {
+            (parts[0], parts[1], parts[3], &parts[4..])
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    if rel_parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "https://cdn.jsdelivr.net/gh/{}/{}@{}/{}{}",
+        owner,
+        repo,
+        ref_name,
+        rel_parts.join("/"),
+        query
+    ))
+}
 
 #[derive(Debug, Deserialize)]
 struct GhAsset {
@@ -773,15 +875,42 @@ struct GhRelease {
     assets: Vec<GhAsset>,
 }
 
-/// 给 GitHub 直连地址生成「直连 + CDN 加速」的尝试顺序
+/// 给 GitHub 直连地址生成尝试顺序：直连 -> jsDelivr（仅仓库文件） -> gh-proxy -> ghfast
 fn beta_url_candidates(url: &str) -> Vec<String> {
     let mut v = vec![url.to_string()];
-    if url.starts_with("https://github.com/") || url.starts_with("https://api.github.com/") {
+    if let Some(jsd) = to_jsdelivr_url(url) {
+        if !v.contains(&jsd) {
+            v.push(jsd);
+        }
+    }
+    if url.starts_with("https://raw.githubusercontent.com/")
+        || url.starts_with("https://github.com/")
+        || url.starts_with("https://api.github.com/")
+    {
         for p in BETA_CDN_PREFIXES {
-            v.push(format!("{}{}", p, url));
+            let cand = format!("{}{}", p, url);
+            if !v.contains(&cand) {
+                v.push(cand);
+            }
         }
     }
     v
+}
+
+fn record_good_cdn(original_url: &str, matched_url: &str) {
+    let matched_cdn = if matched_url == original_url {
+        None
+    } else if matched_url.starts_with("https://cdn.jsdelivr.net/gh/") {
+        Some("jsdelivr")
+    } else {
+        BETA_CDN_PREFIXES
+            .iter()
+            .copied()
+            .find(|p| matched_url.starts_with(p))
+    };
+    if let Ok(mut slot) = LAST_GOOD_CDN.get_or_init(|| Mutex::new(None)).lock() {
+        *slot = matched_cdn;
+    }
 }
 
 fn download_url_candidates(url: &str) -> Vec<String> {
@@ -793,10 +922,19 @@ fn download_url_candidates(url: &str) -> Vec<String> {
     let Some(pref) = preferred else {
         return base;
     };
-    if !(url.starts_with("https://github.com/") || url.starts_with("https://api.github.com/")) {
+    let pref_url = if pref == "jsdelivr" {
+        match to_jsdelivr_url(url) {
+            Some(u) => u,
+            None => return base,
+        }
+    } else if url.starts_with("https://raw.githubusercontent.com/")
+        || url.starts_with("https://github.com/")
+        || url.starts_with("https://api.github.com/")
+    {
+        format!("{}{}", pref, url)
+    } else {
         return base;
-    }
-    let pref_url = format!("{}{}", pref, url);
+    };
     let mut out = vec![pref_url.clone()];
     for u in base {
         if u != pref_url {
@@ -860,24 +998,46 @@ fn valid_beta_asset(asset: &GhAsset) -> Option<String> {
 }
 
 /// 检查测试版更新：取 LOWERTOP/DeskBoy Releases 列表最新一条
-/// （含预发行版，故不用 /releases/latest）。直连失败自动切 CDN。
+/// （含预发行版，故不用 /releases/latest）。直连失败或响应超过 1s 自动切加速节点。
 pub fn check_beta(current: &str) -> Result<Option<UpdateInfo>, String> {
-    let client = strict_https_client(Duration::from_secs(15))?;
+    let normal_client = strict_https_client(Duration::from_secs(15))?;
+    let fast_client = strict_https_client(Duration::from_millis(DIRECT_FAST_TIMEOUT_MS))?;
+    let candidates = beta_url_candidates(BETA_REPO_API);
     let mut last_err = String::new();
     let mut releases: Option<Vec<GhRelease>> = None;
-    for url in beta_url_candidates(BETA_REPO_API) {
-        match client.get(&url).send() {
+    let mut direct_timed_out = false;
+    for (idx, url) in candidates.iter().enumerate() {
+        let is_fast_direct = idx == 0 && candidates.len() > 1 && url == BETA_REPO_API;
+        let client = if is_fast_direct { &fast_client } else { &normal_client };
+        match client.get(url).send() {
             Ok(resp) if resp.status().is_success() => match resp.json::<Vec<GhRelease>>() {
                 Ok(r) => {
-                    let matched_cdn = BETA_CDN_PREFIXES
-                        .iter()
-                        .copied()
-                        .find(|p| url.starts_with(p));
-                    if let Ok(mut slot) = LAST_GOOD_CDN.get_or_init(|| Mutex::new(None)).lock() {
-                        *slot = matched_cdn;
-                    }
+                    record_good_cdn(BETA_REPO_API, url);
                     releases = Some(r);
                     break;
+                }
+                Err(e) => {
+                    if is_fast_direct && e.is_timeout() {
+                        direct_timed_out = true;
+                    }
+                    last_err = e.to_string();
+                }
+            },
+            Ok(resp) => last_err = format!("服务器返回 {}", resp.status()),
+            Err(e) => {
+                if is_fast_direct && e.is_timeout() {
+                    direct_timed_out = true;
+                }
+                last_err = e.to_string();
+            }
+        }
+    }
+    if releases.is_none() && direct_timed_out && candidates.len() > 1 {
+        match normal_client.get(BETA_REPO_API).send() {
+            Ok(resp) if resp.status().is_success() => match resp.json::<Vec<GhRelease>>() {
+                Ok(r) => {
+                    record_good_cdn(BETA_REPO_API, BETA_REPO_API);
+                    releases = Some(r);
                 }
                 Err(e) => last_err = e.to_string(),
             },
