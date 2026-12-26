@@ -1214,6 +1214,7 @@ export async function onPanelCmd(p) {
         if (petChanged('follow') && S.cfg.pet.follow && bridge.isDesktop()) {
           S._dockSent = -1;
           syncDockTarget();
+          // 设置面板在前台时 request_seat() 会将自身过滤成任务栏；留待用户切到目标窗口再吸附
           if (!S.panelOpen && !S.dragging && !S.phys && !S.snapHold) bridge.requestSeat();
         }
       } finally {

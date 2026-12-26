@@ -4,6 +4,8 @@ import { EYE_FIXED_BY_SKIN, MICRO_MOTION_BY_SKIN } from '../config.js';
 import { normalizeManifest, resolveAssetUrls, fallbackEffectiveRefH } from '../character.js';
 import { canvasToPngBytes } from '../matting.js';
 import { CS, MAX_HISTORY, allocateUniqueCharMeta, assetKey, clamp, editedAssets, effectiveFrameParams, frameMatteMap, isBuiltinDazhuang, isReservedId, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, sessionChars, setToast , $ } from './state.js';
+import { MAX_ENTRY_BYTES } from '../shared/zip.js';
+import { fetchBytesLimited } from '../shared/remote_import.js';
 import { applyMatteToFrame, assetRootFor, blobUrlFromBytes, canvasToRuntimeProxyBytes, getActionMedia, syncMatteControlsUI } from './media.js';
 import { computeEditorView, drawEditor, drawPreviews } from './renderer.js';
 import { renderActionList, renderSourceSelectors, selectAction, syncInputs } from './actions_ui.js';
@@ -422,9 +424,9 @@ export async function saveAllChanges({ manual = false, silent = false } = {}) {
               });
               for (const u of urls) {
                 try {
-                  const resp = await fetch(u);
-                  if (resp.ok) {
-                    await bridge.saveCharacterAsset(CS.curSpec.id, diskRel, new Uint8Array(await resp.arrayBuffer()), false);
+                  const { bytes } = await fetchBytesLimited(fetch, u, MAX_ENTRY_BYTES, '素材', { timeoutMs: 30000 });
+                  if (bytes.length) {
+                    await bridge.saveCharacterAsset(CS.curSpec.id, diskRel, bytes, false);
                     uploadedRels.add(diskRel);
                     return;
                   }

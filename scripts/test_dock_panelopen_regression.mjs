@@ -26,7 +26,7 @@ const followSyncIdx = main.indexOf("if (petChanged('follow') && S.cfg.pet.follow
 const persistIdx = main.indexOf('await persist();', main.indexOf("case 'apply':"));
 ok(followSyncIdx > persistIdx && persistIdx > 0,
   'follow 开启后必须在 await persist() 完成（Rust follow_on 已更新）后再重同步 dock 目标');
-const followBlock = main.slice(followSyncIdx, followSyncIdx + 240);
+const followBlock = main.slice(followSyncIdx, followSyncIdx + 360);
 ok(followBlock.includes('S._dockSent = -1;') && followBlock.includes('syncDockTarget();'),
   'follow 开启后清除 _dockSent 缓存并立即调用 syncDockTarget()');
 ok(followBlock.includes('!S.panelOpen && !S.dragging && !S.phys && !S.snapHold'),

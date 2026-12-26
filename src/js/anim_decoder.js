@@ -192,8 +192,40 @@ export async function loadMediaFrames(urls, hintName = '', opts = {}) {
         }
         if (resp.ok) {
           const cl = Number(resp.headers.get('content-length') || 0);
-          if (cl > MAX_BLOB_BYTES) continue;
-          const blob = await resp.blob();
+          if (cl > MAX_BLOB_BYTES) {
+            if (resp.body && typeof resp.body.cancel === 'function') {
+              try { await resp.body.cancel(); } catch (_) {}
+            }
+            continue;
+          }
+          let blob = null;
+          if (resp.body && typeof resp.body.getReader === 'function') {
+            const reader = resp.body.getReader();
+            const chunks = [];
+            let total = 0;
+            let tooLarge = false;
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (!value || !value.byteLength) continue;
+                total += value.byteLength;
+                if (total > MAX_BLOB_BYTES) {
+                  tooLarge = true;
+                  try { await reader.cancel(); } catch (_) {}
+                  break;
+                }
+                chunks.push(value);
+              }
+            } finally {
+              try { reader.releaseLock(); } catch (_) {}
+            }
+            if (tooLarge) continue;
+            blob = new Blob(chunks, { type: animMime });
+          } else {
+            blob = await resp.blob();
+            if (blob.size > MAX_BLOB_BYTES) continue;
+          }
           const decoded = await decodeBlobMedia(blob, hintName || url);
           if (decoded) {
             return { ...decoded, url };

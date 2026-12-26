@@ -2619,11 +2619,13 @@ test('Dev.58 回归：安卓端仅保留 ZIP 导入、URL 安全提示与异构 
 
   const ioSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/io.js'), 'utf8');
   const urlFnStart = ioSrc.indexOf('export async function loadFromRemoteUrl(');
-  const urlFnHead = ioSrc.slice(urlFnStart, urlFnStart + 260);
-  assert.ok(urlFnHead.includes('bridge.isAndroid && bridge.isAndroid()'),
-    'loadFromRemoteUrl 必须在发起网络请求前提前拦截安卓端');
+  const urlFnHead = ioSrc.slice(urlFnStart, urlFnStart + 1000);
+  assert.ok(urlFnHead.includes('openConfirmDialog'),
+    'loadFromRemoteUrl 遇到不安全/私网 URL 时必须弹窗确认');
   assert.ok(ioSrc.includes("if ($('btnPickDir')) $('btnPickDir').hidden = true;"),
-    '安卓端角色助手应隐藏文件夹与在线 URL 导入入口');
+    '安卓端角色助手应隐藏文件夹导入入口');
+  assert.ok(!ioSrc.includes("$('btnLoadUrl').hidden = true"),
+    '安卓端角色助手不再隐藏在线 URL 导入入口（与外观页策略对齐）');
 
   const ri = await import('../src/js/shared/remote_import.js');
   const safe = ri.inspectRemoteCharacterUrl('https://example.com/a/character.json');
@@ -2654,4 +2656,78 @@ test('Dev.58 回归：安卓端仅保留 ZIP 导入、URL 安全提示与异构 
   assert.equal((libRs.match(/\.unwrap\(\)/g) || []).length, 0, 'src-tauri/src/lib.rs 不应引入 .unwrap()');
   assert.ok(libRs.includes('let origin_mon = all_mons') && libRs.includes('sx >= m.x && sx < m.x + m.w'),
     'open_panel 必须先按物理左上角匹配所在显示器再计算中心点');
+});
+
+test('Dev.68 回归：安卓 URL 导入一致性、confirmModal onCancel/ESC、follow 守卫与全链路流式下载上限', async () => {
+  const ioSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/io.js'), 'utf8');
+  const lookSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_look.js'), 'utf8');
+  const histSrc = fs.readFileSync(path.join(root, 'src/js/calibrator/history.js'), 'utf8');
+  const decSrc = fs.readFileSync(path.join(root, 'src/js/anim_decoder.js'), 'utf8');
+  const petMainSrc = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
+
+  assert.ok(lookSrc.includes('id="btn-imp-url"') && !ioSrc.includes("$('btnLoadUrl').hidden = true"),
+    '外观页与角色助手安卓端 URL 导入策略必须一致');
+  assert.ok(ioSrc.includes('export function openConfirmDialog({ title, html, onConfirm, onCancel })')
+    && ioSrc.includes("if (e.key === 'Escape')"),
+    'openConfirmDialog 应统一支持 onCancel 与 ESC 关闭');
+  assert.ok(ioSrc.includes('openConfirmDialog') && ioSrc.includes('安全提示：确认继续导入')
+    && ioSrc.includes('onCancel: () => done(false)'),
+    '角色助手不安全 URL 提示应复用 openConfirmDialog 的 onConfirm/onCancel');
+  assert.ok(ioSrc.includes("if ($('btnPickDir')) $('btnPickDir').hidden = true;"),
+    '安卓端角色助手仍须隐藏文件夹导入入口');
+  assert.ok(ioSrc.includes('fetchBytesLimited(fetch, u, MAX_ENTRY_BYTES, \'素材\', { timeoutMs: 15000 })'),
+    'calibrator/io.js 导出抓图应复用流式大小上限');
+  assert.ok(histSrc.includes('fetchBytesLimited(fetch, u, MAX_ENTRY_BYTES, \'素材\', { timeoutMs: 30000 })'),
+    'calibrator/history.js 保存抓图应复用超时与流式大小上限');
+  assert.ok(decSrc.includes('resp.body.getReader()') && decSrc.includes('blob.size > MAX_BLOB_BYTES'),
+    'anim_decoder.js 动图抓取应流式限流并在回退分支复核 blob.size');
+  assert.ok(petMainSrc.includes('if (!S.panelOpen && !S.dragging && !S.phys && !S.snapHold) bridge.requestSeat();'),
+    '桌面端面板在前台开启 follow 时保留 !S.panelOpen，避免 request_seat() 将面板误判为任务栏');
+
+  const ri = await import('../src/js/shared/remote_import.js');
+  let cancelled = false;
+  let released = false;
+  const mockChunks = [new Uint8Array(0), new Uint8Array(60), new Uint8Array(60)];
+  let idx = 0;
+  const fakeStreamResp = {
+    ok: true,
+    headers: { get: () => null },
+    body: {
+      getReader: () => ({
+        async read() {
+          if (idx >= mockChunks.length) return { done: true, value: undefined };
+          return { done: false, value: mockChunks[idx++] };
+        },
+        async cancel() { cancelled = true; },
+        releaseLock() { released = true; }
+      })
+    }
+  };
+  await assert.rejects(
+    () => ri.fetchBytesLimited(async () => fakeStreamResp, 'https://example.com/big.zip', 100, '远程角色包'),
+    /过大/
+  );
+  assert.equal(cancelled, true, '流式响应超限时必须立即调用 reader.cancel()');
+  assert.equal(released, true, '流式响应结束或异常时必须释放 reader 锁');
+
+  let headerCancelled = false;
+  const fakeOversizeHeaderResp = {
+    ok: true,
+    headers: { get: k => (k.toLowerCase() === 'content-length' ? '500' : null) },
+    body: { async cancel() { headerCancelled = true; } }
+  };
+  await assert.rejects(
+    () => ri.fetchBytesLimited(async () => fakeOversizeHeaderResp, 'https://example.com/big2.zip', 100, '远程角色包'),
+    /过大/
+  );
+  assert.equal(headerCancelled, true, 'content-length 超限时必须取消响应体');
+
+  const fallbackResp = {
+    ok: true,
+    headers: { get: () => null },
+    body: null,
+    async arrayBuffer() { return new Uint8Array([1, 2, 3, 4]).buffer; }
+  };
+  const fb = await ri.fetchBytesLimited(async () => fallbackResp, 'https://example.com/ok.zip', 100, '远程角色包');
+  assert.equal(fb.bytes.length, 4, '无 getReader() 时应安全回退 arrayBuffer()');
 });

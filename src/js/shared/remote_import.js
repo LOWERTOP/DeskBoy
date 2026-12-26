@@ -146,19 +146,51 @@ const REMOTE_FETCH_TIMEOUT_MS = 60000;
 // 远程抓取必须有超时与大小上限：此前无 signal 时服务器挂起会让导入按钮
 // 永久禁用，arrayBuffer 无上限时超大响应在 parseZipBlob 的 256MB 检查
 // 之前就已整包进内存。content-length 可用时先拒，下载后再复核实际字节。
-async function fetchBytesLimited(doFetch, url, maxBytes, label) {
+export async function fetchBytesLimited(doFetch, url, maxBytes, label, { timeoutMs = REMOTE_FETCH_TIMEOUT_MS } = {}) {
   const signal = (typeof AbortSignal !== 'undefined' && AbortSignal.timeout)
-    ? AbortSignal.timeout(REMOTE_FETCH_TIMEOUT_MS) : undefined;
+    ? AbortSignal.timeout(timeoutMs) : undefined;
   const resp = await doFetch(url, signal ? { signal } : undefined);
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const tooLargeMsg = () => `${label}过大（上限 ${Math.round(maxBytes / (1024 * 1024))}MB）`;
   const declared = Number(resp.headers && resp.headers.get
     ? resp.headers.get('content-length') : NaN);
   if (Number.isFinite(declared) && declared > maxBytes) {
-    throw new Error(`${label}过大（上限 ${Math.round(maxBytes / (1024 * 1024))}MB）`);
+    if (resp.body && typeof resp.body.cancel === 'function') {
+      try { await resp.body.cancel(); } catch (_) {}
+    }
+    throw new Error(tooLargeMsg());
+  }
+  if (resp.body && typeof resp.body.getReader === 'function') {
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || !value.byteLength) continue;
+        const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+        total += chunk.byteLength;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch (_) {}
+          throw new Error(tooLargeMsg());
+        }
+        chunks.push(chunk);
+      }
+    } finally {
+      try { reader.releaseLock(); } catch (_) {}
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return { resp, bytes };
   }
   const bytes = new Uint8Array(await resp.arrayBuffer());
   if (bytes.length > maxBytes) {
-    throw new Error(`${label}过大（上限 ${Math.round(maxBytes / (1024 * 1024))}MB）`);
+    throw new Error(tooLargeMsg());
   }
   return { resp, bytes };
 }

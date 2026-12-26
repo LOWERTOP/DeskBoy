@@ -4,25 +4,46 @@ export { rewriteManifestExportPaths };
 import { bridge } from '../bridge.js';
 import { BUILTIN_DAZHUANG, normalizeManifest, resolveAssetUrls } from '../character.js';
 import { sourceToCanvas, buildZipBlob } from '../matting.js';
-import { parseZipBlob } from '../shared/zip.js';
+import { parseZipBlob, MAX_ENTRY_BYTES } from '../shared/zip.js';
 import { CS, GITHUB_ASSETS_BASE, assetKey, buildUniqueVariantId, collectUsedCharNames, editedAssets, effectiveFrameFile, effectiveGrabPoint, effectiveProjectile, ensureWritableFrameParams, escHtml, frameKey, frameMatteMap, getVariantObj, isReservedName, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, sessionChars, setToast, setWritableGrabPoint , $, readRawBytes } from './state.js';
 import { buildSpecFromVirtualFiles } from './importer.js';
 import { STATIC_COMPRESSIBLE_EXT_RE, assetRootFor, canvasToRuntimeProxyBytes, ensureWebpExt, getActionMedia, isWebpBytes, isAnimatedWebpBytes, transcodeBytesToWebp } from './media.js';
 import { buildExportManifest, canAutoSaveNow, isDirty, markDirtyAndScheduleAutoSave, performRedo, performUndo, saveAllChanges, syncCanvasInputs, updateExportBox, updateSaveUI } from './history.js';
-import { inspectRemoteCharacterUrl, fetchRemoteCharacterPackage, installRemoteCharacterPackage } from '../shared/remote_import.js';
+import { inspectRemoteCharacterUrl, fetchBytesLimited, fetchRemoteCharacterPackage, installRemoteCharacterPackage } from '../shared/remote_import.js';
 import { loadCharacterSpec, scheduleDraw } from './renderer.js';
 import { canModifyCurCharMeta, refreshListRow, renderActionList, renderSourceSelectors, selectAction, syncInputs } from './actions_ui.js';
 import { appendPickedImageFiles, deleteSelectedBox } from './main.js';
 import { getSelectedBoxOBB, syncMicroInputs, writeBoxOBB } from './geometry.js';
 
-export function openConfirmDialog({ title, html, onConfirm }) {
+export function openConfirmDialog({ title, html, onConfirm, onCancel }) {
   $('confirmTitle').textContent = title || '确认操作';
   $('confirmMsg').innerHTML = html || '';
   $('confirmModal').hidden = false;
-  const close = () => { $('confirmModal').hidden = true; };
-  $('btnConfirmCancel').onclick = close;
-  $('btnConfirmCloseX').onclick = close;
-  $('confirmModal').onclick = e => { if (e.target === $('confirmModal')) close(); };
+  let closed = false;
+  const onKeyDown = e => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      cancel();
+    }
+  };
+  const canListenKey = typeof document !== 'undefined'
+    && typeof document.addEventListener === 'function'
+    && typeof document.removeEventListener === 'function';
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    if (canListenKey) document.removeEventListener('keydown', onKeyDown);
+    $('confirmModal').hidden = true;
+  };
+  const cancel = () => {
+    if (closed) return;
+    close();
+    if (onCancel) onCancel();
+  };
+  if (canListenKey) document.addEventListener('keydown', onKeyDown);
+  $('btnConfirmCancel').onclick = cancel;
+  $('btnConfirmCloseX').onclick = cancel;
+  $('confirmModal').onclick = e => { if (e.target === $('confirmModal')) cancel(); };
   $('btnConfirmOk').onclick = async () => {
     close();
     if (onConfirm) await onConfirm();
@@ -545,13 +566,11 @@ async function loadNativeImportedCharacter(entry) {
 
 if (bridge.isAndroid && bridge.isAndroid()) {
   if ($('btnPickDir')) $('btnPickDir').hidden = true;
-  if ($('btnLoadUrl')) $('btnLoadUrl').hidden = true;
-  if ($('remoteUrl')) $('remoteUrl').hidden = true;
 }
 
 $('btnPickDir').onclick = async () => {
   if (bridge.isAndroid && bridge.isAndroid()) {
-    setToast('安卓端仅支持导入 ZIP 角色包', true);
+    setToast('安卓端不支持导入文件夹，请使用 ZIP 或 URL 导入', true);
     return;
   }
   if (bridge.isDesktop()) {
@@ -568,7 +587,7 @@ $('btnPickDir').onclick = async () => {
 $('inDir').onchange = async e => {
   if (bridge.isAndroid && bridge.isAndroid()) {
     e.target.value = '';
-    setToast('安卓端仅支持导入 ZIP 角色包', true);
+    setToast('安卓端不支持导入文件夹，请使用 ZIP 或 URL 导入', true);
     return;
   }
   const files = Array.from(e.target.files || []);
@@ -655,10 +674,6 @@ wrap.addEventListener('drop', async e => {
 });
 
 export async function loadFromRemoteUrl(url) {
-  if (bridge.isAndroid && bridge.isAndroid()) {
-    setToast('安卓端仅支持导入 ZIP 角色包，请使用「导入 ZIP」', true);
-    return;
-  }
   let info;
   try {
     info = inspectRemoteCharacterUrl(url);
@@ -667,7 +682,19 @@ export async function loadFromRemoteUrl(url) {
     return;
   }
   if (info.warnings.length) {
-    setToast(`提示：${info.warnings.join('、')}，继续加载`);
+    const confirmed = await new Promise(resolve => {
+      let settled = false;
+      const done = v => { if (!settled) { settled = true; resolve(v); } };
+      openConfirmDialog({
+        title: '安全提示：确认继续导入',
+        html: `<p style="margin:0 0 8px;font-size:13px">检测到该地址存在以下风险：</p>
+          <ul style="margin:0 0 8px;padding-left:18px">${info.warnings.map(w => `<li><b>${escHtml(w)}</b></li>`).join('')}</ul>
+          <div style="font-size:12px;opacity:.8;word-break:break-all">${escHtml(info.url)}</div>`,
+        onConfirm: () => done(true),
+        onCancel: () => done(false)
+      });
+    });
+    if (!confirmed) return;
   }
   const clean = info.url;
   const btn = $('btnLoadUrl');
@@ -684,7 +711,7 @@ export async function loadFromRemoteUrl(url) {
     spec.rawFileMap = pkg.rawFileMap;
     spec.sourceUrl = clean;
 
-    if (bridge.isDesktop && bridge.isDesktop() && typeof bridge.saveCharacterAsset === 'function') {
+    if (typeof bridge.saveCharacterAsset === 'function' && ((bridge.isDesktop && bridge.isDesktop()) || (bridge.isAndroid && bridge.isAndroid()))) {
       await registry.refresh();
       const existingIds = new Set(registry.list().map(c => c.id));
       const installed = await installRemoteCharacterPackage(pkg, {
@@ -1035,12 +1062,8 @@ $('btnExportZip').onclick = async () => {
       for (const u of urls) {
         try {
           if (/^https?:\/\/(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|localhost|\[::1\])/i.test(u)) continue;
-          const resp = await fetch(u, { signal: AbortSignal.timeout(15000) });
-          if (resp.ok) {
-            const buf = await resp.arrayBuffer();
-            if (buf.byteLength > 64 * 1024 * 1024) continue;
-            if (await addExportEntry(zipPath, new Uint8Array(buf), null, [diskRel])) return;
-          }
+          const { bytes } = await fetchBytesLimited(fetch, u, MAX_ENTRY_BYTES, '素材', { timeoutMs: 15000 });
+          if (bytes.length && await addExportEntry(zipPath, bytes, null, [diskRel])) return;
         } catch (_) {}
       }
       if (canvasFallback) {
