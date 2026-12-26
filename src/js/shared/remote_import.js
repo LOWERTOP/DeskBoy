@@ -21,6 +21,36 @@ function isLocalOrPrivateHost(hostname) {
   return false;
 }
 
+/**
+ * 判断 URL 是否应走原生内置代理（排除 Tauri/Android WebView 虚拟协议域名与本机回环）。
+ * 例如 Windows 的 http://petchar.localhost、http://tauri.localhost、http://petshot.localhost
+ * 与 Android 的 https://appassets.androidplatform.net/petchar 必须由 WebView 自行拦截加载，
+ * 交给 reqwest/OkHttp 只会请求失败并导致本地角色热更新失败。
+ */
+export function isRemoteProxyUrl(rawUrl) {
+  const clean = String(rawUrl || '').trim();
+  if (!/^https?:\/\//i.test(clean)) return false;
+  let parsed;
+  try {
+    parsed = new URL(clean);
+  } catch (_) {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  try {
+    if (typeof location !== 'undefined' && location && location.origin && location.origin !== 'null'
+      && parsed.origin === location.origin) {
+      return false;
+    }
+  } catch (_) { /* 忽略 */ }
+  const h = String(parsed.hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return false;
+  if (h === 'localhost' || h.endsWith('.localhost')) return false;
+  if (h === '127.0.0.1' || h === '0.0.0.0' || h === '::1') return false;
+  if (h === 'appassets.androidplatform.net') return false;
+  return true;
+}
+
 export function validateRemoteCharacterUrl(rawUrl) {
   const clean = String(rawUrl || '').trim();
   if (!clean) throw new Error('请输入在线角色 URL（支持 character.json 或 .zip/.deskboy）');

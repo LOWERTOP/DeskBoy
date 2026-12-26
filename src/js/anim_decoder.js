@@ -1,5 +1,5 @@
 // 动图与静图统一加载器：支持 PNG / JPG / 静态 WebP 以及动态 GIF / WebP 多帧解码
-import { githubUrlCandidates } from './shared/remote_import.js';
+import { githubUrlCandidates, isRemoteProxyUrl } from './shared/remote_import.js';
 
 const ANIM_EXT_MIME = {
   gif: 'image/gif',
@@ -179,7 +179,7 @@ export async function loadMediaFrames(urls, hintName = '', opts = {}) {
     const animMime = ANIM_EXT_MIME[ext];
     // 远程 http(s) 图片（含 GitHub 在线示例）：优先走内置代理（pet.ini），
     // 官方源故障时才按 jsDelivr -> gh-proxy -> ghfast 回退，避免 WebView 绕过代理导致皮肤加载失败
-    if (/^https?:\/\//i.test(url) && typeof globalThis !== 'undefined' && typeof globalThis.__deskboyProxyFetch === 'function') {
+    if (isRemoteProxyUrl(url) && typeof globalThis !== 'undefined' && typeof globalThis.__deskboyProxyFetch === 'function') {
       const cands = githubUrlCandidates(url);
       let loadedViaProxy = false;
       for (const cand of cands) {

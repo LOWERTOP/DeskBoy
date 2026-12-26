@@ -1,4 +1,5 @@
 // 平台桥：桌面端走 Tauri 命令，安卓走原生悬浮窗桥，浏览器用于开发预览
+import { isRemoteProxyUrl } from './shared/remote_import.js';
 const TAURI = window.__TAURI__;
 // 惰性计算：原生 JS bridge 可能在 WebView 就绪后才注入，
 // 如果模块加载时 PetBridge 还没注入（例如面板动态加载、
@@ -806,7 +807,7 @@ export const bridge = {
 
   fetchWithProxy(url, opts = {}) {
     const clean = String(url || '').trim();
-    if (/^https?:\/\//i.test(clean) && (hasTauri || (hasAndroid && window.PetBridge && window.PetBridge.proxyFetch))) {
+    if (isRemoteProxyUrl(clean) && (hasTauri || (hasAndroid && window.PetBridge && window.PetBridge.proxyFetch))) {
       return this.proxyFetch(clean, opts);
     }
     return fetch(clean, opts);
@@ -822,7 +823,7 @@ export const bridge = {
 
 if (typeof globalThis !== 'undefined') {
   globalThis.__deskboyProxyFetch = (url, opts) => {
-    if (/^https?:\/\//i.test(String(url || '').trim())
+    if (isRemoteProxyUrl(url)
       && (hasTauri || (hasAndroid && window.PetBridge && window.PetBridge.proxyFetch))) {
       return bridge.proxyFetch(url, opts);
     }

@@ -11,6 +11,7 @@ const {
   githubUrlCandidates,
   fetchBytesLimited,
   fetchRemoteCharacterPackage,
+  isRemoteProxyUrl,
 } = await import('../src/js/shared/remote_import.js');
 
 let n = 0;
@@ -247,5 +248,34 @@ ok(bridgeJs.includes('async proxyFetch(') && bridgeJs.includes('globalThis.__des
   'bridge.js 应提供 proxyFetch 并挂载全局代理抓取入口');
 ok(animDec.includes('globalThis.__deskboyProxyFetch') && animDec.includes('githubUrlCandidates(url)'),
   'anim_decoder.js 应支持远程 GitHub 图片走内置代理并故障回退 CDN');
+ok(animDec.includes('isRemoteProxyUrl(url)'),
+  'anim_decoder.js 必须用 isRemoteProxyUrl 排除本地虚拟协议');
+ok(bridgeJs.includes('isRemoteProxyUrl(clean)') && bridgeJs.includes('isRemoteProxyUrl(url)'),
+  'bridge.js 必须用 isRemoteProxyUrl 排除本地虚拟协议');
+
+// 10. 本地虚拟协议 / 回环地址不得走内置代理（Dev.70 热更新失败回归）
+eq(isRemoteProxyUrl('http://petchar.localhost/mychar/idle/0.png'), false, 'petchar.localhost 不应走代理');
+eq(isRemoteProxyUrl('https://petchar.localhost/mychar/idle/0.png'), false, 'https petchar.localhost 不应走代理');
+eq(isRemoteProxyUrl('http://tauri.localhost/assets/a.png'), false, 'tauri.localhost 不应走代理');
+eq(isRemoteProxyUrl('http://petshot.localhost/shot.png'), false, 'petshot.localhost 不应走代理');
+eq(isRemoteProxyUrl('http://asset.localhost/a.png'), false, 'asset.localhost 不应走代理');
+eq(isRemoteProxyUrl('https://appassets.androidplatform.net/petchar/mychar/0.png'), false, 'Android appassets 不应走代理');
+eq(isRemoteProxyUrl('http://localhost:1420/index.html'), false, 'localhost 不应走代理');
+eq(isRemoteProxyUrl('http://127.0.0.1:8080/a.png'), false, '127.0.0.1 不应走代理');
+eq(isRemoteProxyUrl('http://[::1]:8080/a.png'), false, '[::1] 不应走代理');
+eq(isRemoteProxyUrl('file:///tmp/a.png'), false, 'file:// 不应走代理');
+eq(isRemoteProxyUrl('data:image/png;base64,AAA='), false, 'data: 不应走代理');
+eq(isRemoteProxyUrl('blob:http://tauri.localhost/abc'), false, 'blob: 不应走代理');
+eq(isRemoteProxyUrl('https://raw.githubusercontent.com/LOWERTOP/DeskBoy/main/a.png'), true, 'GitHub raw 应走内置代理');
+eq(isRemoteProxyUrl('https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/a.png'), true, 'jsDelivr 应走内置代理');
+
+// 11. 热更新失败时回滚 charSpec/cfg/loopState/dwellUntil，避免拖拽/落地无法恢复
+const petMainJs = read('src/js/pet/main.js');
+ok(
+  petMainJs.includes('if (prevCharSpec) S.charSpec = prevCharSpec;')
+  && petMainJs.includes('if (prevCfg) S.cfg = prevCfg;')
+  && petMainJs.includes('engine.setLoop(prevLoopState.loop, prevLoopState.order, prevLoopState.seq,'),
+  'pet/main.js 热更新失败时必须回滚 S.charSpec、S.cfg 与动作循环状态'
+);
 
 console.log(`test_github_mirror_fallback: ${n} assertions passed`);

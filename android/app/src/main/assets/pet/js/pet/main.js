@@ -337,6 +337,21 @@ function waitViewportMatch(targetCssW, targetCssH, sizeChanged, timeoutMs = 140)
 }
 
 export async function applyConfig(cfg, initial) {
+  const prevCharSpec = S.charSpec;
+  const prevCfg = S.cfg;
+  const prevDwellUntil = engine.dwellUntil;
+  const prevLoopState = {
+    loop: Array.isArray(engine.loopOrder) ? engine.loopOrder.slice() : [],
+    order: Array.isArray(engine.actionOrder) ? engine.actionOrder.slice() : [],
+    seq: !!engine.seqMode,
+    dur: engine.actionDurOverrides ? { ...engine.actionDurOverrides } : {},
+    dwell: engine.actionDwellOverrides ? { ...engine.actionDwellOverrides } : {},
+    weight: engine.actionWeightOverrides ? { ...engine.actionWeightOverrides } : {},
+    switchMin: engine.globalSwitchMin,
+    switchMax: engine.globalSwitchMax,
+    frameSpeed: engine.frameSpeed,
+    signPhrases: Array.isArray(engine.signPhrases) ? engine.signPhrases.slice() : [],
+  };
   const pet = cfg.pet;
   const charSpec = registry.get(pet.character || 'dazhuang');
   S.charSpec = charSpec;
@@ -466,6 +481,21 @@ export async function applyConfig(cfg, initial) {
     } catch (err) {
       log('reloadCharacter failed: ' + (err && (err.stack || err.message || err)));
       if (!firstLoad && engine.actionFrames.size > 0) {
+        if (prevCharSpec) S.charSpec = prevCharSpec;
+        if (prevCfg) S.cfg = prevCfg;
+        engine.setLoop(prevLoopState.loop, prevLoopState.order, prevLoopState.seq, {
+          dur: prevLoopState.dur,
+          dwell: prevLoopState.dwell,
+          weight: prevLoopState.weight,
+          switchMin: prevLoopState.switchMin,
+          switchMax: prevLoopState.switchMax,
+          frameSpeed: prevLoopState.frameSpeed,
+          signPhrases: prevLoopState.signPhrases,
+        });
+        const tFb = now();
+        engine.dwellUntil = (Number.isFinite(prevDwellUntil) && prevDwellUntil < tFb + 3600)
+          ? Math.max(tFb + 2.0, prevDwellUntil)
+          : tFb + 2.5;
         engine.setOSD('info', '热更新加载失败，已保留当前形象', 0, 2.5);
       } else if (charSpec.id !== 'dazhuang') {
         try {
