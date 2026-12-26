@@ -1,12 +1,12 @@
 <div align="center">
-  <img src="scripts/icon.png" alt="DeskBoy 大壮桌宠图标" width="112" />
+  <img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/scripts/icon.png" alt="DeskBoy 大壮桌宠图标" width="112" />
   <h1>DeskBoy · 大壮桌宠</h1>
   <p><strong>基于 <code>dazhuang-pet/dazhuang</code> 的协作开发仓库</strong></p>
   <p>
     <a href="https://github.com/LOWERTOP/DeskBoy/releases"><img src="https://img.shields.io/github/v/release/LOWERTOP/DeskBoy?include_prereleases&sort=date&label=Dev%20Release&color=7c3aed&style=flat-square" alt="Dev Release" /></a>
     <a href="https://github.com/dazhuang-pet/dazhuang"><img src="https://img.shields.io/badge/Upstream-dazhuang--pet%2Fdazhuang-2563eb?style=flat-square" alt="Upstream dazhuang-pet/dazhuang" /></a>
     <img src="https://img.shields.io/badge/Framework-Tauri%202%20%2B%20Rust-f59e0b?style=flat-square" alt="Tauri 2 + Rust" />
-    <img src="https://img.shields.io/badge/CI-Windows%20%7C%20Android%20(macOS%20%E8%A7%81%E6%AD%A3%E5%BC%8F%E7%89%88)-10b981?style=flat-square" alt="CI Platforms" />
+    <img src="https://img.shields.io/badge/Release-Windows%20%E4%B8%89%E4%BB%B6-10b981?style=flat-square" alt="Windows 三件发布" />
     <img src="https://img.shields.io/badge/Config-pet.ini-64748b?style=flat-square" alt="单文件配置 pet.ini" />
   </p>
   <p>
@@ -47,19 +47,19 @@
 
 <table>
 <tr>
-<td align="center" width="33%"><img src="src/assets/standard/black_socks/e444b9ae.webp" width="135" alt="正装 · 黑袜"><br><strong>正装 · 黑袜</strong><br><sub>白衬衫 + 西装领带 + 黑袜</sub></td>
-<td align="center" width="33%"><img src="src/assets/standard/white_socks/e444b9ae.webp" width="135" alt="正装 · 白袜"><br><strong>正装 · 白袜</strong><br><sub>白衬衫 + 西装领带 + 白袜</sub></td>
-<td align="center" width="33%"><img src="src/assets/vest/black_socks/e444b9ae.webp" width="135" alt="背心 · 黑袜"><br><strong>背心 · 黑袜</strong><br><sub>休闲背心 + 黑袜</sub></td>
+<td align="center" width="33%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/e444b9ae.webp" width="135" alt="正装 · 黑袜"><br><strong>正装 · 黑袜</strong><br><sub>白衬衫 + 西装领带 + 黑袜</sub></td>
+<td align="center" width="33%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/white_socks/e444b9ae.webp" width="135" alt="正装 · 白袜"><br><strong>正装 · 白袜</strong><br><sub>白衬衫 + 西装领带 + 白袜</sub></td>
+<td align="center" width="33%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/vest/black_socks/e444b9ae.webp" width="135" alt="背心 · 黑袜"><br><strong>背心 · 黑袜</strong><br><sub>休闲背心 + 黑袜</sub></td>
 </tr>
 <tr>
-<td align="center" width="33%"><img src="src/assets/vest/white_socks/e444b9ae.webp" width="135" alt="背心 · 白袜"><br><strong>背心 · 白袜</strong><br><sub>休闲背心 + 白袜</sub></td>
-<td align="center" width="33%"><img src="src/assets/summer/P_black_socks/e444b9ae.webp" width="135" alt="短裤 · 黑袜"><br><strong>短裤 · 黑袜</strong><br><sub>黑色短裤 + 黑袜</sub></td>
-<td align="center" width="33%"><img src="src/assets/summer/P_white_socks/e444b9ae.webp" width="135" alt="短裤 · 白袜"><br><strong>短裤 · 白袜</strong><br><sub>黑色短裤 + 白袜</sub></td>
+<td align="center" width="33%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/vest/white_socks/e444b9ae.webp" width="135" alt="背心 · 白袜"><br><strong>背心 · 白袜</strong><br><sub>休闲背心 + 白袜</sub></td>
+<td align="center" width="33%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/summer/P_black_socks/e444b9ae.webp" width="135" alt="短裤 · 黑袜"><br><strong>短裤 · 黑袜</strong><br><sub>黑色短裤 + 黑袜</sub></td>
+<td align="center" width="33%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/summer/P_white_socks/e444b9ae.webp" width="135" alt="短裤 · 白袜"><br><strong>短裤 · 白袜</strong><br><sub>黑色短裤 + 白袜</sub></td>
 </tr>
 <tr>
-<td align="center" width="33%"><img src="src/assets/summer/S_black_inner/e444b9ae.webp" width="135" alt="白袜 · 黑内"><br><strong>白袜 · 黑内</strong><br><sub>黑色内裤 + 白袜</sub></td>
-<td align="center" width="33%"><img src="src/assets/summer/S_white_inner/e444b9ae.webp" width="135" alt="白袜 · 白内"><br><strong>白袜 · 白内</strong><br><sub>白色内裤 + 白袜</sub></td>
-<td align="center" width="33%"><img src="src/assets/summer/S_barefoot/e444b9ae.webp" width="135" alt="白内 · 光脚"><br><strong>白内 · 光脚</strong><br><sub>白色内裤 + 露趾光脚</sub></td>
+<td align="center" width="33%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/summer/S_black_inner/e444b9ae.webp" width="135" alt="白袜 · 黑内"><br><strong>白袜 · 黑内</strong><br><sub>黑色内裤 + 白袜</sub></td>
+<td align="center" width="33%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/summer/S_white_inner/e444b9ae.webp" width="135" alt="白袜 · 白内"><br><strong>白袜 · 白内</strong><br><sub>白色内裤 + 白袜</sub></td>
+<td align="center" width="33%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/summer/S_barefoot/e444b9ae.webp" width="135" alt="白内 · 光脚"><br><strong>白内 · 光脚</strong><br><sub>白色内裤 + 露趾光脚</sub></td>
 </tr>
 </table>
 
@@ -67,51 +67,51 @@
 
 <table>
 <tr>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/e444b9ae.webp" width="110" alt="张望"><br><strong>张望</strong><br><sub>东张西望的日常待机</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/e1abd8e0.webp" width="110" alt="犯困托腮"><br><strong>犯困托腮</strong><br><sub>陪你熬夜时的困倦神态</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/090bc39e.webp" width="110" alt="睡着"><br><strong>睡着</strong><br><sub>放松下来直接打瞌睡</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/37f477e0.webp" width="110" alt="玩手机"><br><strong>玩手机</strong><br><sub>摸鱼时低头滑手机</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/1664efa8.webp" width="110" alt="刺眼"><br><strong>刺眼</strong><br><sub>被亮光晃到抬手遮挡</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/e444b9ae.webp" width="110" alt="张望"><br><strong>张望</strong><br><sub>东张西望的日常待机</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/e1abd8e0.webp" width="110" alt="犯困托腮"><br><strong>犯困托腮</strong><br><sub>陪你熬夜时的困倦神态</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/090bc39e.webp" width="110" alt="睡着"><br><strong>睡着</strong><br><sub>放松下来直接打瞌睡</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/37f477e0.webp" width="110" alt="玩手机"><br><strong>玩手机</strong><br><sub>摸鱼时低头滑手机</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/1664efa8.webp" width="110" alt="刺眼"><br><strong>刺眼</strong><br><sub>被亮光晃到抬手遮挡</sub></td>
 </tr>
 <tr>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/e5af3c2c.webp" width="110" alt="发呆"><br><strong>发呆</strong><br><sub>放空脑袋的呆滞表情</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/09f322d8.webp" width="110" alt="惊讶"><br><strong>惊讶</strong><br><sub>突然被吓到的一脸惊愕</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/c0613087.webp" width="110" alt="伸懒腰"><br><strong>伸懒腰</strong><br><sub>舒展全身的拉伸动作</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/260bbadc.webp" width="110" alt="打哈欠"><br><strong>打哈欠</strong><br><sub>困意上来张大嘴</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/51eae148.webp" width="110" alt="开心大笑 A"><br><strong>开心大笑 A</strong><br><sub>心情超好的放松姿态</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/e5af3c2c.webp" width="110" alt="发呆"><br><strong>发呆</strong><br><sub>放空脑袋的呆滞表情</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/09f322d8.webp" width="110" alt="惊讶"><br><strong>惊讶</strong><br><sub>突然被吓到的一脸惊愕</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/c0613087.webp" width="110" alt="伸懒腰"><br><strong>伸懒腰</strong><br><sub>舒展全身的拉伸动作</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/260bbadc.webp" width="110" alt="打哈欠"><br><strong>打哈欠</strong><br><sub>困意上来张大嘴</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/51eae148.webp" width="110" alt="开心大笑 A"><br><strong>开心大笑 A</strong><br><sub>心情超好的放松姿态</sub></td>
 </tr>
 <tr>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/d92d4e0e.webp" width="110" alt="开心大笑 B"><br><strong>开心大笑 B</strong><br><sub>另一版大笑姿态</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/huglegs.webp" width="110" alt="委屈抱腿"><br><strong>委屈抱腿</strong><br><sub>抱膝轻轻晃动的委屈待机</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/sniff.webp" width="110" alt="闻袜委屈"><br><strong>闻袜委屈</strong><br><sub>低头闻袜的委屈姿态</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/sitgrieve.webp" width="110" alt="委屈静坐"><br><strong>委屈静坐</strong><br><sub>乖乖坐好的委屈表情</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/scratch.webp" width="110" alt="挠头委屈"><br><strong>挠头委屈</strong><br><sub>抬手挠头的小委屈</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/d92d4e0e.webp" width="110" alt="开心大笑 B"><br><strong>开心大笑 B</strong><br><sub>另一版大笑姿态</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/huglegs.webp" width="110" alt="委屈抱腿"><br><strong>委屈抱腿</strong><br><sub>抱膝轻轻晃动的委屈待机</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/sniff.webp" width="110" alt="闻袜委屈"><br><strong>闻袜委屈</strong><br><sub>低头闻袜的委屈姿态</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/sitgrieve.webp" width="110" alt="委屈静坐"><br><strong>委屈静坐</strong><br><sub>乖乖坐好的委屈表情</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/scratch.webp" width="110" alt="挠头委屈"><br><strong>挠头委屈</strong><br><sub>抬手挠头的小委屈</sub></td>
 </tr>
 <tr>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/footup.webp" width="110" alt="抬脚委屈"><br><strong>抬脚委屈</strong><br><sub>翘起小脚的委屈神态</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/liechin.webp" width="110" alt="侧卧托腮"><br><strong>侧卧托腮</strong><br><sub>趴卧单手托腮休息</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/liehead.webp" width="110" alt="侧卧撑头"><br><strong>侧卧撑头</strong><br><sub>侧躺单手撑头放松</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/lieknee.webp" width="110" alt="侧卧扶膝"><br><strong>侧卧扶膝</strong><br><sub>侧卧曲膝抬腿闲适姿势</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/typing.webp" width="110" alt="敲键盘"><br><strong>敲键盘</strong><br><sub>跟随每次按键敲击冒泡</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/footup.webp" width="110" alt="抬脚委屈"><br><strong>抬脚委屈</strong><br><sub>翘起小脚的委屈神态</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/liechin.webp" width="110" alt="侧卧托腮"><br><strong>侧卧托腮</strong><br><sub>趴卧单手托腮休息</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/liehead.webp" width="110" alt="侧卧撑头"><br><strong>侧卧撑头</strong><br><sub>侧躺单手撑头放松</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/lieknee.webp" width="110" alt="侧卧扶膝"><br><strong>侧卧扶膝</strong><br><sub>侧卧曲膝抬腿闲适姿势</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/typing.webp" width="110" alt="敲键盘"><br><strong>敲键盘</strong><br><sub>跟随每次按键敲击冒泡</sub></td>
 </tr>
 <tr>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/shy.webp" width="110" alt="害羞挠头"><br><strong>害羞挠头</strong><br><sub>悬停 2 秒触发腮红害羞</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/sign.webp" width="110" alt="举牌提醒"><br><strong>举牌提醒</strong><br><sub>定时提醒 / 每日闹钟举牌展示</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/hp1.webp" width="110" alt="戴耳机听歌 ①"><br><strong>戴耳机听歌 ①</strong><br><sub>扬声器出声自动戴上耳机</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/hp2.webp" width="110" alt="戴耳机听歌 ②"><br><strong>戴耳机听歌 ②</strong><br><sub>摇头晃脑循环帧</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/hp3.webp" width="110" alt="戴耳机听歌 ③"><br><strong>戴耳机听歌 ③</strong><br><sub>循环帧，周围飘音符粒子</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/shy.webp" width="110" alt="害羞挠头"><br><strong>害羞挠头</strong><br><sub>悬停 2 秒触发腮红害羞</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/sign.webp" width="110" alt="举牌提醒"><br><strong>举牌提醒</strong><br><sub>定时提醒 / 每日闹钟举牌展示</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/hp1.webp" width="110" alt="戴耳机听歌 ①"><br><strong>戴耳机听歌 ①</strong><br><sub>扬声器出声自动戴上耳机</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/hp2.webp" width="110" alt="戴耳机听歌 ②"><br><strong>戴耳机听歌 ②</strong><br><sub>摇头晃脑循环帧</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/hp3.webp" width="110" alt="戴耳机听歌 ③"><br><strong>戴耳机听歌 ③</strong><br><sub>循环帧，周围飘音符粒子</sub></td>
 </tr>
 <tr>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/sock1.webp" width="110" alt="扔袜子 ①"><br><strong>扔袜子 ①</strong><br><sub>提醒超时，抬手准备脱袜</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/sock2.webp" width="110" alt="扔袜子 ②"><br><strong>扔袜子 ②</strong><br><sub>蓄力后摆姿势</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/sock3.webp" width="110" alt="扔袜子 ③"><br><strong>扔袜子 ③</strong><br><sub>准备抛掷瞬间</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/sock4.webp" width="110" alt="扔袜子 ④"><br><strong>扔袜子 ④</strong><br><sub>依鼠标方位镜像甩出袜子</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/sock5.webp" width="110" alt="扔袜子 ⑤"><br><strong>扔袜子 ⑤</strong><br><sub>命中光标后显示星爆反馈</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/sock1.webp" width="110" alt="扔袜子 ①"><br><strong>扔袜子 ①</strong><br><sub>提醒超时，抬手准备脱袜</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/sock2.webp" width="110" alt="扔袜子 ②"><br><strong>扔袜子 ②</strong><br><sub>蓄力后摆姿势</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/sock3.webp" width="110" alt="扔袜子 ③"><br><strong>扔袜子 ③</strong><br><sub>准备抛掷瞬间</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/sock4.webp" width="110" alt="扔袜子 ④"><br><strong>扔袜子 ④</strong><br><sub>依鼠标方位镜像甩出袜子</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/sock5.webp" width="110" alt="扔袜子 ⑤"><br><strong>扔袜子 ⑤</strong><br><sub>命中光标后显示星爆反馈</sub></td>
 </tr>
 <tr>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/struggle.webp" width="110" alt="被拎起挣扎"><br><strong>被拎起挣扎</strong><br><sub>拖拽后围绕抓点 360° 摇摆</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/fall.webp" width="110" alt="松手飞出"><br><strong>松手飞出</strong><br><sub>脱手瞬间进入抛飞轨迹</sub></td>
-<td align="center" width="20%"><img src="src/assets/standard/black_socks/tumble.webp" width="110" alt="落地翻滚"><br><strong>落地翻滚</strong><br><sub>落地弹跳翻滚后稳稳落座</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/struggle.webp" width="110" alt="被拎起挣扎"><br><strong>被拎起挣扎</strong><br><sub>拖拽后围绕抓点 360° 摇摆</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/fall.webp" width="110" alt="松手飞出"><br><strong>松手飞出</strong><br><sub>脱手瞬间进入抛飞轨迹</sub></td>
+<td align="center" width="20%"><img src="https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/src/assets/standard/black_socks/tumble.webp" width="110" alt="落地翻滚"><br><strong>落地翻滚</strong><br><sub>落地弹跳翻滚后稳稳落座</sub></td>
 <td align="center" width="20%"></td>
 <td align="center" width="20%"></td>
 </tr>
@@ -138,6 +138,8 @@
 
 ### 角色助手（Calibrator）与自定义角色
 - **原装热保存与自定义角色包**：支持直接编辑原装大壮（可一键还原默认）及导入导出本地目录、`.zip`、`.deskboy` 角色包，角色助手复用原生角色导入；变体设定相互隔离，支持「导出全部变体」ZIP 打包。
+- **远程角色包在线加载**：在角色助手中填入远程 `character.json` 地址即可在线拉取整包（动作帧按清单所在目录相对解析，CDN 地址同样适用），加载后保存进角色列表；本仓库 `skins/xiaopang/` 提供一个不集成进软件本体的远程角色包「小胖」（12 个动作），拉取地址：`https://cdn.jsdelivr.net/gh/LOWERTOP/DeskBoy@main/skins/xiaopang/character.json`
+- **特效编辑**：特效页签可在画布上拖出特效区域（挠头、犯困、星星、气泡、音符、灰尘、提醒牌、冒爱心、点击出汗等，支持超出图片边界），可设置常开或按摸头、戳头、连戳、哭、点击、落地、拖拽、提醒、犯困、听歌、打字等触发条件显示。
 - **可视化编辑全套能力**：支持右上角深色/浅色主题切换、视图弹出菜单内随时切换编辑区画布底图（跟随主题/透明棋盘/纯色对比）、蓝色虚线「桌面界限示意」与锚点横向实线下方「任务栏位置示意」双标尺；内置可拖动旋转与缩放的 OBB 眨眼/微动选区、画布直接点选对象、以光标为中心滚轮缩放及全景滚动、`Ctrl+Z / Ctrl+Y` 全程撤销重做、EDT 智能去底抠图与笔刷修边、GIF/WebP 拆帧、当前帧替换/多帧导入/删除/导出 PNG；替换高清大图时自动等比继承原有视觉身高、落座锚点、抓点与特效基准。
 
 ### 素材、眨眼与显示尺寸
@@ -161,7 +163,7 @@
 | **长按角色 0.35 秒** | 呼出径向圆环菜单（默认关闭），拖到扇区或中心设置按钮松手打开 |
 | **鼠标悬停 2 秒** | 在不透明像素上悬停触发害羞泛红与挠头动作 |
 | **双击角色** | 立即关闭当前正在展示的举牌 / 飞袜提醒 |
-| **`Ctrl + 鼠标滚轮`** | 以当前落座锚点为中心缩放显示尺寸（5 ~ 150，默认 20；有效宽度上限 768px） |
+| **`Ctrl + 鼠标滚轮`** | 以当前落座锚点为中心缩放显示尺寸（10 ~ 150，默认 35；有效宽度上限 768px） |
 | **动作项悬停 0.6 秒** | 在「设置 → 动作」停留时持续循环预览该动作，移开恢复 |
 | **复制文本后点击角色** | 剪贴板有效期内一键带入文本跳转「新建提醒」 |
 | **全局快捷键** | `Ctrl+Alt+H`（可自定义）显示 / 隐藏；`Ctrl+Alt+S`（截图开启后生效）全局截图 |
@@ -178,7 +180,6 @@
   - **`DaZhuang.exe`** — 绿色单文件版（`pet.ini` 优先存于同目录，只读时自动回退 `%APPDATA%\DaZhuang\pet.ini`）
   - **`DaZhuang-Portable.zip`** — 绿色便携压缩包
   - **`DaZhuang-Setup.exe`** — NSIS 安装程序（向导自动匹配系统语言，推荐用于应用内覆盖更新）
-  - **`DaZhuang_*.msi`** — Windows MSI 安装包
 - **Android 悬浮窗版**：正式 Release 只发 Windows 三件；Android 代码保留，仅通过手动构建自测（悬浮窗运行，支持拖拽抛飞、换肤、自定义角色/皮肤 ZIP 导入导出等），不随标签发布 APK
 - **应用内获取测试版**：打开「设置 → 检查测试版更新」后点击「检查更新」，即可自动检测本仓库最新测试版并经 SHA256 校验后启动安装（支持 GitHub CDN 回退与自定义代理）。
 
@@ -235,7 +236,7 @@ npm test                           # 运行前端回归测试
 ver = 8
 character = dazhuang
 skin = std_black       ; std_black / std_white / vest_black / vest_white / summer_black_socks / summer_white_socks / summer_black_inner / summer_white_inner / summer_barefoot
-size = 20              ; 显示尺寸 5 ~ 150（默认 20，每单位 4 逻辑像素）
+size = 35              ; 显示尺寸 10 ~ 150（默认 35，每单位 4 逻辑像素）
 scale = 0.300          ; 内部缩放比例（与 size 同步）
 follow = 0             ; 吸附前台窗口标题栏
 taskbar_guard = 1      ; 防止被任务栏遮挡
@@ -272,10 +273,11 @@ DeskBoy/
 │   ├── capabilities/         # 细粒度窗口权限（pet / panel / calibrator / auxiliary）
 │   ├── src/                  # lib.rs / win.rs / mac.rs / config.rs / characters.rs / updater.rs
 │   └── windows/hooks.nsh     # NSIS 安装 / 卸载强杀旧进程钩子
-├── android/                  # Android 悬浮窗工程（Kotlin + WebView）
-├── scripts/                  # 构建脚本与 test_seat_toggle.mjs 回归测试
-├── server/                   # 更新清单生成脚本 publish.py
-└── release/                  # 发布归档产物
+├── android/                  # Android 悬浮窗工程（Kotlin + WebView，手动构建）
+├── skins/                    # 远程角色包（不集成进软件本体，供在线拉取）
+│   └── xiaopang/             # 「小胖」角色包：character.json + actions/ 动作帧
+├── scripts/                  # 构建脚本、版本校验与前端回归测试
+└── server/                   # 更新清单生成脚本 publish.py
 ```
 
 ---
