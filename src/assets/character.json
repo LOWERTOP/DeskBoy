@@ -10167,32 +10167,53 @@
           "userEdited": true
         },
         "summer_barefoot": {
+          "ax": 408,
+          "ay": 591,
           "blink": {
             "mode": "off",
             "userEdited": true
           },
           "frames": [
             null,
-            null,
             {
-              "ax": 418,
-              "ay": 596,
+              "ax": 408,
+              "ay": 591,
               "flipX": false,
               "flipY": false,
               "noLegacyRef": true,
               "proxySize": 768,
               "rot": 0,
-              "s": 0.6558
+              "s": 0.61
+            },
+            {
+              "ax": 408,
+              "ay": 593,
+              "flipX": false,
+              "flipY": false,
+              "noLegacyRef": true,
+              "proxySize": 768,
+              "rot": 0,
+              "s": 0.61
+            },
+            {
+              "ax": 408,
+              "ay": 591,
+              "flipX": false,
+              "flipY": false,
+              "noLegacyRef": true,
+              "proxySize": 768,
+              "rot": 0,
+              "s": 0.61
             }
           ],
           "microMotion": {
             "amp": 6,
             "angle": 0,
             "box": [
-              0.156,
+              0.062,
               0,
-              0.956,
-              0.412
+              0.987,
+              0.243
             ],
             "enabled": true,
             "mode": "notes",
@@ -10203,10 +10224,10 @@
                 "amp": 6,
                 "angle": 0,
                 "box": [
-                  0.156,
+                  0.062,
                   0,
-                  0.956,
-                  0.412
+                  0.987,
+                  0.243
                 ],
                 "enabled": true,
                 "mode": "notes",
@@ -10214,9 +10235,41 @@
               }
             ]
           },
+          "noLegacyRef": true,
+          "proxySize": 768,
+          "s": 0.61,
           "userEdited": true
         },
         "summer_black_inner": {
+          "ax": 199,
+          "ay": 408,
+          "frames": [
+            null,
+            {
+              "ax": 199,
+              "ay": 409,
+              "flipX": false,
+              "flipY": false,
+              "rot": 0,
+              "s": 0.92
+            },
+            {
+              "ax": 200,
+              "ay": 410,
+              "flipX": false,
+              "flipY": false,
+              "rot": 0,
+              "s": 0.92
+            },
+            {
+              "ax": 199,
+              "ay": 409,
+              "flipX": false,
+              "flipY": false,
+              "rot": 0,
+              "s": 0.92
+            }
+          ],
           "microMotion": {
             "amp": 6,
             "angle": 0,
@@ -10246,6 +10299,7 @@
               }
             ]
           },
+          "s": 0.92,
           "userEdited": true
         },
         "summer_black_socks": {
@@ -10261,7 +10315,7 @@
               "noLegacyRef": true,
               "proxySize": 768,
               "rot": 0,
-              "s": 0.59
+              "s": 0.623
             },
             {
               "ax": 198,
@@ -10269,7 +10323,7 @@
               "flipX": false,
               "flipY": false,
               "rot": 0,
-              "s": 0.89
+              "s": 0.94
             },
             {
               "ax": 221,
@@ -10277,7 +10331,7 @@
               "flipX": false,
               "flipY": false,
               "rot": 0,
-              "s": 1.1
+              "s": 1.162
             }
           ],
           "microMotion": {
@@ -10309,10 +10363,39 @@
               }
             ]
           },
-          "s": 0.89,
+          "s": 0.94,
           "userEdited": true
         },
         "summer_white_inner": {
+          "ax": 199,
+          "ay": 408,
+          "frames": [
+            null,
+            {
+              "ax": 199,
+              "ay": 409,
+              "flipX": false,
+              "flipY": false,
+              "rot": 0,
+              "s": 0.92
+            },
+            {
+              "ax": 200,
+              "ay": 410,
+              "flipX": false,
+              "flipY": false,
+              "rot": 0,
+              "s": 0.92
+            },
+            {
+              "ax": 199,
+              "ay": 409,
+              "flipX": false,
+              "flipY": false,
+              "rot": 0,
+              "s": 0.92
+            }
+          ],
           "microMotion": {
             "amp": 6,
             "angle": 0,
@@ -10342,9 +10425,39 @@
               }
             ]
           },
+          "s": 0.92,
           "userEdited": true
         },
         "summer_white_socks": {
+          "ax": 199,
+          "ay": 408,
+          "frames": [
+            null,
+            {
+              "ax": 199,
+              "ay": 409,
+              "flipX": false,
+              "flipY": false,
+              "rot": 0,
+              "s": 0.92
+            },
+            {
+              "ax": 200,
+              "ay": 410,
+              "flipX": false,
+              "flipY": false,
+              "rot": 0,
+              "s": 0.92
+            },
+            {
+              "ax": 199,
+              "ay": 409,
+              "flipX": false,
+              "flipY": false,
+              "rot": 0,
+              "s": 0.92
+            }
+          ],
           "microMotion": {
             "amp": 6,
             "angle": 0,
@@ -10374,9 +10487,39 @@
               }
             ]
           },
+          "s": 0.92,
           "userEdited": true
         },
         "vest_black": {
+          "ax": 199,
+          "ay": 408,
+          "frames": [
+            null,
+            {
+              "ax": 199,
+              "ay": 409,
+              "flipX": false,
+              "flipY": false,
+              "rot": 0,
+              "s": 0.94
+            },
+            {
+              "ax": 200,
+              "ay": 410,
+              "flipX": false,
+              "flipY": false,
+              "rot": 0,
+              "s": 0.94
+            },
+            {
+              "ax": 199,
+              "ay": 409,
+              "flipX": false,
+              "flipY": false,
+              "rot": 0,
+              "s": 0.94
+            }
+          ],
           "microMotion": {
             "amp": 6,
             "angle": 0,
@@ -10406,9 +10549,39 @@
               }
             ]
           },
+          "s": 0.94,
           "userEdited": true
         },
         "vest_white": {
+          "ax": 199,
+          "ay": 408,
+          "frames": [
+            null,
+            {
+              "ax": 199,
+              "ay": 409,
+              "flipX": false,
+              "flipY": false,
+              "rot": 0,
+              "s": 0.94
+            },
+            {
+              "ax": 200,
+              "ay": 410,
+              "flipX": false,
+              "flipY": false,
+              "rot": 0,
+              "s": 0.94
+            },
+            {
+              "ax": 199,
+              "ay": 409,
+              "flipX": false,
+              "flipY": false,
+              "rot": 0,
+              "s": 0.94
+            }
+          ],
           "microMotion": {
             "amp": 6,
             "angle": 0,
@@ -10438,6 +10611,7 @@
               }
             ]
           },
+          "s": 0.94,
           "userEdited": true
         }
       },
