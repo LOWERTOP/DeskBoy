@@ -52,7 +52,7 @@ assert.equal(inner.by0, 0, '参考在画布内 by0 不外扩');
 assert.equal(inner.by1, Math.max(560, 500 + shelf), 'by1 取画布高与锚点+shelf 较大者');
 
 // 真实路径守卫：renderer 必须冻结参考包围盒且默认动作时同样参与视口计算
-const renderer = fs.readFileSync(path.join(root, 'src/js/calibrator/renderer.js'), 'utf8');
+const renderer = fs.readFileSync(path.join(root, 'src/js/calibrator/renderer.js'), 'utf8').replace(/\r\n/g, '\n');
 assert.ok(renderer.includes('seatRefBoundsCache'), '参考包围盒应冻结缓存');
 assert.ok(renderer.includes('seatPreviewBounds(cv, refBounds, shelfMargin)'),
   '视口包围盒应以冻结参考计算，与当前动作无关');

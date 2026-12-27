@@ -7,7 +7,7 @@ import { pickDistinct, avoidPool } from '../src/js/shared/inst_dedup.js';
 import { remindTimeLabel } from '../src/js/shared/remind_time.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = p => fs.readFileSync(path.join(root, p), 'utf8');
+const read = p => fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g, '\n');
 const look = read('src/js/panel/page_look.js');
 const actions = read('src/js/panel/page_actions.js');
 const interact = read('src/js/panel/page_interact.js');

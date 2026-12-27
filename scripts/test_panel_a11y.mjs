@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = p => fs.readFileSync(path.join(root, p), 'utf8');
+const read = p => fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g, '\n');
 const css = read('src/css/panel.css');
 const store = read('src/js/panel/store.js');
 const look = read('src/js/panel/page_look.js');
@@ -93,7 +93,7 @@ const varRgb = name => {
 };
 
 test('F3 主按钮白字对比度 ≥4.5:1（brand-2 底 / brand-3 hover）', () => {
-  assert.ok(css.includes('.btn.primary {\n  background: rgb(var(--brand-2));'));
+  assert.ok(/\.btn\.primary \{\r?\n  background: rgb\(var\(--brand-2\)\);/.test(css));
   assert.ok(cr([255, 255, 255], varRgb('brand-2')) >= 4.5,
     `白字/brand-2 = ${cr([255, 255, 255], varRgb('brand-2')).toFixed(2)}`);
   assert.ok(cr([255, 255, 255], varRgb('brand-3')) >= 4.5);

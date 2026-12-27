@@ -50,7 +50,7 @@ let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
   assert.strictEqual(clamped.skinOverrides.default.s, 20); n++;
 }
 // 静态守卫
-const read = p => fs.readFileSync(new URL('../' + p, import.meta.url), 'utf8');
+const read = p => fs.readFileSync(new URL('../' + p, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const main = read('src/js/pet/main.js');
 ok(main.includes('PER_INST') && main.includes('engine.setLoop(cs.loop'), '额外只全局同步');
 ok(main.includes("if (IS_MAIN) bridge.emit('pet-size'"), '额外只滚轮不污染面板');

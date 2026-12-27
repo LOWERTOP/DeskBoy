@@ -122,7 +122,7 @@ function simulate(xs, { minX = -Infinity, maxX = Infinity, enabled = true, maxT 
 }
 
 // ---- 源码守卫：广播到额外实例、立即触发、节流与门控 ----
-const read = p => fs.readFileSync(new URL('../' + p, import.meta.url), 'utf8');
+const read = p => fs.readFileSync(new URL('../' + p, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const main = read('src/js/pet/main.js');
 ok(main.includes('applyInstCollidePatch(S.cfg.pet, patchPet)'), '额外实例同步碰撞开关');
 {
