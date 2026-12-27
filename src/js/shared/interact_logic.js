@@ -362,3 +362,97 @@ export function mergeStatSnapshot(cur, next) {
   if (!out.date) out.date = c.date || '';
   return out;
 }
+
+/**
+ * 将原图眼框集合（兼容 1/2/3+ 个眼框）经正向帧变换投影到画布/屏幕坐标，
+ * 选取投影中心 X 最小（屏幕最左侧）的那一只眼睛作为基准眼，
+ * 返回该眼在屏幕/画布坐标系下的横向范围 [minX, maxX]、顶边 topY 及归一化中心 (nx, ny)。
+ * 自动兼容任意数组顺序、旋转角度、倒立与水平/垂直镜像翻转。
+ */
+export function projectedEyeSpan(boxes, projectFn, cw = 1, ch = 1) {
+  if (!Array.isArray(boxes) || typeof projectFn !== 'function') return null;
+  let best = null;
+  for (const b of boxes) {
+    if (!Array.isArray(b) || b.length < 4) continue;
+    const [bx0, by0, bx1, by1] = b.map(Number);
+    if (![bx0, by0, bx1, by1].every(Number.isFinite)) continue;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, n = 0;
+    const corners = [
+      [bx0, by0], [bx1, by0],
+      [bx1, by1], [bx0, by1],
+    ];
+    for (const [qx, qy] of corners) {
+      const pt = projectFn(qx, qy);
+      if (!pt || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) continue;
+      minX = Math.min(minX, pt[0]);
+      maxX = Math.max(maxX, pt[0]);
+      minY = Math.min(minY, pt[1]);
+      maxY = Math.max(maxY, pt[1]);
+      n++;
+    }
+    if (!n) continue;
+    const cPt = projectFn((bx0 + bx1) / 2, (by0 + by1) / 2);
+    const centerX = (cPt && Number.isFinite(cPt[0])) ? cPt[0] : (minX + maxX) / 2;
+    if (!best || centerX < best.cx) {
+      best = { minX, maxX, minY, maxY, cx: centerX, topY: minY };
+    }
+  }
+  if (!best) return null;
+  const W = Math.max(1, Number(cw) || 1);
+  const H = Math.max(1, Number(ch) || 1);
+  const clamp01 = v => Math.min(1, Math.max(0, v));
+  return {
+    ...best,
+    nx: clamp01(best.cx / W),
+    ny: clamp01(best.topY / H),
+  };
+}
+
+/**
+ * 在 RGBA 像素数组中，沿屏幕/画布横向区间 [x0, x1] 从顶部 (y=0) 向下扫描到 startY，
+ * 返回最顶部非透明有效像素（alpha > alphaMin）的归一化 Y 坐标；未找到返回 null。
+ */
+export function topOpaqueEdgeAboveY(rgba, w, h, x0, x1, startY, alphaMin = 20) {
+  if (!rgba || !w || !h) return null;
+  const c0 = Math.max(0, Math.min(w - 1, Math.floor(x0)));
+  const c1 = Math.max(c0, Math.min(w - 1, Math.ceil(x1)));
+  const yMax = Math.max(0, Math.min(h - 1, Math.floor(startY)));
+  for (let r = 0; r <= yMax; r++) {
+    const rowBase = r * w;
+    for (let c = c0; c <= c1; c++) {
+      if (rgba[(rowBase + c) * 4 + 3] > alphaMin) return r / h;
+    }
+  }
+  return null;
+}
+
+/**
+ * 互动气泡跟随锚点三级解析（纯函数）：
+ * 1) 有眼框：横向锚定屏幕最左侧那只眼睛的投影中心，纵向优先用其正上方有效像素边缘，扫不到回退该眼顶边；
+ * 2) 无眼框/无眨眼：回退 actionContentBox 顶中心；
+ * 3) 空盒：最终回退触发点 (fallbackNx, fallbackNy)。
+ */
+export function resolveEyeTopAnchor({ eyeSpan = null, scannedTopY = null, contentBox = null, fallbackNx = 0.5, fallbackNy = 0.25 } = {}) {
+  const clamp01 = v => Math.min(1, Math.max(0, Number.isFinite(Number(v)) ? Number(v) : 0));
+  if (eyeSpan && Number.isFinite(eyeSpan.nx) && Number.isFinite(eyeSpan.ny)) {
+    const hasEdge = scannedTopY !== null && scannedTopY !== undefined && Number.isFinite(Number(scannedTopY));
+    return {
+      nx: clamp01(eyeSpan.nx),
+      ny: clamp01(hasEdge ? Number(scannedTopY) : eyeSpan.ny),
+      source: hasEdge ? 'eye-edge' : 'eye-box',
+    };
+  }
+  if (contentBox && Number.isFinite(contentBox.x) && Number.isFinite(contentBox.y)
+    && Number.isFinite(contentBox.w) && contentBox.w > 0) {
+    return {
+      nx: clamp01(contentBox.x + contentBox.w * 0.5),
+      ny: clamp01(contentBox.y),
+      source: 'content-box',
+    };
+  }
+  return {
+    nx: clamp01(fallbackNx),
+    ny: clamp01(fallbackNy),
+    source: 'fallback',
+  };
+}

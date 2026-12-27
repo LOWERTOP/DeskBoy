@@ -51,32 +51,30 @@
             "userEdited": true
           },
           "microMotion": {
-            "amp": 6,
+            "amp": 8,
             "angle": 0,
             "box": [
               0.25,
               0.352,
               0.725,
-              0.61
+              0.7
             ],
             "enabled": true,
-            "mode": "scratch",
+            "mode": "breath",
             "period": 3,
             "regions": [
               {
-                "alwaysOn": true,
-                "amp": 6,
+                "amp": 8,
                 "angle": 0,
                 "box": [
                   0.25,
                   0.352,
                   0.725,
-                  0.61
+                  0.7
                 ],
-                "enabled": false,
-                "mode": "scratch",
-                "period": 3,
-                "trigger": "always"
+                "enabled": true,
+                "mode": "breath",
+                "period": 3
               },
               {
                 "amp": 16,
@@ -244,6 +242,21 @@
                 "mode": "sweat",
                 "period": 3,
                 "trigger": "click"
+              },
+              {
+                "alwaysOn": false,
+                "amp": 6,
+                "angle": 0,
+                "box": [
+                  -0.078,
+                  0.145,
+                  0.337,
+                  0.324
+                ],
+                "enabled": true,
+                "mode": "board",
+                "period": 3,
+                "trigger": "remind"
               }
             ]
           },
@@ -724,12 +737,12 @@
           },
           "microMotion": {
             "amp": 10,
-            "angle": 28.4,
+            "angle": 18.6,
             "box": [
-              0.497,
-              0.341,
+              0.487,
+              0.339,
               0.779,
-              0.738
+              0.736
             ],
             "enabled": true,
             "mode": "breath",
@@ -737,12 +750,12 @@
             "regions": [
               {
                 "amp": 10,
-                "angle": 28.4,
+                "angle": 18.6,
                 "box": [
-                  0.497,
-                  0.341,
+                  0.487,
+                  0.339,
                   0.779,
-                  0.738
+                  0.736
                 ],
                 "enabled": true,
                 "mode": "breath",
@@ -1105,7 +1118,8 @@
     "pet": "image_2_1_00111",
     "press": "image_2_1_2",
     "angry": "image_2_1_4",
-    "cry": "image_2_1"
+    "cry": "image_2_1",
+    "remindBoard": "image_2_1_4"
   },
   "canvas": {
     "width": 600,

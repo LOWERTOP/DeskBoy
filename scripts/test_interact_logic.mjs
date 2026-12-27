@@ -10,6 +10,7 @@ const {
   createAngerState, angerPoke, angerRelieve, trackStats, classifyGesture,
   normalizeInteractConfig, normalizeInteractLines, pickInteractLine,
   effectiveInteractLines, interactAllowed, DEFAULT_INTERACT_LINES,
+  projectedEyeSpan, topOpaqueEdgeAboveY, resolveEyeTopAnchor,
 } = await import(pathToFileURL(path.join(root, 'src/js/shared/interact_logic.js')));
 const { loadConfig, serializeConfig } = await import(
   pathToFileURL(path.join(root, 'src/js/config.js')));
@@ -345,6 +346,78 @@ test('已取消长按角色 3s 打开设置面板，且不显示 #hold-ring 进�
   assert.ok(mStart, 'physics.js 应导出 startHold');
   assert.ok(!mStart[1].includes('S.holdRing.hidden = false'), 'startHold 不得再显示 #hold-ring');
   assert.ok(mStart[1].includes('S.holdStartAt = now();'), 'startHold 应保留 S.holdStartAt 计时起点');
+});
+
+test('气泡跟随屏幕最左侧眼睛正上方像素边缘：1/2/3+眼、乱序/镜像/旋转、忽略他眼上方像素、无眼框及空盒兜底', () => {
+  // 1) 1 个眼框
+  const span1 = projectedEyeSpan([[80, 100, 100, 110]], (x, y) => [x, y], 200, 200);
+  assert.ok(span1, '单眼框应返回 span');
+  assert.equal(Math.round(span1.cx), 90, '单眼框水平中心应为 90');
+  assert.equal(Math.round(span1.topY), 100, '单眼框顶边应为 100');
+
+  // 2) 2 个眼框：必须选取屏幕最左侧那只眼睛（x=60..80，中心 70），而非两眼中间（100）
+  const span2 = projectedEyeSpan(
+    [[120, 96, 140, 108], [60, 104, 80, 114]], // 故意倒序
+    (x, y) => [x, y], 200, 200
+  );
+  assert.ok(span2, '双眼框应返回 span');
+  assert.equal(Math.round(span2.cx), 70, '双眼框应选最左侧眼睛中心 70');
+  assert.equal(Math.round(span2.topY), 104, '双眼框顶边应取最左侧眼睛的顶边 Y=104');
+
+  // 3) 3+ 个眼框且数组乱序：仍选中屏幕最左侧眼睛（x=30..50，中心 40）
+  const span3 = projectedEyeSpan(
+    [[140, 90, 160, 100], [85, 80, 105, 92], [30, 110, 50, 122], [110, 88, 126, 98]],
+    (x, y) => [x, y], 200, 200
+  );
+  assert.ok(span3, '多眼框应返回 span');
+  assert.equal(Math.round(span3.cx), 40, '3+ 眼框乱序仍应选最左侧眼睛中心 40');
+  assert.equal(Math.round(span3.topY), 110, '3+ 眼框顶边应取最左侧眼睛顶边 Y=110');
+
+  // 4) 水平镜像 + 180° 倒立：原最右侧眼睛 [120, 96, 140, 108] 翻转后成为屏幕最左侧眼睛（cx=70）
+  const spanFlip = projectedEyeSpan(
+    [[60, 104, 80, 114], [120, 96, 140, 108]],
+    (x, y) => [200 - x, 200 - y],
+    200, 200
+  );
+  assert.equal(Math.round(spanFlip.cx), 70, '倒立镜像后应选中翻转至最左侧的原右眼（cx=70）');
+  assert.equal(Math.round(spanFlip.topY), 92, '倒立镜像后顶边应取映射后的较小 Y=92');
+
+  // 5) 仅沿最左侧眼睛正上方列扫描有效像素边缘：忽略右眼上方更高的像素和低 alpha 噪点
+  const W = 40, H = 100;
+  const rgba = new Uint8ClampedArray(W * H * 4);
+  const paint = (c, r, a = 255) => { rgba[(r * W + c) * 4 + 3] = a; };
+  for (let c = 10; c <= 18; c++) paint(c, 18, 255); // 左眼正上方帽子/头饰顶边 row=18（row 19..51 为透明缝隙，从 y=0 向下扫描不得停在眼框或缝隙处）
+  for (let c = 10; c <= 18; c++) paint(c, 52, 255); // 左眼眶像素
+  for (let c = 24; c <= 32; c++) paint(c, 4, 255);  // 右眼上方更高的发饰/帽子，不应影响左眼锚点
+  paint(14, 5, 10); // 低 alpha 噪点不应命中（<=20）
+  const edgeY = topOpaqueEdgeAboveY(rgba, W, H, 10, 18, 55, 20);
+  assert.equal(edgeY, 18 / H, '应命中左眼正上方最顶部非透明边缘 row=18，忽略右眼高像素与低 alpha 噪点');
+
+  // 6) 三级兜底解析
+  const rEdge = resolveEyeTopAnchor({ eyeSpan: span2, scannedTopY: 0.18, fallbackNx: 0.9, fallbackNy: 0.9 });
+  assert.equal(rEdge.source, 'eye-edge');
+  assert.equal(rEdge.nx, 70 / 200);
+  assert.equal(rEdge.ny, 0.18);
+
+  const rEyeOnly = resolveEyeTopAnchor({ eyeSpan: span2, scannedTopY: null, fallbackNx: 0.9, fallbackNy: 0.9 });
+  assert.equal(rEyeOnly.source, 'eye-box');
+  assert.equal(rEyeOnly.ny, 104 / 200);
+
+  const rBox = resolveEyeTopAnchor({ contentBox: { x: 0.2, y: 0.18, w: 0.5, h: 0.7 }, fallbackNx: 0.9, fallbackNy: 0.9 });
+  assert.equal(rBox.source, 'content-box');
+  assert.equal(rBox.nx, 0.45);
+  assert.equal(rBox.ny, 0.18);
+
+  const rFb = resolveEyeTopAnchor({ fallbackNx: 0.77, fallbackNy: 0.33 });
+  assert.equal(rFb.source, 'fallback');
+  assert.equal(rFb.nx, 0.77);
+  assert.equal(rFb.ny, 0.33);
+
+  // 7) 源码接线检查：effects.js 每帧调用 eyeTopAnchorNorm
+  const effectsSrc = fs.readFileSync(path.join(root, 'src/js/engine/effects.js'), 'utf8').replace(/\r\n/g, '\n');
+  assert.ok(effectsSrc.includes('this.eyeTopAnchorNorm(now, s.nx, s.ny)'), '_drawSayBubble 应每帧调用 eyeTopAnchorNorm');
+  const engineSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8').replace(/\r\n/g, '\n');
+  assert.ok(engineSrc.includes('eyeTopAnchorNorm(now = nowSec(), fallbackNx = 0.5, fallbackNy = 0.25)'), 'Engine 应实现 eyeTopAnchorNorm');
 });
 
 console.log(`\ntest_interact_logic: ${passed} passed`);

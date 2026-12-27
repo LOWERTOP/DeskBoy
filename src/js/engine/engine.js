@@ -45,7 +45,7 @@ import {
 } from '../shared/math.js';
 import { attachMicroMotion } from './micro_motion.js';
 import { attachEffects } from './effects.js';
-import { headBoxFromEyes, pointInBox, inverseFramePoint } from '../shared/interact_logic.js';
+import { headBoxFromEyes, pointInBox, inverseFramePoint, projectedEyeSpan, topOpaqueEdgeAboveY, resolveEyeTopAnchor } from '../shared/interact_logic.js';
 
 export class Engine {
   constructor(canvas) {
@@ -1853,6 +1853,52 @@ export class Engine {
       { ...tr, anchorX: this.anchorX, anchorY: this.anchorY },
       nx * this.CW, ny * this.CH);
     return { head: pointInBox(box, sx, sy), nx, ny };
+  }
+
+  /**
+   * 互动气泡实时锚点（相对 stage 的 0~1 归一化坐标）：
+   * - 有眼框（兼容 1/2/3+ 个眼框）：正向投影后取屏幕最左侧那只眼睛，沿其正上方扫描最顶部非透明像素边缘；
+   * - 无眼框/无眨眼动作：回退 actionContentBox 顶中心；
+   * - 极端空帧：回退传入的 (fallbackNx, fallbackNy)。
+   */
+  eyeTopAnchorNorm(now = nowSec(), fallbackNx = 0.5, fallbackNy = 0.25) {
+    const frame = this.currentFrame(now);
+    const boxes = frame
+      ? (this.eyeBoxes.get(`${this.act}#${frame.idx}`) || this.eyeBoxes.get(`${this.act}#0`))
+      : null;
+    if (boxes && frame && frame.transform && this.CW > 0 && this.CH > 0) {
+      if (this._eyeTopCacheFrames !== this.actionFrames) {
+        this._eyeTopCacheFrames = this.actionFrames;
+        this._eyeTopCache = new Map();
+      }
+      const tr = frame.transform;
+      const key = `${this.act}#${frame.idx}|${tr.rot || 0}|${tr.flipX ? 1 : 0}|${tr.flipY ? 1 : 0}|${this.anchorX}|${this.anchorY}`;
+      if (this._eyeTopCache.has(key)) return this._eyeTopCache.get(key);
+      const layout = { ...tr, anchorX: this.anchorX, anchorY: this.anchorY };
+      const eyeSpan = projectedEyeSpan(boxes, (cx, cy) => projectFramePoint(layout, cx, cy), this.CW, this.CH);
+      let scannedTopY = null;
+      if (eyeSpan && frame.canvas) {
+        const cols = 96;
+        const rows = Math.max(96, Math.round(cols * this.CH / Math.max(1, this.CW)));
+        if (!this._eyeScanCanvas || this._eyeScanCanvas.width !== cols || this._eyeScanCanvas.height !== rows) {
+          this._eyeScanCanvas = makeCanvas(cols, rows);
+          this._eyeScanCtx = this._eyeScanCanvas.getContext('2d', { willReadFrequently: true });
+        }
+        const sx = this._eyeScanCtx;
+        if (sx) {
+          sx.clearRect(0, 0, cols, rows);
+          sx.drawImage(frame.canvas, 0, 0, this.CW, this.CH, 0, 0, cols, rows);
+          const data = sx.getImageData(0, 0, cols, rows).data;
+          const cxCol = Math.round((eyeSpan.cx / Math.max(1, this.CW)) * cols);
+          scannedTopY = topOpaqueEdgeAboveY(data, cols, rows, cxCol - 1, cxCol + 1, eyeSpan.ny * rows, 20);
+        }
+      }
+      const res = resolveEyeTopAnchor({ eyeSpan, scannedTopY, fallbackNx, fallbackNy });
+      this._eyeTopCache.set(key, res);
+      return res;
+    }
+    const contentBox = this.actionContentBox ? this.actionContentBox(this.act) : null;
+    return resolveEyeTopAnchor({ contentBox, fallbackNx, fallbackNy });
   }
 
   /** 整句台词气泡（区别于打字飘单字 addBubble），锚点为 stage 归一化坐标。 */

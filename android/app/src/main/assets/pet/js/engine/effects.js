@@ -208,12 +208,15 @@ class EffectsMixin {
     const w = Math.min(this.W - 8, tw + padX * 2);
     const lh = Math.round(px * 1.35);
     const h = Math.round(lh * lines.length + px * 0.55);
-    // 锚点在头部点击处上方，钳制在画布内不遮出窗口（底部预留尖尾高度 px * 0.42）
+    // 锚点实时跟随当前动作眼框正上方像素边缘（无眼框回退可见像素顶中心），钳制在画布内防出屏
     const tailDrop = Math.ceil(px * 0.42);
-    const ax = clamp(s.nx, 0, 1) * this.W;
-    const ay = this.headroom + clamp(s.ny, 0, 1) * this.petH;
+    const anchor = typeof this.eyeTopAnchorNorm === 'function'
+      ? this.eyeTopAnchorNorm(now, s.nx, s.ny)
+      : { nx: s.nx, ny: s.ny };
+    const ax = clamp(anchor.nx, 0, 1) * this.W;
+    const ay = this.headroom + clamp(anchor.ny, 0, 1) * this.petH;
     const x = clamp(ax - w / 2, 4, Math.max(4, this.W - w - 4));
-    const y = clamp(ay - h - px * 0.9, 4, Math.max(4, this.headroom + this.petH - h - tailDrop - 4));
+    const y = clamp(ay - h - tailDrop - 4, 4, Math.max(4, this.headroom + this.petH - h - tailDrop - 4));
     ctx.fillStyle = 'rgba(255,252,248,0.96)';
     ctx.strokeStyle = 'rgba(60,45,35,0.85)';
     ctx.lineWidth = Math.max(1.5, px * 0.09);
