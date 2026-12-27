@@ -427,7 +427,7 @@ export function interactHoverMove(e) {
   if (!e || !Number.isFinite(e.clientX)) return;
   const t = now();
   const hit = engine.headHitAtClient(e.clientX, e.clientY, t);
-  if (hit.head !== true) { hoverTrack = null; return; }
+  if (!(hit.head === true || (hit.head === null && typeof hit.ny === 'number' && hit.ny <= 0.45))) { hoverTrack = null; return; }
   if (!hoverTrack || t - hoverTrack.lastAt > 0.6) {
     hoverTrack = { points: [pointOf(e)], lastAt: t, nx: hit.nx, ny: hit.ny };
     return;

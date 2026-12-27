@@ -660,7 +660,7 @@ export function onPointerCancel() {
     cancelHold();
     closeRing();
     S.ringOpening = false;
-    if (S.dragging) { S.dragging = false; S.dragGrab = null; engine.dragging = false; bridge.setDragging(false); }
+    if (S.dragging) { S.dragging = false; S.dragPointerId = null; S.dragSeq++; S.dragGrab = null; S.dragPolling = false; engine.dragging = false; bridge.setDragging(false); }
     return;
   }
   abortDrag();

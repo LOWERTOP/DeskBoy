@@ -279,4 +279,29 @@ test('interactHeadPressPending() 期间 isInteractPausingSwitch() 返回 true', 
     '冷却窗 3s 内仍应暂停自动切换');
 });
 
+test('interactHoverMove 同步 head: null 顶部兜底（ny <= 0.45）', () => {
+  const interactSrc = fs.readFileSync(path.join(root, 'src/js/pet/interact.js'), 'utf8').replace(/\r\n/g, '\n');
+  const m = interactSrc.match(/export function interactHoverMove\(e\)\s*\{([\s\S]*?)\n\}/);
+  assert.ok(m, 'interact.js 应导出 interactHoverMove');
+  const guard = m[1].match(/if\s*\(!\((hit\.head === true[^)]*\([^)]*\))\)\)\s*\{\s*hoverTrack = null;\s*return;\s*\}/);
+  assert.ok(guard, 'interactHoverMove 应包含与 interactPointerDown 一致的 head: null 兜底判定');
+  const evalHoverHead = new Function('hit', `return !!(${guard[1]});`);
+  assert.equal(evalHoverHead({ head: null, ny: 0.2 }), true, '无眼框悬停头顶应放行');
+  assert.equal(evalHoverHead({ head: null, ny: 0.45 }), true, 'ny = 0.45 边界应放行');
+  assert.equal(evalHoverHead({ head: null, ny: 0.46 }), false, 'ny = 0.46 边界不应误触发');
+  assert.equal(evalHoverHead({ head: null }), false, '缺失 ny 应安全返回 false');
+  assert.equal(evalHoverHead({ head: true, ny: 0.9 }), true, '有眼框 true 不变');
+  assert.equal(evalHoverHead({ head: false, ny: 0.1 }), false, '有眼框 false 不走兜底');
+});
+
+test('onPointerCancel 圆环分支补齐拖拽控制字段清理', () => {
+  const physicsSrc = fs.readFileSync(path.join(root, 'src/js/pet/physics.js'), 'utf8').replace(/\r\n/g, '\n');
+  const m = physicsSrc.match(/export function onPointerCancel\(\)\s*\{([\s\S]*?)\n\}/);
+  assert.ok(m, 'physics.js 应导出 onPointerCancel');
+  const body = m[1];
+  assert.ok(body.includes('S.dragPointerId = null;'), 'onPointerCancel 应清理 S.dragPointerId');
+  assert.ok(body.includes('S.dragSeq++;'), 'onPointerCancel 应递增 S.dragSeq 作废旧轮询');
+  assert.ok(body.includes('S.dragPolling = false;'), 'onPointerCancel 应复位 S.dragPolling');
+});
+
 console.log(`\ntest_interact_logic: ${passed} passed`);
