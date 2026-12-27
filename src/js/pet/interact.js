@@ -58,6 +58,7 @@ export function interactPressDragThreshold() {
 }
 /** 互动进行中或停止互动后 3 秒内暂停自动动作切换计时 */
 export function isInteractPausingSwitch(t = now()) {
+  if (interactHeadPressPending()) return true;
   if (gesture && (gesture.pressed || gesture.petting)) return true;
   if (t < anger.cryUntil) return true;
   return t < lastInteractAt + INTERACT_RESUME_DELAY;
@@ -289,7 +290,7 @@ export function interactPointerDown(e) {
   const hit = engine.headHitAtClient(e.clientX, e.clientY, now());
   gesture = {
     t0: now(),
-    head: hit.head === true,
+    head: hit.head === true || (hit.head === null && typeof hit.ny === 'number' && hit.ny <= 0.45),
     headKnown: hit.head !== null,
     nx: hit.nx, ny: hit.ny,
     points: [pointOf(e)],

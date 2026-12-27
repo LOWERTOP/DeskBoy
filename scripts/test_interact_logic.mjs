@@ -232,4 +232,51 @@ test('导航菜单无角色助手、有互动页，内部路由保留', () => {
 });
 
 
+test('head: null 顶部兜底（ny <= 0.45）与边界安全', () => {
+  const interactSrc = fs.readFileSync(path.join(root, 'src/js/pet/interact.js'), 'utf8');
+  const m = interactSrc.match(/\bhead:\s*([^,\n]+)/);
+  assert.ok(m, 'interact.js 应包含 head: 命中判定表达式');
+  const evalHead = new Function('hit', `return !!(${m[1]});`);
+  // head: null 且 ny <= 0.45 触发兜底
+  assert.equal(evalHead({ head: null, ny: 0.2 }), true, '无眼框头顶应触发');
+  assert.equal(evalHead({ head: null, ny: 0.45 }), true, 'ny = 0.45 边界应触发');
+  // ny > 0.45 / 下半身不误触发
+  assert.equal(evalHead({ head: null, ny: 0.46 }), false, 'ny = 0.46 边界不应触发');
+  assert.equal(evalHead({ head: null, ny: 0.8 }), false, '下半身不应误触发');
+  // 缺 ny 安全返回 false
+  assert.equal(evalHead({ head: null }), false, '缺失 ny 应安全返回 false');
+  assert.equal(evalHead({ head: null, ny: null }), false, 'ny 为 null 应安全返回 false');
+  assert.equal(evalHead({ head: null, ny: '0.2' }), false, '非数字 ny 应安全返回 false');
+  // 有眼框行为不变
+  assert.equal(evalHead({ head: true, ny: 0.9 }), true, '有眼框判定为 true 时不变');
+  assert.equal(evalHead({ head: false, ny: 0.1 }), false, '有眼框判定为 false 时不走兜底');
+});
+
+test('press 默认有台词，pet 默认台词仍为空', () => {
+  assert.ok(Array.isArray(DEFAULT_INTERACT_LINES.press) && DEFAULT_INTERACT_LINES.press.length > 0,
+    'press 默认应有台词');
+  assert.ok(pickInteractLine({}, null, 'press', () => 0).length > 0,
+    '未配置时 press 应能抽出默认台词');
+  assert.deepEqual(DEFAULT_INTERACT_LINES.pet, [], 'pet 默认台词应保持为空');
+  assert.equal(pickInteractLine({}, null, 'pet'), '', '未配置时 pet 应默认不说话');
+});
+
+test('interactHeadPressPending() 期间 isInteractPausingSwitch() 返回 true', () => {
+  const interactSrc = fs.readFileSync(path.join(root, 'src/js/pet/interact.js'), 'utf8');
+  const m = interactSrc.match(/export function isInteractPausingSwitch\(t = now\(\)\)\s*\{([\s\S]*?)\n\}/);
+  assert.ok(m, 'interact.js 应导出 isInteractPausingSwitch');
+  const body = m[1];
+  const fn = new Function('interactHeadPressPending', 'gesture', 'anger', 'lastInteractAt', 'INTERACT_RESUME_DELAY', 't', body);
+  assert.equal(fn(() => true, null, { cryUntil: 0 }, -Infinity, 3.0, 10), true,
+    '按压等待期 pending=true 时应暂停自动切换');
+  assert.equal(fn(() => false, null, { cryUntil: 0 }, -Infinity, 3.0, 10), false,
+    '非 pending 且无互动/哭泣/冷却时不应暂停自动切换');
+  assert.equal(fn(() => false, { pressed: true, petting: false }, { cryUntil: 0 }, -Infinity, 3.0, 10), true,
+    '已触发按压时仍应暂停自动切换');
+  assert.equal(fn(() => false, null, { cryUntil: 12 }, -Infinity, 3.0, 10), true,
+    '哭泣期间仍应暂停自动切换');
+  assert.equal(fn(() => false, null, { cryUntil: 0 }, 8, 3.0, 10), true,
+    '冷却窗 3s 内仍应暂停自动切换');
+});
+
 console.log(`\ntest_interact_logic: ${passed} passed`);
