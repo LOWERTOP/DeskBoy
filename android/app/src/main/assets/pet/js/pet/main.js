@@ -14,6 +14,8 @@ import { pickDistinct } from '../shared/inst_dedup.js';
 import { applyInstCollidePatch } from '../shared/inst_collide.js';
 import { remindStartGate, pickDueReminder } from '../shared/remind_logic.js';
 import { perfModeOn, perfBusy, perfTickDelayMs, perfRenderInterval, perfPollInterval } from '../shared/perf_mode.js';
+import { devOverlayOn, devOverlayRects, drawDevOverlay } from '../shared/dev_overlay.js';
+import { CROP_MARGIN, visibleBoxRect, unionBoxes } from '../shared/android_crop.js';
 
 // 只有桌面端常驻旋转留白；移动端每帧扩窗会让悬浮窗在拖拽中抖动、偏离手指
 engine._onDragSpinPadSync = () => { if (bridge.isDesktop()) syncDragSpinPad(true); };
@@ -21,22 +23,53 @@ engine._onDragSpinPadSync = () => { if (bridge.isDesktop()) syncDragSpinPad(true
 // 从根源消除 DWM 与 WebView2 异步合成导致的左上移位消失、松手右下瞬移裁切
 if (bridge.isDesktop()) engine.alwaysSpinPad = true;
 
-// ---------- 安卓透明区域穿透：静态裁切窗口到人物并集包围盒 ----------
-// 安卓悬浮窗只能按矩形拦截触摸。裁切范围取「所有动作帧的并集」并只在换缩放/换皮肤/换角色时变化，
-// 换动作/换帧窗口尺寸不变；窗口内部透明处再由原生 TouchableRegion 按人物像素穿透。
-// 顶部保留画布上沿以容纳气泡/音符/举牌等特效。
-const CROP_MARGIN = 4;
+// ---------- 安卓透明区域穿透：静态裁切窗口到全部动作帧可见像素并集包围盒 ----------
+// 与 v2.3.0-5 一致：只在换缩放/换皮肤/换角色（帧表重建）时变窗口矩形，
+// 换动作/换帧/拖拽/抛飞全程窗口尺寸与位置不动；否则每次改裁切都要 resize/move 悬浮窗，
+// 原生重排与 WebView 重绘不同步，人物会剧烈抖动（interact.39 按当前动作绿框裁切即根因）。
+// 窗口保持可触摸：Android 12+ 会限制"可穿透点击"悬浮窗的不透明度（≤0.8），
+// 设 FLAG_NOT_TOUCHABLE 会被系统压成半透明、人物透字；透明区穿透交给 TouchableRegion。
+// 异常回退整窗一轮，下一轮自动重试，绝不闪退。
+// currentVisibleBox 仅用于开发者模式绿框（当前动作可见范围可视化），不参与裁切。
+function currentVisibleBox() {
+  let box = engine.actionContentBox ? engine.actionContentBox() : null;
+  if (!engine.actionContentBox) return box;
+  if (engine.blend && engine.prevAct) {
+    box = unionBoxes(box, engine.actionContentBox(engine.prevAct));
+  }
+  if (bridge.isAndroid() && (S.dragging || S.phys)) {
+    for (const slot of ['drag', 'throwFly', 'throwLand']) {
+      const act = engine.resolveBinding ? engine.resolveBinding(slot) : null;
+      if (act) box = unionBoxes(box, engine.actionContentBox(act));
+    }
+  }
+  return box;
+}
+// 角色/缩放变化后立即重算裁切；动作切换/拖拽时调用为幂等空操作（结果不变）。
+export function updateAndroidCropNow() {
+  if (!bridge.isAndroid() || !S.ready || S.hidden) return;
+  S.cropAt = now();
+  applyCrop(computeAndroidCrop());
+}
 function computeAndroidCrop() {
-  if (!bridge.isAndroid() || !S.ready || S.hidden || S.ring || S.ringOpening) return null;
-  const lay = layoutNow();
-  if (lay.padL || lay.padR || lay.padT || lay.padB) return null;
-  const box = engine.unionContentBox ? engine.unionContentBox() : null;
-  if (!box) return null;
-  const x = Math.max(0, Math.floor(box.x * lay.W) - CROP_MARGIN);
-  const x2 = Math.min(lay.W, Math.ceil((box.x + box.w) * lay.W) + CROP_MARGIN);
-  const y = 0;
-  const y2 = Math.min(lay.H, Math.ceil((box.y + box.h) * lay.H) + CROP_MARGIN);
-  return { x, y, w: Math.max(1, x2 - x), h: Math.max(1, y2 - y) };
+  try {
+    if (!bridge.isAndroid() || !S.ready || S.hidden || S.ring || S.ringOpening || S.peek) return null;
+    const lay = layoutNow();
+    if (lay.padL || lay.padR || lay.padT || lay.padB) return null;
+    // 静态并集盒：所有动作帧可见像素并集，动作切换/帧切换/拖拽/抛飞都不改窗口矩形，
+    // 窗口保持可触摸（不透明），透明区穿透由原生 TouchableRegion 按命中掩膜像素级负责。
+    const box = engine.unionContentBox ? engine.unionContentBox() : null;
+    const v = visibleBoxRect(lay, box);
+    if (!v) return null;
+    const x = Math.max(0, Math.floor(v.x) - CROP_MARGIN);
+    const x2 = Math.min(lay.W, Math.ceil(v.x + v.w) + CROP_MARGIN);
+    const y = 0; // 顶部留出画布内气泡/音符/举牌空间，特效出现时不扩窗
+    const y2 = Math.min(lay.H, Math.ceil(v.y + v.h) + CROP_MARGIN);
+    if (x2 - x < 1 || y2 - y < 1) return null;
+    return { x, y, w: x2 - x, h: y2 - y };
+  } catch (e) {
+    return null;
+  }
 }
 
 function applyCrop(next) {
@@ -1229,6 +1262,10 @@ export async function onPanelCmd(p) {
             if (want && !ok) engine.setOSD('info', '右键菜单注册失败', 0, 2.4);
           }).catch(() => {});
         }
+        if (petChanged('dev_overlay')) {
+          S.maskForce = true; // 热生效：强制下一帧重绘，开则画覆盖范围、关则清掉
+          wakeTick();
+        }
         if (petChanged('perf_mode')) {
           engine.perfMode = perfModeOn(S.cfg.pet);
           wakeTick(); // 热生效：关掉立刻恢复全帧调度，开则下一 tick 降帧
@@ -1635,9 +1672,18 @@ export function tickInner(tIn) {
     S._physRenderKey = '';
   }
   let rendered = false;
-  if (!S.hidden && !physVisualSame && (highRate || (_perf.on && _perf.busy) || S.maskForce || (t - S.lastRenderAt >= perfRenderInterval(_perf) && engine.needsRender(t)))) {
+  const _devOverlay = devOverlayOn(S.cfg && S.cfg.pet);
+  if (!S.hidden && (_devOverlay || !physVisualSame) && (highRate || (_perf.on && _perf.busy) || S.maskForce || (t - S.lastRenderAt >= perfRenderInterval(_perf) && engine.needsRender(t)))) {
     S.lastRenderAt = t;
     engine.render(t);
+    if (_devOverlay && canvas && engine.ctx) {
+      // 开发者模式叠加：只画不拦截，裁切/穿透/拖拽逻辑不变
+      let _box = null;
+      try { _box = currentVisibleBox(); } catch (e) { _box = null; }
+      const _lay = layoutNow();
+      drawDevOverlay(engine.ctx, devOverlayRects({ crop: S.crop, lay: _lay, box: _box }),
+        _lay.W > 0 ? canvas.width / _lay.W : 1);
+    }
     if (!engine._dragPadDeferred && !engine._reloadResizeDeferred && engine._stageRendered) {
       rendered = true;
     }
@@ -1688,10 +1734,10 @@ export function tickInner(tIn) {
     }
   }
 
-  // 安卓：静态裁切窗口到人物并集范围（只在换缩放/换皮肤/换角色时变化，换动作不弹跳）。
-  // 拖拽/抛飞期间冻结：此时改窗口矩形（尺寸或裁切偏移）会让画面整体跳一下，
-  // 表现为「拖到一半人物瞬移到别处」
-  if (bridge.isAndroid() && S.ready && !S.hidden && !S.dragging && !S.phys
+  // 安卓：静态并集裁切（全部动作帧可见像素并集，顶部留到画布顶）。
+  // 动作切换/帧切换/拖拽/抛飞不改变裁切结果，applyCrop 字段相同直接跳过，
+  // 窗口尺寸位置保持稳定，避免原生重排与 WebView 重绘不同步造成抖动。
+  if (bridge.isAndroid() && S.ready && !S.hidden
     && !S.ring && !S.ringOpening && t - (S.cropAt || 0) > perfPollInterval(_perf.on, _perf.busy, 0.15)) {
     S.cropAt = t;
     applyCrop(computeAndroidCrop());
@@ -1774,7 +1820,11 @@ async function syncLayoutOnce() {
     // peek/show/ring/hidden 期间不采纳轮询位置，防演出位置被改写（M9）
     if (l && !S.reloading && !S.dragging && !S.slide && !S.phys && !S.peek && !S.show
       && !S.ring && !S.hidden && !isRectBusy()) {
-      const lx = Math.round(l.x), ly = Math.round(l.y);
+      // 安卓 getLayout 不提供窗口坐标（x/y 为 null）：绝不能采纳，
+      // 旧实现恒返回 0,0，轮询把 S.x/S.y 改成 0，切动作触发裁切下发
+      // 时 applyCrop 把窗口推到左上角——「切换动作自己跑到其他位置」根因。
+      const lx = Number.isFinite(l.x) ? Math.round(l.x) : S.x;
+      const ly = Number.isFinite(l.y) ? Math.round(l.y) : S.y;
       if (Math.abs(lx - S.x) > 1 || Math.abs(ly - S.y) > 1) {
         S.x = lx;
         S.y = ly;

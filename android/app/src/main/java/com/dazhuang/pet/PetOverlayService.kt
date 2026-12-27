@@ -60,6 +60,14 @@ class PetOverlayService : Service() {
     private var hitMaskCells: ByteArray? = null
     @Volatile private var touchRegion: Region? = null
     private var touchRegionApi = false
+    // 可见时窗口必须可触摸：Android 12+ 会限制"可穿透点击"的悬浮窗不透明度（≤0.8），
+    // 设 FLAG_NOT_TOUCHABLE 会被系统压成半透明、人物透字。透明区穿透交给 TouchableRegion，
+    // 隐藏 API 不可用时退回整窗可触摸（窗口已紧贴当前动作可见范围，挡点击范围≈人物）。
+    private fun petWindowFlags(): Int {
+        var f = petFlags()
+        if (petHidden) f = f or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        return f
+    }
     // 布局更新合并：setWindowRect 高频调用时只排一个待执行更新（params 已是最新值）
     private var layoutUpdateScheduled = false
     private var lastAppliedRect = IntArray(9) { Int.MIN_VALUE }
@@ -123,11 +131,12 @@ class PetOverlayService : Service() {
             lp?.width ?: 0, lp?.height ?: 0,
             web.translationX.toInt(), web.translationY.toInt(), params.flags
         )
-        if (cur.contentEquals(lastAppliedRect)) return
-        lastAppliedRect = cur
-        try {
-            wm.updateViewLayout(root, params)
-        } catch (_: Exception) {
+        if (!cur.contentEquals(lastAppliedRect)) {
+            lastAppliedRect = cur
+            try {
+                wm.updateViewLayout(root, params)
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -148,11 +157,7 @@ class PetOverlayService : Service() {
             return
         }
         web.visibility = if (petHidden || imeAutoHidden || panelOverlayHidden) View.GONE else View.VISIBLE
-        params.flags = if (petHidden) {
-            petFlags() or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        } else {
-            petFlags()
-        }
+        params.flags = petWindowFlags()
         applyParamsNow()
     }
 
@@ -292,9 +297,11 @@ class PetOverlayService : Service() {
         web.loadUrl("https://appassets.androidplatform.net/assets/pet/pet.html")
         root = FrameLayout(this)
         root.addView(web, FrameLayout.LayoutParams(width, height))
-        installTouchRegionListener()
         try {
             wm.addView(root, params)
+            // 必须挂在窗口根视图且 addView 之后：挂在未 attach 的 WebView 上
+            // 监听进的是 floating observer，窗口的 internal insets 计算不一定走它
+            installTouchRegionListener()
         } catch (e: Exception) {
             // 无悬浮窗权限等情况下 addView 抛错：停掉自己而不是崩溃，
             // 用户授权后从首页「启动悬浮桌宠」再拉起
@@ -449,6 +456,9 @@ class PetOverlayService : Service() {
         }
     }
 
+    /** 原生像素级 TouchableRegion 是否可用；false 时前端改用紧缩窗口兜底防挡点击 */
+    fun isTouchRegionActive(): Boolean = touchRegionApi
+
     /** 前端命中掩膜（w×h 网格，字节值 0/1）→ 窗口可触摸区域；窗口本身尺寸位置不变 */
     fun setHitMask(w: Int, h: Int, cells: String) {
         if (w <= 0 || h <= 0 || cells.length < w * h) return
@@ -473,7 +483,7 @@ class PetOverlayService : Service() {
         }
         main.post {
             try {
-                if (touchRegionApi) web.requestLayout()
+                if (touchRegionApi && ::root.isInitialized) root.requestLayout()
             } catch (_: Exception) {
             }
         }
@@ -532,7 +542,34 @@ class PetOverlayService : Service() {
 
     /** 反射注册隐藏 API OnComputeInternalInsetsListener：把窗口可触摸区域收缩为人物像素范围，
      *  窗口内其余透明区域完全不挡下层应用（触摸直接落到桌面/其他 App） */
+    /** OnComputeInternalInsetsListener 整套是 @hide 隐藏 API，Android 9+ 反射访问会被
+     *  hidden API 策略拦截（getMethod/getField 直接抛错），旧代码 catch 后静默退回
+     *  整窗可触摸——这正是「边缘透明区点不穿」的根因。先用 meta-reflection 仅给
+     *  ViewTreeObserver 申请豁免（不加全局 "L" 前缀）。 */
+    private fun exemptHiddenApi() {
+        try {
+            val forName = Class::class.java.getDeclaredMethod("forName", String::class.java)
+            val getDeclaredMethod = Class::class.java.getDeclaredMethod(
+                "getDeclaredMethod", String::class.java, arrayOf<Class<*>>()::class.java)
+            val vmRuntimeCls = forName.invoke(null, "dalvik.system.VMRuntime") as Class<*>
+            val getRuntime = getDeclaredMethod.invoke(
+                vmRuntimeCls, "getRuntime", arrayOf<Class<*>>()) as java.lang.reflect.Method
+            val setExemptions = getDeclaredMethod.invoke(
+                vmRuntimeCls, "setHiddenApiExemptions",
+                arrayOf<Class<*>>(Array<String>::class.java)) as java.lang.reflect.Method
+            // 前缀不能带结尾分号：InternalInsetsInfo / OnComputeInternalInsetsListener 是
+            // 嵌套类，签名是 Landroid/view/ViewTreeObserver$Xxx;，带 ';' 的前缀匹配不到。
+            // 仅豁免 ViewTreeObserver，不申请全局 "L"。
+            setExemptions.invoke(
+                getRuntime.invoke(null),
+                arrayOf("Landroid/view/ViewTreeObserver"))
+        } catch (_: Throwable) {
+            // 个别 ROM 连豁免也拦：保持原回退（整窗可触摸），不影响其他功能
+        }
+    }
+
     private fun installTouchRegionListener() {
+        exemptHiddenApi()
         try {
             val vtoCls = Class.forName("android.view.ViewTreeObserver")
             val listenerCls = Class.forName("android.view.ViewTreeObserver\$OnComputeInternalInsetsListener")
@@ -540,7 +577,14 @@ class PetOverlayService : Service() {
             val addM = vtoCls.getMethod("addOnComputeInternalInsetsListener", listenerCls)
             val setInsetsM = infoCls.getMethod("setTouchableInsets", Int::class.javaPrimitiveType)
             val regionField = infoCls.getField("touchableRegion")
-            val listener = java.lang.reflect.InvocationHandler { _, method, args ->
+            val listener = java.lang.reflect.InvocationHandler { proxy, method, args ->
+                // Proxy 的 equals/hashCode/toString 必须给真值：返回 null 会在
+                // 监听列表的集合操作里 NPE，把监听悄悄弄失效
+                when (method?.name) {
+                    "hashCode" -> return@InvocationHandler System.identityHashCode(proxy)
+                    "equals" -> return@InvocationHandler proxy === args?.firstOrNull()
+                    "toString" -> return@InvocationHandler "PetTouchRegionListener"
+                }
                 if (method != null && method.name == "onComputeInternalInsets"
                     && args != null && args.isNotEmpty()) {
                     try {
@@ -559,7 +603,7 @@ class PetOverlayService : Service() {
             }
             val proxy = java.lang.reflect.Proxy.newProxyInstance(
                 listenerCls.classLoader, arrayOf(listenerCls), listener)
-            addM.invoke(web.viewTreeObserver, proxy)
+            addM.invoke(root.viewTreeObserver, proxy)
             touchRegionApi = true
         } catch (_: Throwable) {
             // 部分系统/机型屏蔽隐藏 API：退回整窗可触摸（不影响其他功能）
@@ -581,7 +625,7 @@ class PetOverlayService : Service() {
         }
         main.post {
             try {
-                if (touchRegionApi) web.requestLayout()
+                if (touchRegionApi && ::root.isInitialized) root.requestLayout()
             } catch (_: Exception) {
             }
         }
@@ -636,14 +680,19 @@ class PetOverlayService : Service() {
             } else {
                 // 关键修复：面板关闭必须还原成桌宠尺寸和常规标志，
                 // 否则整屏的不可见窗口会把所有触摸事件吃掉，导致无法滑动、无法切换应用
-                params.flags = if (petHidden) petFlags() or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                else petFlags()
+                params.flags = petWindowFlags()
             }
             try {
                 applyGeometryOnMain()
                 applyOverlayVisibility()
                 web.requestApplyInsets()
                 applyImeState()
+                // 面板期间 touchRegion 被置空（整窗可触摸），关闭后立刻重建并
+                // 触发 insets 重算，否则要等下一次掩膜变化边缘才恢复穿透
+                if (!open) {
+                    synchronized(this@PetOverlayService) { rebuildTouchRegionLocked() }
+                    if (touchRegionApi && ::root.isInitialized) root.requestLayout()
+                }
             } catch (e: Exception) {
                 // 忽略
             }

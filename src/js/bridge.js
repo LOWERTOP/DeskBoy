@@ -336,7 +336,7 @@ export const bridge = {
       try {
         const s = JSON.parse(window.PetBridge.getScreen());
         if (s && s.w > 0 && s.h > 0) {
-          return { x: 0, y: 0, w: s.w, h: s.h, scale: 1,
+          return { x: null, y: null, w: s.w, h: s.h, scale: 1,
             work: { x: 0, y: 0, w: s.w, h: s.h },
             monitors: [{ x: 0, y: 0, w: s.w, h: s.h,
               work_x: 0, work_y: 0, work_w: s.w, work_h: s.h,
@@ -344,7 +344,7 @@ export const bridge = {
         }
       } catch (e) { /* 忽略，退回窗口尺寸 */ }
     }
-    return { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight, scale: 1,
+    return { x: null, y: null, w: window.innerWidth, h: window.innerHeight, scale: 1,
       work: { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight },
       monitors: [{ x: 0, y: 0, w: window.innerWidth, h: window.innerHeight,
         work_x: 0, work_y: 0, work_w: window.innerWidth, work_h: window.innerHeight,
@@ -375,6 +375,14 @@ export const bridge = {
       }
       window.PetBridge.setHitMask(w | 0, h | 0, str);
     }
+  },
+
+  // 安卓：原生像素级 TouchableRegion 是否可用（不可用时前端回退紧缩窗口防挡点击）
+  isTouchRegionActive() {
+    if (hasAndroid && window.PetBridge && window.PetBridge.isTouchRegionActive) {
+      try { return !!window.PetBridge.isTouchRegionActive(); } catch (_) { return false; }
+    }
+    return false;
   },
 
   // 安卓：静态裁切矩形（相对画布左上角，逻辑 dp），窗口收缩到人物并集范围，透明留白不挡点击
