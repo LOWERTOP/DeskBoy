@@ -330,22 +330,34 @@ test('双时钟源竞态防护：_drawSayBubble 在 age < 0 时不清空 this.sa
   assert.ok(interactSrc.includes("engine.noteFxEvent('press', 1.8, t);"), 'doPressHead 应将 t 透传给 noteFxEvent');
 });
 
-test('已取消长按角色 3s 打开设置面板，且不显示 #hold-ring 进度圈（保留 0.35s 圆环菜单）', () => {
+test('已取消桌面长按角色 3s 打开设置与 #hold-ring 残留，保留 0.35s 圆环与安卓 0.8s 身体长按', () => {
   const mainSrc = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8').replace(/\r\n/g, '\n');
   const mHold = mainSrc.match(/if \(S\.holdStartAt\) \{([\s\S]*?)\n  \}\n  if \(S\.musicOn/);
-  assert.ok(mHold, 'pet/main.js 应保留 S.holdStartAt 圆环计时块');
+  assert.ok(mHold, 'pet/main.js 应保留 S.holdStartAt 长按计时块');
   const holdBlock = mHold[1];
-  assert.ok(!holdBlock.includes("openPanel('look')"), '长按分支不得再调用 openPanel(look)');
   assert.ok(!holdBlock.includes('strokeDashoffset'), '长按分支不得再更新 #hold-ring 进度圈');
   assert.ok(!holdBlock.includes('HOLD_DUR'), '长按分支不得再使用 3s HOLD_DUR');
   assert.ok(holdBlock.includes('RING_DELAY'), '应保留 RING_DELAY 圆环菜单展开逻辑');
   assert.ok(holdBlock.includes('openRing(cur[0], cur[1])'), '应保留 openRing 调用');
+  assert.ok(holdBlock.includes('bridge.isAndroid()') && holdBlock.includes('ANDROID_HOLD_OPEN_DUR') && holdBlock.includes("bridge.openPanel('look')"),
+    '安卓端应保留 0.8s 身体长按打开设置面板');
+  assert.ok(!holdBlock.includes('bridge.isDesktop() || S.cfg.pet.right_click'), '桌面端不得再通过长按打开设置面板');
 
   const physicsSrc = fs.readFileSync(path.join(root, 'src/js/pet/physics.js'), 'utf8').replace(/\r\n/g, '\n');
   const mStart = physicsSrc.match(/export function startHold\([^)]*\)\s*\{([\s\S]*?)\n\}/);
   assert.ok(mStart, 'physics.js 应导出 startHold');
-  assert.ok(!mStart[1].includes('S.holdRing.hidden = false'), 'startHold 不得再显示 #hold-ring');
+  assert.ok(!mStart[1].includes('holdRing'), 'startHold 不得再残留 holdRing 引用');
   assert.ok(mStart[1].includes('S.holdStartAt = now();'), 'startHold 应保留 S.holdStartAt 计时起点');
+
+  const petHtml = fs.readFileSync(path.join(root, 'src/pet.html'), 'utf8');
+  assert.ok(!petHtml.includes('id="hold-ring"'), 'pet.html 不应残留废弃的 #hold-ring SVG');
+  const helpSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_help.js'), 'utf8');
+  const iaSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_interact.js'), 'utf8');
+  assert.ok(!helpSrc.includes('按住 3 秒打开设置') && !iaSrc.includes('按住 3 秒打开设置'),
+    '帮助与互动说明不应再残留已取消的“按住 3 秒打开设置”文案');
+  const wfSrc = fs.readFileSync(path.join(root, '.github/workflows/release-prerelease.yml'), 'utf8');
+  assert.ok(!wfSrc.includes('v3.0.0-0-Dev.') && wfSrc.includes('startswith("v3.")'),
+    'release-prerelease.yml 的 all-v3 应匹配所有 v3.* 版本');
 });
 
 test('气泡跟随屏幕最左侧眼睛正上方像素边缘：1/2/3+眼、乱序/镜像/旋转、忽略他眼上方像素、无眼框及空盒兜底', () => {

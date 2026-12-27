@@ -2,7 +2,7 @@
 import { bridge } from '../bridge.js';
 import { loadConfig, serializeConfig, getActiveCharState, setActiveCharState, todayStr, DEFAULT_SKIN, SCALE_MIN, SCALE_MAX, SIZE_MIN, SIZE_MAX, DEFAULT_SIZE, effectiveScaleBoundsForMetrics, resolveCharEffectiveMetrics } from '../config.js';
 import { BUILTIN_DAZHUANG, isTriggerAction } from '../character.js';
-import { canvas, engine, registry, INST, LABEL, IS_MAIN, CLIP_EXPIRE, MUSIC_START, MUSIC_STOP, NOTE_GAP, AUDIO_LOST, S, wall, now, clamp, enqueuePanelCmd, pushWindowRect, log , CLAMP_FRAC, RING_DELAY, sleep, isRectBusy, syncDockTarget } from './state.js';
+import { canvas, engine, registry, INST, LABEL, IS_MAIN, CLIP_EXPIRE, MUSIC_START, MUSIC_STOP, NOTE_GAP, AUDIO_LOST, S, wall, now, clamp, enqueuePanelCmd, pushWindowRect, log , CLAMP_FRAC, ANDROID_HOLD_OPEN_DUR, RING_DELAY, sleep, isRectBusy, syncDockTarget } from './state.js';
 import { fallbackMonitor, updateLayoutMeta, monitorAt, currentScale, hasMonitorOverlap, headLine, footLine, petReachable, defaultSeat, mySlot, recallPet, seatBottomY, applyResizeKeepAnchor, rollDailyStatsIfNeeded, clampToVisibleMonitors } from './geometry.js';
 import { setHidden, reportInstState, recordInstState, dockPetForPanel, layoutNow, moveWindow, onSeat, applySeat, onHover } from './seat.js';
 import { openRing, updateRingCursor, syncDragSpinPad, finishRingDrag } from './ring.js';
@@ -249,7 +249,6 @@ export async function boot() {
   }
   // 先绑事件/注册热键/启动 tick 再 show：旧顺序 show 在 bindEvents 前，
   // 窗口已可见但点不动、热键未注册（M9）
-  S.holdRing = document.getElementById('hold-ring');
   bindEvents();
   watchViewport();
   if (IS_MAIN) {
@@ -1604,7 +1603,7 @@ export function tickInner(tIn) {
       cancelHold();
     } else {
       const el = t - S.holdStartAt;
-      // 按住 0.35 秒且没怎么移动 → 展开圆环快捷菜单（仅开启圆环时生效；已取消 3 秒长按打开设置）
+      // 桌面端：按住身体 0.35 秒且没怎么移动 → 展开圆环快捷菜单（已取消桌面 3 秒长按打开设置）
       // 头部按下优先给按压互动，不展开圆环；身体按下照旧
       if (!S.ring && !S._ringTried && el >= RING_DELAY && !(S.dragGrab && S.dragGrab.moved)
         && !interactHeadPress()
@@ -1613,6 +1612,18 @@ export function tickInner(tIn) {
         bridge.cursorPos().then(cur => {
           if (cur && S.holdStartAt && !S.ring && S.dragging) openRing(cur[0], cur[1]);
         }).catch(() => {});
+      }
+      // 安卓端：按住身体约 0.8 秒（开启「长按面板」时）打开设置面板；头部按下优先给按压互动
+      if (bridge.isAndroid() && S.cfg && S.cfg.pet && S.cfg.pet.right_click
+        && el >= ANDROID_HOLD_OPEN_DUR && !(S.dragGrab && S.dragGrab.moved)
+        && !interactHeadPress()) {
+        const grab = S.dragGrab;
+        cancelHold();
+        if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
+          moveWindow(grab.startX, grab.startY);
+        }
+        abortDrag();
+        bridge.openPanel('look');
       }
     }
   }

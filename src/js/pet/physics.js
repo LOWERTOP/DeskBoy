@@ -844,12 +844,10 @@ export function startHold(x, y, sx, sy) {
   S.holdX = x; S.holdY = y;
   S.holdScreenX = Number.isFinite(sx) ? sx : NaN;
   S.holdScreenY = Number.isFinite(sy) ? sy : NaN;
-  if (S.holdRing) S.holdRing.hidden = true;
 }
 
 export function cancelHold() {
   S.holdStartAt = 0;
-  if (S.holdRing) S.holdRing.hidden = true;
 }
 
 let viewW = 0, viewH = 0;
