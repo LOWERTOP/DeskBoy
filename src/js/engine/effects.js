@@ -171,7 +171,8 @@ class EffectsMixin {
     const s = this.say;
     if (!s) return;
     const age = now - s.t0;
-    if (age < 0 || age >= s.dur) { this.say = null; return; }
+    if (age < 0) return;
+    if (age >= s.dur) { this.say = null; return; }
     const alpha = age < 0.12 ? age / 0.12 : (age > s.dur - 0.35 ? (s.dur - age) / 0.35 : 1);
     const px = Math.round(clamp(26 * this.effectScale(), 13 * (this.dpr || 1), 24 * (this.dpr || 1)));
     ctx.save();

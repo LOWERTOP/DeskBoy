@@ -304,4 +304,47 @@ test('onPointerCancel 圆环分支补齐拖拽控制字段清理', () => {
   assert.ok(body.includes('S.dragPolling = false;'), 'onPointerCancel 应复位 S.dragPolling');
 });
 
+test('双时钟源竞态防护：_drawSayBubble 在 age < 0 时不清空 this.say，且按压透传 t', () => {
+  const effectsSrc = fs.readFileSync(path.join(root, 'src/js/engine/effects.js'), 'utf8').replace(/\r\n/g, '\n');
+  const mDraw = effectsSrc.match(/_drawSayBubble\(ctx,\s*now\)\s*\{([\s\S]*?)\n\s*const alpha =/);
+  assert.ok(mDraw, 'effects.js 应包含 _drawSayBubble');
+  const guardFn = new Function('ctx', 'now', mDraw[1] + '\nreturn true;');
+  const fakeThis = { say: { text: '头要扁了！', t0: 10.6032, dur: 1.8, nx: 0.5, ny: 0.25 } };
+  // 模拟 WebView2 rAF 时间戳落后 performance.now() 3.2ms 与 0.05ms
+  assert.equal(guardFn.call(fakeThis, {}, 10.6000), undefined, 'age = -3.2ms 时应跳过本帧绘制');
+  assert.ok(fakeThis.say && fakeThis.say.text === '头要扁了！', 'age = -3.2ms 时绝不能清空 this.say');
+  fakeThis.say = { text: '头要扁了！', t0: 10.60005, dur: 1.8, nx: 0.5, ny: 0.25 };
+  assert.equal(guardFn.call(fakeThis, {}, 10.60000), undefined, 'age = -0.05ms 时应跳过本帧绘制');
+  assert.ok(fakeThis.say, 'age = -0.05ms 时绝不能清空 this.say');
+  // 正常绘制与到期销毁
+  assert.equal(guardFn.call(fakeThis, {}, 10.65), true, '0 <= age < dur 时应进入绘制');
+  assert.ok(fakeThis.say, '未到期时保留 this.say');
+  assert.equal(guardFn.call(fakeThis, {}, 12.5), undefined, 'age >= dur 时应停止绘制');
+  assert.equal(fakeThis.say, null, 'age >= dur 时应清空 this.say');
+
+  const interactSrc = fs.readFileSync(path.join(root, 'src/js/pet/interact.js'), 'utf8').replace(/\r\n/g, '\n');
+  assert.ok(interactSrc.includes('doPressHead(gesture.nx, gesture.ny, t);'), 'updateInteract 应将 t 透传给 doPressHead');
+  assert.ok(interactSrc.includes("say('press', 1.8, nx, ny, t);"), 'doPressHead 应将 t 透传给 say');
+  assert.ok(interactSrc.includes('engine.sayBubble(text, dur, nx, ny, t);'), 'say 应将 t 透传给 engine.sayBubble');
+  assert.ok(interactSrc.includes("engine.noteFxEvent('press', 1.8, t);"), 'doPressHead 应将 t 透传给 noteFxEvent');
+});
+
+test('已取消长按角色 3s 打开设置面板，且不显示 #hold-ring 进度圈（保留 0.35s 圆环菜单）', () => {
+  const mainSrc = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8').replace(/\r\n/g, '\n');
+  const mHold = mainSrc.match(/if \(S\.holdStartAt\) \{([\s\S]*?)\n  \}\n  if \(S\.musicOn/);
+  assert.ok(mHold, 'pet/main.js 应保留 S.holdStartAt 圆环计时块');
+  const holdBlock = mHold[1];
+  assert.ok(!holdBlock.includes("openPanel('look')"), '长按分支不得再调用 openPanel(look)');
+  assert.ok(!holdBlock.includes('strokeDashoffset'), '长按分支不得再更新 #hold-ring 进度圈');
+  assert.ok(!holdBlock.includes('HOLD_DUR'), '长按分支不得再使用 3s HOLD_DUR');
+  assert.ok(holdBlock.includes('RING_DELAY'), '应保留 RING_DELAY 圆环菜单展开逻辑');
+  assert.ok(holdBlock.includes('openRing(cur[0], cur[1])'), '应保留 openRing 调用');
+
+  const physicsSrc = fs.readFileSync(path.join(root, 'src/js/pet/physics.js'), 'utf8').replace(/\r\n/g, '\n');
+  const mStart = physicsSrc.match(/export function startHold\([^)]*\)\s*\{([\s\S]*?)\n\}/);
+  assert.ok(mStart, 'physics.js 应导出 startHold');
+  assert.ok(!mStart[1].includes('S.holdRing.hidden = false'), 'startHold 不得再显示 #hold-ring');
+  assert.ok(mStart[1].includes('S.holdStartAt = now();'), 'startHold 应保留 S.holdStartAt 计时起点');
+});
+
 console.log(`\ntest_interact_logic: ${passed} passed`);

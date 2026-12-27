@@ -844,13 +844,7 @@ export function startHold(x, y, sx, sy) {
   S.holdX = x; S.holdY = y;
   S.holdScreenX = Number.isFinite(sx) ? sx : NaN;
   S.holdScreenY = Number.isFinite(sy) ? sy : NaN;
-  if (S.holdRing) {
-    S.holdRing.hidden = false;
-    S.holdRing.style.left = (x - 28) + 'px';
-    S.holdRing.style.top = (y - 28) + 'px';
-    const fg = S.holdRing.querySelector('.fg');
-    if (fg) fg.style.strokeDashoffset = String(HOLD_RING_LEN);
-  }
+  if (S.holdRing) S.holdRing.hidden = true;
 }
 
 export function cancelHold() {

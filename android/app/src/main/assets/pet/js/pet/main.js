@@ -2,7 +2,7 @@
 import { bridge } from '../bridge.js';
 import { loadConfig, serializeConfig, getActiveCharState, setActiveCharState, todayStr, DEFAULT_SKIN, SCALE_MIN, SCALE_MAX, SIZE_MIN, SIZE_MAX, DEFAULT_SIZE, effectiveScaleBoundsForMetrics, resolveCharEffectiveMetrics } from '../config.js';
 import { BUILTIN_DAZHUANG, isTriggerAction } from '../character.js';
-import { canvas, engine, registry, INST, LABEL, IS_MAIN, CLIP_EXPIRE, MUSIC_START, MUSIC_STOP, NOTE_GAP, AUDIO_LOST, S, wall, now, clamp, enqueuePanelCmd, pushWindowRect, log , CLAMP_FRAC, HOLD_DUR, HOLD_RING_LEN, RING_DELAY, sleep, isRectBusy, syncDockTarget } from './state.js';
+import { canvas, engine, registry, INST, LABEL, IS_MAIN, CLIP_EXPIRE, MUSIC_START, MUSIC_STOP, NOTE_GAP, AUDIO_LOST, S, wall, now, clamp, enqueuePanelCmd, pushWindowRect, log , CLAMP_FRAC, HOLD_RING_LEN, RING_DELAY, sleep, isRectBusy, syncDockTarget } from './state.js';
 import { fallbackMonitor, updateLayoutMeta, monitorAt, currentScale, hasMonitorOverlap, headLine, footLine, petReachable, defaultSeat, mySlot, recallPet, seatBottomY, applyResizeKeepAnchor, rollDailyStatsIfNeeded, clampToVisibleMonitors } from './geometry.js';
 import { setHidden, reportInstState, recordInstState, dockPetForPanel, layoutNow, moveWindow, onSeat, applySeat, onHover } from './seat.js';
 import { openRing, closeRing, updateRingCursor, syncDragSpinPad, finishRingDrag } from './ring.js';
@@ -1598,38 +1598,22 @@ export function tickInner(tIn) {
     }
   }
   if (S.holdStartAt) {
-    // 头部按压互动进行中不显示 3 秒长按进度圈、也不误弹设置面板（与玩法说明一致）
+    // 头部按压互动进行中取消圆环计时，避免与按压冲突
     if (interactHeadPress() && S.cfg && S.cfg.pet && S.cfg.pet.interact
       && S.cfg.pet.interact.enabled !== 0 && S.cfg.pet.interact.press !== 0) {
       cancelHold();
     } else {
-    const el = t - S.holdStartAt;
-    const p = Math.min(1, el / HOLD_DUR);
-    if (S.holdRing) {
-      const fg = S.holdRing.querySelector('.fg');
-      if (fg) fg.style.strokeDashoffset = String(HOLD_RING_LEN * (1 - p));
-    }
-    // 按住 0.35 秒且没怎么移动 → 展开圆环快捷菜单（3 秒长按开面板保持不变）
-    // 头部按下优先给按压互动，不展开圆环；身体按下照旧
-    if (!S.ring && !S._ringTried && el >= RING_DELAY && !(S.dragGrab && S.dragGrab.moved)
-      && !interactHeadPress()
-      && bridge.isDesktop() && S.cfg.pet.ring_menu) {
-      S._ringTried = true;
-      bridge.cursorPos().then(cur => {
-        if (cur && S.holdStartAt && !S.ring && S.dragging) openRing(cur[0], cur[1]);
-      }).catch(() => {});
-    }
-    if (p >= 1) {
-      const grab = S.dragGrab;
-      cancelHold();
-      if (S.ring) closeRing();
-      if (grab && !grab.moved && Number.isFinite(grab.startX) && Number.isFinite(grab.startY)) {
-        moveWindow(grab.startX, grab.startY);
+      const el = t - S.holdStartAt;
+      // 按住 0.35 秒且没怎么移动 → 展开圆环快捷菜单（仅开启圆环时生效；已取消 3 秒长按打开设置）
+      // 头部按下优先给按压互动，不展开圆环；身体按下照旧
+      if (!S.ring && !S._ringTried && el >= RING_DELAY && !(S.dragGrab && S.dragGrab.moved)
+        && !interactHeadPress()
+        && bridge.isDesktop() && S.cfg.pet.ring_menu) {
+        S._ringTried = true;
+        bridge.cursorPos().then(cur => {
+          if (cur && S.holdStartAt && !S.ring && S.dragging) openRing(cur[0], cur[1]);
+        }).catch(() => {});
       }
-      abortDrag();
-      // 安卓「长按面板」开关即 right_click，关掉长按不开面板；桌面长按开面板不受右键开关影响
-      if (bridge.isDesktop() || S.cfg.pet.right_click) bridge.openPanel('look');
-    }
     }
   }
   if (S.musicOn && t - S.audioAt > AUDIO_LOST) stopMusic(t);

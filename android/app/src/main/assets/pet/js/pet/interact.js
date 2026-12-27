@@ -127,11 +127,11 @@ function bumpStat(key) {
   S.dirty = true;
 }
 
-function say(cat, dur, nx, ny) {
+function say(cat, dur, nx, ny, t = now()) {
   const cfg = interactCfg();
   if (!cfg.bubble) return;
   const text = pickInteractLine(cfg.lines, S.charSpec && S.charSpec.interactLines, cat);
-  if (text) engine.sayBubble(text, dur, nx, ny);
+  if (text) engine.sayBubble(text, dur, nx, ny, t);
 }
 
 function particles(kind, nx, ny, count) {
@@ -143,12 +143,11 @@ function particles(kind, nx, ny, count) {
 // pickNext 随机抽——戳头切到发呆、到期又抽回刚才动作、再戳再切发呆，
 // 看起来就是默认待机与刚才动作反复横跳。连续互动只记最初的返回动作。
 let returnTo = null; // {act, remain, played, until}
-function playSlot(slot, dwell) {
+function playSlot(slot, dwell, t = now()) {
   const cfg = interactCfg();
   const override = cfg.actions[slot];
   const act = (override && engine.hasAction(override)) ? override : engine.resolveBinding(slot);
   if (act && engine.hasAction(act)) {
-    const t = now();
     // 无条件按当前动作规划返回（见 planInteractReturn）：短停留/未入轮换/
     // 自加自定义动作都回原动作，不因 remain<=0 漏记而落默认
     returnTo = planInteractReturn(returnTo, engine.act, act, engine.dwellUntil - t);
@@ -161,7 +160,7 @@ function playSlot(slot, dwell) {
 }
 
 /** 首次触发互动时轻量引导一次（seenGuide 落盘后不再提示）。 */
-function maybeGuide(nx, ny) {
+function maybeGuide(nx, ny, t = now()) {
   const cfg = interactCfg();
   if (cfg.seenGuide || guideShownThisRun || !cfg.bubble) return;
   guideShownThisRun = true;
@@ -169,14 +168,13 @@ function maybeGuide(nx, ny) {
     S.cfg.pet.interact = { ...cfg, seenGuide: 1 };
     S.dirty = true;
   }
-  engine.sayBubble('戳我、摸我头、连戳试试？设置→互动可改台词', 3.2, nx, ny);
+  engine.sayBubble('戳我、摸我头、连戳试试？设置→互动可改台词', 3.2, nx, ny, t);
 }
 
-function doPokeHead(nx, ny) {
+function doPokeHead(nx, ny, t = now()) {
   syncChar();
   bumpStat('poke');
   const cfg = interactCfg();
-  const t = now();
   noteInteractActivity(t);
   if (t < anger.cryUntil && cfg.escalate) {
     // 哭状态中再戳：不叠加计数，只续哭一小段；动作 dwell/returnTo 同步
@@ -184,8 +182,8 @@ function doPokeHead(nx, ny) {
     anger.cryUntil = Math.min(anger.cryUntil + 0.8, t + INTERACT.cryHoldDur);
     engine.dwellUntil = Math.max(engine.dwellUntil, anger.cryUntil);
     if (returnTo) returnTo.until = Math.max(returnTo.until, anger.cryUntil - 0.1);
-    engine.noteFxEvent('cry', 2.0);
-    say('cry', 1.6, nx, ny);
+    engine.noteFxEvent('cry', 2.0, t);
+    say('cry', 1.6, nx, ny, t);
     particles('tear', nx, ny, 6);
     return;
   }
@@ -200,48 +198,47 @@ function doPokeHead(nx, ny) {
   const level = cfg.escalate ? angerPoke(anger, t, angerCfg) : 0;
   if (level === 2) {
     bumpStat('cry');
-    engine.noteFxEvent('cry', INTERACT.cryHoldDur);
-    playSlot('cry', INTERACT.cryHoldDur);
-    say('cry', 2.6, nx, ny);
+    engine.noteFxEvent('cry', INTERACT.cryHoldDur, t);
+    playSlot('cry', INTERACT.cryHoldDur, t);
+    say('cry', 2.6, nx, ny, t);
     particles('tear', nx, ny, 12);
   } else if (level === 1) {
-    engine.noteFxEvent('warn', 2.2);
-    playSlot('angry', 2.2);
-    say('angry', 1.8, nx, ny);
+    engine.noteFxEvent('warn', 2.2, t);
+    playSlot('angry', 2.2, t);
+    say('angry', 1.8, nx, ny, t);
   } else {
-    engine.noteFxEvent('poke', 1.6);
-    playSlot('poke', 1.6);
-    say('poke', 1.5, nx, ny);
-    maybeGuide(nx, ny);
+    engine.noteFxEvent('poke', 1.6, t);
+    playSlot('poke', 1.6, t);
+    say('poke', 1.5, nx, ny, t);
+    maybeGuide(nx, ny, t);
   }
 }
 
-function doPressHead(nx, ny) {
+function doPressHead(nx, ny, t = now()) {
   syncChar();
   bumpStat('press');
-  noteInteractActivity(now());
-  engine.noteFxEvent('press', 1.8);
-  playSlot('press', 1.8);
-  say('press', 1.8, nx, ny);
+  noteInteractActivity(t);
+  engine.noteFxEvent('press', 1.8, t);
+  playSlot('press', 1.8, t);
+  say('press', 1.8, nx, ny, t);
 }
 
-function doPetHead(nx, ny) {
+function doPetHead(nx, ny, t = now()) {
   syncChar();
   bumpStat('pet');
   angerRelieve(anger);
-  const t = now();
   noteInteractActivity(t);
   const wasCrying = t < anger.cryUntil;
   if (wasCrying) anger.cryUntil = 0; // 摸头安抚，提前结束哭
   const prevAct = engine.act;
-  engine.noteFxEvent('pet', 2.6);
-  playSlot('pet', 2.6);
+  engine.noteFxEvent('pet', 2.6, t);
+  playSlot('pet', 2.6, t);
   // 角色未配置 pet/hover 槽位时 playSlot 不切动作：若刚安抚完哭泣，提前结束哭动作停留并尽快恢复原动作
   if (wasCrying && engine.act === prevAct) {
     engine.dwellUntil = Math.min(engine.dwellUntil, t + 0.2);
     if (returnTo) returnTo.until = Math.min(returnTo.until, t + 0.1);
   }
-  say('pet', 1.6, nx, ny);
+  say('pet', 1.6, nx, ny, t);
   if (t - lastPetFxAt >= 0.45) {
     lastPetFxAt = t;
     particles('heart', nx, ny, 9);
@@ -257,14 +254,14 @@ function bodyLines(cfg) {
   return normalizeLineList(DEFAULT_INTERACT_LINES.body);
 }
 
-function doPokeBody(nx, ny) {
+function doPokeBody(nx, ny, t = now()) {
   bumpStat('poke');
-  noteInteractActivity(now());
-  engine.noteFxEvent('body', 1.5);
+  noteInteractActivity(t);
+  engine.noteFxEvent('body', 1.5, t);
   // 移动端：一下台词、一下闭眼交替，台词按顺序轮换（不再随机抽，避免「永远同一句」）
   if (!bridge.isAndroid()) {
-    say('body', 1.1, nx, ny);
-    engine.tryBlink(now(), 0.4);
+    say('body', 1.1, nx, ny, t);
+    engine.tryBlink(t, 0.4);
     return;
   }
   const cfg = interactCfg();
@@ -272,10 +269,10 @@ function doPokeBody(nx, ny) {
   const speak = bodyTapSpeak;
   bodyTapSpeak = !bodyTapSpeak;
   if (speak && cfg.bubble && lines.length) {
-    engine.sayBubble(lines[bodyLineIdx % lines.length], 1.5, nx, ny);
+    engine.sayBubble(lines[bodyLineIdx % lines.length], 1.5, nx, ny, t);
     bodyLineIdx = (bodyLineIdx + 1) % lines.length;
   } else {
-    engine.tryBlink(now(), 0.45);
+    engine.tryBlink(t, 0.45);
   }
 }
 
@@ -330,14 +327,14 @@ export function interactPointerMove(e) {
         moveWindow(grab.startX, grab.startY);
       }
     }
-    doPetHead(gesture.nx, gesture.ny);
+    doPetHead(gesture.nx, gesture.ny, now());
   } else {
     // 持续抚摸：节流补爱心
     const t = now();
     if (t - lastPetFxAt >= 0.6) {
       lastPetFxAt = t;
       noteInteractActivity(t);
-      engine.noteFxEvent('pet', 1.4);
+      engine.noteFxEvent('pet', 1.4, t);
       particles('heart', gesture.nx, gesture.ny, 6);
       engine.dwellUntil = Math.max(engine.dwellUntil, t + 1.2);
       if (returnTo) returnTo.until = Math.max(returnTo.until, t + 1.1);
@@ -367,8 +364,9 @@ export function interactPointerUp(e) {
     ...(g.head ? gestCfg() : bodyGestCfg()), pressDur: interactCfg().pressDur,
   });
   if (kind !== 'poke') return false;
-  if (g.head) doPokeHead(g.nx, g.ny);
-  else doPokeBody(g.nx, g.ny);
+  const tUp = now();
+  if (g.head) doPokeHead(g.nx, g.ny, tUp);
+  else doPokeBody(g.nx, g.ny, tUp);
   return true;
 }
 
@@ -416,7 +414,7 @@ export function updateInteract(t = now()) {
   if (t - gesture.t0 >= interactCfg().pressDur && stats.maxDist <= gestCfg().pressMaxDist) {
     gesture.pressed = true;
     gesture.suppressDrag = true;
-    doPressHead(gesture.nx, gesture.ny);
+    doPressHead(gesture.nx, gesture.ny, t);
   }
 }
 
@@ -445,7 +443,7 @@ export function interactHoverMove(e) {
   // doPetHead 内 noteFxEvent('pet') 触发脸红/冒爱心选区，粒子爱心不依赖选区（老包同样冒）
   if (hoverStrokePet(stats) && t - (hoverTrack.lastPetAt || 0) >= 1.0) {
     hoverTrack.lastPetAt = t;
-    doPetHead(hoverTrack.nx, hoverTrack.ny);
+    doPetHead(hoverTrack.nx, hoverTrack.ny, t);
     hoverTrack.points = [pointOf(e)];
   }
 }
