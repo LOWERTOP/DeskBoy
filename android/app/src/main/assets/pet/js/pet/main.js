@@ -2,10 +2,10 @@
 import { bridge } from '../bridge.js';
 import { loadConfig, serializeConfig, getActiveCharState, setActiveCharState, todayStr, DEFAULT_SKIN, SCALE_MIN, SCALE_MAX, SIZE_MIN, SIZE_MAX, DEFAULT_SIZE, effectiveScaleBoundsForMetrics, resolveCharEffectiveMetrics } from '../config.js';
 import { BUILTIN_DAZHUANG, isTriggerAction } from '../character.js';
-import { canvas, engine, registry, INST, LABEL, IS_MAIN, CLIP_EXPIRE, MUSIC_START, MUSIC_STOP, NOTE_GAP, AUDIO_LOST, S, wall, now, clamp, enqueuePanelCmd, pushWindowRect, log , CLAMP_FRAC, HOLD_RING_LEN, RING_DELAY, sleep, isRectBusy, syncDockTarget } from './state.js';
+import { canvas, engine, registry, INST, LABEL, IS_MAIN, CLIP_EXPIRE, MUSIC_START, MUSIC_STOP, NOTE_GAP, AUDIO_LOST, S, wall, now, clamp, enqueuePanelCmd, pushWindowRect, log , CLAMP_FRAC, RING_DELAY, sleep, isRectBusy, syncDockTarget } from './state.js';
 import { fallbackMonitor, updateLayoutMeta, monitorAt, currentScale, hasMonitorOverlap, headLine, footLine, petReachable, defaultSeat, mySlot, recallPet, seatBottomY, applyResizeKeepAnchor, rollDailyStatsIfNeeded, clampToVisibleMonitors } from './geometry.js';
 import { setHidden, reportInstState, recordInstState, dockPetForPanel, layoutNow, moveWindow, onSeat, applySeat, onHover } from './seat.js';
-import { openRing, closeRing, updateRingCursor, syncDragSpinPad, finishRingDrag } from './ring.js';
+import { openRing, updateRingCursor, syncDragSpinPad, finishRingDrag } from './ring.js';
 import { exitPeek, maybeSnapEdge, updatePeek, onFolderNew, onSummon, updateCollide, onPointerDown, onPointerMove, pollDragCursor, onPointerUp, onPointerCancel, abortDrag, cancelHold, watchViewport, updatePhysics } from './physics.js';
 import { onKey, onVolume, onAudio, stopMusic, onClip, endRemind, updateThrowMirror, throwGuardActive, updateRemind } from './reactions.js';
 import { updateInteract, interactHeadPress, interactHoverMove, interactCancel, interactResetForReload, interactCfg, isInteractPausingSwitch } from './interact.js';

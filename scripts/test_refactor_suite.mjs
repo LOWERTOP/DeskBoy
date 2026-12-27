@@ -357,14 +357,14 @@ await test('运行时冒烟：设置面板 store + 全部 7 个页面渲染无�
   }
 });
 
-// 13. 真实运行时冒烟测试：pet/main.js 依赖图与 HOLD_RING_LEN 完整导入校验
-await test('运行时冒烟：pet/ 全部模块导入与关键常量（HOLD_RING_LEN 等）校验', async () => {
+// 13. 真实运行时冒烟测试：pet/main.js 依赖图与 RING_DELAY 完整导入校验
+await test('运行时冒烟：pet/ 全部模块导入与关键常量（RING_DELAY 等）校验', async () => {
   const stateMod = await import('../src/js/pet/state.js');
-  assert.equal(typeof stateMod.HOLD_RING_LEN, 'number');
-  assert.ok(stateMod.HOLD_RING_LEN > 0);
+  assert.equal(typeof stateMod.RING_DELAY, 'number');
+  assert.ok(stateMod.RING_DELAY > 0);
   const mainSrc = fs.readFileSync(path.join(root, 'src/js/pet/main.js'), 'utf8');
-  assert.ok(mainSrc.includes('HOLD_RING_LEN') && mainSrc.split('\n').slice(0, 10).some(l => l.includes('HOLD_RING_LEN')),
-    'pet/main.js 必须导入 HOLD_RING_LEN');
+  assert.ok(mainSrc.includes('RING_DELAY') && mainSrc.split(/\r?\n/).slice(0, 10).some(l => l.includes('RING_DELAY')),
+    'pet/main.js 必须导入 RING_DELAY');
 });
 
 // 14. 回归测试（Bug 1）：768×768 代理图与用户显式体型缩放与角色助手 1:1 一致（不被 1.85x 静默压小）
