@@ -4,7 +4,7 @@ import {
   MICRO_MOTION,
   MICRO_MOTION_BY_SKIN,
 } from '../config.js';
-import { clamp, makeCanvas } from '../shared/math.js';
+import { clamp, makeCanvas, releaseCanvas } from '../shared/math.js';
 import {
   LEG_PERIOD, LEG_SWING, DEFAULT_SHY_CHEEK,
 } from './constants.js';
@@ -115,10 +115,15 @@ class MicroMotionMixin {
     }
     const tile = makeCanvas(bw, heff);
     tile.getContext('2d').putImageData(new ImageData(out, bw, heff), 0, 0);
-    if (this.legSwingCache.has(cacheKey)) this.legSwingCache.delete(cacheKey);
-    else if (this.legSwingCache.size >= 128) {
+    if (this.legSwingCache.has(cacheKey)) {
+      releaseCanvas(this.legSwingCache.get(cacheKey));
+      this.legSwingCache.delete(cacheKey);
+    } else if (this.legSwingCache.size >= 128) {
       const oldestKey = this.legSwingCache.keys().next().value;
-      if (oldestKey !== undefined) this.legSwingCache.delete(oldestKey);
+      if (oldestKey !== undefined) {
+        releaseCanvas(this.legSwingCache.get(oldestKey));
+        this.legSwingCache.delete(oldestKey);
+      }
     }
     this.legSwingCache.set(cacheKey, tile);
     ctx.clearRect(bx0, y0, bw, heff);
@@ -220,12 +225,12 @@ class MicroMotionMixin {
     return parts.length ? `${this.act}|${frameIdx}|${parts.join(',')}` : '';
   }
 
-  _microMotion(now, cfg, frame) {
+  _microMotion(now, cfg, frame, blinkDecoupled = false) {
     const frameIdx = frame ? frame.idx : 0;
     const meta = this.getActionMeta(this.act);
     const eff = this._effMicroCfg(meta, cfg, frameIdx);
     const regions = eff && Array.isArray(eff.regions) && eff.regions.length ? eff.regions.slice(0, 16) : null;
-    if (!regions) { this._microMotionOne(now, cfg, frame); return; }
+    if (!regions) { this._microMotionOne(now, cfg, frame, null, -1, blinkDecoupled); return; }
     // 帧预算：多选区逐像素 warp 总面积有界，超限轮转跳帧不卡死；底图已先画，人物始终可见
     const areas = regions.map(r => (r && r.enabled !== false && Array.isArray(r.box))
       ? Math.abs(r.box[2] - r.box[0]) * this.W * Math.abs(r.box[3] - r.box[1]) * this.petH : 0);
@@ -233,12 +238,12 @@ class MicroMotionMixin {
     const allow = planMicroWarpBudget(areas, undefined, this._microWarpStart);
     regions.forEach((r, i) => {
       if (allow.has(i) && r && r.enabled !== false && Array.isArray(r.box)) {
-        this._microMotionOne(now, cfg, frame, r, i);
+        this._microMotionOne(now, cfg, frame, r, i, blinkDecoupled);
       }
     });
   }
 
-  _microMotionOne(now, cfg, frame, region = null, regionIdx = -1) {
+  _microMotionOne(now, cfg, frame, region = null, regionIdx = -1, blinkDecoupled = false) {
     const frameIdx = frame ? frame.idx : 0;
     const meta = this.getActionMeta(this.act);
     const baseCfg = this._effMicroCfg(meta, cfg, frameIdx);
@@ -296,7 +301,8 @@ class MicroMotionMixin {
 
     // 眨眼不再全失效缓存（旧逻辑眨眼期每帧全区域 warp 是叠加卡顿主因）：
     // 眨眼相位分 4 桶进键，图块与当前眨眼合成对应，不会贴回睁眼/空白旧块擦掉人物
-    const blinkBucket = this.blinkT0
+    // 眨眼与微动选区不重叠时已后置叠加局部闭眼贴片，不再按 blinkBucket 分裂 4 倍缓存
+    const blinkBucket = (!blinkDecoupled && this.blinkT0)
       ? Math.min(3, Math.floor(clamp((now - this.blinkT0) / Math.max(0.05, this.blinkDur || 0.2), 0, 0.999) * 4)) : -1;
     const useCache = !this.blend;
     const cacheKey = `mms${this._microQuantSteps()}|${this.charRev || 0}|${this.variantId || ''}|${this.act}|${frameIdx}|${regionIdx}|${mode}|${qStep}|${blinkBucket}|${Math.round(rawAmp * 10)}|${Math.round(adjAngle * 2)}|${ax0}|${ay0}|${aw}|${ah}|${nodTopHinge ? 1 : 0}`;

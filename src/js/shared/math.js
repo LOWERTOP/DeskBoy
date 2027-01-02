@@ -134,3 +134,12 @@ export function normBox(src, box) {
 export function normBoxes(src, boxes) {
   return Array.isArray(boxes) ? boxes.map(b => normBox(src, b)) : boxes;
 }
+
+// 显式归零离屏 <canvas> 宽高，释放 WebView2 / 浏览器 GPU 后备显存
+export function releaseCanvas(c) {
+  if (!c || typeof c !== 'object') return;
+  try {
+    if ('width' in c) c.width = 0;
+    if ('height' in c) c.height = 0;
+  } catch (_) {}
+}

@@ -40,12 +40,70 @@ export function keyPos(ch) {
 
 import {
   nowSec, rand, clamp, ease,
-  makeCanvas, sourceWidth, sourceHeight,
+  makeCanvas, releaseCanvas, sourceWidth, sourceHeight,
   normalizeRefCanvas, normPt, normBoxes,
 } from '../shared/math.js';
+import { computeRotatedAABB } from '../shared/micro_motion.js';
 import { attachMicroMotion } from './micro_motion.js';
 import { attachEffects } from './effects.js';
 import { headBoxFromEyes, pointInBox, inverseFramePoint, projectedEyeSpan, topOpaqueEdgeAboveY, resolveEyeTopAnchor } from '../shared/interact_logic.js';
+
+
+// 把原图坐标眼框列表（含旋转角）投影到 CW×CH 画布空间，外扩安全边距得到局部闭眼贴片矩形
+function projectBoxesToCanvasPatchRect(boxes, tr, CW, CH, padPx = 14) {
+  if (!Array.isArray(boxes) || !boxes.length || !tr || CW <= 0 || CH <= 0) return null;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let valid = 0;
+  for (const r of boxes) {
+    if (!Array.isArray(r) || r.length < 4) continue;
+    const x0 = Number(r[0]), y0 = Number(r[1]), x1 = Number(r[2]), y1 = Number(r[3]);
+    if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) continue;
+    const deg = r.length >= 5 && Number.isFinite(Number(r[4])) ? Number(r[4]) : 0;
+    const cx = (x0 + x1) * 0.5, cy = (y0 + y1) * 0.5;
+    const hw = Math.abs(x1 - x0) * 0.5, hh = Math.abs(y1 - y0) * 0.5;
+    const rad = deg * Math.PI / 180;
+    const cosA = Math.cos(rad), sinA = Math.sin(rad);
+    const corners = [
+      [cx - hw * cosA + hh * sinA, cy - hw * sinA - hh * cosA],
+      [cx + hw * cosA + hh * sinA, cy + hw * sinA - hh * cosA],
+      [cx + hw * cosA - hh * sinA, cy + hw * sinA + hh * cosA],
+      [cx - hw * cosA - hh * sinA, cy - hw * sinA + hh * cosA],
+    ];
+    for (const [px, py] of corners) {
+      const pt = projectFramePoint(px, py, tr);
+      if (!pt) continue;
+      if (pt[0] < minX) minX = pt[0];
+      if (pt[1] < minY) minY = pt[1];
+      if (pt[0] > maxX) maxX = pt[0];
+      if (pt[1] > maxY) maxY = pt[1];
+      valid++;
+    }
+  }
+  if (!valid || !Number.isFinite(minX)) return null;
+  const pad = Math.max(8, Math.ceil(padPx * Math.max(1, Number(tr.effS) || 1)));
+  const x = Math.max(0, Math.floor(minX - pad));
+  const y = Math.max(0, Math.floor(minY - pad));
+  const x2 = Math.min(CW, Math.ceil(maxX + pad));
+  const y2 = Math.min(CH, Math.ceil(maxY + pad));
+  const w = x2 - x, h = y2 - y;
+  if (w < 4 || h < 4) return null;
+  // 若裁剪面积超过全图 70%，局部贴片收益极小，退回整帧
+  if (w * h >= CW * CH * 0.7) return null;
+  return { x, y, w, h };
+}
+
+function drawClosedPatch(ctx, patch, W, petH, CW, CH, alpha = 1) {
+  if (!ctx || !patch || !patch.canvas || CW <= 0 || CH <= 0 || alpha <= 0.01) return;
+  const kx = W / CW, ky = petH / CH;
+  const prevAlpha = ctx.globalAlpha;
+  ctx.globalAlpha = alpha;
+  ctx.drawImage(
+    patch.canvas,
+    0, 0, patch.w, patch.h,
+    patch.x * kx, patch.y * ky, patch.w * kx, patch.h * ky
+  );
+  ctx.globalAlpha = prevAlpha;
+}
 
 export class Engine {
   constructor(canvas) {
@@ -171,6 +229,8 @@ export class Engine {
     this._lastFrameNow = 0;
     this._stageRendered = false;
     this._lastBoardIdx = -1;
+    this._lastRenderedAct = '';
+    this._lastRenderedFrameIdx = -1;
     this.act = 'glance';
     this.prevAct = 'glance';
     this.actT0 = 0;
@@ -470,6 +530,7 @@ export class Engine {
     this._dragPadSeq = (this._dragPadSeq || 0) + 1;
     // 与 _mapHip 保持同一钳制区间 [0.05, 0.98]，避免脚底锚点低于画布 90% 时被强行抬高几像素
     this.hip = clamp(anchorY / CH, 0.05, 0.98);
+    this._releaseCompiledFrames();
     this.sprites = new Map();
     this.closed = new Map();
     this.actionFrames = new Map();
@@ -622,7 +683,11 @@ export class Engine {
         cx.imageSmoothingQuality = 'high';
         drawTransformed(cx, fe.source, iw, ih, rf);
 
+        const tr = { dx, dy, s, effS, rawOffX, rawOffY, rawCW, rawCH, CW, CH, headTopY, feetY, anchorX, anchorY, iw, ih, ax, ay, rot, flipX, flipY, norm: (fe.source && fe.source._norm) || null };
+        const autoKey = autoClosedRaw.has(`${act.id}#${idx}`) ? `${act.id}#${idx}` : (idx === 0 && autoClosedRaw.has(act.id) ? act.id : null);
+
         let closedCanvas = null;
+        let closedPatch = null;
         if (idx === 0 && closedImg) {
           const cw = sourceWidth(closedImg), ch = sourceHeight(closedImg);
           const closedRf = (cw > 0 && ch > 0 && iw > 0 && ih > 0 && (Math.abs(cw - iw) > 2 || Math.abs(ch - ih) > 2))
@@ -640,34 +705,56 @@ export class Engine {
           ccx.imageSmoothingEnabled = true;
           ccx.imageSmoothingQuality = 'high';
           drawTransformed(ccx, closedImg, cw, ch, closedRf);
-        } else if (autoClosedRaw.has(`${act.id}#${idx}`) || (idx === 0 && autoClosedRaw.has(act.id))) {
-          const rc = autoClosedRaw.get(`${act.id}#${idx}`) || autoClosedRaw.get(act.id);
-          closedCanvas = makeCanvas(CW, CH);
-          const ccx = closedCanvas.getContext('2d');
-          ccx.imageSmoothingEnabled = true;
-          ccx.imageSmoothingQuality = 'high';
-          drawTransformed(ccx, rc, iw, ih, rf);
+        } else if (autoKey) {
+          const rc = autoClosedRaw.get(autoKey);
+          const autoBoxes = eyeFixedMap[autoKey] || eyeCoarseMap[autoKey] || null;
+          const patchRect = projectBoxesToCanvasPatchRect(autoBoxes, tr, CW, CH, 14);
+          if (patchRect) {
+            const pc = makeCanvas(patchRect.w, patchRect.h);
+            const pcx = pc.getContext('2d');
+            pcx.imageSmoothingEnabled = true;
+            pcx.imageSmoothingQuality = 'high';
+            pcx.translate(-patchRect.x, -patchRect.y);
+            drawTransformed(pcx, rc, iw, ih, rf);
+            closedPatch = { canvas: pc, x: patchRect.x, y: patchRect.y, w: patchRect.w, h: patchRect.h };
+          } else {
+            closedCanvas = makeCanvas(CW, CH);
+            const ccx = closedCanvas.getContext('2d');
+            ccx.imageSmoothingEnabled = true;
+            ccx.imageSmoothingQuality = 'high';
+            drawTransformed(ccx, rc, iw, ih, rf);
+          }
         }
 
         let closedGroups = null;
         const rawGroups = autoClosedGroupsRaw.get(`${act.id}#${idx}`) || (idx === 0 ? autoClosedGroupsRaw.get(act.id) : null);
         if (Array.isArray(rawGroups) && rawGroups.length >= 2 && !(idx === 0 && closedImg)) {
           closedGroups = rawGroups.map(g => {
+            const patchRect = projectBoxesToCanvasPatchRect(g.boxes, tr, CW, CH, 14);
+            if (patchRect) {
+              const pc = makeCanvas(patchRect.w, patchRect.h);
+              const pcx = pc.getContext('2d');
+              pcx.imageSmoothingEnabled = true;
+              pcx.imageSmoothingQuality = 'high';
+              pcx.translate(-patchRect.x, -patchRect.y);
+              drawTransformed(pcx, g.canvas, iw, ih, rf);
+              return { group: g.group, canvas: null, patch: { canvas: pc, x: patchRect.x, y: patchRect.y, w: patchRect.w, h: patchRect.h } };
+            }
             const gc = makeCanvas(CW, CH);
             const gcx = gc.getContext('2d');
             gcx.imageSmoothingEnabled = true;
             gcx.imageSmoothingQuality = 'high';
             drawTransformed(gcx, g.canvas, iw, ih, rf);
-            return { group: g.group, canvas: gc };
+            return { group: g.group, canvas: gc, patch: null };
           });
         }
 
-        const tr = { dx, dy, s, effS, rawOffX, rawOffY, rawCW, rawCH, CW, CH, headTopY, feetY, anchorX, anchorY, iw, ih, ax, ay, rot, flipX, flipY, norm: (fe.source && fe.source._norm) || null };
         compiledFrames.push({
           idx,
           sourceFrameIdx: Number.isInteger(fe.sourceFrameIdx) ? fe.sourceFrameIdx : idx,
           canvas: c,
           closedCanvas,
+          closedPatch,
           closedGroups,
           dur: fe.dur || act.frameDur || 0.24,
           transform: tr
@@ -680,6 +767,11 @@ export class Engine {
         }
       }
       this.actionFrames.set(act.id, compiledFrames);
+    }
+    for (const rc of autoBlinkSprites.values()) releaseCanvas(rc);
+    for (const rc of autoClosedRaw.values()) releaseCanvas(rc);
+    for (const gs of autoClosedGroupsRaw.values()) {
+      if (Array.isArray(gs)) for (const g of gs) releaseCanvas(g && g.canvas);
     }
 
     // 绝对大小标尺（10 = 40px Win10 任务栏高度）：清单声明了冻结参考高度
@@ -730,8 +822,10 @@ export class Engine {
 
     this._buildSig();
     this.legBoxCache.clear();
-    this.legSwingCache.clear();
+    this._clearLegSwingCache();
     this._clearCache(this.microCache);
+    this._lastRenderedAct = '';
+    this._lastRenderedFrameIdx = -1;
     this.hitMaskCache.clear();
     this._stageMaskKey = '';
     this._lastMaskObj = null;
@@ -1067,28 +1161,35 @@ export class Engine {
       this.canvas.style.width = (totalWc * cssK).toFixed(2) + 'px';
       this.canvas.style.height = (totalHc * cssK).toFixed(2) + 'px';
     }
+    releaseCanvas(this.stage);
+    releaseCanvas(this.blendBuf);
+    releaseCanvas(this.blinkBuf);
+    releaseCanvas(this.scratch);
+    releaseCanvas(this._hitSmall);
     this.stage = makeCanvas(W, petH);
     this.stageCtx = this.stage.getContext('2d', { willReadFrequently: true });
     this.stageCtx.imageSmoothingQuality = 'high';
-    this.blendBuf = makeCanvas(W, petH);
-    this.blendBufCtx = this.blendBuf.getContext('2d');
-    this.blendBufCtx.imageSmoothingQuality = 'high';
-    this.blinkBuf = makeCanvas(W, petH); // 半闭过渡：睁眼图上按 alpha 叠闭眼图
-    this.blinkBufCtx = this.blinkBuf.getContext('2d');
-    this.blinkBufCtx.imageSmoothingQuality = 'high';
-    this.scratch = makeCanvas(W, petH);
-    this.scratchCtx = this.scratch.getContext('2d');
-    this.scratchCtx.imageSmoothingQuality = 'high';
+    // blendBuf / blinkBuf / scratch 改为按需懒创建，避免静止待机时常驻 3 张全尺寸离屏画布
+    this.blendBuf = null;
+    this.blendBufCtx = null;
+    this.blinkBuf = null;
+    this.blinkBufCtx = null;
+    this.scratch = null;
+    this.scratchCtx = null;
+    this._hitSmall = null;
+    this._hitSmallCtx = null;
     this.ctx.imageSmoothingQuality = 'high';
     this._clearCache(this.scaleCache);
     this.legBoxCache.clear();
-    this.legSwingCache.clear();
+    this._clearLegSwingCache();
     this._clearCache(this.microCache);
     this.hitMaskCache.clear();
     this._stageMaskKey = '';
     this._lastMaskObj = null;
     this.blend = null;
     this._lastMicroKey = '';
+    this._lastRenderedAct = '';
+    this._lastRenderedFrameIdx = -1;
     this._stageRendered = false;
     this._dirty = true;
     if (preserveFx && oldDpr > 0) {
@@ -1135,10 +1236,64 @@ export class Engine {
     return out;
   }
 
+  _releaseCacheEntry(entry) {
+    if (!entry) return;
+    if (entry.c) releaseCanvas(entry.c);
+    if (entry.tile) releaseCanvas(entry.tile);
+  }
+
   _clearCache(cache) {
+    for (const v of cache.values()) this._releaseCacheEntry(v);
     cache.clear();
     cache._totalBytes = 0;
   }
+
+  _clearLegSwingCache() {
+    for (const c of this.legSwingCache.values()) releaseCanvas(c);
+    this.legSwingCache.clear();
+  }
+
+  _releaseCompiledFrames() {
+    for (const frames of this.actionFrames.values()) {
+      if (!Array.isArray(frames)) continue;
+      for (const f of frames) {
+        if (!f) continue;
+        releaseCanvas(f.canvas);
+        releaseCanvas(f.closedCanvas);
+        if (f.closedPatch) releaseCanvas(f.closedPatch.canvas);
+        if (Array.isArray(f.closedGroups)) {
+          for (const g of f.closedGroups) {
+            if (!g) continue;
+            releaseCanvas(g.canvas);
+            if (g.patch) releaseCanvas(g.patch.canvas);
+          }
+        }
+      }
+    }
+  }
+
+  _ensureAuxBuf(prop, ctxProp) {
+    const W = Math.max(1, this.W || 1);
+    const petH = Math.max(1, this.petH || 1);
+    const existing = this[prop];
+    if (existing && this[ctxProp]) {
+      // 兼容外部单测注入的 mock 画布（有 _ops 或尺寸匹配时直接复用）
+      if (existing._ops || (existing.width === W && existing.height === petH)) {
+        return this[ctxProp];
+      }
+      releaseCanvas(existing);
+    }
+    const c = makeCanvas(W, petH);
+    const cx = c.getContext('2d');
+    if (cx) cx.imageSmoothingQuality = 'high';
+    this[prop] = c;
+    this[ctxProp] = cx;
+    return cx;
+  }
+
+  _ensureBlendBuf() { return this._ensureAuxBuf('blendBuf', 'blendBufCtx'); }
+  _ensureBlinkBuf() { return this._ensureAuxBuf('blinkBuf', 'blinkBufCtx'); }
+  _ensureScratchBuf() { return this._ensureAuxBuf('scratch', 'scratchCtx'); }
 
   _lruGet(cache, key) {
     const hit = cache.get(key);
@@ -1152,6 +1307,7 @@ export class Engine {
     const prev = cache.get(key);
     if (prev) {
       cache._totalBytes = Math.max(0, (cache._totalBytes || 0) - (prev._bytes || 0));
+      this._releaseCacheEntry(prev);
       cache.delete(key);
     }
     const entry = { ...val, _bytes: bytes };
@@ -1162,6 +1318,7 @@ export class Engine {
       if (oldestKey === undefined) break;
       const oldestVal = cache.get(oldestKey);
       cache._totalBytes = Math.max(0, cache._totalBytes - (oldestVal?._bytes || 0));
+      this._releaseCacheEntry(oldestVal);
       cache.delete(oldestKey);
     }
   }
@@ -1473,7 +1630,7 @@ export class Engine {
     if (this.blinkT0 || this.pendingBlink) return false;
     if (now - this.lastBlinkFire < minGap) return false;
     const frame = this.currentFrame(now);
-    if (!frame || (!frame.closedCanvas && !(frame.closedGroups && frame.closedGroups.length >= 2))) return false;
+    if (!frame || (!frame.closedCanvas && !frame.closedPatch && !(frame.closedGroups && frame.closedGroups.length >= 2))) return false;
     if (frame.closedGroups && frame.closedGroups.length >= 2) {
       this.lastBlinkFire = now;
       const bCfg = (this.getActionMeta(this.act) && this.getActionMeta(this.act).blink) || null;
@@ -1970,14 +2127,28 @@ export class Engine {
     this._dirty = true;
   }
 
-  hasActiveMicroMotion() {
+  hasActiveMicroMotion(now = nowSec()) {
     const meta = this.getActionMeta(this.act);
     const eff = (meta && meta.effects) || {};
     if (eff.legSwing) return true;
-    const microCfg0 = this._effMicroCfg(meta, eff.microMotion, 0);
+    const curFrame = this.actionFrames.size ? this.currentFrame(now) : null;
+    const frameIdx = curFrame ? curFrame.idx : 0;
+    const microCfg0 = this._effMicroCfg(meta, eff.microMotion, frameIdx);
     if (microCfg0 && microCfg0.enabled !== false) {
+      const fxState = this._fxTriggerState ? this._fxTriggerState(now) : {};
       const regs = Array.isArray(microCfg0.regions) && microCfg0.regions.length ? microCfg0.regions : null;
-      if (!regs || regs.some(r => r && r.enabled !== false && Array.isArray(r.box))) return true;
+      if (!regs) {
+        if ((isMicroOverlayFxMode(microCfg0.mode) || microCfg0.mode === 'scratch')
+          && !fxRegionActive(microCfg0, fxState, this.fxSwitches)) return false;
+        return true;
+      }
+      if (regs.some(r => {
+        if (!r || r.enabled === false || !Array.isArray(r.box)) return false;
+        // 排除当前未触发的 overlay 特效与未触发的 scratch 选区，避免待机顶死高帧率 rAF 空转
+        if ((isMicroOverlayFxMode(r.mode) || r.mode === 'scratch')
+          && !fxRegionActive(r, fxState, this.fxSwitches)) return false;
+        return true;
+      })) return true;
     }
     return false;
   }
@@ -1993,21 +2164,24 @@ export class Engine {
     if (this.blend || this.dragging || this.phys || this.squashK < 0.995) return true;
     if (this.blinkT0 || this.pendingBlink) return true;
     const frames = this.actionFrames.get(this.act);
-    if (!frames || frames.length > 1) return true;
-    const frame0 = frames[0];
-    if (frame0 && frame0.closedGroups && frame0.closedGroups.length >= 2) {
-      for (const g of frame0.closedGroups) {
+    if (!frames || !frames.length) return true;
+    // 多帧动作仅在帧索引实际切换（或眨眼/微动/粒子等活跃）时重绘，避免 4fps 动画按 30fps 空刷
+    const curFrame = frames.length > 1 ? this.currentFrame(now) : frames[0];
+    if (!curFrame) return true;
+    if (frames.length > 1 && (this._lastRenderedAct !== this.act || this._lastRenderedFrameIdx !== curFrame.idx)) return true;
+    if (curFrame.closedGroups && curFrame.closedGroups.length >= 2) {
+      for (const g of curFrame.closedGroups) {
         const st = this.blinkGroupStates.get(g.group);
         if (!st || st.blinkT0 || now >= st.nextBlink) return true;
       }
     }
-    if (frame0 && frame0.closedCanvas && now >= this.nextBlink) return true;
+    if ((curFrame.closedCanvas || curFrame.closedPatch) && now >= this.nextBlink) return true;
     const meta = this.getActionMeta(this.act);
     const eff = (meta && meta.effects) || {};
     if (eff.legSwing || eff.blush?.enabled) return true;
-    const microCfg0 = this._effMicroCfg(meta, eff.microMotion, 0);
+    const microCfg0 = this._effMicroCfg(meta, eff.microMotion, curFrame.idx);
     if (microCfg0 && microCfg0.enabled !== false) {
-      const mKey = this._microDirtyKey(now, microCfg0, 0);
+      const mKey = this._microDirtyKey(now, microCfg0, curFrame.idx);
       if (mKey && this._lastMicroKey !== mKey) return true;
     }
     if (this.portal || this.dragShake > 0.001 || Math.abs(this.dragAngle) > 0.001) return true;
@@ -2024,6 +2198,64 @@ export class Engine {
     if (Math.abs((this.peekTilt || 0) - (this._lastPeekTilt || 0)) > 0.0005) return true;
     if (!!this.throwMirror !== !!this._lastThrowMirror) return true;
     return false;
+  }
+
+  // 判定当前帧眨眼局部贴片是否与全部启用的形变微动选区互不重叠：
+  // 不重叠时先微动再后置叠局部闭眼贴片，微动缓存键不再按 blinkBucket 分裂为 4 份
+  _canDecoupleBlinkFromMicro(frame, microCfg, W, petH, now) {
+    if (!frame || !microCfg || microCfg.enabled === false) return false;
+    if (this.dragging || this.phys || this.blend || this.squashK < 0.995) return false;
+    const CW = this.CW || 1, CH = this.CH || 1;
+    const kx = W / CW, ky = petH / CH;
+    const hasGroups = Array.isArray(frame.closedGroups) && frame.closedGroups.length >= 2;
+    const eyeRects = [];
+    if (hasGroups) {
+      for (const g of frame.closedGroups) {
+        if (!g || !g.patch) return false; // 存在整帧闭眼图时保守走原路径
+        eyeRects.push([g.patch.x * kx, g.patch.y * ky, (g.patch.x + g.patch.w) * kx, (g.patch.y + g.patch.h) * ky]);
+      }
+    } else if (frame.closedPatch) {
+      const p = frame.closedPatch;
+      eyeRects.push([p.x * kx, p.y * ky, (p.x + p.w) * kx, (p.y + p.h) * ky]);
+    } else {
+      return false; // 无局部贴片（如自定义整帧闭眼图）走原路径
+    }
+    if (!eyeRects.length) return false;
+    const frameIdx = frame.idx || 0;
+    const trM = (frame && frame.transform) || this.poseTransform.get(this.act) || {};
+    const regs = Array.isArray(microCfg.regions) && microCfg.regions.length ? microCfg.regions.slice(0, 16) : [microCfg];
+    const fxState = this._fxTriggerState ? this._fxTriggerState(now) : {};
+    let hasWarp = false;
+    const pad = 4;
+    for (const reg of regs) {
+      const effCfg = reg === microCfg ? microCfg : { ...microCfg, ...reg };
+      if (!effCfg || effCfg.enabled === false) continue;
+      if (isMicroOverlayFxMode(effCfg.mode)) continue;
+      if (effCfg.mode === 'scratch' && !fxRegionActive(effCfg, fxState, this.fxSwitches)) continue;
+      if (!['sway', 'nod', 'rotate', 'breath', 'scratch'].includes(effCfg.mode)) continue;
+      hasWarp = true;
+      const rawBox = Array.isArray(effCfg.box) && effCfg.box.length >= 4 ? effCfg.box : [0.30, 0.52, 0.70, 0.98];
+      const box = this._mapImageNormBox(this.act, frameIdx, rawBox);
+      const x0 = Math.floor(box[0] * W), y0 = Math.floor(box[1] * petH);
+      const x1 = Math.ceil(box[2] * W), y1 = Math.ceil(box[3] * petH);
+      const w = x1 - x0, h = y1 - y0;
+      if (w < 4 || h < 4) continue;
+      const angleDeg = Number.isFinite(Number(effCfg.angle))
+        ? Number(effCfg.angle)
+        : (rawBox.length >= 5 && Number.isFinite(Number(rawBox[4])) ? Number(rawBox[4]) : 0);
+      const adjAngle = (trM.flipX ? -angleDeg : angleDeg) + (Number(trM.rot) || 0) * (trM.flipX ? -1 : 1);
+      const rad = adjAngle * Math.PI / 180;
+      const hasRot = Math.abs(adjAngle) >= 0.25;
+      const { ax0, ay0, aw, ah } = computeRotatedAABB(
+        x0 + w * 0.5, y0 + h * 0.5, w, h,
+        hasRot ? Math.cos(rad) : 1, hasRot ? Math.sin(rad) : 0, W, petH
+      );
+      const mx0 = ax0 - pad, my0 = ay0 - pad, mx1 = ax0 + aw + pad, my1 = ay0 + ah + pad;
+      for (const [ex0, ey0, ex1, ey1] of eyeRects) {
+        if (mx0 < ex1 && mx1 > ex0 && my0 < ey1 && my1 > ey0) return false; // 存在重叠，回退耦合路径
+      }
+    }
+    return hasWarp;
   }
 
   // ---------- 每帧合成 ----------
@@ -2050,8 +2282,10 @@ export class Engine {
 
     const frame = this.currentFrame(now);
     if (!frame) return;
-    // 只用当前帧自己的闭眼图：多帧动作某帧合成失败时该帧不眨，不闪现第1帧闭眼图
-    const hasClosed = !!(frame && frame.closedCanvas);
+    this._lastRenderedAct = this.act;
+    this._lastRenderedFrameIdx = frame.idx;
+    // 只用当前帧自己的闭眼图/局部闭眼贴片：多帧动作某帧合成失败时该帧不眨，不闪现第1帧闭眼图
+    const hasClosed = !!(frame && (frame.closedCanvas || frame.closedPatch));
     const meta0 = this.getActionMeta(this.act);
 
     // 眨眼调度（仅对支持闭眼帧的动作生效）；切换淡化期顺延不吞：
@@ -2090,6 +2324,11 @@ export class Engine {
     }
 
     let img = this._sc(`${this.act}#${frame.idx}`, frame.canvas);
+    const metaPre = meta0 || this.getActionMeta(this.act);
+    const effPre = (metaPre && metaPre.effects) || {};
+    const microCfgPre = this._effMicroCfg(metaPre, effPre.microMotion, frame ? frame.idx : 0);
+    const blinkDecoupled = this._canDecoupleBlinkFromMicro(frame, microCfgPre, W, petH, now);
+    const deferredBlinkPatches = [];
     const hasGroups = !!(frame && Array.isArray(frame.closedGroups) && frame.closedGroups.length >= 2);
     if (hasGroups) {
       // 多角色分组异步眨眼：每组独立计时器，仅将各自闭眼贴片按曲线 alpha 叠加到睁眼底图上
@@ -2120,40 +2359,75 @@ export class Engine {
         if (st.blinkT0 && now >= st.blinkT0 && !this.blend) {
           const c = blinkCurve(clamp((now - st.blinkT0) / st.blinkDur, 0, 1));
           if (c > 0.01) {
-            const gImg = this._sc(`closed:${this.act}#${frame.idx}:g${g.group}`, g.canvas);
-            if (gImg) {
-              activeOverlays.push({ gImg, c });
-              anyBlinking = true;
+            if (g.patch) {
+              if (blinkDecoupled) {
+                deferredBlinkPatches.push({ patch: g.patch, c });
+              } else {
+                activeOverlays.push({ patch: g.patch, c });
+                anyBlinking = true;
+              }
+            } else {
+              const gImg = this._sc(`closed:${this.act}#${frame.idx}:g${g.group}`, g.canvas);
+              if (gImg) {
+                activeOverlays.push({ gImg, c });
+                anyBlinking = true;
+              }
             }
           }
         }
       }
-      if (anyBlinking && this.blinkBuf) {
-        const bb = this.blinkBufCtx;
-        bb.clearRect(0, 0, W, petH);
-        bb.globalAlpha = 1;
-        bb.drawImage(img, 0, 0);
-        for (const ov of activeOverlays) {
-          bb.globalAlpha = ov.c;
-          bb.drawImage(ov.gImg, 0, 0);
+      if (anyBlinking) {
+        const bb = this._ensureBlinkBuf();
+        if (bb) {
+          bb.clearRect(0, 0, W, petH);
+          bb.globalAlpha = 1;
+          bb.drawImage(img, 0, 0);
+          for (const ov of activeOverlays) {
+            if (ov.patch) {
+              drawClosedPatch(bb, ov.patch, W, petH, this.CW, this.CH, ov.c);
+            } else {
+              bb.globalAlpha = ov.c;
+              bb.drawImage(ov.gImg, 0, 0);
+            }
+          }
+          bb.globalAlpha = 1;
+          img = this.blinkBuf;
         }
-        bb.globalAlpha = 1;
-        img = this.blinkBuf;
       }
     } else if (this.blinkT0 && !this.blend && hasClosed) {
-      // 半闭过渡：闭眼图按曲线 alpha 叠在睁眼图上，不再阈值硬切换
+      // 半闭过渡：闭眼图/局部闭眼贴片按曲线 alpha 叠在睁眼图上，不再阈值硬切换
       const c = blinkCurve(clamp((now - this.blinkT0) / this.blinkDur, 0, 1));
-      const closedImg = this._sc(`closed:${this.act}#${frame.idx}`, frame.closedCanvas);
-      if (closedImg && c >= 0.99) img = closedImg;
-      else if (closedImg && c > 0.01 && this.blinkBuf) {
-        const bb = this.blinkBufCtx;
-        bb.clearRect(0, 0, W, petH);
-        bb.globalAlpha = 1;
-        bb.drawImage(img, 0, 0);
-        bb.globalAlpha = c;
-        bb.drawImage(closedImg, 0, 0);
-        bb.globalAlpha = 1;
-        img = this.blinkBuf;
+      if (frame.closedPatch) {
+        if (c > 0.01) {
+          if (blinkDecoupled) {
+            deferredBlinkPatches.push({ patch: frame.closedPatch, c });
+          } else {
+            const bb = this._ensureBlinkBuf();
+            if (bb) {
+              bb.clearRect(0, 0, W, petH);
+              bb.globalAlpha = 1;
+              bb.drawImage(img, 0, 0);
+              drawClosedPatch(bb, frame.closedPatch, W, petH, this.CW, this.CH, c);
+              bb.globalAlpha = 1;
+              img = this.blinkBuf;
+            }
+          }
+        }
+      } else {
+        const closedImg = this._sc(`closed:${this.act}#${frame.idx}`, frame.closedCanvas);
+        if (closedImg && c >= 0.99) img = closedImg;
+        else if (closedImg && c > 0.01) {
+          const bb = this._ensureBlinkBuf();
+          if (bb) {
+            bb.clearRect(0, 0, W, petH);
+            bb.globalAlpha = 1;
+            bb.drawImage(img, 0, 0);
+            bb.globalAlpha = c;
+            bb.drawImage(closedImg, 0, 0);
+            bb.globalAlpha = 1;
+            img = this.blinkBuf;
+          }
+        }
       }
     }
     const st = this.stageCtx;
@@ -2216,45 +2490,59 @@ export class Engine {
 
     if (this.blend) {
       const t = ease(clamp((now - this.blend.t0) / this.blend.dur, 0, 1));
-      const bb = this.blendBufCtx;
-      bb.clearRect(0, 0, W, petH);
-      bb.globalAlpha = 1 - t;
-      bb.drawImage(this.blend.snap, 0, 0, W, petH);
-      bb.globalAlpha = t;
-      bb.drawImage(this.stage, 0, 0);
-      bb.globalAlpha = 1;
-      st.clearRect(0, 0, W, petH);
-      st.drawImage(this.blendBuf, 0, 0);
-      if (t >= 1) this.blend = null;
+      const bb = this._ensureBlendBuf();
+      if (bb) {
+        bb.clearRect(0, 0, W, petH);
+        bb.globalAlpha = 1 - t;
+        bb.drawImage(this.blend.snap, 0, 0, W, petH);
+        bb.globalAlpha = t;
+        bb.drawImage(this.stage, 0, 0);
+        bb.globalAlpha = 1;
+        st.clearRect(0, 0, W, petH);
+        st.drawImage(this.blendBuf, 0, 0);
+      }
+      if (t >= 1) {
+        if (this.blend && this.blend.snap) releaseCanvas(this.blend.snap);
+        this.blend = null;
+      }
     }
 
-    const meta = this.getActionMeta(this.act);
-    const eff = (meta && meta.effects) || {};
+    const meta = metaPre;
+    const eff = effPre;
     if (!this.dragging && !this.phys && !this.remind && !this.blend && eff.legSwing) {
       this._legSwing(now, frame);
     }
     if (eff.blush && eff.blush.enabled) this._blush(now, eff.blush);
-    const microCfg = this._effMicroCfg(meta, eff.microMotion, frame ? frame.idx : 0);
+    const microCfg = microCfgPre;
     if (microCfg && microCfg.enabled !== false
       && !this.dragging && !this.phys && !this.blend) {
-      this._microMotion(now, eff.microMotion, frame);
+      this._microMotion(now, eff.microMotion, frame, blinkDecoupled);
       this._lastMicroKey = this._microDirtyKey(now, microCfg, frame ? frame.idx : 0);
     } else {
       this._lastMicroKey = '';
+    }
+    // 眨眼与微动选区不重叠时，在微动之后直接叠加局部闭眼贴片，零 blinkBuf 整帧拷贝且不污染微动缓存
+    if (deferredBlinkPatches.length) {
+      for (const item of deferredBlinkPatches) {
+        drawClosedPatch(st, item.patch, W, petH, this.CW, this.CH, item.c);
+      }
+      st.globalAlpha = 1;
     }
     // 后两帧（准备投掷与出手帧）在微动等特效完成后绕锚点竖轴翻转，使局部特效与手势方向同步镜像
     const mirror = this.isThrowMirrorFrame(meta, frame.idx) ? 1 : 0;
     if (mirror && !directDragDrawn) {
       const axStage = W * (this.anchorX / this.CW);
-      const sx = this.scratchCtx;
-      sx.clearRect(0, 0, W, petH);
-      sx.drawImage(this.stage, 0, 0);
-      st.clearRect(0, 0, W, petH);
-      st.save();
-      st.translate(axStage * 2, 0);
-      st.scale(-1, 1);
-      st.drawImage(this.scratch, 0, 0);
-      st.restore();
+      const sx = this._ensureScratchBuf();
+      if (sx) {
+        sx.clearRect(0, 0, W, petH);
+        sx.drawImage(this.stage, 0, 0);
+        st.clearRect(0, 0, W, petH);
+        st.save();
+        st.translate(axStage * 2, 0);
+        st.scale(-1, 1);
+        st.drawImage(this.scratch, 0, 0);
+        st.restore();
+      }
     }
     // 取消个别动作（如委屈类动作）的整体晃动效果，保持画面稳定
     const sway = 0;
@@ -2467,34 +2755,9 @@ export class Engine {
     const m = new Uint8Array(cols * rows);
     const cw = this.canvas.width, ch = this.canvas.height;
     if (!cw || !ch || !this.stage) return { w: cols, h: rows, data: m };
-    // 只按人物本体算命中，复用持久离屏画布，避免每次重绘分配临时画布
-    if (!this._hitSrc || this._hitSrc.width !== cw || this._hitSrc.height !== ch) {
-      this._hitSrc = makeCanvas(cw, ch);
-      this._hitSrcCtx = this._hitSrc.getContext('2d');
-    }
-    const hctx = this._hitSrcCtx;
-    hctx.clearRect(0, 0, cw, ch);
-    hctx.save();
-    hctx.translate(this.spinPadL || 0, this.spinPadT || 0);
-    const sway = this._lastRenderSway || 0;
-    const tilt = this._lastRenderTilt || 0;
-    if (Math.abs(sway) > 0.2) {
-      const ay = this.hip * this.petH;
-      hctx.translate(this.W * 0.5 + sway, this.headroom + ay);
-      hctx.rotate(sway * 0.0028);
-      hctx.drawImage(this.stage, -this.W * 0.5, -ay);
-    } else if (Math.abs(tilt) > 0.002) {
-      const pm = this.peekMetrics();
-      const px = pm.cx * (this.dpr || 1);
-      const py = pm.cy * (this.dpr || 1);
-      hctx.translate(px, py);
-      hctx.rotate(tilt);
-      hctx.drawImage(this.stage, -px, -py + this.headroom);
-    } else {
-      hctx.drawImage(this.stage, 0, this.headroom);
-    }
-    hctx.restore();
+    // 只按人物本体算命中：直接缩绘到 _hitSmall，省去全尺寸中转离屏画布与二次拷贝
     if (!this._hitSmall || this._hitSmall.width !== cols || this._hitSmall.height !== rows) {
+      releaseCanvas(this._hitSmall);
       this._hitSmall = makeCanvas(cols, rows);
       this._hitSmallCtx = this._hitSmall.getContext('2d', { willReadFrequently: true });
       this._hitSmallCtx.imageSmoothingEnabled = true;
@@ -2502,7 +2765,27 @@ export class Engine {
     }
     const sx = this._hitSmallCtx;
     sx.clearRect(0, 0, cols, rows);
-    sx.drawImage(this._hitSrc, 0, 0, cw, ch, 0, 0, cols, rows);
+    sx.save();
+    sx.scale(cols / cw, rows / ch);
+    sx.translate(this.spinPadL || 0, this.spinPadT || 0);
+    const sway = this._lastRenderSway || 0;
+    const tilt = this._lastRenderTilt || 0;
+    if (Math.abs(sway) > 0.2) {
+      const ay = this.hip * this.petH;
+      sx.translate(this.W * 0.5 + sway, this.headroom + ay);
+      sx.rotate(sway * 0.0028);
+      sx.drawImage(this.stage, -this.W * 0.5, -ay);
+    } else if (Math.abs(tilt) > 0.002) {
+      const pm = this.peekMetrics();
+      const px = pm.cx * (this.dpr || 1);
+      const py = pm.cy * (this.dpr || 1);
+      sx.translate(px, py);
+      sx.rotate(tilt);
+      sx.drawImage(this.stage, -px, -py + this.headroom);
+    } else {
+      sx.drawImage(this.stage, 0, this.headroom);
+    }
+    sx.restore();
     const d = sx.getImageData(0, 0, cols, rows).data;
     // 严格仅按实际可见像素（alpha > 96）判定命中，不做向外膨胀，避免遮挡背后桌面与窗口
     for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3] > 96 ? 1 : 0;

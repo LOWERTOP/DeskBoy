@@ -350,6 +350,7 @@ export function buildClosedMap(sprites, eyeCoarse = EYE_COARSE, eyeFixed = EYE_F
   // sprites: Map key -> canvas（原尺寸）；合成时在副本上操作，绝不改睁眼素材
   const map = new Map();
   for (const key of Object.keys(eyeCoarse || {})) {
+    if (eyeFixed && eyeFixed[key]) continue; // 已有精标眼框时跳过粗定位合成，避免同一帧跑两遍 synthClosed
     const src = sprites.get(key);
     if (!src) continue;
     try {
@@ -452,7 +453,12 @@ export function synthClosedGroupPatch(sourceCanvas, groupBoxes, fixed = true, re
     pctx.drawImage(full, ax0, ay0, ax1 - ax0, ay1 - ay0, ax0, ay0, ax1 - ax0, ay1 - ay0);
     copied++;
   }
-  return copied > 0 ? patch : null;
+  try { full.width = 0; full.height = 0; } catch (_) {}
+  if (copied <= 0) {
+    try { patch.width = 0; patch.height = 0; } catch (_) {}
+    return null;
+  }
+  return patch;
 }
 
 export function buildClosedGroupsMap(sprites, eyeFixed = {}) {
@@ -467,7 +473,7 @@ export function buildClosedGroupsMap(sprites, eyeFixed = {}) {
     for (const g of groups) {
       try {
         const patch = synthClosedGroupPatch(src, g.boxes, true, refined);
-        if (patch) out.push({ group: g.group, canvas: patch });
+        if (patch) out.push({ group: g.group, canvas: patch, boxes: g.boxes });
       } catch (_) {}
     }
     if (out.length >= 2) map.set(key, out);
