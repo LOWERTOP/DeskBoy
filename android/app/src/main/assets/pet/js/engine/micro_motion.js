@@ -6,18 +6,23 @@ import {
 } from '../config.js';
 import { clamp, makeCanvas, releaseCanvas } from '../shared/math.js';
 import {
-  LEG_PERIOD, LEG_SWING, DEFAULT_SHY_CHEEK,
+  LEG_SWING, DEFAULT_SHY_CHEEK,
 } from './constants.js';
 import { computeRotatedAABB, planMicroWarpBudget, warpMicroRegionPixels } from '../shared/micro_motion.js';
 import { fxRegionActive, isMicroOverlayFxMode } from '../shared/micro_fx.js';
+import { motionPhase, motionCurve, LEG_SWING_STEPS, LOOP_STEPS } from '../shared/motion_plan.js';
+import { readLoopTile } from './loop_store.js';
+import { intersects, swingStep } from './motion_bake.js';
 import { perfMicroQuantSteps } from '../shared/perf_mode.js';
 
 export const MICRO_QUANT_STEPS = 60;
-export const LEG_SWING_STEPS = 48;
+export { LEG_SWING_STEPS };
 
 class MicroMotionMixin {
-  // ---------- 微动（16 档相位离屏缓存，避免每帧 GPU->CPU getImageData 回读） ----------
+  // 摆腿以离屏图块缓存，避免相同姿态重复取像素。
   _legSwing(now, frame) {
+    const step = swingStep(now);
+    this._lastSwingStep = step;
     const y0 = Math.min(this.petH, Math.round(this.hip * this.petH));
     if (this.petH - y0 <= 4) return;
     const frameIdx = frame ? frame.idx : 0;
@@ -25,12 +30,11 @@ class MicroMotionMixin {
     if (!box || box.heff <= 4 || box.x1 - box.x0 <= 2) return;
     const bx0 = box.x0, bx1 = box.x1, heff = box.heff;
     const bw = bx1 - bx0;
-    const normPh = (((now / LEG_PERIOD) % 1) + 1) % 1;
-    const step = Math.floor(normPh * LEG_SWING_STEPS) % LEG_SWING_STEPS;
-    const cacheKey = `${this.act}#${frameIdx}@${this.W}x${this.petH}@${this.hip.toFixed(4)}#${step}`;
+    const cacheKey = `${this.act}#${frameIdx}@${this.W}x${this.petH}@${this.hip.toFixed(4)}#${step}@${frame?.rasterRevision || 0}`;
     const ctx = this.stageCtx;
     const hit = this.legSwingCache.get(cacheKey);
     if (hit) {
+      if (this.baking) return hit;
       this.legSwingCache.delete(cacheKey);
       this.legSwingCache.set(cacheKey, hit);
       ctx.clearRect(bx0, y0, bw, heff);
@@ -38,6 +42,11 @@ class MicroMotionMixin {
       return;
     }
 
+    const savedTile = readLoopTile(this.bakedSheet, this.bakedIndex, bw, heff);
+    if (savedTile) {
+      this._rememberSwing(cacheKey, savedTile);
+      return savedTile;
+    }
     const ph = ((step + 0.5) / LEG_SWING_STEPS) * Math.PI * 2;
     const half = 0.5 + 0.5 * Math.sin(ph);
     const kL = 1 - LEG_SWING * half;
@@ -115,19 +124,32 @@ class MicroMotionMixin {
     }
     const tile = makeCanvas(bw, heff);
     tile.getContext('2d').putImageData(new ImageData(out, bw, heff), 0, 0);
+    this._rememberSwing(cacheKey, tile);
+    if (this.baking) return tile;
+    ctx.clearRect(bx0, y0, bw, heff);
+    ctx.drawImage(tile, bx0, y0);
+  }
+
+  _rememberSwing(cacheKey, tile) {
+    const bytes = tile.width * tile.height * 4;
     if (this.legSwingCache.has(cacheKey)) {
-      releaseCanvas(this.legSwingCache.get(cacheKey));
+      const previous = this.legSwingCache.get(cacheKey);
+      this.legSwingCache._totalBytes -= previous.width * previous.height * 4;
+      releaseCanvas(previous);
       this.legSwingCache.delete(cacheKey);
-    } else if (this.legSwingCache.size >= 128) {
+    }
+    while (this.legSwingCache.size && (this.legSwingCache.size >= 128 ||
+        this.legSwingCache._totalBytes + bytes > 12 * 1024 * 1024)) {
       const oldestKey = this.legSwingCache.keys().next().value;
       if (oldestKey !== undefined) {
-        releaseCanvas(this.legSwingCache.get(oldestKey));
+        const old = this.legSwingCache.get(oldestKey);
+        this.legSwingCache._totalBytes -= old.width * old.height * 4;
+        releaseCanvas(old);
         this.legSwingCache.delete(oldestKey);
       }
     }
+    this.legSwingCache._totalBytes = (this.legSwingCache._totalBytes || 0) + bytes;
     this.legSwingCache.set(cacheKey, tile);
-    ctx.clearRect(bx0, y0, bw, heff);
-    ctx.drawImage(tile, bx0, y0);
   }
 
   _blush(now, cfg) {
@@ -236,19 +258,19 @@ class MicroMotionMixin {
       ? Math.abs(r.box[2] - r.box[0]) * this.W * Math.abs(r.box[3] - r.box[1]) * this.petH : 0);
     this._microWarpStart = ((this._microWarpStart || 0) + 1) % Math.max(1, regions.length);
     const allow = planMicroWarpBudget(areas, undefined, this._microWarpStart);
+    const previous = [];
+    if (meta?.effects?.legSwing && !this.remind) {
+      const leg = this.legBox(this.act, frameIdx, frame?.canvas);
+      if (leg) previous.push({ ax0: leg.x0, ay0: leg.y0, aw: leg.x1 - leg.x0, ah: leg.heff });
+    }
     regions.forEach((r, i) => {
       if (allow.has(i) && r && r.enabled !== false && Array.isArray(r.box)) {
-        this._microMotionOne(now, cfg, frame, r, i, blinkDecoupled);
+        this._microMotionOne(now, cfg, frame, r, i, blinkDecoupled, previous);
       }
     });
   }
 
-  _microMotionOne(now, cfg, frame, region = null, regionIdx = -1, blinkDecoupled = false) {
-    const frameIdx = frame ? frame.idx : 0;
-    const meta = this.getActionMeta(this.act);
-    const baseCfg = this._effMicroCfg(meta, cfg, frameIdx);
-    const effCfg = region ? { ...(baseCfg || {}), ...region } : baseCfg;
-    if (!effCfg || effCfg.enabled === false) return;
+  _microGeometry(effCfg, frameIdx) {
     const rawBox = Array.isArray(effCfg.box) && effCfg.box.length >= 4
       ? effCfg.box : [0.30, 0.52, 0.70, 0.98];
     const box = this._mapImageNormBox(this.act, frameIdx, rawBox);
@@ -267,25 +289,48 @@ class MicroMotionMixin {
     const rad = adjAngle * Math.PI / 180;
     const hasRot = Math.abs(adjAngle) >= 0.25;
     const cx = x0 + w * 0.5, cy = y0 + h * 0.5;
+    const cosA = hasRot ? Math.cos(rad) : 1;
+    const sinA = hasRot ? Math.sin(rad) : 0;
+    const { ax0, ay0, aw, ah } = computeRotatedAABB(cx, cy, w, h, cosA, sinA, this.W, this.petH);
+    if (aw < 4 || ah < 4) return;
+
+    return { ax0, ay0, aw, ah, rawBox, w, h, cx, cy, adjAngle, cosA, sinA };
+  }
+
+  _microMotionOne(now, cfg, frame, region = null, regionIdx = -1, blinkDecoupled = false, previous = null) {
+    const frameIdx = frame ? frame.idx : 0;
+    const meta = this.getActionMeta(this.act);
+    const baseCfg = this._effMicroCfg(meta, cfg, frameIdx);
+    const effCfg = region ? { ...(baseCfg || {}), ...region } : baseCfg;
+    if (!effCfg || effCfg.enabled === false) return;
     if (isMicroOverlayFxMode(effCfg.mode)) return;
     if (effCfg.mode === 'scratch' && this._fxTriggerState
       && !fxRegionActive(effCfg, this._fxTriggerState(now))) return;
     // 未知 mode 容错为不形变（与角色助手预览一致），不当作左右摆误动
     if (!['sway', 'nod', 'rotate', 'breath', 'scratch'].includes(effCfg.mode)) return;
+    const geometry = this._microGeometry(effCfg, frameIdx);
+    if (!geometry) return;
+    const { ax0, ay0, aw, ah, rawBox, w, h, cx, cy, adjAngle, cosA, sinA } = geometry;
+    const overlap = previous?.some(b => intersects(geometry, b));
+    previous?.push(geometry);
     const mode = effCfg.mode;
     const rawAmp = Number(effCfg.amp) > 0 ? Number(effCfg.amp) : 6;
     const amp = Math.max(0.5 * (this.dpr || 1), rawAmp * this.effectScale());
     const period = Math.max(0.3, Number(effCfg.period) > 0 ? Number(effCfg.period) : 3);
     const qStep = this._microQuantizedStep(now, period);
-    const ph = (qStep / this._microQuantSteps()) * Math.PI * 2;
-    const s = Math.sin(ph);
+    const phase = motionPhase(qStep, this._microQuantSteps());
+    const index = phase * LOOP_STEPS / this._microQuantSteps();
+    const plan = this.charSpec?.raw?.motionPlan;
+    const wave = plan?.version === 1 ? plan.wave?.[index] : null;
+    const s = Number.isFinite(wave) && Math.abs(wave) <= 1 ? wave : motionCurve('wave')[index];
     const ctx = this.stageCtx;
     // 上下点头自动判定固定端：选区在下半身（如坐姿小腿 y0+y1>1）固定膝盖上沿 (v=0) 防穿帮，上半身（如点头）固定颈部下沿 (1-v)
     const nodTopHinge = (rawBox[1] + rawBox[3]) > 1.0;
-    const scratchActive = mode === 'scratch' ? (0.5 + 0.5 * Math.sin(s * Math.PI)) : 0;
-    const scratchPh = s * Math.PI * 10;
-    const dx = mode === 'sway' ? (amp * s) : (mode === 'scratch' ? amp * 0.85 * scratchActive * Math.sin(scratchPh) : 0);
-    const dy = mode === 'nod' ? (amp * s) : (mode === 'scratch' ? amp * 0.65 * scratchActive * (Math.cos(scratchPh) - 1) : 0);
+    const scratch = mode === 'scratch' && plan?.version === 1 ? plan.scratch?.[index] : null;
+    const offsets = Array.isArray(scratch) && scratch.length === 2 && scratch.every(v => Number.isFinite(v) && Math.abs(v) <= 2)
+      ? scratch : mode === 'scratch' && motionCurve('scratch')[index];
+    const dx = mode === 'sway' ? amp * s : (mode === 'scratch' ? amp * offsets[0] : 0);
+    const dy = mode === 'nod' ? amp * s : (mode === 'scratch' ? amp * offsets[1] : 0);
     const rotRad = mode === 'rotate' ? (rawAmp * s * Math.PI / 180) : 0;
     const breathDelta = mode === 'breath' ? (0.03 * s * Math.min(4, rawAmp / 4)) : 0;
     if (mode === 'sway' || mode === 'nod' || mode === 'scratch') {
@@ -294,25 +339,28 @@ class MicroMotionMixin {
       return;
     }
 
-    const cosA = hasRot ? Math.cos(rad) : 1;
-    const sinA = hasRot ? Math.sin(rad) : 0;
-    const { ax0, ay0, aw, ah } = computeRotatedAABB(cx, cy, w, h, cosA, sinA, this.W, this.petH);
-    if (aw < 4 || ah < 4) return;
-
     // 眨眼不再全失效缓存（旧逻辑眨眼期每帧全区域 warp 是叠加卡顿主因）：
     // 眨眼相位分 4 桶进键，图块与当前眨眼合成对应，不会贴回睁眼/空白旧块擦掉人物
     // 眨眼与微动选区不重叠时已后置叠加局部闭眼贴片，不再按 blinkBucket 分裂 4 倍缓存
     const blinkBucket = (!blinkDecoupled && this.blinkT0)
       ? Math.min(3, Math.floor(clamp((now - this.blinkT0) / Math.max(0.05, this.blinkDur || 0.2), 0, 0.999) * 4)) : -1;
-    const useCache = !this.blend;
-    const cacheKey = `mms${this._microQuantSteps()}|${this.charRev || 0}|${this.variantId || ''}|${this.act}|${frameIdx}|${regionIdx}|${mode}|${qStep}|${blinkBucket}|${Math.round(rawAmp * 10)}|${Math.round(adjAngle * 2)}|${ax0}|${ay0}|${aw}|${ah}|${nodTopHinge ? 1 : 0}`;
+    if (this.baking && aw * ah > this.bakePixelLimit) return;
+    const groupBlink = !blinkDecoupled && frame?.closedGroups?.some(g => this.blinkGroupStates.get(g.group)?.blinkT0);
+    const useCache = !overlap && !meta?.effects?.blush?.enabled && !this.blend && !groupBlink && aw * ah * 4 <= 32 * 1024 * 1024;
+    const cacheKey = `mms${this._microQuantSteps()}|${this.charRev || 0}|${this.variantId || ''}|${this.act}|${frameIdx}|${frame?.rasterRevision || 0}|${regionIdx}|${mode}|${phase}|${blinkBucket}|${Math.round(rawAmp * 10)}|${Math.round(adjAngle * 2)}|${ax0}|${ay0}|${aw}|${ah}|${nodTopHinge ? 1 : 0}`;
     if (useCache) {
       const hit = this._lruGet(this.microCache, cacheKey);
       if (hit && hit.tile) {
+        if (this.baking) return hit.tile;
         ctx.clearRect(ax0, ay0, aw, ah);
         ctx.drawImage(hit.tile, ax0, ay0);
         return;
       }
+    }
+    const savedTile = readLoopTile(this.bakedSheet, this.bakedIndex, aw, ah);
+    if (savedTile) {
+      this._lruPut(this.microCache, cacheKey, { tile: savedTile }, aw * ah * 4, 160, 32 * 1024 * 1024);
+      return savedTile;
     }
     const src = ctx.getImageData(ax0, ay0, aw, ah).data;
     const out = warpMicroRegionPixels(src, {
@@ -326,6 +374,7 @@ class MicroMotionMixin {
       const tile = makeCanvas(aw, ah);
       tile.getContext('2d').putImageData(new ImageData(out, aw, ah), 0, 0);
       this._lruPut(this.microCache, cacheKey, { tile }, aw * ah * 4, 160, 32 * 1024 * 1024);
+      if (this.baking) return tile;
       ctx.clearRect(ax0, ay0, aw, ah);
       ctx.drawImage(tile, ax0, ay0);
     } else {

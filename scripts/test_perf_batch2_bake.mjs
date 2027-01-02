@@ -203,6 +203,13 @@ await test('autoBakeBlinkPatchesForSave 支持自动烘焙、增量缓存命中�
   assert.ok(pendingDeletes.has('blink_patch_dual_0_g0.webp'), '废弃的分组贴片 g0 应排队删除');
   assert.ok(pendingDeletes.has('blink_patch_dual_0_g1.webp'), '废弃的分组贴片 g1 应排队删除');
 
+  // 字节数相同的替换图也应重烘焙，重复保存复用新图。
+  editedMap.set('v0::idle.webp', { pngBytes: new Uint8Array([1, 2, 3]) });
+  assert.equal((await autoBakeBlinkPatchesForSave(deps)).baked, 1);
+  assert.equal((await autoBakeBlinkPatchesForSave(deps)).baked, 0);
+  editedMap.set('v0::idle.webp', { pngBytes: new Uint8Array([1, 2, 4]) });
+  assert.equal((await autoBakeBlinkPatchesForSave(deps)).baked, 1);
+
   // 将 idle 眨眼关闭：应清除 bakedPatches 并将贴片加入 pendingDeleteAssets
   spec.actions[0].blink.mode = 'off';
   const st4 = await autoBakeBlinkPatchesForSave(deps);

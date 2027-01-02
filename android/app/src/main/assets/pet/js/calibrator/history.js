@@ -1,4 +1,5 @@
 // 角色助手：视图缩放、Undo/Redo 历史快照栈、清单导出与自动保存
+import { bakeMotionPlan } from '../shared/motion_plan.js';
 import { bridge } from '../bridge.js';
 import { EYE_FIXED_BY_SKIN, MICRO_MOTION_BY_SKIN } from '../config.js';
 import { normalizeManifest, resolveAssetUrls, fallbackEffectiveRefH } from '../character.js';
@@ -222,6 +223,7 @@ export function buildExportManifest(variantIds = null) {
     else delete obj.projectile;
     return obj;
   });
+  bakeMotionPlan(raw);
   return raw;
 }
 

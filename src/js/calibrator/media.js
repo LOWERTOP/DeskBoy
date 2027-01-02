@@ -191,7 +191,7 @@ export async function getActionMedia(spec, variantId, act, allowLiveMatte = true
   const rawList = await getRawActionMedia(spec, variantId, act);
   return rawList.map((m, idx) => {
     const edited = editedAssets.get(assetKey(variantId, m.relFile));
-    let src = (CS.compareOriginal && act.id === CS.curActId && idx === CS.curFrameIdx)
+    let src = (allowLiveMatte && CS.compareOriginal && act.id === CS.curActId && idx === CS.curFrameIdx)
       ? m.source
       : (edited ? edited.canvas : m.source);
 

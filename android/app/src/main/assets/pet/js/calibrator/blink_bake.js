@@ -220,9 +220,7 @@ export async function autoBakeBlinkPatchesForSave({
           const key = perFrame ? `${act.id}#${idx}` : act.id;
           const refined = REFINED_BLINK_POSES.has(key);
           const edited = editedMap.get(assetKeyFn(vid, mf.relFile));
-          const editedStamp = edited
-            ? (edited.bakeStamp || (edited.pngBytes ? edited.pngBytes.length : 1))
-            : 0;
+          const editedStamp = edited ? await editFingerprint(edited, srcCanvas) : 0;
           const sig = computeBlinkBakeSignature({
             frameFile: mf.relFile || '',
             iw,
@@ -344,4 +342,18 @@ export async function autoBakeBlinkPatchesForSave({
   }
 
   return stats;
+}
+
+// 同尺寸同字节数也可能是不同的图。未编码的抠图直接对当前像素取摘要。
+async function editFingerprint(edited, canvas) {
+  if (edited.bakeStamp) return edited.bakeStamp;
+  const bytes = edited.pngBytes?.length ? new Uint8Array(edited.pngBytes) : canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+  if (!globalThis.crypto?.subtle) {
+    // 非安全上下文只用于检测素材变化，仍让未修改的贴片命中缓存。
+    let stamp = 2166136261;
+    for (const b of bytes) stamp = Math.imul(stamp ^ b, 16777619);
+    return 'local-' + (stamp >>> 0);
+  }
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, '0')).join('');
 }

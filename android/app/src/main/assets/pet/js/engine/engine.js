@@ -1,3 +1,6 @@
+import { drawBakedOverlay } from './overlay_bake.js';
+import { scheduleMotionBake, swingStep } from './motion_bake.js';
+import { drawFrame, scheduleFramePacking } from './frame_cache.js';
 // 渲染引擎：多角色/多帧/动图合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
 import {
   HIP_RATIO, POSE_CANVAS, DEFAULT_SCALE, SCALE_MIN, SCALE_MAX, resolveCharEffectiveMetrics, sizeToScale, scaleToSize, effectiveScaleBoundsForMetrics, DWELL, DEFAULT_SKIN,
@@ -1284,6 +1287,7 @@ export class Engine {
     releaseCanvas(this.scratch);
     releaseCanvas(this._hitSmall);
     this.stage = makeCanvas(W, petH);
+    scheduleFramePacking(this);
     this.stageCtx = this.stage.getContext('2d', { willReadFrequently: true });
     this.stageCtx.imageSmoothingQuality = 'high';
     // blendBuf / blinkBuf / scratch 改为按需懒创建，避免静止待机时常驻 3 张全尺寸离屏画布
@@ -1343,6 +1347,7 @@ export class Engine {
       c2.imageSmoothingEnabled = true;
       c2.imageSmoothingQuality = 'high';
       c2.drawImage(cur, 0, 0, cw, ch, 0, 0, nc.width, nc.height);
+      if (cur !== src) releaseCanvas(cur);
       cur = nc; cw = nc.width; ch = nc.height;
     }
     const out = makeCanvas(tw, th);
@@ -1350,6 +1355,7 @@ export class Engine {
     o.imageSmoothingEnabled = true;
     o.imageSmoothingQuality = 'high';
     o.drawImage(cur, 0, 0, cw, ch, 0, 0, tw, th);
+    if (cur !== src) releaseCanvas(cur);
     return out;
   }
 
@@ -1368,6 +1374,7 @@ export class Engine {
   _clearLegSwingCache() {
     for (const c of this.legSwingCache.values()) releaseCanvas(c);
     this.legSwingCache.clear();
+    this.legSwingCache._totalBytes = 0;
   }
 
   _releaseCompiledFrames() {
@@ -1444,13 +1451,22 @@ export class Engine {
     if (!canvas) return null;
     const hit = this._lruGet(this.scaleCache, key);
     if (hit && hit.src === canvas && hit.w === this.W && hit.h === this.petH) return hit.c;
-    const c = this._scaleTo(canvas, this.W, this.petH);
+    let c;
+    if (canvas._crop) {
+      c = makeCanvas(this.W, this.petH);
+      const ctx = c.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      drawFrame(ctx, canvas, this.W, this.petH);
+    } else {
+      c = this._scaleTo(canvas, this.W, this.petH);
+    }
+    if (this.W * this.petH * 4 > 24 * 1024 * 1024) return c;
     this._lruPut(
       this.scaleCache,
       key,
       { src: canvas, c, w: this.W, h: this.petH },
       this.W * this.petH * 4,
-      32,
+      6,
       24 * 1024 * 1024
     );
     return c;
@@ -1962,9 +1978,11 @@ export class Engine {
   }
 
   legBox(actId, frameIdx, canvasSrc) {
-    const cacheKey = `${actId}#${frameIdx}@${this.scale.toFixed(3)}@${this.hip}@${this.dpr}`;
+    const revision = this.actionFrames.get(actId)?.[frameIdx]?.rasterRevision || 0;
+    const cacheKey = `${actId}#${frameIdx}@${this.scale.toFixed(3)}@${this.hip}@${this.dpr}@${revision}`;
     if (this.legBoxCache.has(cacheKey)) return this.legBoxCache.get(cacheKey);
-    const src = canvasSrc || this.sprites.get(actId) || this.sprites.values().next().value;
+    const original = canvasSrc || this.sprites.get(actId) || this.sprites.values().next().value;
+    const src = original?._crop ? this._sc(`${actId}#${frameIdx}`, original) : original;
     let box = null;
     if (src) {
       const w = src.width, h = src.height;
@@ -2161,7 +2179,7 @@ export class Engine {
         const sx = this._eyeScanCtx;
         if (sx) {
           sx.clearRect(0, 0, cols, rows);
-          sx.drawImage(frame.canvas, 0, 0, this.CW, this.CH, 0, 0, cols, rows);
+          drawFrame(sx, frame.canvas, cols, rows);
           const data = sx.getImageData(0, 0, cols, rows).data;
           const cxCol = Math.round((eyeSpan.cx / Math.max(1, this.CW)) * cols);
           scannedTopY = topOpaqueEdgeAboveY(data, cols, rows, cxCol - 1, cxCol + 1, eyeSpan.ny * rows, 20);
@@ -2295,7 +2313,7 @@ export class Engine {
     if ((curFrame.closedCanvas || curFrame.closedPatch) && now >= this.nextBlink) return true;
     const meta = this.getActionMeta(this.act);
     const eff = (meta && meta.effects) || {};
-    if (eff.legSwing || eff.blush?.enabled) return true;
+    if (eff.blush?.enabled || (eff.legSwing && this._lastSwingStep !== swingStep(now))) return true;
     const microCfg0 = this._effMicroCfg(meta, eff.microMotion, curFrame.idx);
     if (microCfg0 && microCfg0.enabled !== false) {
       const mKey = this._microDirtyKey(now, microCfg0, curFrame.idx);
@@ -2399,6 +2417,7 @@ export class Engine {
 
     const frame = this.currentFrame(now);
     if (!frame) return;
+    scheduleMotionBake(this);
     this._lastRenderedAct = this.act;
     this._lastRenderedFrameIdx = frame.idx;
     // 只用当前帧自己的闭眼图/局部闭眼贴片：多帧动作某帧合成失败时该帧不眨，不闪现第1帧闭眼图
@@ -2484,9 +2503,8 @@ export class Engine {
                 anyBlinking = true;
               }
             } else {
-              const gImg = this._sc(`closed:${this.act}#${frame.idx}:g${g.group}`, g.canvas);
-              if (gImg) {
-                activeOverlays.push({ gImg, c });
+              if (g.canvas) {
+                activeOverlays.push({ group: g, c });
                 anyBlinking = true;
               }
             }
@@ -2504,7 +2522,8 @@ export class Engine {
               drawClosedPatch(bb, ov.patch, W, petH, this.CW, this.CH, ov.c);
             } else {
               bb.globalAlpha = ov.c;
-              bb.drawImage(ov.gImg, 0, 0);
+              const group = ov.group;
+              bb.drawImage(this._sc(`closed:${this.act}#${frame.idx}:g${group.group}`, group.canvas), 0, 0);
             }
           }
           bb.globalAlpha = 1;
@@ -2739,6 +2758,7 @@ export class Engine {
           ctx.restore();
           continue;
         }
+        if (drawBakedOverlay(this, ctx, r, _fxFrameIdx, now)) continue;
         const box = this._mapImageNormBox(this.act, _fxFrameIdx, r.box, true);
         drawMicroFxRegion(ctx, r, {
           x: box[0] * W,
@@ -2781,7 +2801,7 @@ export class Engine {
       for (const f of frames) {
         if (!f || !f.canvas) continue;
         sx.clearRect(0, 0, cols, rows);
-        sx.drawImage(f.canvas, 0, 0, this.CW, this.CH, 0, 0, cols, rows);
+        drawFrame(sx, f.canvas, cols, rows);
         const d = sx.getImageData(0, 0, cols, rows).data;
         for (let r = 0; r < rows; r++) {
           const base = r * cols;
@@ -2826,7 +2846,7 @@ export class Engine {
     const scan = (cv) => {
       if (!cv) return;
       sx.clearRect(0, 0, cols, rows);
-      sx.drawImage(cv, 0, 0, this.CW, this.CH, 0, 0, cols, rows);
+      drawFrame(sx, cv, cols, rows);
       const d = sx.getImageData(0, 0, cols, rows).data;
       for (let r = 0; r < rows; r++) {
         const base = r * cols;
