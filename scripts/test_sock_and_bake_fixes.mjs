@@ -34,8 +34,21 @@ class MockSockLifecycle {
   scheduleDestroy() {
     this.sockHideGen += 1;
     const hideGen = this.sockHideGen;
-    this.timers.push({ fireAt: this.now + 90, hideGen, fired: false });
+    this.timers.push({ fireAt: this.now + 15, hideGen, fired: false });
     return hideGen;
+  }
+
+  destroyWindow() {
+    this.sockReady = false;
+    this.sockHwnd = 0;
+    this.pendingSock = null;
+    this.pendingPreload = null;
+    this.owner = null;
+    if (this.windowExists) {
+      this.windowExists = false;
+      this.visible = false;
+      this.destroyCount += 1;
+    }
   }
 
   sockPrepare() {
@@ -64,7 +77,14 @@ class MockSockLifecycle {
     return this.sockGen;
   }
 
-  sockHide(owner = 'sock', gen = null) {
+  sockHide(owner = 'sock', gen = null, immediate = false) {
+    if (immediate) {
+      if (this.owner && owner !== 'sock' && owner !== this.owner.owner) return;
+      this.owner = null;
+      this.sockHideGen += 1;
+      this.destroyWindow();
+      return;
+    }
     if (this.owner) {
       if (gen !== null && gen !== this.owner.gen) return;
       if (owner !== 'sock' && owner !== this.owner.owner) return;
@@ -84,66 +104,59 @@ class MockSockLifecycle {
       if (timer.fired || timer.fireAt > this.now) continue;
       timer.fired = true;
       if (this.windowExists && this.shouldDestroyIdleSock(this.sockHideGen, timer.hideGen, this.visible)) {
-        this.sockReady = false;
-        this.sockHwnd = 0;
-        this.pendingSock = null;
-        this.pendingPreload = null;
-        this.owner = null;
-        this.windowExists = false;
-        this.visible = false;
-        this.destroyCount += 1;
+        this.destroyWindow();
       }
     }
   }
 }
 
-// 场景 A：刚预热即切走动作，未触发 sock_start -> 90 秒后自动销毁并清空状态
+// 场景 A：刚预热即切走动作，未触发 sock_start -> 15 秒后自动销毁并清空状态
 {
   const sim = new MockSockLifecycle();
   sim.sockPrepare();
   assert.equal(sim.windowExists, true);
   assert.equal(sim.visible, false);
-  sim.advanceTo(89);
+  sim.advanceTo(14);
   assert.equal(sim.windowExists, true);
-  sim.advanceTo(90);
+  sim.advanceTo(15);
   assert.equal(sim.windowExists, false);
   assert.equal(sim.pendingPreload, null);
   assert.equal(sim.sockHwnd, 0);
   assert.equal(sim.destroyCount, 1);
 }
 
-// 场景 B：热缓存期第 50 秒重新预热，第 90 秒不误毁，延后到第 140 秒销毁
+// 场景 B：热缓存期第 8 秒重新预热，第 15 秒不误毁，延后到第 23 秒销毁
 {
   const sim = new MockSockLifecycle();
   sim.sockPrepare();
-  sim.advanceTo(50);
+  sim.advanceTo(8);
   sim.sockPrepare();
-  sim.advanceTo(90);
+  sim.advanceTo(15);
   assert.equal(sim.windowExists, true);
   assert.equal(sim.destroyCount, 0);
-  sim.advanceTo(140);
+  sim.advanceTo(23);
   assert.equal(sim.windowExists, false);
   assert.equal(sim.destroyCount, 1);
 }
 
-// 场景 C：连续投掷跨过 90 秒边界，不会误关复用期内的窗口
+// 场景 C：连续投掷跨过 15 秒边界，不会误关复用期内的窗口
 {
   const sim = new MockSockLifecycle();
   sim.sockPrepare();
   const g1 = sim.sockStart('pet');
   sim.advanceTo(2);
   sim.sockHide('sock', g1);
-  sim.advanceTo(80);
+  sim.advanceTo(12);
   sim.sockPrepare();
   const g2 = sim.sockStart('pet');
-  sim.advanceTo(95);
+  sim.advanceTo(18);
   assert.equal(sim.windowExists, true);
   assert.equal(sim.visible, true);
   assert.equal(sim.destroyCount, 0);
   sim.sockHide('sock', g2);
-  sim.advanceTo(184);
+  sim.advanceTo(32);
   assert.equal(sim.windowExists, true);
-  sim.advanceTo(185);
+  sim.advanceTo(33);
   assert.equal(sim.windowExists, false);
   assert.equal(sim.destroyCount, 1);
 }
@@ -157,19 +170,30 @@ class MockSockLifecycle {
   const g2 = sim.sockStart('pet_2');
   sim.sockHide('pet', g1); // 旧代次应被忽略
   assert.equal(sim.visible, true);
-  sim.advanceTo(92); // 即使超过 90s，飞行中（visible=true）也不销毁
+  sim.advanceTo(18); // 即使超过 15s，飞行中（visible=true）也不销毁
   assert.equal(sim.windowExists, true);
   assert.equal(sim.destroyCount, 0);
   sim.sockHide('sock', g2);
-  sim.advanceTo(182);
+  sim.advanceTo(33);
   assert.equal(sim.windowExists, false);
+  assert.equal(sim.destroyCount, 1);
+}
+
+// 场景 E：切换到无投掷动作角色 -> immediate 立即销毁，但不抢其他实例正在飞的 sock
+{
+  const sim = new MockSockLifecycle();
+  sim.sockStart('pet_2');
+  sim.sockHide('pet', null, true);
+  assert.equal(sim.windowExists, true, 'non-owner immediate hide must not destroy active throw');
+  sim.sockHide('pet_2', null, true);
+  assert.equal(sim.windowExists, false, 'owner immediate hide should destroy immediately');
   assert.equal(sim.destroyCount, 1);
 }
 
 // 2. 静态守卫：验证 lib.rs 抽离共用 helper 并在 sock_prepare / sock_hide 中调用
 {
   const rs = readText('src-tauri/src/lib.rs');
-  assert.match(rs, /const SOCK_IDLE_DESTROY_SECS:\s*u64\s*=\s*90;/);
+  assert.match(rs, /const SOCK_IDLE_DESTROY_SECS:\s*u64\s*=\s*15;/);
   assert.match(rs, /fn should_destroy_idle_sock\(current_gen:\s*u64,\s*scheduled_gen:\s*u64,\s*is_visible:\s*bool\)\s*->\s*bool/);
   assert.match(rs, /fn schedule_sock_destroy\(app:\s*&AppHandle,\s*state:\s*&AppState\)\s*->\s*u64/);
 
@@ -177,7 +201,7 @@ class MockSockLifecycle {
   assert.ok(prepMatch, 'sock_prepare should exist');
   assert.match(prepMatch[0], /schedule_sock_destroy\(&app,\s*&state\);/);
 
-  const hideMatch = rs.match(/fn sock_hide[\s\S]*?\n\}/);
+  const hideMatch = rs.match(/async fn sock_hide[\s\S]*?\n\}/);
   assert.ok(hideMatch, 'sock_hide should exist');
   assert.match(hideMatch[0], /schedule_sock_destroy\(&app,\s*&state\);/);
 }
@@ -255,6 +279,21 @@ class MockSockLifecycle {
   assert.match(relMatch[0], /f\.canvas\._master = null/);
   assert.match(relMatch[0], /f\.closedCanvas\._master = null/);
   assert.match(relMatch[0], /g\.canvas\._master = null/);
+}
+
+// 6. Dev.82: sock_start 超时兜底 + immediate 立即销毁 + 切角色清理守卫
+{
+  const rs = readText('src-tauri/src/lib.rs');
+  assert.match(rs, /fn destroy_sock_window\(app:\s*&AppHandle,\s*state:\s*&AppState,\s*reason:\s*&str\)/);
+  assert.match(rs, /destroy_sock_window\(&h_wd,\s*&st,\s*"watchdog"\)/);
+  assert.match(rs, /destroy_sock_window\(&app,\s*&state,\s*"immediate"\)/);
+
+  const br = readText('src/js/bridge.js');
+  assert.match(br, /async sockHide\(opts = null\)/);
+  assert.match(br, /const immediate = !!\(opts && opts\.immediate\)/);
+
+  const mainJs = readText('src/js/pet/main.js');
+  assert.match(mainJs, /bridge\.sockHide\(\{\s*immediate:\s*!hasProjectile\s*\}\)/);
 }
 
 console.log('test_sock_and_bake_fixes: ALL PASSED');

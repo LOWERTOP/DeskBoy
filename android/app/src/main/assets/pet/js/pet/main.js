@@ -499,6 +499,10 @@ export async function applyConfig(cfg, initial) {
           S.typingActive = false;
           S.typingUntil = 0;
         }
+        const hasProjectile = (charSpec.actions || []).some(a => !!engine.getEffectiveProjectile(a));
+        if (!firstLoad && (!sameChar || !hasProjectile)) {
+          bridge.sockHide({ immediate: !hasProjectile });
+        }
         const rep = engine.loadReport;
         if (rep && (rep.missingActions.length || rep.missingFrames.length)) {
           log('asset missing: ' + JSON.stringify(rep));

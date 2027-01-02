@@ -464,14 +464,15 @@ export const bridge = {
     } catch (e) { return null; }
   },
 
-  async sockHide() {
+  async sockHide(opts = null) {
     if (!hasTauri) return;
     if (this._sockStartReq) {
       try { await this._sockStartReq; } catch (e) { /* 忽略 */ }
     }
+    const immediate = !!(opts && opts.immediate);
     try {
       await TAURI.core.invoke('sock_hide',
-        { gen: typeof this._sockGen === 'number' ? this._sockGen : null });
+        { gen: typeof this._sockGen === 'number' ? this._sockGen : null, immediate });
     } catch (e) { /* 忽略 */ }
   },
 

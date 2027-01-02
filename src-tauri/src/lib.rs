@@ -1098,18 +1098,39 @@ fn build_hidden_sock_window(app: &AppHandle, state: &AppState) -> Result<Webview
     Ok(built)
 }
 
-const SOCK_IDLE_DESTROY_SECS: u64 = 90;
+const SOCK_IDLE_DESTROY_SECS: u64 = 15;
 
 fn should_destroy_idle_sock(current_gen: u64, scheduled_gen: u64, is_visible: bool) -> bool {
     current_gen == scheduled_gen && !is_visible
+}
+
+fn destroy_sock_window(app: &AppHandle, state: &AppState, reason: &str) {
+    state.sock_ready.store(false, Ordering::SeqCst);
+    platform::set_sock_hwnd(0);
+    if let Ok(mut pending) = state.pending_sock.lock() {
+        *pending = None;
+    }
+    if let Ok(mut pre) = state.pending_sock_preload.lock() {
+        *pre = None;
+    }
+    if let Ok(mut owner) = state.sock_owner.lock() {
+        *owner = None;
+    }
+    if let Some(w) = app.get_webview_window("sock") {
+        let _ = w.hide();
+        let res = w.destroy();
+        log_line(
+            state.cfg_path(),
+            &format!("[sock] destroy ({reason}): ok={}", res.is_ok()),
+        );
+    }
 }
 
 fn schedule_sock_destroy(app: &AppHandle, state: &AppState) -> u64 {
     let hide_gen = state.sock_hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let h = app.clone();
     std::thread::spawn(move || {
-        // 热缓存 90 秒：4 秒销毁会让每次自动轮播首发都冷建 WebView，
-        // 飞行被页面加载延迟推入第二循环（观感为第一轮没扔）；
+        // 空闲热缓存 15 秒：既覆盖连续投掷复用，又能在切换动作/角色后迅速释放 WebView2 渲染进程；
         // sock_prepare 与 sock_hide 共用本回收调度，避免预热后立刻切走导致隐藏窗永久常驻
         std::thread::sleep(Duration::from_secs(SOCK_IDLE_DESTROY_SECS));
         tauri::async_runtime::block_on(async move {
@@ -1122,18 +1143,7 @@ fn schedule_sock_destroy(app: &AppHandle, state: &AppState) -> u64 {
                     hide_gen,
                     visible,
                 ) {
-                    st.sock_ready.store(false, Ordering::SeqCst);
-                    platform::set_sock_hwnd(0);
-                    if let Ok(mut pending) = st.pending_sock.lock() {
-                        *pending = None;
-                    }
-                    if let Ok(mut pre) = st.pending_sock_preload.lock() {
-                        *pre = None;
-                    }
-                    if let Ok(mut owner) = st.sock_owner.lock() {
-                        *owner = None;
-                    }
-                    let _ = w.destroy();
+                    destroy_sock_window(&h, &st, "idle");
                 }
             }
         });
@@ -1254,6 +1264,32 @@ async fn sock_start(
             *pending = None;
         }
     }
+    // 硬超时兜底：防止 sock.js 未回调 sock_hide 时透明窗口停在 is_visible==true 永不回收；
+    // 预留 +8s 余量覆盖 FX_DUR(1.15s) 与冷建 WebView2/动图解码，避免慢机误杀
+    let watchdog_secs = (fly_dur
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(0.5)
+        .clamp(0.2, 30.0)
+        + 8.0)
+        .ceil() as u64;
+    let h_wd = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(watchdog_secs));
+        tauri::async_runtime::block_on(async move {
+            let _g = async_lock(&SOCK_BUILD_LOCK).lock().await;
+            let st = h_wd.state::<AppState>();
+            let still_same_flight = st
+                .sock_owner
+                .lock()
+                .ok()
+                .and_then(|o| o.as_ref().map(|(_, g)| *g == gen))
+                .unwrap_or(false);
+            if still_same_flight && SOCK_GEN.load(Ordering::SeqCst) == gen {
+                st.sock_hide_gen.fetch_add(1, Ordering::SeqCst);
+                destroy_sock_window(&h_wd, &st, "watchdog");
+            }
+        });
+    });
     Ok(gen)
 }
 
@@ -1300,12 +1336,28 @@ fn sock_move(
 }
 
 #[tauri::command]
-fn sock_hide(
+async fn sock_hide(
     app: AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     window: WebviewWindow,
     gen: Option<u64>,
+    immediate: Option<bool>,
 ) {
+    if immediate.unwrap_or(false) {
+        // 切换至无投掷动作角色等场景要求立即回收：仅当无其他桌宠占用 sock 时直接销毁
+        let _g = async_lock(&SOCK_BUILD_LOCK).lock().await;
+        if let Ok(mut owner) = state.sock_owner.lock() {
+            if let Some((label, _)) = owner.as_ref() {
+                if window.label() != "sock" && window.label() != label {
+                    return;
+                }
+            }
+            *owner = None;
+        }
+        state.sock_hide_gen.fetch_add(1, Ordering::SeqCst);
+        destroy_sock_window(&app, &state, "immediate");
+        return;
+    }
     // 仲裁（M17）：只有 owner 桌宠或 sock 窗口自身（代次匹配时）可隐藏；
     // 一只大壮提醒取消的 sockHide 不再关掉另一只正在飞的袜子。
     // 无 owner 记录时放行（兼容旧调用/异常残留清理）。
