@@ -1,4 +1,4 @@
-import { bakeOverlays } from './overlay_bake.js';
+import { bakeOverlays, releaseOverlayMap } from './overlay_bake.js';
 // 角色助手热保存、换肤、跨屏后共享这条路径。按实际显示像素烘焙，避免角色包
 // 携带每种缩放比例的图集。只为当前动作和即将播放的动作解码，优先响应输入。
 import { openLoopStore, saveLoopStore } from './loop_store.js';
@@ -126,12 +126,21 @@ async function bakeAction(engine, id, valid) {
   }
 }
 
+export function releaseMotionJob(engine) {
+  if (!engine) return;
+  clearTimeout(engine._motionTimer);
+  engine._motionTimer = null;
+  releaseOverlayMap(engine._motionJob?.overlays);
+  engine._motionJob = null;
+}
+
 export function scheduleMotionBake(engine) {
   if (!engine.stage?.toBlob || globalThis.window?.PetBridge || engine.dragging || engine.phys) return;
   const stage = engine.stage, act = engine.act, perf = engine.perfMode;
   const pending = engine._motionJob;
   if (pending && pending.stage === stage && pending.act === act && pending.perf === perf) return;
-  const job = { stage, act, perf, overlays: new WeakMap(), overlayBytes: 0 };
+  releaseOverlayMap(pending?.overlays);
+  const job = { stage, act, perf, overlays: new Map(), overlayBytes: 0 };
   engine._motionJob = job;
   const valid = () => stage === engine.stage && act === engine.act
     && engine._motionJob === job && engine.perfMode === perf;
@@ -146,7 +155,7 @@ export function scheduleMotionBake(engine) {
     } catch (error) {
       console.warn('动作预烘焙失败，继续使用实时渲染', error);
     } finally {
-      if (valid() && (engine.dragging || engine.phys)) engine._motionJob = null;
+      if (valid() && (engine.dragging || engine.phys)) releaseMotionJob(engine);
     }
   }, 300);
 }

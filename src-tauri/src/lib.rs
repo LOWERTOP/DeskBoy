@@ -1098,6 +1098,49 @@ fn build_hidden_sock_window(app: &AppHandle, state: &AppState) -> Result<Webview
     Ok(built)
 }
 
+const SOCK_IDLE_DESTROY_SECS: u64 = 90;
+
+fn should_destroy_idle_sock(current_gen: u64, scheduled_gen: u64, is_visible: bool) -> bool {
+    current_gen == scheduled_gen && !is_visible
+}
+
+fn schedule_sock_destroy(app: &AppHandle, state: &AppState) -> u64 {
+    let hide_gen = state.sock_hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let h = app.clone();
+    std::thread::spawn(move || {
+        // 热缓存 90 秒：4 秒销毁会让每次自动轮播首发都冷建 WebView，
+        // 飞行被页面加载延迟推入第二循环（观感为第一轮没扔）；
+        // sock_prepare 与 sock_hide 共用本回收调度，避免预热后立刻切走导致隐藏窗永久常驻
+        std::thread::sleep(Duration::from_secs(SOCK_IDLE_DESTROY_SECS));
+        tauri::async_runtime::block_on(async move {
+            let _g = async_lock(&SOCK_BUILD_LOCK).lock().await;
+            let st = h.state::<AppState>();
+            if let Some(w) = h.get_webview_window("sock") {
+                let visible = w.is_visible().unwrap_or(false);
+                if should_destroy_idle_sock(
+                    st.sock_hide_gen.load(Ordering::SeqCst),
+                    hide_gen,
+                    visible,
+                ) {
+                    st.sock_ready.store(false, Ordering::SeqCst);
+                    platform::set_sock_hwnd(0);
+                    if let Ok(mut pending) = st.pending_sock.lock() {
+                        *pending = None;
+                    }
+                    if let Ok(mut pre) = st.pending_sock_preload.lock() {
+                        *pre = None;
+                    }
+                    if let Ok(mut owner) = st.sock_owner.lock() {
+                        *owner = None;
+                    }
+                    let _ = w.destroy();
+                }
+            }
+        });
+    });
+    hide_gen
+}
+
 #[tauri::command]
 async fn sock_prepare(
     app: AppHandle,
@@ -1107,6 +1150,8 @@ async fn sock_prepare(
     sprite_urls: Option<Vec<String>>,
 ) -> Result<(), String> {
     let _g = async_lock(&SOCK_BUILD_LOCK).lock().await;
+    // 先递增代次让旧回收计时立刻失效；建窗/预热完成后立即安排新的 90s 回收，
+    // 防止用户刚预热就切走动作、未进入 sock_start/sock_hide 导致隐藏 sock 窗口永久常驻
     state.sock_hide_gen.fetch_add(1, Ordering::SeqCst);
     let preload = serde_json::json!({
         "skin": skin,
@@ -1124,6 +1169,7 @@ async fn sock_prepare(
         }
     }
     let _ = app.emit_to("sock", "sock-preload", preload);
+    schedule_sock_destroy(&app, &state);
     Ok(())
 }
 
@@ -1280,26 +1326,7 @@ fn sock_hide(
     if let Some(sock) = app.get_webview_window("sock") {
         let _ = sock.hide();
         platform::set_sock_hwnd(0);
-        let hide_gen = state.sock_hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        let h = app.clone();
-        std::thread::spawn(move || {
-            // 热缓存 90 秒：4 秒销毁会让每次自动轮播首发都冷建 WebView，
-            // 飞行被页面加载延迟推入第二循环（观感为第一轮没扔）
-            std::thread::sleep(Duration::from_secs(90));
-            tauri::async_runtime::block_on(async move {
-                let _g = async_lock(&SOCK_BUILD_LOCK).lock().await;
-                let st = h.state::<AppState>();
-                if st.sock_hide_gen.load(Ordering::SeqCst) == hide_gen {
-                    if let Some(w) = h.get_webview_window("sock") {
-                        if !w.is_visible().unwrap_or(false) {
-                            st.sock_ready.store(false, Ordering::SeqCst);
-                            platform::set_sock_hwnd(0);
-                            let _ = w.destroy();
-                        }
-                    }
-                }
-            });
-        });
+        schedule_sock_destroy(&app, &state);
     }
 }
 

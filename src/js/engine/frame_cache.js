@@ -2,6 +2,7 @@
 // 不修改角色素材或逻辑画布，点击、抓取和微动仍共享原坐标系。
 import { makeCanvas, releaseCanvas } from '../shared/math.js';
 import { computeOpaqueBounds } from '../matting.js';
+import { releaseMotionJob } from './motion_bake.js';
 
 export function drawFrame(ctx, source, width, height) {
   const crop = source._crop;
@@ -22,7 +23,8 @@ export function idleTurn() {
 
 async function compactFrame(engine, canvas, valid) {
   const width = engine.W, height = engine.petH;
-  if (canvas._crop?.width === width && canvas._crop.height === height) return;
+  if ((canvas._targetW === width && canvas._targetH === height)
+      || (canvas._crop?.width === width && canvas._crop.height === height)) return;
   // 尺寸达到原图时不再额外保存更大的解码图。
   if (!canvas._master && width * height >= canvas.width * canvas.height) return;
   const master = canvas._master || await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
@@ -35,10 +37,13 @@ async function compactFrame(engine, canvas, valid) {
     const w = Math.min(source.width, width), h = Math.min(source.height, height);
     scaled = engine._scaleTo(source, w, h);
     const ctx = scaled.getContext('2d');
-    const { minX: x, minY: y, w: cw, h: ch } = computeOpaqueBounds(ctx.getImageData(0, 0, w, h), 0);
+    const { empty, minX: x, minY: y, w: cw, h: ch } = computeOpaqueBounds(ctx.getImageData(0, 0, w, h), 0);
+    if (empty || cw < 1 || ch < 1) return;
     const packed = makeCanvas(cw, ch);
     packed.getContext('2d').drawImage(scaled, x, y, cw, ch, 0, 0, cw, ch);
     packed._crop = { x, y, width: w, height: h };
+    packed._targetW = width;
+    packed._targetH = height;
     packed._master = master;
     return packed;
   } finally {
@@ -52,7 +57,7 @@ export function scheduleFramePacking(engine) {
   const stage = engine.stage;
   const frames = engine.actionFrames;
   const valid = () => stage === engine.stage && frames === engine.actionFrames;
-  if (!stage.toBlob || globalThis.window?.PetBridge || !frames.size || typeof createImageBitmap !== 'function') return;
+  if (!stage?.toBlob || globalThis.window?.PetBridge || !frames.size || typeof createImageBitmap !== 'function') return;
   engine._packTimer = setTimeout(async () => {
     // 连续滚轮缩放合并为一次，先恢复当前动作。旧任务在每个异步边界检查代次。
     const order = new Set([engine.act, nextAction(engine), ...frames.keys()]);
@@ -84,7 +89,7 @@ export function scheduleFramePacking(engine) {
           // 快速缩放时允许暂用小图。原图恢复后，不能再复用过渡期的变形图块。
           if (restored && field === 'canvas' && owner === frame) {
             frame.rasterRevision = (frame.rasterRevision || 0) + 1;
-            if (key === engine.act) engine._motionJob = null;
+            if (key === engine.act) releaseMotionJob(engine);
           }
           if (restored && key === engine.act) engine._dirty = true;
         }

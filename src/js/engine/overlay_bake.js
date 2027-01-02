@@ -7,9 +7,21 @@ import { idleTurn } from './frame_cache.js';
 
 const MAX_BYTES = 4 * 1024 * 1024;
 
+export function releaseOverlayMap(overlays) {
+  if (!overlays || typeof overlays.values !== 'function') return;
+  for (const byFrame of overlays.values()) {
+    if (!byFrame || typeof byFrame.values !== 'function') continue;
+    for (const loop of byFrame.values()) {
+      for (const t of loop?.tiles || []) releaseCanvas(t?.image);
+    }
+    byFrame.clear();
+  }
+  overlays.clear();
+}
+
 export function drawBakedOverlay(engine, ctx, region, idx, now) {
   const loop = engine._motionJob?.overlays?.get(region)?.get(idx);
-  if (!loop || engine.spinPadL || engine.spinPadR || engine.spinPadT || engine.spinPadB) return false;
+  if (!loop) return false;
   const tile = loop.tiles[engine._microQuantizedStep(now, loop.period)];
   if (tile) ctx.drawImage(tile.image, tile.x, tile.y);
   return true;
@@ -50,6 +62,8 @@ export async function bakeOverlays(engine, frame, cfg, valid) {
         tiles.push({ image, x, y });
       }
       if (!job.overlays.has(r)) job.overlays.set(r, new Map());
+      const prev = job.overlays.get(r).get(frame.idx);
+      if (prev) for (const t of prev.tiles || []) releaseCanvas(t?.image);
       job.overlays.get(r).set(frame.idx, { period, tiles });
     } finally {
       releaseCanvas(surface);

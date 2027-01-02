@@ -1,5 +1,5 @@
 import { drawBakedOverlay } from './overlay_bake.js';
-import { scheduleMotionBake, swingStep } from './motion_bake.js';
+import { scheduleMotionBake, swingStep, releaseMotionJob } from './motion_bake.js';
 import { drawFrame, scheduleFramePacking } from './frame_cache.js';
 // 渲染引擎：多角色/多帧/动图合成、眨眼、腿部/手部微动、举牌、气泡、音符、特效
 import {
@@ -1281,6 +1281,7 @@ export class Engine {
       this.canvas.style.width = (totalWc * cssK).toFixed(2) + 'px';
       this.canvas.style.height = (totalHc * cssK).toFixed(2) + 'px';
     }
+    releaseMotionJob(this);
     releaseCanvas(this.stage);
     releaseCanvas(this.blendBuf);
     releaseCanvas(this.blinkBuf);
@@ -1378,17 +1379,20 @@ export class Engine {
   }
 
   _releaseCompiledFrames() {
+    clearTimeout(this._packTimer);
+    this._packTimer = null;
+    releaseMotionJob(this);
     for (const frames of this.actionFrames.values()) {
       if (!Array.isArray(frames)) continue;
       for (const f of frames) {
         if (!f) continue;
-        releaseCanvas(f.canvas);
-        releaseCanvas(f.closedCanvas);
+        if (f.canvas) { releaseCanvas(f.canvas); f.canvas._master = null; }
+        if (f.closedCanvas) { releaseCanvas(f.closedCanvas); f.closedCanvas._master = null; }
         if (f.closedPatch) releaseCanvas(f.closedPatch.canvas);
         if (Array.isArray(f.closedGroups)) {
           for (const g of f.closedGroups) {
             if (!g) continue;
-            releaseCanvas(g.canvas);
+            if (g.canvas) { releaseCanvas(g.canvas); g.canvas._master = null; }
             if (g.patch) releaseCanvas(g.patch.canvas);
           }
         }
