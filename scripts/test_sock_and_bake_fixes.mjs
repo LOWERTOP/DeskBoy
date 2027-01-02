@@ -287,6 +287,7 @@ class MockSockLifecycle {
   assert.match(rs, /fn destroy_sock_window\(app:\s*&AppHandle,\s*state:\s*&AppState,\s*reason:\s*&str\)/);
   assert.match(rs, /destroy_sock_window\(&h_wd,\s*&st,\s*"watchdog"\)/);
   assert.match(rs, /destroy_sock_window\(&app,\s*&state,\s*"immediate"\)/);
+  assert.match(rs, /async fn sock_hide\([\s\S]*?\)\s*->\s*Result<\(\),\s*String>/);
 
   const br = readText('src/js/bridge.js');
   assert.match(br, /async sockHide\(opts = null\)/);

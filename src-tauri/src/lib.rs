@@ -1342,21 +1342,21 @@ async fn sock_hide(
     window: WebviewWindow,
     gen: Option<u64>,
     immediate: Option<bool>,
-) {
+) -> Result<(), String> {
     if immediate.unwrap_or(false) {
         // 切换至无投掷动作角色等场景要求立即回收：仅当无其他桌宠占用 sock 时直接销毁
         let _g = async_lock(&SOCK_BUILD_LOCK).lock().await;
         if let Ok(mut owner) = state.sock_owner.lock() {
             if let Some((label, _)) = owner.as_ref() {
                 if window.label() != "sock" && window.label() != label {
-                    return;
+                    return Ok(());
                 }
             }
             *owner = None;
         }
         state.sock_hide_gen.fetch_add(1, Ordering::SeqCst);
         destroy_sock_window(&app, &state, "immediate");
-        return;
+        return Ok(());
     }
     // 仲裁（M17）：只有 owner 桌宠或 sock 窗口自身（代次匹配时）可隐藏；
     // 一只大壮提醒取消的 sockHide 不再关掉另一只正在飞的袜子。
@@ -1364,10 +1364,10 @@ async fn sock_hide(
     if let Ok(mut owner) = state.sock_owner.lock() {
         if let Some((label, cur_gen)) = owner.clone() {
             if gen.map_or(false, |g| g != cur_gen) {
-                return;
+                return Ok(());
             }
             if window.label() != "sock" && window.label() != label {
-                return;
+                return Ok(());
             }
             *owner = None;
         }
@@ -1380,6 +1380,7 @@ async fn sock_hide(
         platform::set_sock_hwnd(0);
         schedule_sock_destroy(&app, &state);
     }
+    Ok(())
 }
 
 #[tauri::command]
