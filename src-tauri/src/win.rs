@@ -167,6 +167,17 @@ extern "system" {
         dw_flags: u32,
     ) -> isize;
     fn UnhookWinEvent(hook: isize) -> i32;
+    fn UpdateLayeredWindow(
+        hwnd: isize,
+        hdc_dst: isize,
+        ppt_dst: *const Point,
+        psize: *const Size,
+        hdc_src: isize,
+        ppt_src: *const Point,
+        cr_key: u32,
+        pblend: *const BlendFunction,
+        dw_flags: u32,
+    ) -> i32;
 }
 
 #[link(name = "dwmapi")]
@@ -195,6 +206,14 @@ extern "system" {
     fn DeleteObject(obj: isize) -> i32;
     fn DeleteDC(hdc: isize) -> i32;
     fn GetDIBits(hdc: isize, bmp: isize, start: u32, lines: u32, bits: *mut u8, bmi: *mut BitmapInfo, usage: u32) -> i32;
+    fn CreateDIBSection(
+        hdc: isize,
+        pbmi: *const BitmapInfo,
+        usage: u32,
+        ppv_bits: *mut *mut std::ffi::c_void,
+        hsection: isize,
+        offset: u32,
+    ) -> isize;
 }
 
 #[repr(C)]
@@ -2549,4 +2568,806 @@ fn install_webview2() -> bool {
     let st = std::process::Command::new(&path).arg("/install").status();
     let _ = std::fs::remove_file(&path);
     matches!(st, Ok(s) if s.success())
+}
+
+// ==================== Windows 原生分层窗飞袜渲染（零 WebView2 进程） ====================
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct Size {
+    cx: i32,
+    cy: i32,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct BlendFunction {
+    blend_op: u8,
+    blend_flags: u8,
+    source_constant_alpha: u8,
+    alpha_format: u8,
+}
+
+const WS_POPUP_SOCK: u32 = 0x8000_0000;
+const ULW_ALPHA: u32 = 0x0000_0002;
+const AC_SRC_OVER: u8 = 0x00;
+const AC_SRC_ALPHA: u8 = 0x01;
+const PM_REMOVE_SOCK: u32 = 0x0001;
+const NATIVE_SOCK_FX_DUR: f64 = 1.15;
+const NATIVE_SOCK_SHAKE_DUR: f64 = 0.30;
+
+static NATIVE_SOCK_GEN: AtomicU64 = AtomicU64::new(0);
+static NATIVE_SOCK_CLASS_REG: OnceLock<std::sync::Mutex<bool>> = OnceLock::new();
+static NATIVE_PA_CACHE: OnceLock<std::sync::Mutex<Option<(u32, u32, Vec<u8>)>>> = OnceLock::new();
+static NATIVE_IMPACT_CACHE: OnceLock<std::sync::Mutex<Option<BakedImpactSet>>> = OnceLock::new();
+
+struct BakedImpactSet {
+    box_px: i32,
+    k_bucket: i32,
+    perf_mode: bool,
+    has_pa: bool,
+    frames: std::sync::Arc<Vec<Vec<u8>>>,
+}
+
+pub fn native_sock_available() -> bool {
+    true
+}
+
+pub fn native_sock_stop(gen: Option<u64>) {
+    match gen {
+        Some(g) => {
+            let _ = NATIVE_SOCK_GEN.compare_exchange(g, 0, Ordering::SeqCst, Ordering::SeqCst);
+        }
+        None => {
+            NATIVE_SOCK_GEN.store(0, Ordering::SeqCst);
+        }
+    }
+}
+
+fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for b in input.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'a'..=b'z' => (b - b'a' + 26) as u32,
+            b'0'..=b'9' => (b - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn rgba_to_premul_bgra(rgba: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; rgba.len()];
+    for (dst, src) in out.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
+        let a = src[3] as u32;
+        dst[0] = ((src[2] as u32 * a + 127) / 255) as u8;
+        dst[1] = ((src[1] as u32 * a + 127) / 255) as u8;
+        dst[2] = ((src[0] as u32 * a + 127) / 255) as u8;
+        dst[3] = src[3];
+    }
+    out
+}
+
+#[inline]
+fn blend_premul_px(dst: &mut [u8], sr: u8, sg: u8, sb: u8, sa: u8) {
+    if sa == 0 {
+        return;
+    }
+    let a = sa as u32;
+    let inv = 255 - a;
+    let psb = (sb as u32 * a + 127) / 255;
+    let psg = (sg as u32 * a + 127) / 255;
+    let psr = (sr as u32 * a + 127) / 255;
+    dst[0] = (psb + (dst[0] as u32 * inv + 127) / 255).min(255) as u8;
+    dst[1] = (psg + (dst[1] as u32 * inv + 127) / 255).min(255) as u8;
+    dst[2] = (psr + (dst[2] as u32 * inv + 127) / 255).min(255) as u8;
+    dst[3] = (a + (dst[3] as u32 * inv + 127) / 255).min(255) as u8;
+}
+
+#[inline]
+fn blend_premul_src(dst: &mut [u8], sb: u8, sg: u8, sr: u8, sa: u8, alpha_mul: f32) {
+    if sa == 0 || alpha_mul <= 0.001 {
+        return;
+    }
+    let m = alpha_mul.clamp(0.0, 1.0);
+    let psb = (sb as f32 * m).round() as u32;
+    let psg = (sg as f32 * m).round() as u32;
+    let psr = (sr as f32 * m).round() as u32;
+    let psa = (sa as f32 * m).round() as u32;
+    let inv = 255 - psa.min(255);
+    dst[0] = (psb + (dst[0] as u32 * inv + 127) / 255).min(255) as u8;
+    dst[1] = (psg + (dst[1] as u32 * inv + 127) / 255).min(255) as u8;
+    dst[2] = (psr + (dst[2] as u32 * inv + 127) / 255).min(255) as u8;
+    dst[3] = (psa + (dst[3] as u32 * inv + 127) / 255).min(255) as u8;
+}
+
+fn blit_scaled_bgra(
+    dst: &mut [u8],
+    dw: i32,
+    dh: i32,
+    src: &[u8],
+    sw: i32,
+    sh: i32,
+    cx: f32,
+    cy: f32,
+    tw: f32,
+    th: f32,
+    alpha_mul: f32,
+) {
+    if tw < 1.0 || th < 1.0 || sw <= 0 || sh <= 0 {
+        return;
+    }
+    let x0 = (cx - tw * 0.5).floor() as i32;
+    let y0 = (cy - th * 0.5).floor() as i32;
+    let x1 = (cx + tw * 0.5).ceil() as i32;
+    let y1 = (cy + th * 0.5).ceil() as i32;
+    let sx0 = x0.max(0);
+    let sy0 = y0.max(0);
+    let sx1 = x1.min(dw);
+    let sy1 = y1.min(dh);
+    let left = cx - tw * 0.5;
+    let top = cy - th * 0.5;
+    for y in sy0..sy1 {
+        let v = ((y as f32 + 0.5 - top) / th * sh as f32) as i32;
+        if v < 0 || v >= sh {
+            continue;
+        }
+        let srow = (v * sw) as usize;
+        let drow = (y * dw) as usize;
+        for x in sx0..sx1 {
+            let u = ((x as f32 + 0.5 - left) / tw * sw as f32) as i32;
+            if u < 0 || u >= sw {
+                continue;
+            }
+            let si = (srow + u as usize) * 4;
+            let di = (drow + x as usize) * 4;
+            blend_premul_src(
+                &mut dst[di..di + 4],
+                src[si],
+                src[si + 1],
+                src[si + 2],
+                src[si + 3],
+                alpha_mul,
+            );
+        }
+    }
+}
+
+#[inline]
+fn ease_out_cubic(t: f32) -> f32 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
+fn rasterize_impact_frame(
+    box_px: i32,
+    t: f32,
+    k: f32,
+    pa_glyph: Option<&(u32, u32, Vec<u8>)>,
+) -> Vec<u8> {
+    let mut buf = vec![0u8; (box_px * box_px * 4) as usize];
+    let dpr = box_px as f32 / 180.0;
+    let ks = k * dpr;
+    let cx = box_px as f32 * 0.5;
+    let cy = box_px as f32 * 0.5;
+
+    // 1) 中心闪光（前 18%）
+    if t < 0.18 {
+        let ft = t / 0.18;
+        let r = (30.0 + 120.0 * ease_out_cubic(ft)) * ks;
+        let x0 = ((cx - r).floor() as i32).max(0);
+        let y0 = ((cy - r).floor() as i32).max(0);
+        let x1 = ((cx + r).ceil() as i32).min(box_px);
+        let y1 = ((cy + r).ceil() as i32).min(box_px);
+        for y in y0..y1 {
+            let dy = y as f32 + 0.5 - cy;
+            for x in x0..x1 {
+                let dx = x as f32 + 0.5 - cx;
+                let dist = (dx * dx + dy * dy).sqrt();
+                if dist >= r {
+                    continue;
+                }
+                let u = dist / r;
+                let (cr, cg, cb, ca) = if u < 0.5 {
+                    let p = u / 0.5;
+                    (
+                        255.0,
+                        255.0 - 45.0 * p,
+                        240.0 - 160.0 * p,
+                        (0.95 - 0.40 * p) * (1.0 - ft),
+                    )
+                } else {
+                    let p = (u - 0.5) / 0.5;
+                    (255.0, 210.0 - 50.0 * p, 80.0 - 40.0 * p, 0.55 * (1.0 - p) * (1.0 - ft))
+                };
+                let di = ((y * box_px + x) * 4) as usize;
+                blend_premul_px(
+                    &mut buf[di..di + 4],
+                    cr as u8,
+                    cg as u8,
+                    cb as u8,
+                    (ca.clamp(0.0, 1.0) * 255.0) as u8,
+                );
+            }
+        }
+    }
+
+    // 2) 漫画爆裂 14 尖角
+    let burst_t = (t / 0.22).min(1.0);
+    let burst_r = (40.0 + 95.0 * ease_out_cubic(burst_t)) * ks;
+    let burst_a = if t < 0.45 {
+        0.95
+    } else {
+        (0.95 * (1.0 - (t - 0.45) / 0.35)).max(0.0)
+    };
+    if burst_a > 0.01 {
+        let rot = -0.12 + 0.25 * ease_out_cubic(burst_t);
+        let stroke_w = 5.0 * ks;
+        let bound = burst_r + stroke_w;
+        let x0 = ((cx - bound).floor() as i32).max(0);
+        let y0 = ((cy - bound).floor() as i32).max(0);
+        let x1 = ((cx + bound).ceil() as i32).min(box_px);
+        let y1 = ((cy + bound).ceil() as i32).min(box_px);
+        let seg = std::f32::consts::TAU / 14.0;
+        let ba = (burst_a * 255.0) as u8;
+        for y in y0..y1 {
+            let dy = y as f32 + 0.5 - cy;
+            for x in x0..x1 {
+                let dx = x as f32 + 0.5 - cx;
+                let dist = (dx * dx + dy * dy).sqrt();
+                if dist > bound {
+                    continue;
+                }
+                let mut ang = dy.atan2(dx) - rot;
+                if ang < 0.0 {
+                    ang += std::f32::consts::TAU;
+                }
+                let frac = (ang % seg) / seg;
+                let tri = if frac < 0.5 { 1.0 - frac * 2.0 } else { (frac - 0.5) * 2.0 };
+                let edge_r = burst_r * (0.38 + 0.62 * tri);
+                let di = ((y * box_px + x) * 4) as usize;
+                if dist <= edge_r - stroke_w * 0.5 {
+                    blend_premul_px(&mut buf[di..di + 4], 255, 201, 40, ba);
+                } else if dist <= edge_r + stroke_w * 0.5 {
+                    blend_premul_px(&mut buf[di..di + 4], 230, 90, 20, ba);
+                }
+            }
+        }
+    }
+
+    // 3) 双冲击波圆环
+    for ring in 0..2 {
+        let rt = (t - ring as f32 * 0.14) / 0.75;
+        if rt <= 0.0 || rt >= 1.0 {
+            continue;
+        }
+        let rad = (18.0 + 150.0 * ease_out_cubic(rt)) * ks;
+        let lw = ((9.0 - 8.0 * rt) * ks).max(1.0);
+        let half_w = lw * 0.5;
+        let a = ((0.85 * (1.0 - rt)).clamp(0.0, 1.0) * 255.0) as u8;
+        let cg = if ring == 1 { 150u8 } else { 220u8 };
+        let bound = rad + half_w + 1.0;
+        let x0 = ((cx - bound).floor() as i32).max(0);
+        let y0 = ((cy - bound).floor() as i32).max(0);
+        let x1 = ((cx + bound).ceil() as i32).min(box_px);
+        let y1 = ((cy + bound).ceil() as i32).min(box_px);
+        for y in y0..y1 {
+            let dy = y as f32 + 0.5 - cy;
+            for x in x0..x1 {
+                let dx = x as f32 + 0.5 - cx;
+                let dist = (dx * dx + dy * dy).sqrt();
+                let diff = (dist - rad).abs();
+                if diff <= half_w {
+                    let di = ((y * box_px + x) * 4) as usize;
+                    blend_premul_px(&mut buf[di..di + 4], 255, cg, 60, a);
+                }
+            }
+        }
+    }
+
+    // 5) 星爆粒子：24 颗四角星，重力下坠
+    const COLORS: [(u8, u8, u8); 6] = [
+        (255, 217, 59),
+        (255, 138, 59),
+        (255, 77, 109),
+        (77, 201, 255),
+        (138, 255, 90),
+        (255, 255, 255),
+    ];
+    let fade = (1.0 - t).max(0.0).powf(1.2);
+    let pa = (fade * 255.0) as u8;
+    if pa > 2 {
+        for i in 0..24 {
+            let ang = (i as f32 / 24.0) * std::f32::consts::TAU + (i % 3) as f32 * 0.13;
+            let dist = (24.0 + (95.0 + (i % 5) as f32 * 18.0) * ease_out_cubic(t)) * ks;
+            let px = cx + ang.cos() * dist;
+            let py = cy + ang.sin() * dist + 55.0 * t * t * ks;
+            let s = ((11.0 - 7.0 * t) * ks * (0.7 + (i % 4) as f32 * 0.18)).max(1.5 * dpr);
+            let rot = ang + t * 5.0;
+            let (sr, sc) = rot.sin_cos();
+            let (cr, cg, cb) = COLORS[i % COLORS.len()];
+            let x0 = ((px - s).floor() as i32).max(0);
+            let y0 = ((py - s).floor() as i32).max(0);
+            let x1 = ((px + s).ceil() as i32).min(box_px);
+            let y1 = ((py + s).ceil() as i32).min(box_px);
+            for y in y0..y1 {
+                let dy = y as f32 + 0.5 - py;
+                for x in x0..x1 {
+                    let dx = x as f32 + 0.5 - px;
+                    let lx = (dx * sc + dy * sr).abs();
+                    let ly = (-dx * sr + dy * sc).abs();
+                    let in_v = lx / (s * 0.32) + ly / s <= 1.0;
+                    let in_h = lx / s + ly / (s * 0.32) <= 1.0;
+                    if in_v || in_h {
+                        let di = ((y * box_px + x) * 4) as usize;
+                        blend_premul_px(&mut buf[di..di + 4], cr, cg, cb, pa);
+                    }
+                }
+            }
+        }
+    }
+
+    // 6) 「啪!」弹字：复用心缓存字形贴图，过冲放大后上浮淡出
+    if let Some((pw, ph, pbuf)) = pa_glyph {
+        let pop_t = (t / 0.28).min(1.0);
+        let pop = if pop_t < 0.7 {
+            ease_out_cubic(pop_t / 0.7) * 1.35
+        } else {
+            1.35 - 0.35 * ease_out_cubic((pop_t - 0.7) / 0.3)
+        };
+        let text_a = if t < 0.65 {
+            1.0
+        } else {
+            (1.0 - (t - 0.65) / 0.35).max(0.0)
+        };
+        if text_a > 0.01 && pop > 0.05 {
+            let tw = 96.0 * ks * pop * 1.15;
+            let th = 72.0 * ks * pop * 1.15;
+            let half_w = tw * 0.5;
+            let half_h = th * 0.5;
+            let tx = (cx + 62.0 * ks).clamp(half_w, (box_px as f32 - half_w).max(half_w));
+            let ty = (cy - 68.0 * ks - 26.0 * t * ks)
+                .clamp(half_h, (box_px as f32 - half_h).max(half_h));
+            blit_scaled_bgra(
+                &mut buf,
+                box_px,
+                box_px,
+                pbuf,
+                *pw as i32,
+                *ph as i32,
+                tx,
+                ty,
+                tw,
+                th,
+                text_a,
+            );
+        }
+    }
+
+    buf
+}
+
+fn get_or_bake_impact_frames(
+    box_px: i32,
+    scale: f64,
+    perf_mode: bool,
+    pa_glyph: Option<&(u32, u32, Vec<u8>)>,
+) -> std::sync::Arc<Vec<Vec<u8>>> {
+    let k = (scale * 1.2).clamp(0.425, 0.8) as f32;
+    let k_bucket = (k * 20.0).round() as i32;
+    let has_pa = pa_glyph.is_some();
+    let cache = NATIVE_IMPACT_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some(ref set) = *guard {
+            if set.box_px == box_px
+                && set.k_bucket == k_bucket
+                && set.perf_mode == perf_mode
+                && set.has_pa == has_pa
+            {
+                return std::sync::Arc::clone(&set.frames);
+            }
+        }
+    }
+    let steps = if perf_mode { 18usize } else { 28usize };
+    let k_val = k_bucket as f32 / 20.0;
+    let mut frames = Vec::with_capacity(steps);
+    for i in 0..steps {
+        frames.push(rasterize_impact_frame(
+            box_px,
+            i as f32 / steps as f32,
+            k_val,
+            pa_glyph,
+        ));
+    }
+    let frames = std::sync::Arc::new(frames);
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some(BakedImpactSet {
+            box_px,
+            k_bucket,
+            perf_mode,
+            has_pa,
+            frames: std::sync::Arc::clone(&frames),
+        });
+    }
+    frames
+}
+
+unsafe extern "system" fn native_sock_wnd_proc(
+    hwnd: isize,
+    msg: u32,
+    wp: usize,
+    lp: isize,
+) -> isize {
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+pub fn native_sock_start(
+    gen: u64,
+    x0: f64,
+    y0: f64,
+    tx: f64,
+    ty: f64,
+    scale: f64,
+    mon_scale: f64,
+    fly_dur: f64,
+    perf_mode: bool,
+    sprite_w: u32,
+    sprite_h: u32,
+    sprite_rgba_b64: &str,
+    pa_w: u32,
+    pa_h: u32,
+    pa_rgba_b64: Option<&str>,
+) -> bool {
+    if sprite_w == 0 || sprite_h == 0 || sprite_w > 512 || sprite_h > 512 {
+        return false;
+    }
+    let expected = (sprite_w as usize) * (sprite_h as usize) * 4;
+    let Some(sprite_rgba) = decode_base64_bytes(sprite_rgba_b64) else {
+        return false;
+    };
+    if sprite_rgba.len() != expected {
+        return false;
+    }
+    let sprite_bgra = rgba_to_premul_bgra(&sprite_rgba);
+
+    // 缓存「啪!」字形，后续扔袜子免重复传输/转换
+    let pa_cache = NATIVE_PA_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Some(b64) = pa_rgba_b64 {
+        if pa_w > 0 && pa_h > 0 && pa_w <= 256 && pa_h <= 256 {
+            if let Some(pa_rgba) = decode_base64_bytes(b64) {
+                if pa_rgba.len() == (pa_w as usize) * (pa_h as usize) * 4 {
+                    if let Ok(mut g) = pa_cache.lock() {
+                        *g = Some((pa_w, pa_h, rgba_to_premul_bgra(&pa_rgba)));
+                    }
+                }
+            }
+        }
+    }
+    let pa_glyph = pa_cache.lock().ok().and_then(|g| g.clone());
+
+    NATIVE_SOCK_GEN.store(gen, Ordering::SeqCst);
+    let dur = fly_dur.clamp(0.15, 10.0);
+    let mscale = if mon_scale.is_finite() && mon_scale > 0.25 {
+        mon_scale
+    } else {
+        1.0
+    };
+    let box_px = (180.0 * mscale).round().clamp(90.0, 420.0) as i32;
+    let half = box_px as f64 * 0.5;
+    let arc = (90.0 * scale).max(40.0) * mscale;
+
+    std::thread::spawn(move || unsafe {
+        let reset_gen = || {
+            if NATIVE_SOCK_GEN.load(Ordering::SeqCst) == gen {
+                set_sock_hwnd(0);
+                let _ =
+                    NATIVE_SOCK_GEN.compare_exchange(gen, 0, Ordering::SeqCst, Ordering::SeqCst);
+            }
+        };
+        let cls_name: Vec<u16> = "DeskBoyNativeSock\0".encode_utf16().collect();
+        let hinst = GetModuleHandleW(std::ptr::null());
+        let reg_lock = NATIVE_SOCK_CLASS_REG.get_or_init(|| std::sync::Mutex::new(false));
+        if let Ok(mut registered) = reg_lock.lock() {
+            if !*registered {
+                let wc = WndClassW {
+                    style: 0,
+                    lpfn_wnd_proc: native_sock_wnd_proc,
+                    cb_cls_extra: 0,
+                    cb_wnd_extra: 0,
+                    h_instance: hinst,
+                    h_icon: 0,
+                    h_cursor: 0,
+                    hbr_background: 0,
+                    lpsz_menu_name: std::ptr::null(),
+                    lpsz_class_name: cls_name.as_ptr(),
+                };
+                if RegisterClassW(&wc) != 0 {
+                    *registered = true;
+                }
+            }
+        }
+
+        let ix0 = (x0 - half).round() as i32;
+        let iy0 = (y0 - half).round() as i32;
+        let ex_style = (WS_EX_LAYERED
+            | WS_EX_TRANSPARENT
+            | WS_EX_TOPMOST
+            | WS_EX_TOOLWINDOW
+            | WS_EX_NOACTIVATE) as u32;
+        let hwnd = CreateWindowExW(
+            ex_style,
+            cls_name.as_ptr(),
+            std::ptr::null(),
+            WS_POPUP_SOCK,
+            ix0,
+            iy0,
+            box_px,
+            box_px,
+            0,
+            0,
+            hinst,
+            std::ptr::null(),
+        );
+        if hwnd == 0 {
+            reset_gen();
+            return;
+        }
+        // 类已存在导致 RegisterClassW 返回 0 但建窗成功时，标记已注册避免后续重复注册
+        if let Ok(mut registered) = reg_lock.lock() {
+            *registered = true;
+        }
+        set_sock_hwnd(hwnd);
+
+        let screen_dc = GetDC(0);
+        if screen_dc == 0 {
+            DestroyWindow(hwnd);
+            reset_gen();
+            return;
+        }
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        if mem_dc == 0 {
+            ReleaseDC(0, screen_dc);
+            DestroyWindow(hwnd);
+            reset_gen();
+            return;
+        }
+        let bmi = BitmapInfo {
+            header: BitmapInfoHeader {
+                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                bi_width: box_px,
+                bi_height: -box_px,
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: 0,
+                bi_size_image: 0,
+                bi_x_pels_per_meter: 0,
+                bi_y_pels_per_meter: 0,
+                bi_clr_used: 0,
+                bi_clr_important: 0,
+            },
+            colors: [0; 3],
+        };
+        let mut bits_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+        let hbmp = CreateDIBSection(
+            mem_dc,
+            &bmi,
+            DIB_RGB_COLORS,
+            &mut bits_ptr,
+            0,
+            0,
+        );
+        if hbmp == 0 || bits_ptr.is_null() {
+            DeleteDC(mem_dc);
+            ReleaseDC(0, screen_dc);
+            DestroyWindow(hwnd);
+            reset_gen();
+            return;
+        }
+        let old_obj = SelectObject(mem_dc, hbmp);
+        let dib_len = (box_px * box_px * 4) as usize;
+        let dib = std::slice::from_raw_parts_mut(bits_ptr as *mut u8, dib_len);
+
+        let blend = BlendFunction {
+            blend_op: AC_SRC_OVER,
+            blend_flags: 0,
+            source_constant_alpha: 255,
+            alpha_format: AC_SRC_ALPHA,
+        };
+        let win_size = Size {
+            cx: box_px,
+            cy: box_px,
+        };
+        let pt_src = Point { x: 0, y: 0 };
+
+        // 1) 飞行阶段：静态贴图只绘制一次，后续仅更新窗口坐标，零重绘零 IPC
+        dib.fill(0);
+        blit_scaled_bgra(
+            dib,
+            box_px,
+            box_px,
+            &sprite_bgra,
+            sprite_w as i32,
+            sprite_h as i32,
+            box_px as f32 * 0.5,
+            box_px as f32 * 0.5,
+            sprite_w as f32,
+            sprite_h as f32,
+            1.0,
+        );
+        let mut pt_dst = Point { x: ix0, y: iy0 };
+        UpdateLayeredWindow(
+            hwnd,
+            screen_dc,
+            &pt_dst,
+            &win_size,
+            mem_dc,
+            &pt_src,
+            0,
+            &blend,
+            ULW_ALPHA,
+        );
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+
+        let mut last_ix = ix0;
+        let mut last_iy = iy0;
+        let fly_t0 = Instant::now();
+        let fly_sleep = std::time::Duration::from_millis(if perf_mode { 33 } else { 16 });
+        let mut msg = Msg::default();
+
+        while NATIVE_SOCK_GEN.load(Ordering::SeqCst) == gen {
+            while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE_SOCK) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            let elapsed = fly_t0.elapsed().as_secs_f64();
+            let p = elapsed / dur;
+            if p >= 1.0 {
+                break;
+            }
+            let cx = x0 + (tx - x0) * p;
+            let cy = y0 + (ty - y0) * p - 4.0 * arc * p * (1.0 - p);
+            let ix = (cx - half).round() as i32;
+            let iy = (cy - half).round() as i32;
+            if ix != last_ix || iy != last_iy {
+                last_ix = ix;
+                last_iy = iy;
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    ix,
+                    iy,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+            }
+            std::thread::sleep(fly_sleep);
+        }
+
+        // 2) 命中阶段：播放预烘焙星爆/闪光/冲击波/弹字，震屏结束后停止位置更新
+        if NATIVE_SOCK_GEN.load(Ordering::SeqCst) == gen {
+            let baked = get_or_bake_impact_frames(box_px, scale, perf_mode, pa_glyph.as_ref());
+            let itx = (tx - half).round() as i32;
+            let ity = (ty - half).round() as i32;
+            let fx_t0 = Instant::now();
+            let fx_sleep = std::time::Duration::from_millis(if perf_mode { 66 } else { 33 });
+            let mut settled = false;
+            let mut last_idx: Option<usize> = None;
+            let mut seed: u32 = (gen as u32).wrapping_mul(1664525).wrapping_add(1013904223);
+            let mut work = vec![0u8; dib_len];
+
+            while NATIVE_SOCK_GEN.load(Ordering::SeqCst) == gen {
+                while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE_SOCK) != 0 {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                let age = fx_t0.elapsed().as_secs_f64();
+                if age >= NATIVE_SOCK_FX_DUR {
+                    break;
+                }
+                let t = (age / NATIVE_SOCK_FX_DUR) as f32;
+                let idx = ((t * baked.len() as f32) as usize).min(baked.len().saturating_sub(1));
+
+                let mut move_ptr: *const Point = std::ptr::null();
+                if age < NATIVE_SOCK_SHAKE_DUR {
+                    let shake = ((1.0 - age / NATIVE_SOCK_SHAKE_DUR) * 7.0 * mscale) as f32;
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let rx = (((seed >> 16) & 0xFF) as f32 / 127.5 - 1.0) * shake;
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let ry = (((seed >> 16) & 0xFF) as f32 / 127.5 - 1.0) * shake;
+                    let nx = itx + rx.round() as i32;
+                    let ny = ity + ry.round() as i32;
+                    if nx != last_ix || ny != last_iy {
+                        last_ix = nx;
+                        last_iy = ny;
+                        pt_dst = Point { x: nx, y: ny };
+                        move_ptr = &pt_dst;
+                    }
+                } else if !settled {
+                    settled = true;
+                    if itx != last_ix || ity != last_iy {
+                        last_ix = itx;
+                        last_iy = ity;
+                        pt_dst = Point { x: itx, y: ity };
+                        move_ptr = &pt_dst;
+                    }
+                }
+
+                let need_draw = t < 0.45 || last_idx != Some(idx);
+                if need_draw {
+                    last_idx = Some(idx);
+                    work.copy_from_slice(&baked[idx]);
+                    if t < 0.45 {
+                        let sq = ((t / 0.45).min(1.0) * std::f32::consts::PI).sin();
+                        let fit = ((box_px as f32 * 0.6)
+                            / (sprite_w.max(sprite_h).max(1) as f32 * 0.8))
+                            .min(1.0);
+                        let tw = sprite_w as f32 * 0.8 * fit * (1.0 + 0.55 * sq);
+                        let th = sprite_h as f32 * 0.8 * fit * (1.0 - 0.40 * sq);
+                        let alpha = 1.0 - ((t - 0.30) / 0.15).max(0.0);
+                        blit_scaled_bgra(
+                            &mut work,
+                            box_px,
+                            box_px,
+                            &sprite_bgra,
+                            sprite_w as i32,
+                            sprite_h as i32,
+                            box_px as f32 * 0.5,
+                            box_px as f32 * 0.5,
+                            tw,
+                            th,
+                            alpha,
+                        );
+                    }
+                    dib.copy_from_slice(&work);
+                    UpdateLayeredWindow(
+                        hwnd,
+                        screen_dc,
+                        move_ptr,
+                        &win_size,
+                        mem_dc,
+                        &pt_src,
+                        0,
+                        &blend,
+                        ULW_ALPHA,
+                    );
+                } else if !move_ptr.is_null() {
+                    SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        pt_dst.x,
+                        pt_dst.y,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                    );
+                }
+                std::thread::sleep(fx_sleep);
+            }
+        }
+
+        SelectObject(mem_dc, old_obj);
+        DeleteObject(hbmp);
+        DeleteDC(mem_dc);
+        ReleaseDC(0, screen_dc);
+        DestroyWindow(hwnd);
+        if NATIVE_SOCK_GEN.load(Ordering::SeqCst) == gen {
+            set_sock_hwnd(0);
+            let _ = NATIVE_SOCK_GEN.compare_exchange(gen, 0, Ordering::SeqCst, Ordering::SeqCst);
+        }
+    });
+    true
 }

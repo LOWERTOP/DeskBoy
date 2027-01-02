@@ -54,7 +54,7 @@
                 "sig": "v1|768x768|1|0|actions/001.webp|0|[[385,138,427,159],[304,140,347,162]]",
                 "iw": 768,
                 "ih": 768,
-                "file": "factory_blink_patch_image_2_1_00111_0.png",
+                "file": "factory_blink_patch_image_2_1_00111_0.webp",
                 "x": 294,
                 "y": 128,
                 "w": 143,
@@ -139,7 +139,7 @@
           "userEdited": true,
           "motionSheets": [
             {
-              "file": "motion_da893903f7bf1707e7ce.webp",
+              "file": "motion_49e7f20b8c8e6f8943a3.webp",
               "frame": 0,
               "region": 0,
               "mode": "breath",
@@ -153,7 +153,7 @@
               "height": 408
             },
             {
-              "file": "motion_04363cddee361d2ace48.webp",
+              "file": "motion_ca808510aa101ac365db.webp",
               "frame": 0,
               "region": 1,
               "mode": "nod",
@@ -167,7 +167,7 @@
               "height": 408
             },
             {
-              "file": "motion_5eafe8fdbb38c0c215fe.webp",
+              "file": "motion_15f9ce23eb19be108168.webp",
               "frame": 0,
               "region": 0,
               "mode": "breath",
@@ -181,7 +181,7 @@
               "height": 816
             },
             {
-              "file": "motion_737edaa4daff957797d5.webp",
+              "file": "motion_2b890fc68a56386435d6.webp",
               "frame": 0,
               "region": 1,
               "mode": "nod",
@@ -248,7 +248,7 @@
                 "sig": "v1|768x768|1|0|actions/002.webp|0|[[413,135,451,158]]",
                 "iw": 768,
                 "ih": 768,
-                "file": "factory_blink_patch_image_2_1_4_0.png",
+                "file": "factory_blink_patch_image_2_1_4_0.webp",
                 "x": 403,
                 "y": 125,
                 "w": 58,
@@ -349,7 +349,7 @@
           "userEdited": true,
           "motionSheets": [
             {
-              "file": "motion_4d00103f2e41bba06a94.webp",
+              "file": "motion_454dcfa297d49641ba30.webp",
               "frame": 0,
               "region": 0,
               "mode": "nod",
@@ -363,7 +363,7 @@
               "height": 408
             },
             {
-              "file": "motion_0fdb27bde43c8a127d58.webp",
+              "file": "motion_0221739f3d155dd5fdac.webp",
               "frame": 0,
               "region": 0,
               "mode": "nod",
@@ -438,7 +438,7 @@
                 "sig": "v1|768x768|1|0|actions/003.webp|0|[[486,117,532,152,18.5],[565,145,601,178,21.6]]",
                 "iw": 768,
                 "ih": 768,
-                "file": "factory_blink_patch_image_2_1_0.png",
+                "file": "factory_blink_patch_image_2_1_0.webp",
                 "x": 468,
                 "y": 97,
                 "w": 151,
@@ -523,7 +523,7 @@
           "userEdited": true,
           "motionSheets": [
             {
-              "file": "motion_1ec42f0c7be775e06467.webp",
+              "file": "motion_9772f6905d6b268c3a33.webp",
               "frame": 0,
               "region": 0,
               "mode": "breath",
@@ -537,7 +537,7 @@
               "height": 408
             },
             {
-              "file": "motion_9e4d79ea1cc233ca1f2b.webp",
+              "file": "motion_b3dd5e42d80674252b1b.webp",
               "frame": 0,
               "region": 1,
               "mode": "nod",
@@ -551,7 +551,7 @@
               "height": 408
             },
             {
-              "file": "motion_f3c2412c6224d5832bbd.webp",
+              "file": "motion_edb906230c11b54d13ef.webp",
               "frame": 0,
               "region": 0,
               "mode": "breath",
@@ -565,7 +565,7 @@
               "height": 816
             },
             {
-              "file": "motion_fad6d9dec9abc558151b.webp",
+              "file": "motion_ab201566668c52f933b4.webp",
               "frame": 0,
               "region": 1,
               "mode": "nod",
@@ -640,7 +640,7 @@
                 "sig": "v1|768x768|1|0|actions/004.webp|0|[[453,144,495,174,27.3],[519,182,547,208,34.1]]",
                 "iw": 768,
                 "ih": 768,
-                "file": "factory_blink_patch_image_2_1_2_0.png",
+                "file": "factory_blink_patch_image_2_1_2_0.webp",
                 "x": 434,
                 "y": 122,
                 "w": 132,
@@ -741,7 +741,7 @@
           "userEdited": true,
           "motionSheets": [
             {
-              "file": "motion_f4476b05d569d4991066.webp",
+              "file": "motion_fbba1227c10607bcd398.webp",
               "frame": 0,
               "region": 0,
               "mode": "sway",
@@ -755,7 +755,7 @@
               "height": 408
             },
             {
-              "file": "motion_36781719c3b00c4cdeda.webp",
+              "file": "motion_9aa7df8eec5fe0165f2f.webp",
               "frame": 0,
               "region": 1,
               "mode": "sway",
@@ -769,7 +769,7 @@
               "height": 408
             },
             {
-              "file": "motion_59740058c7d72c9d76e4.webp",
+              "file": "motion_c5739018bf393ad6b859.webp",
               "frame": 0,
               "region": 0,
               "mode": "sway",
@@ -783,7 +783,7 @@
               "height": 816
             },
             {
-              "file": "motion_f1efc065cc86b14f222c.webp",
+              "file": "motion_8db5aadeb8aa7dd74452.webp",
               "frame": 0,
               "region": 1,
               "mode": "sway",
@@ -858,7 +858,7 @@
                 "sig": "v1|768x768|1|0|actions/005.webp|0|[[511,151,544,169,2.7],[457,150,481,164,-1.4]]",
                 "iw": 768,
                 "ih": 768,
-                "file": "factory_blink_patch_image_2_1_3_0.png",
+                "file": "factory_blink_patch_image_2_1_3_0.webp",
                 "x": 446,
                 "y": 139,
                 "w": 109,
@@ -944,7 +944,7 @@
           "userEdited": true,
           "motionSheets": [
             {
-              "file": "motion_b12d31b3d88b7b70f3ae.webp",
+              "file": "motion_9df2cc991fd6e97c264b.webp",
               "frame": 0,
               "region": 0,
               "mode": "nod",
@@ -958,7 +958,7 @@
               "height": 408
             },
             {
-              "file": "motion_261f4a4d8ed908d7851a.webp",
+              "file": "motion_46b478a698fe2735467f.webp",
               "frame": 0,
               "region": 0,
               "mode": "nod",
@@ -1033,7 +1033,7 @@
                 "sig": "v1|768x768|1|0|actions/006.webp|0|[[535,156,565,178,-12.2],[493,168,513,186,-13.3]]",
                 "iw": 768,
                 "ih": 768,
-                "file": "factory_blink_patch_image_2_1_6_0.png",
+                "file": "factory_blink_patch_image_2_1_6_0.webp",
                 "x": 479,
                 "y": 141,
                 "w": 100,
@@ -1091,7 +1091,7 @@
           "userEdited": true,
           "motionSheets": [
             {
-              "file": "motion_3c75e01fc211eeb9e377.webp",
+              "file": "motion_74eb87c7a44101ef2887.webp",
               "frame": 0,
               "region": 0,
               "mode": "breath",
@@ -1105,7 +1105,7 @@
               "height": 408
             },
             {
-              "file": "motion_50ca4d38968123872305.webp",
+              "file": "motion_afe6d926704f721241db.webp",
               "frame": 0,
               "region": 0,
               "mode": "breath",
@@ -1180,7 +1180,7 @@
                 "sig": "v1|768x768|1|0|actions/007.webp|0|[[447,122,494,145,-13.5],[525,114,561,136,-3]]",
                 "iw": 768,
                 "ih": 768,
-                "file": "factory_blink_patch_image_2_1_5_0.png",
+                "file": "factory_blink_patch_image_2_1_5_0.webp",
                 "x": 432,
                 "y": 102,
                 "w": 141,
@@ -1253,7 +1253,7 @@
           "userEdited": true,
           "motionSheets": [
             {
-              "file": "motion_87c636891c11e68b420a.webp",
+              "file": "motion_d551cc86d9cdfc2aaa73.webp",
               "frame": 0,
               "region": 0,
               "mode": "breath",
@@ -1267,7 +1267,7 @@
               "height": 408
             },
             {
-              "file": "motion_6fc6ef0fbe0a8a6a2cda.webp",
+              "file": "motion_f7ffbb8608bc5522a237.webp",
               "frame": 0,
               "region": 0,
               "mode": "breath",

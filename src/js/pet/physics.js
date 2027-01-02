@@ -1,5 +1,6 @@
 // 拖拽吸附、抛飞物理引擎、屏幕边缘偷看、多实例碰撞与传送演出
 import { bridge } from '../bridge.js';
+import { buildNativeSockPayload } from './sock_native.js';
 import { resolveAssetUrls } from '../character.js';
 import { canvas, engine, IS_MAIN, THROW_MIN, THROW_MAX, GRAVITY, BOUNCE_K, THROW_FRICTION, TUMBLE_HOLD, CLIP_EXPIRE, S, now, clamp, pushWindowRect, log , BODY_X0, BODY_X1, sleep, syncDockTarget } from './state.js';
 import { updateLayoutMeta, monitorAt, currentScale, headLine, footLine, clampToVisibleMonitors, mySlot, seatAnchorY, seatBottomY } from './geometry.js';
@@ -214,14 +215,24 @@ export async function onSummon(p) {
       const proj = meta && engine.getEffectiveProjectile(meta);
       const spriteUrl = (proj && proj.file)
         ? resolveAssetUrls(S.charSpec, engine.variantId, proj.file) : '';
-      bridge.sockPrepare(engine.variantId || S.cfg.pet.skin, spriteUrl);
+      const sockSkin = engine.variantId || S.cfg.pet.skin;
+      const nativePayload = await buildNativeSockPayload(sockSkin, spriteUrl, engine.scale).catch(() => null);
+      bridge.sockPrepare(sockSkin, spriteUrl, {
+        scale: engine.scale,
+        perfMode: !!engine.perfMode,
+        nativeReady: !!nativePayload,
+      });
       await sleep(950);
       const hx = S.x + ((lay.padL || 0) + (lay.baseW || lay.W) * 0.26) * s;
       const hy = S.y + ((lay.headroom || 0) + (lay.petH || lay.H) * 0.28) * s;
       const mon = monitorAt(p.x, p.y);
       const offY = mon.y - 240;
       bridge.sockStart(hx, hy, p.x, offY, engine.scale,
-        engine.variantId || S.cfg.pet.skin, spriteUrl, '', proj && proj.flyDur);
+        sockSkin, spriteUrl, '', proj && proj.flyDur, {
+          perfMode: !!engine.perfMode,
+          nativeSprite: nativePayload && nativePayload.sprite,
+          nativePa: nativePayload && nativePayload.paGlyph,
+        });
       if (info) {
         bridge.fxSend({
           type: 'ball-fly', id: 'ball' + Date.now(), ox: info.x, oy: info.y, w: info.w, h: info.h,

@@ -19,6 +19,27 @@ for (const steps of [30,60]) {
   assert.equal(cells.size,steps === 60 ? 30 : 14);
 }
 
+function readWebpSize(b) {
+  assert.equal(b.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(b.toString('ascii', 8, 12), 'WEBP');
+  const chunk = b.toString('ascii', 12, 16);
+  if (chunk === 'VP8L') {
+    const bits = b.readUInt32LE(21);
+    return [(bits & 16383) + 1, ((bits >>> 14) & 16383) + 1, chunk];
+  }
+  if (chunk === 'VP8X') {
+    const w = 1 + (b[24] | (b[25] << 8) | (b[26] << 16));
+    const h = 1 + (b[27] | (b[28] << 8) | (b[29] << 16));
+    return [w, h, chunk];
+  }
+  if (chunk === 'VP8 ') {
+    const w = b.readUInt16LE(26) & 0x3fff;
+    const h = b.readUInt16LE(28) & 0x3fff;
+    return [w, h, chunk];
+  }
+  throw new Error('Unexpected WebP chunk: ' + chunk);
+}
+
 function verifyPack(dir, builtin) {
   const manifest = JSON.parse(readFileSync(join(dir,'character.json'),'utf8'));
   const paths = new Set(collectCharacterAssetPaths(manifest));
@@ -43,9 +64,11 @@ function verifyPack(dir, builtin) {
       for (const patch of ov.blink?.bakedPatches || []) {
         if (!patch) continue;
         for (const g of patch.groups || [patch]) {
+          assert.ok(g.file.endsWith('.webp'), 'blink patch should be webp: ' + g.file);
           const b = file(g.file);
-          assert.equal(b.toString('ascii',1,4),'PNG');
-          assert.deepEqual([b.readUInt32BE(16),b.readUInt32BE(20)],[g.w,g.h]);
+          const [bw, bh, bChunk] = readWebpSize(b);
+          assert.equal(bChunk, 'VP8L');
+          assert.deepEqual([bw, bh], [g.w, g.h]);
           eyes++;
         }
       }
@@ -62,9 +85,7 @@ function verifyPack(dir, builtin) {
           const b = file(s.file);
           const hash = createHash('sha256').update(b).digest('hex').slice(0,20);
           assert.equal(s.file,'motion_'+hash+'.webp');
-          assert.equal(b.toString('ascii',12,16),'VP8L');
-          const bits = b.readUInt32LE(21);
-          const w = (bits & 16383)+1, h = ((bits>>>14)&16383)+1;
+          const [w, h] = readWebpSize(b);
           assert.deepEqual([w,h],[s.w*6,s.h*(s.overlay?10:5)]);
           assert.ok(Math.max(w,h)<=4096);
           bytes += w*h*4;

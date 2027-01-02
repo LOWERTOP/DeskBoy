@@ -1,4 +1,5 @@
 // 飞向鼠标的投掷道具（袜子或自定义道具）：独立小窗沿抛物线飞行，命中后夸张星爆特效
+// 专项优化：静态贴图飞行期只画一次、命中特效提前烘焙复用、取消震屏后无效位置 IPC、性能模式降特效帧率不降飞行速度
 import { SKIN_DIRS, DEFAULT_SKIN } from './config.js';
 import { loadMediaFrames } from './anim_decoder.js';
 
@@ -8,6 +9,8 @@ const invoke = (cmd, args = {}) => TAURI.core.invoke(cmd, args);
 const BOX = 180; // 命中特效大窗:星爆/冲击波/弹字需足够画布(与 Rust SOCK_BOX、tauri.conf 同步)
 const SOCK_FLY_DUR = 0.5;
 const FX_DUR = 1.15;
+const SHAKE_DUR = 0.3;
+const IMPACT_BAKE_MAX_ENTRIES = 2;
 
 const canvas = document.getElementById('sock');
 const ctx = canvas.getContext('2d');
@@ -40,17 +43,23 @@ let lastMoveX = NaN, lastMoveY = NaN;
 let curGen = null; // 当前飞袜代次（M17 来源仲裁）：过期动画的 move/hide 带旧 gen，Rust 侧忽略
 let handledGen = null; // emit 与 pending 双投递同 gen 只处理一次，防飞行 t0 被重置
 
+// 命中特效离线烘焙缓存：按 (kBucket|dpr|perfMode) 复用，避免每帧重绘渐变/24粒子/描边字
+const impactBakeCache = new Map();
+
 function scheduleFrame() {
   if (!rafId) rafId = requestAnimationFrame(frame);
 }
-function sockMove(cx, cy, force = false) {
+
+function sockMove(cx, cy, force = false, minIntervalMs = 16) {
+  const rx = Math.round(cx), ry = Math.round(cy);
+  // 取消无效位置更新：整数像素未变化直接跳过 IPC
+  if (!force && rx === lastMoveX && ry === lastMoveY) return;
   const t = performance.now();
-  // IPC 节流：位置几乎没变且距上次 <16ms 就跳过；失败不抛未捕获 rejection
-  if (!force && t - lastMoveAt < 16
-    && Math.abs(cx - lastMoveX) < 0.5 && Math.abs(cy - lastMoveY) < 0.5) return;
-  lastMoveAt = t; lastMoveX = cx; lastMoveY = cy;
-  invoke('sock_move', { cx, cy, gen: curGen }).catch(() => {});
+  if (!force && t - lastMoveAt < minIntervalMs) return;
+  lastMoveAt = t; lastMoveX = rx; lastMoveY = ry;
+  invoke('sock_move', { cx: rx, cy: ry, gen: curGen }).catch(() => {});
 }
+
 function sockHide() {
   invoke('sock_hide', { gen: curGen }).catch(() => {});
 }
@@ -119,55 +128,140 @@ function drawSock(scale, elapsed, frames) {
 // 夸张命中特效:闪光 + 漫画爆裂 + 双冲击波 + 星爆粒子 + 「啪!」弹字 + 袜子拍扁
 const FX_COLORS = ['#ffd93b', '#ff8a3b', '#ff4d6d', '#4dc9ff', '#8aff5a', '#ffffff'];
 function easeOut(t) { return 1 - Math.pow(1 - t, 3); }
-function drawImpact(t, elapsed) {
-  ctx.clearRect(0, 0, BOX, BOX);
+
+function renderImpactLayerTo(targetCtx, t, k) {
   const cx = BOX / 2, cy = BOX / 2;
-  const k = Math.min(0.8, Math.max(0.425, fx.scale * 1.2)); // 特效独立下限,不随桌宠小缩放缩水
   // 1) 中心闪光(前 18%)
   if (t < 0.18) {
     const ft = t / 0.18;
     const r = (30 + 120 * easeOut(ft)) * k;
-    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    const g = targetCtx.createRadialGradient(cx, cy, 0, cx, cy, r);
     g.addColorStop(0, `rgba(255,255,240,${(0.95 * (1 - ft)).toFixed(3)})`);
     g.addColorStop(0.5, `rgba(255,210,80,${(0.55 * (1 - ft)).toFixed(3)})`);
     g.addColorStop(1, 'rgba(255,160,40,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+    targetCtx.fillStyle = g;
+    targetCtx.beginPath(); targetCtx.arc(cx, cy, r, 0, Math.PI * 2); targetCtx.fill();
   }
   // 2) 漫画爆裂尖角(弹入后淡出)
   const burstT = Math.min(1, t / 0.22);
   const burstR = (40 + 95 * easeOut(burstT)) * k;
   const burstA = t < 0.45 ? 0.95 : Math.max(0, 0.95 * (1 - (t - 0.45) / 0.35));
   if (burstA > 0.01) {
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(-0.12 + 0.25 * easeOut(burstT));
-    ctx.beginPath();
+    targetCtx.save();
+    targetCtx.translate(cx, cy);
+    targetCtx.rotate(-0.12 + 0.25 * easeOut(burstT));
+    targetCtx.beginPath();
     const spikes = 14;
     for (let i = 0; i < spikes * 2; i++) {
       const ang = (i / (spikes * 2)) * Math.PI * 2;
       const rr = i % 2 === 0 ? burstR : burstR * 0.38;
       const x = Math.cos(ang) * rr, y = Math.sin(ang) * rr;
-      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      if (i === 0) targetCtx.moveTo(x, y); else targetCtx.lineTo(x, y);
     }
-    ctx.closePath();
-    ctx.fillStyle = `rgba(255,201,40,${burstA.toFixed(3)})`;
-    ctx.fill();
-    ctx.lineWidth = 5 * k;
-    ctx.strokeStyle = `rgba(230,90,20,${burstA.toFixed(3)})`;
-    ctx.stroke();
-    ctx.restore();
+    targetCtx.closePath();
+    targetCtx.fillStyle = `rgba(255,201,40,${burstA.toFixed(3)})`;
+    targetCtx.fill();
+    targetCtx.lineWidth = 5 * k;
+    targetCtx.strokeStyle = `rgba(230,90,20,${burstA.toFixed(3)})`;
+    targetCtx.stroke();
+    targetCtx.restore();
   }
   // 3) 双冲击波圆环
   for (let ring = 0; ring < 2; ring++) {
     const rt = (t - ring * 0.14) / 0.75;
     if (rt <= 0 || rt >= 1) continue;
-    ctx.beginPath();
-    ctx.arc(cx, cy, (18 + 150 * easeOut(rt)) * k, 0, Math.PI * 2);
-    ctx.lineWidth = Math.max(1, (9 - 8 * rt) * k);
-    ctx.strokeStyle = `rgba(255,${ring ? 150 : 220},60,${(0.85 * (1 - rt)).toFixed(3)})`;
-    ctx.stroke();
+    targetCtx.beginPath();
+    targetCtx.arc(cx, cy, (18 + 150 * easeOut(rt)) * k, 0, Math.PI * 2);
+    targetCtx.lineWidth = Math.max(1, (9 - 8 * rt) * k);
+    targetCtx.strokeStyle = `rgba(255,${ring ? 150 : 220},60,${(0.85 * (1 - rt)).toFixed(3)})`;
+    targetCtx.stroke();
   }
+  // 5) 星爆粒子:24 颗四角星 + 彩纸屑,重力下坠
+  const fade = Math.pow(1 - t, 1.2);
+  for (let i = 0; i < 24; i++) {
+    const ang = (i / 24) * Math.PI * 2 + (i % 3) * 0.13;
+    const dist = (24 + (95 + (i % 5) * 18) * easeOut(t)) * k;
+    const x = cx + Math.cos(ang) * dist;
+    const y = cy + Math.sin(ang) * dist + 55 * t * t * k;
+    const s = Math.max(1.5, (11 - 7 * t) * k * (0.7 + (i % 4) * 0.18));
+    targetCtx.save();
+    targetCtx.translate(x, y);
+    targetCtx.rotate(ang + t * 5);
+    targetCtx.globalAlpha = fade;
+    targetCtx.fillStyle = FX_COLORS[i % FX_COLORS.length];
+    targetCtx.beginPath();
+    targetCtx.moveTo(0, -s); targetCtx.lineTo(s * 0.32, 0); targetCtx.lineTo(0, s); targetCtx.lineTo(-s * 0.32, 0);
+    targetCtx.closePath(); targetCtx.fill();
+    targetCtx.beginPath();
+    targetCtx.moveTo(-s, 0); targetCtx.lineTo(0, s * 0.32); targetCtx.lineTo(s, 0); targetCtx.lineTo(0, -s * 0.32);
+    targetCtx.closePath(); targetCtx.fill();
+    targetCtx.restore();
+  }
+  // 6) 「啪!」弹字:过冲放大后上浮淡出
+  const popT = Math.min(1, t / 0.28);
+  const pop = popT < 0.7 ? easeOut(popT / 0.7) * 1.35 : 1.35 - 0.35 * easeOut((popT - 0.7) / 0.3);
+  const textA = t < 0.65 ? 1 : Math.max(0, 1 - (t - 0.65) / 0.35);
+  if (textA > 0.01) {
+    const fontPx = Math.round(54 * k);
+    const halfW = fontPx * 0.95 * pop + 6 * k;
+    const halfH = fontPx * 0.65 * pop + 6 * k;
+    const tx = Math.min(Math.max(halfW, cx + 62 * k), Math.max(halfW, BOX - halfW));
+    const ty = Math.min(Math.max(halfH, cy - 68 * k - 26 * t * k), Math.max(halfH, BOX - halfH));
+    targetCtx.save();
+    targetCtx.translate(tx, ty);
+    targetCtx.rotate(-0.18);
+    targetCtx.scale(pop, pop);
+    targetCtx.globalAlpha = textA;
+    targetCtx.font = `900 ${fontPx}px "Microsoft YaHei","PingFang SC",sans-serif`;
+    targetCtx.textAlign = 'center';
+    targetCtx.textBaseline = 'middle';
+    targetCtx.lineWidth = 10 * k;
+    targetCtx.strokeStyle = '#c22e00';
+    targetCtx.strokeText('啪!', 0, 0);
+    targetCtx.fillStyle = '#fff3b0';
+    targetCtx.fillText('啪!', 0, 0);
+    targetCtx.restore();
+  }
+}
+
+function getBakedImpactFrames(scale, perfMode) {
+  const k = Math.min(0.8, Math.max(0.425, scale * 1.2));
+  const kBucket = Math.round(k * 20) / 20;
+  const steps = perfMode ? 18 : 30;
+  const key = `${kBucket.toFixed(2)}|${dpr.toFixed(2)}|${steps}`;
+  const hit = impactBakeCache.get(key);
+  if (hit) return hit;
+
+  if (impactBakeCache.size >= IMPACT_BAKE_MAX_ENTRIES) {
+    const oldestKey = impactBakeCache.keys().next().value;
+    impactBakeCache.delete(oldestKey);
+  }
+  const px = Math.round(BOX * dpr);
+  const frames = new Array(steps);
+  for (let i = 0; i < steps; i++) {
+    const c = document.createElement('canvas');
+    c.width = px;
+    c.height = px;
+    const cctx = c.getContext('2d');
+    cctx.scale(dpr, dpr);
+    renderImpactLayerTo(cctx, i / steps, kBucket);
+    frames[i] = c;
+  }
+  impactBakeCache.set(key, frames);
+  return frames;
+}
+
+function drawImpact(t, elapsed) {
+  const frames = fx.bakedFrames || getBakedImpactFrames(fx.scale, fx.perfMode);
+  const idx = Math.min(frames.length - 1, Math.max(0, Math.floor(t * frames.length)));
+  // 静态贴图拍扁结束后，同一烘焙帧不重复绘制
+  if (t >= 0.45 && fx.lastBakedIdx === idx) return;
+  fx.lastBakedIdx = idx;
+
+  ctx.clearRect(0, 0, BOX, BOX);
+  const cx = BOX / 2, cy = BOX / 2;
+  ctx.drawImage(frames[idx], 0, 0, BOX, BOX);
+
   // 4) 袜子拍扁回弹(前 45%):横向拉宽、纵向压扁后弹回消失（限制在 BOX 范围内防裁切）
   if (t < 0.45) {
     const sp = activeSprite(elapsed, fx.frames);
@@ -183,52 +277,6 @@ function drawImpact(t, elapsed) {
       ctx.restore();
     }
   }
-  // 5) 星爆粒子:24 颗四角星 + 彩纸屑,重力下坠
-  const fade = Math.pow(1 - t, 1.2);
-  for (let i = 0; i < 24; i++) {
-    const ang = (i / 24) * Math.PI * 2 + (i % 3) * 0.13;
-    const dist = (24 + (95 + (i % 5) * 18) * easeOut(t)) * k;
-    const x = cx + Math.cos(ang) * dist;
-    const y = cy + Math.sin(ang) * dist + 55 * t * t * k;
-    const s = Math.max(1.5, (11 - 7 * t) * k * (0.7 + (i % 4) * 0.18));
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(ang + t * 5);
-    ctx.globalAlpha = fade;
-    ctx.fillStyle = FX_COLORS[i % FX_COLORS.length];
-    ctx.beginPath();
-    ctx.moveTo(0, -s); ctx.lineTo(s * 0.32, 0); ctx.lineTo(0, s); ctx.lineTo(-s * 0.32, 0);
-    ctx.closePath(); ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(-s, 0); ctx.lineTo(0, s * 0.32); ctx.lineTo(s, 0); ctx.lineTo(0, -s * 0.32);
-    ctx.closePath(); ctx.fill();
-    ctx.restore();
-  }
-  // 6) 「啪!」弹字:过冲放大后上浮淡出
-  const popT = Math.min(1, t / 0.28);
-  const pop = popT < 0.7 ? easeOut(popT / 0.7) * 1.35 : 1.35 - 0.35 * easeOut((popT - 0.7) / 0.3);
-  const textA = t < 0.65 ? 1 : Math.max(0, 1 - (t - 0.65) / 0.35);
-  if (textA > 0.01) {
-    const fontPx = Math.round(54 * k);
-    const halfW = fontPx * 0.95 * pop + 6 * k;
-    const halfH = fontPx * 0.65 * pop + 6 * k;
-    const tx = Math.min(Math.max(halfW, cx + 62 * k), Math.max(halfW, BOX - halfW));
-    const ty = Math.min(Math.max(halfH, cy - 68 * k - 26 * t * k), Math.max(halfH, BOX - halfH));
-    ctx.save();
-    ctx.translate(tx, ty);
-    ctx.rotate(-0.18);
-    ctx.scale(pop, pop);
-    ctx.globalAlpha = textA;
-    ctx.font = `900 ${fontPx}px "Microsoft YaHei","PingFang SC",sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.lineWidth = 10 * k;
-    ctx.strokeStyle = '#c22e00';
-    ctx.strokeText('啪!', 0, 0);
-    ctx.fillStyle = '#fff3b0';
-    ctx.fillText('啪!', 0, 0);
-    ctx.restore();
-  }
 }
 
 function frame() {
@@ -241,15 +289,24 @@ function frame() {
     if (p < 1) {
       const x = fly.x0 + (fly.tx - fly.x0) * p;
       const y = fly.y0 + (fly.ty - fly.y0) * p - 4 * fly.arc * p * (1 - p);
-      drawSock(fly.scale, t - fly.t0, fly.frames);
-      sockMove(x, y);
+      // 飞行阶段：静态贴图只画一次，多帧动图才逐帧更新
+      if (!fly.staticDrawn) {
+        drawSock(fly.scale, t - fly.t0, fly.frames);
+      }
+      sockMove(x, y, false, fly.perfMode ? 33 : 16);
       scheduleFrame();
       return;
     }
-    const { tx, ty, scale, frames } = fly;
+    const { tx, ty, scale, frames, perfMode, bakedFrames } = fly;
     fly = null;
     sockMove(tx, ty, true);
-    fx = { t0: t, scale, tx, ty, frames };
+    fx = {
+      t0: t, scale, tx, ty, frames, perfMode,
+      bakedFrames: bakedFrames || getBakedImpactFrames(scale, perfMode),
+      lastDrawAge: -1,
+      lastBakedIdx: -1,
+      settled: false,
+    };
   }
   if (fx) {
     const age = t - fx.t0;
@@ -259,11 +316,25 @@ function frame() {
       sockHide();
       return;
     }
-    // 震屏:命中后 0.3 秒窗口抖动衰减
-    const shake = age < 0.3 ? (1 - age / 0.3) * 7 : 0;
-    sockMove(fx.tx + (Math.random() * 2 - 1) * shake,
-      fx.ty + (Math.random() * 2 - 1) * shake);
-    drawImpact(age / FX_DUR, age);
+    // 震屏:命中后 0.3 秒窗口抖动衰减；超过 0.3 秒只归位一次，取消后续无效位置更新
+    if (age < SHAKE_DUR) {
+      const shake = (1 - age / SHAKE_DUR) * 7;
+      sockMove(
+        fx.tx + (Math.random() * 2 - 1) * shake,
+        fx.ty + (Math.random() * 2 - 1) * shake,
+        false,
+        fx.perfMode ? 33 : 16
+      );
+    } else if (!fx.settled) {
+      fx.settled = true;
+      sockMove(fx.tx, fx.ty, true);
+    }
+    // 性能模式限制特效帧率（15fps vs 30fps），不改变飞行与特效总时长
+    const fxInterval = fx.perfMode ? (1 / 15) : (1 / 30);
+    if (fx.lastDrawAge < 0 || age - fx.lastDrawAge >= fxInterval) {
+      fx.lastDrawAge = age;
+      drawImpact(age / FX_DUR, age);
+    }
     scheduleFrame();
   }
 }
@@ -276,7 +347,10 @@ async function onFly(p) {
     if (handledGen === nextGen) return;
   }
   const seq = ++flySeq;
-  if (Math.abs((window.devicePixelRatio || 1) - dpr) > 0.01) setupCanvas();
+  if (Math.abs((window.devicePixelRatio || 1) - dpr) > 0.01) {
+    setupCanvas();
+    impactBakeCache.clear();
+  }
   let sp = null;
   try {
     sp = await getSpriteFrames(p.skin || DEFAULT_SKIN, p.spriteUrls || p.spriteUrl || '');
@@ -294,15 +368,20 @@ async function onFly(p) {
     sockHide();
     return;
   }
+  const scale = p.scale || 0.4;
+  const perfMode = !!p.perfMode;
   const y0 = p.y0, ty = p.ty;
   fly = {
     t0: null,
     x0: p.x0, y0, tx: p.tx, ty,
-    scale: p.scale || 0.4,
+    scale,
+    perfMode,
     dur: Number.isFinite(Number(p.flyDur)) && Number(p.flyDur) > 0
       ? Number(p.flyDur) : SOCK_FLY_DUR,
     frames: sp,
-    arc: Math.max(40, 90 * (p.scale || 0.4)) * dpr
+    staticDrawn: sp.length === 1,
+    bakedFrames: getBakedImpactFrames(scale, perfMode),
+    arc: Math.max(40, 90 * scale) * dpr
   };
   fx = null;
   drawSock(fly.scale, 0, fly.frames);
@@ -314,6 +393,9 @@ async function onPreload(p) {
   if (!p || fly || fx) return;
   try {
     await getSpriteFrames(p.skin || DEFAULT_SKIN, p.spriteUrls || p.spriteUrl || '');
+    if (typeof p.scale === 'number') {
+      getBakedImpactFrames(p.scale || 0.4, !!p.perfMode);
+    }
   } catch (_) {}
 }
 

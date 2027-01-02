@@ -36,13 +36,21 @@ def generate(browser, pack, variant, density, target):
     def save_sheet(name, encoded):
         blob = base64.b64decode(encoded)
         if name == 'motion':
-            # Lossless format conversion only. Renderer produces all final pixels.
+            # Convert motion sheets to high-quality WebP (fallback to lossless if smaller).
+            buf_q = io.BytesIO()
+            buf_l = io.BytesIO()
+            with Image.open(io.BytesIO(blob)) as img:
+                img.save(buf_q, format='WEBP', quality=90, method=4)
+                img.save(buf_l, format='WEBP', lossless=True, method=4)
+            blob = buf_q.getvalue() if buf_q.tell() < buf_l.tell() else buf_l.getvalue()
+            name = 'motion_' + hashlib.sha256(blob).hexdigest()[:20] + '.webp'
+        elif name.startswith('factory_blink_patch_') and name.endswith('.webp'):
+            # Lossless WebP keeps pixel-identical eye seams while saving ~45% over PNG.
             buffer = io.BytesIO()
             with Image.open(io.BytesIO(blob)) as img:
                 img.save(buffer, format='WEBP', lossless=True, method=4)
             blob = buffer.getvalue()
-            name = 'motion_' + hashlib.sha256(blob).hexdigest()[:20] + '.webp'
-        assert re.fullmatch(r'(?:factory_blink_patch_\w+\.png|motion_[0-9a-f]+\.webp)', name)
+        assert re.fullmatch(r'(?:factory_blink_patch_\w+\.webp|motion_[0-9a-f]+\.webp)', name)
         (output / name).write_bytes(blob)
         return name
 
@@ -96,7 +104,7 @@ def write_pack(pack, manifest, results, directory):
         for path in src.iterdir():
             shutil.copyfile(path,dst/path.name)
         for path in dst.iterdir():
-            if re.fullmatch(r'(factory_blink_patch_\w+\.png|motion_[0-9a-f]{20}\.webp)', path.name) and not (src/path.name).exists():
+            if re.fullmatch(r'(factory_blink_patch_\w+\.webp|motion_[0-9a-f]{20}\.webp)', path.name) and not (src/path.name).exists():
                 path.unlink()
 
     def write(path, data):
@@ -116,11 +124,11 @@ def write_pack(pack, manifest, results, directory):
         for variant in manifest['variants']:
             dst = MIRROR/'assets'/variant['dir']
             src = root/variant['dir']
-            for pattern in ('factory_blink_patch_*.png','motion_*.webp'):
+            for pattern in ('factory_blink_patch_*.webp','motion_*.webp'):
                 for f in src.glob(pattern):
                     shutil.copyfile(f,dst/f.name)
                 for f in dst.glob(pattern):
-                    if not (src/f.name).exists() and re.fullmatch(r'(factory_blink_patch_\w+\.png|motion_[0-9a-f]{20}\.webp)', f.name):
+                    if not (src/f.name).exists() and re.fullmatch(r'(factory_blink_patch_\w+\.webp|motion_[0-9a-f]{20}\.webp)', f.name):
                         f.unlink()
 
 

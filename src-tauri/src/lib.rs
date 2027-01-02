@@ -47,6 +47,14 @@ mod platform {
     pub fn bring_window_to_front(_hwnd: isize) {}
     pub fn register_pet_hwnd(_hwnd: isize) {}
     pub fn unregister_pet_hwnd(_hwnd: isize) {}
+    pub fn native_sock_available() -> bool { false }
+    pub fn native_sock_stop(_gen: Option<u64>) {}
+    #[allow(clippy::too_many_arguments)]
+    pub fn native_sock_start(
+        _gen: u64, _x0: f64, _y0: f64, _tx: f64, _ty: f64, _scale: f64, _mon_scale: f64,
+        _fly_dur: f64, _perf_mode: bool, _sprite_w: u32, _sprite_h: u32, _sprite_rgba_b64: &str,
+        _pa_w: u32, _pa_h: u32, _pa_rgba_b64: Option<&str>,
+    ) -> bool { false }
     pub fn local_timestamp() -> Option<String> { None }
     pub fn known_folder_path(_kind: &str) -> Option<std::path::PathBuf> { None }
     pub fn shutdown_hooks() {}
@@ -1160,6 +1168,14 @@ fn schedule_sock_destroy(app: &AppHandle, state: &AppState) -> u64 {
     hide_gen
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeSockBitmap {
+    w: u32,
+    h: u32,
+    rgba_base64: String,
+}
+
 #[tauri::command]
 async fn sock_prepare(
     app: AppHandle,
@@ -1167,15 +1183,27 @@ async fn sock_prepare(
     skin: String,
     sprite_url: Option<String>,
     sprite_urls: Option<Vec<String>>,
+    scale: Option<f64>,
+    perf_mode: Option<bool>,
+    native_ready: Option<bool>,
 ) -> Result<(), String> {
     let _g = async_lock(&SOCK_BUILD_LOCK).lock().await;
-    // 先递增代次让旧回收计时立刻失效；建窗/预热完成后立即安排新的 90s 回收，
+    // 先递增代次让旧回收计时立刻失效；建窗/预热完成后立即安排新的回收，
     // 防止用户刚预热就切走动作、未进入 sock_start/sock_hide 导致隐藏 sock 窗口永久常驻
     state.sock_hide_gen.fetch_add(1, Ordering::SeqCst);
+    // Windows 原生分层窗可用且前端已就绪静态贴图时，不拉起 sock WebView2 进程（省 ~25.7MB 内存与冷启 CPU）
+    if platform::native_sock_available() && native_ready.unwrap_or(false) {
+        if app.get_webview_window("sock").is_some() {
+            schedule_sock_destroy(&app, &state);
+        }
+        return Ok(());
+    }
     let preload = serde_json::json!({
         "skin": skin,
         "spriteUrl": sprite_url,
-        "spriteUrls": sprite_urls
+        "spriteUrls": sprite_urls,
+        "scale": scale,
+        "perfMode": perf_mode.unwrap_or(false)
     });
     let existed = app.get_webview_window("sock").is_some();
     if !existed {
@@ -1207,6 +1235,9 @@ async fn sock_start(
     sprite_url: Option<String>,
     sprite_urls: Option<Vec<String>>,
     fly_dur: Option<f64>,
+    perf_mode: Option<bool>,
+    native_sprite: Option<NativeSockBitmap>,
+    native_pa: Option<NativeSockBitmap>,
 ) -> Result<u64, String> {
     // 先取建窗锁，避免重叠调用之间交错写 owner / pending_sock
     let _g = async_lock(&SOCK_BUILD_LOCK).lock().await;
@@ -1215,16 +1246,54 @@ async fn sock_start(
     let gen = SOCK_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     state.sock_hide_gen.fetch_add(1, Ordering::SeqCst);
     let source = window.label().to_string();
+    let perf = perf_mode.unwrap_or(false);
+    let dur = fly_dur.filter(|v| v.is_finite() && *v > 0.0);
+    if let Ok(mut owner) = state.sock_owner.lock() {
+        *owner = Some((source.clone(), gen));
+    }
+    // Windows 原生分层窗直出：彻底跳过 WebView2 建窗与跨窗 IPC
+    if platform::native_sock_available() {
+        if let Some(ref sp) = native_sprite {
+            let mons = collect_monitors_cached(&window, Some(&state));
+            let mon_scale = monitor_for_point(&mons, x0, y0)
+                .map(|m| m.scale)
+                .unwrap_or_else(|| if cfg!(windows) { window.scale_factor().unwrap_or(1.0) } else { 1.0 });
+            let started = platform::native_sock_start(
+                gen,
+                x0,
+                y0,
+                tx,
+                ty,
+                scale,
+                mon_scale,
+                dur.unwrap_or(0.5),
+                perf,
+                sp.w,
+                sp.h,
+                &sp.rgba_base64,
+                native_pa.as_ref().map_or(0, |p| p.w),
+                native_pa.as_ref().map_or(0, |p| p.h),
+                native_pa.as_ref().map(|p| p.rgba_base64.as_str()),
+            );
+            if started {
+                if app.get_webview_window("sock").is_some() {
+                    destroy_sock_window(&app, &state, "native-takeover");
+                    if let Ok(mut owner) = state.sock_owner.lock() {
+                        *owner = Some((source, gen));
+                    }
+                }
+                return Ok(gen);
+            }
+        }
+    }
     let payload = serde_json::json!({
         "x0": x0, "y0": y0, "tx": tx, "ty": ty,
         "scale": scale, "skin": skin,
         "spriteUrl": sprite_url, "spriteUrls": sprite_urls,
-        "flyDur": fly_dur.filter(|v| v.is_finite() && *v > 0.0),
+        "flyDur": dur,
+        "perfMode": perf,
         "source": source, "gen": gen
     });
-    if let Ok(mut owner) = state.sock_owner.lock() {
-        *owner = Some((source, gen));
-    }
     if let Ok(mut pre) = state.pending_sock_preload.lock() {
         *pre = None;
     }
@@ -1363,6 +1432,7 @@ async fn sock_hide(
             }
             *owner = None;
         }
+        platform::native_sock_stop(None);
         state.sock_hide_gen.fetch_add(1, Ordering::SeqCst);
         destroy_sock_window(&app, &state, "immediate");
         return Ok(());
@@ -1381,6 +1451,7 @@ async fn sock_hide(
             *owner = None;
         }
     }
+    platform::native_sock_stop(gen);
     if let Ok(mut pending) = state.pending_sock.lock() {
         *pending = None;
     }

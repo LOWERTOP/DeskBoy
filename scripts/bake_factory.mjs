@@ -35,7 +35,7 @@ async function bakeBlinks(spec, vid) {
   const stats = await autoBakeBlinkPatchesForSave({
     spec, variantIds: [vid], pendingRawBlobsMap: files, getActionMediaFn: media,
     resolveDiskRelPathFn: (_, __, file) => file,
-    encodePatchCanvasFn: async c => ({ ext: 'png', bytes: c.toDataURL().split(',')[1] })
+    encodePatchCanvasFn: async c => ({ ext: 'webp', bytes: c.toDataURL().split(',')[1] })
   });
   if (stats.skipped) throw Error('Skipped blink frames: ' + JSON.stringify(stats));
   const blinks = {};

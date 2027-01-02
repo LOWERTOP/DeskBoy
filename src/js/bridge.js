@@ -432,21 +432,27 @@ export const bridge = {
     try { return await TAURI.core.invoke('cursor_pos'); } catch (e) { return null; }
   },
 
-  async sockPrepare(skin, spriteOrUrls = '') {
+  async sockPrepare(skin, spriteOrUrls = '', opts = null) {
     if (!hasTauri) return;
     const spriteUrls = (Array.isArray(spriteOrUrls) ? spriteOrUrls
       : (typeof spriteOrUrls === 'string' && spriteOrUrls ? [spriteOrUrls] : []))
       .filter(u => typeof u === 'string' && u);
     try {
-      await TAURI.core.invoke('sock_prepare',
-        { skin, spriteUrl: spriteUrls[0] || null, spriteUrls });
+      await TAURI.core.invoke('sock_prepare', {
+        skin,
+        spriteUrl: spriteUrls[0] || null,
+        spriteUrls,
+        scale: opts && Number.isFinite(Number(opts.scale)) ? Number(opts.scale) : null,
+        perfMode: !!(opts && opts.perfMode),
+        nativeReady: !!(opts && opts.nativeReady),
+      });
     } catch (e) { /* 忽略 */ }
   },
 
   // 飞袜窗口来源仲裁（M17）：sock_start 由 Rust 按调用窗口 label 记录
   // owner 并返回代次 gen；本窗口记住自己的 gen，sockHide 带 gen，
   // 别的桌宠的飞袜在飞时，本窗口的取消/收尾不会误关它。
-  async sockStart(x0, y0, tx, ty, scale, skin, spriteOrSockBlack = '', maybeSpriteUrl = '', flyDur = null) {
+  async sockStart(x0, y0, tx, ty, scale, skin, spriteOrSockBlack = '', maybeSpriteUrl = '', flyDur = null, opts = null) {
     if (!hasTauri) return null;
     const spriteUrls = (Array.isArray(spriteOrSockBlack) ? spriteOrSockBlack
       : (typeof spriteOrSockBlack === 'string' && spriteOrSockBlack ? [spriteOrSockBlack]
@@ -454,8 +460,15 @@ export const bridge = {
           : (typeof maybeSpriteUrl === 'string' && maybeSpriteUrl ? [maybeSpriteUrl] : []))))
       .filter(u => typeof u === 'string' && u);
     const seq = (this._sockReqSeq = (this._sockReqSeq || 0) + 1);
-    const req = TAURI.core.invoke('sock_start',
-      { x0, y0, tx, ty, scale, skin, spriteUrl: spriteUrls[0] || null, spriteUrls, flyDur: Number.isFinite(Number(flyDur)) && Number(flyDur) > 0 ? Number(flyDur) : null });
+    const req = TAURI.core.invoke('sock_start', {
+      x0, y0, tx, ty, scale, skin,
+      spriteUrl: spriteUrls[0] || null,
+      spriteUrls,
+      flyDur: Number.isFinite(Number(flyDur)) && Number(flyDur) > 0 ? Number(flyDur) : null,
+      perfMode: !!(opts && opts.perfMode),
+      nativeSprite: (opts && opts.nativeSprite) || null,
+      nativePa: (opts && opts.nativePa) || null,
+    });
     this._sockStartReq = req; // sockHide 先等它落定，拿到本轮 gen 再 hide
     try {
       const gen = await req;

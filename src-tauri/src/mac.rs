@@ -194,6 +194,15 @@ pub fn rbutton_down() -> bool { false }
 pub fn bring_window_to_front(_hwnd: isize) {}
 pub fn register_pet_hwnd(_hwnd: isize) {}
 pub fn unregister_pet_hwnd(_hwnd: isize) {}
+pub fn native_sock_available() -> bool { false }
+pub fn native_sock_stop(_gen: Option<u64>) {}
+#[allow(clippy::too_many_arguments)]
+pub fn native_sock_start(
+    _gen: u64, _x0: f64, _y0: f64, _tx: f64, _ty: f64, _scale: f64, _mon_scale: f64,
+    _fly_dur: f64, _perf_mode: bool, _sprite_w: u32, _sprite_h: u32, _sprite_rgba_b64: &str,
+    _pa_w: u32, _pa_h: u32, _pa_rgba_b64: Option<&str>,
+) -> bool { false }
+
 pub fn known_folder_path(_kind: &str) -> Option<std::path::PathBuf> { None }
 pub fn shutdown_hooks() {}
 pub fn cursor_monitor_rect() -> Option<(i32, i32, i32, i32)> {

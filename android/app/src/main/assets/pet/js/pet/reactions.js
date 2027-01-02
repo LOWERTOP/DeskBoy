@@ -1,5 +1,6 @@
 // 键盘打字、音量/音频听歌、剪贴板监听、提醒调度与投掷物发射
 import { bridge } from '../bridge.js';
+import { buildNativeSockPayload } from './sock_native.js';
 import { resolveAssetUrls } from '../character.js';
 import { engine, IS_MAIN, KEY_COOLDOWN, TYPING_HOLD, REMIND_SHOW, CLIP_EXPIRE, MUSIC_STOP, S, wall, now } from './state.js';
 import { currentScale } from './geometry.js';
@@ -200,7 +201,18 @@ export function updateThrowMirror(t) {
     throwPreparedCycle = cycle;
     const projFile = engine.getEffectiveProjectile(meta)?.file;
     const spriteUrl = projFile ? resolveAssetUrls(S.charSpec, engine.variantId, projFile) : '';
-    bridge.sockPrepare(engine.variantId || S.cfg.pet.skin, spriteUrl);
+    const sockSkin = engine.variantId || S.cfg.pet.skin;
+    buildNativeSockPayload(sockSkin, spriteUrl, engine.scale)
+      .then(nativePayload => bridge.sockPrepare(sockSkin, spriteUrl, {
+        scale: engine.scale,
+        perfMode: !!engine.perfMode,
+        nativeReady: !!nativePayload,
+      }))
+      .catch(() => bridge.sockPrepare(sockSkin, spriteUrl, {
+        scale: engine.scale,
+        perfMode: !!engine.perfMode,
+        nativeReady: false,
+      }));
   }
   // 真扔出袜子：所有激活路径（动作循环/手动预览）到抛掷帧每轮发射一次飞袜朝鼠标。
   // 提醒触发路径由 updateRemind 自行发射（带取消校验），此处跳过防双发。
@@ -323,9 +335,18 @@ export async function launchProjectile(throwMeta, opts = {}) {
   const y0 = S.y + (headroom + petH * origin[1]) * s;
   const fdRaw = Number(proj && proj.flyDur);
   const flyDur = Number.isFinite(fdRaw) && fdRaw > 0 ? fdRaw : 0.5;
+  const sockSkin = engine.variantId || S.cfg.pet.skin;
+  const nativePayload = await buildNativeSockPayload(sockSkin, spriteUrl, engine.scale).catch(() => null);
+  // 异步构建原生贴图期间提醒可能被取消或预览动作被切走，再校验一次避免误发
+  if (!opts.preview && (!S.remind || S.remind.id !== rid)) return false;
+  if (opts.preview && engine.act !== opts.action) return false;
   sockFlyUntil = performance.now() / 1000 + flyDur + 0.2;
   const gen = await bridge.sockStart(x0, y0, cur[0], cur[1], engine.scale,
-    engine.variantId || S.cfg.pet.skin, spriteUrl, '', flyDur);
+    sockSkin, spriteUrl, '', flyDur, {
+      perfMode: !!engine.perfMode,
+      nativeSprite: nativePayload && nativePayload.sprite,
+      nativePa: nativePayload && nativePayload.paGlyph,
+    });
   return typeof gen === 'number';
 }
 
