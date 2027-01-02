@@ -42,3 +42,20 @@ jobs:
         run: |
           VERSION="$(node -p "require('./package.json').version")"
           bash scripts/verify_version.sh "v$VERSION"
+
+  # 与发布构建使用相同的 Windows MSVC 环境；不制作安装包。
+  rust-check:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Check Tauri backend (Windows MSVC)
+        working-directory: src-tauri
+        run: cargo check --locked
