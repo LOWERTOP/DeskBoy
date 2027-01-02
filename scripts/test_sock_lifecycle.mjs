@@ -37,16 +37,18 @@ ok(hideBlock.includes('schedule_sock_destroy(&app, &state);'),
 ok(!hideBlock.includes('std::thread::spawn'),
   'sock_hide 不得保留重复的内联销毁线程');
 
+const resetHelperBlock = libRs.slice(libRs.indexOf('fn reset_sock_state('), libRs.indexOf('fn destroy_sock_window('));
 const destroyHelperBlock = libRs.slice(libRs.indexOf('fn destroy_sock_window('), libRs.indexOf('async fn sock_prepare('));
 ok(
-  destroyHelperBlock.includes('state.sock_ready.store(false, Ordering::SeqCst);')
-  && destroyHelperBlock.includes('platform::set_sock_hwnd(0);')
-  && destroyHelperBlock.includes('state.pending_sock.lock()')
-  && destroyHelperBlock.includes('state.pending_sock_preload.lock()')
-  && destroyHelperBlock.includes('state.sock_owner.lock()')
+  resetHelperBlock.includes('state.sock_ready.store(false, Ordering::SeqCst);')
+  && resetHelperBlock.includes('platform::set_sock_hwnd(0);')
+  && resetHelperBlock.includes('state.pending_sock.lock()')
+  && resetHelperBlock.includes('state.pending_sock_preload.lock()')
+  && resetHelperBlock.includes('state.sock_owner.lock()')
+  && destroyHelperBlock.includes('reset_sock_state(state);')
   && destroyHelperBlock.includes('w.destroy()')
   && destroyHelperBlock.includes('destroy_sock_window(&h, &st, "idle")'),
-  '空闲销毁前必须清理 ready/hwnd/pending/preload/owner 并调用 destroy'
+  '空闲销毁前必须通过 reset_sock_state 清理 ready/hwnd/pending/preload/owner 并调用 destroy'
 );
 
 // 2. sock.js 动画结束后停帧且无常驻定时器

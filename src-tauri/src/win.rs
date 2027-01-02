@@ -554,6 +554,21 @@ pub fn register_pet_hwnd(hwnd: isize) {
     }
 }
 
+pub fn unregister_pet_hwnd(hwnd: isize) {
+    if let Some(list) = PET_HWNDS.get() {
+        if let Ok(mut v) = list.lock() {
+            v.retain(|&h| (hwnd == 0 || h != hwnd) && unsafe { IsWindow(h) } != 0);
+        }
+    }
+    if hwnd != 0 {
+        if let Some(map) = DOCK_TARGETS.get() {
+            if let Ok(mut m) = map.lock() {
+                m.remove(&hwnd);
+            }
+        }
+    }
+}
+
 fn is_pet_hwnd(hwnd: isize) -> bool {
     if hwnd == 0 {
         return false;

@@ -46,6 +46,7 @@ mod platform {
     pub fn rbutton_down() -> bool { false }
     pub fn bring_window_to_front(_hwnd: isize) {}
     pub fn register_pet_hwnd(_hwnd: isize) {}
+    pub fn unregister_pet_hwnd(_hwnd: isize) {}
     pub fn local_timestamp() -> Option<String> { None }
     pub fn known_folder_path(_kind: &str) -> Option<std::path::PathBuf> { None }
     pub fn shutdown_hooks() {}
@@ -86,6 +87,8 @@ pub struct AppState {
     pub calibrator_close_gen: AtomicU64,
     pub sock_ready: AtomicBool,
     pub fx_hide_gen: AtomicU64,
+    pub fx_last_active_ms: AtomicU64,
+    pub fx_ring_active: AtomicBool,
     pub sock_hide_gen: AtomicU64,
     pub shot_hide_gen: AtomicU64,
     pub panel_hide_gen: AtomicU64,
@@ -133,6 +136,8 @@ impl AppState {
             calibrator_close_gen: AtomicU64::new(0),
             sock_ready: AtomicBool::new(false),
             fx_hide_gen: AtomicU64::new(0),
+            fx_last_active_ms: AtomicU64::new(0),
+            fx_ring_active: AtomicBool::new(false),
             sock_hide_gen: AtomicU64::new(0),
             shot_hide_gen: AtomicU64::new(0),
             panel_hide_gen: AtomicU64::new(0),
@@ -1104,7 +1109,7 @@ fn should_destroy_idle_sock(current_gen: u64, scheduled_gen: u64, is_visible: bo
     current_gen == scheduled_gen && !is_visible
 }
 
-fn destroy_sock_window(app: &AppHandle, state: &AppState, reason: &str) {
+fn reset_sock_state(state: &AppState) {
     state.sock_ready.store(false, Ordering::SeqCst);
     platform::set_sock_hwnd(0);
     if let Ok(mut pending) = state.pending_sock.lock() {
@@ -1116,6 +1121,10 @@ fn destroy_sock_window(app: &AppHandle, state: &AppState, reason: &str) {
     if let Ok(mut owner) = state.sock_owner.lock() {
         *owner = None;
     }
+}
+
+fn destroy_sock_window(app: &AppHandle, state: &AppState, reason: &str) {
+    reset_sock_state(state);
     if let Some(w) = app.get_webview_window("sock") {
         let _ = w.hide();
         let res = w.destroy();
@@ -2412,9 +2421,139 @@ fn destroy_calibrator(app: AppHandle, state: State<AppState>, gen: Option<u64>) 
 }
 
 // ---------- 特效覆盖层（圆环菜单 / 召唤动画） ----------
+const FX_IDLE_DESTROY_SECS: u64 = 4;
+const FX_WATCHDOG_SECS: u64 = 90;
+const FX_RING_WATCHDOG_SECS: u64 = 180;
+const FX_RING_POLL_SECS: u64 = 15;
+const FX_RING_HARD_CAP_SECS: u64 = 600;
+
+fn reset_fx_state(state: &AppState) {
+    platform::set_fx_hwnd(0);
+    if let Ok(mut pending) = state.pending_fx.lock() {
+        pending.clear();
+    }
+    state.fx_last_active_ms.store(0, Ordering::SeqCst);
+    state.fx_ring_active.store(false, Ordering::SeqCst);
+}
+
+fn should_keep_fx_alive(
+    ring_active: bool,
+    button_down: bool,
+    last_active_ms: u64,
+    now_ms: u64,
+) -> Option<u64> {
+    let elapsed_ms = now_ms.saturating_sub(last_active_ms);
+    let limit_secs = if ring_active {
+        FX_RING_WATCHDOG_SECS
+    } else {
+        FX_WATCHDOG_SECS
+    };
+    if last_active_ms > 0 && elapsed_ms < limit_secs * 1000 {
+        let remain_ms = limit_secs * 1000 - elapsed_ms;
+        return Some(((remain_ms + 999) / 1000).max(1));
+    }
+    // 圆环菜单打开期间用户可能一直按着不松手/不移动：仍在按住且未达硬上限时延后复查，避免误关
+    if ring_active && button_down && elapsed_ms < FX_RING_HARD_CAP_SECS * 1000 {
+        return Some(FX_RING_POLL_SECS);
+    }
+    None
+}
+
+fn schedule_fx_idle_destroy(app: &AppHandle, state: &AppState) -> u64 {
+    let hide_gen = state.fx_hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let h = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(FX_IDLE_DESTROY_SECS));
+        if EXITING.load(Ordering::SeqCst) {
+            return;
+        }
+        tauri::async_runtime::block_on(async move {
+            let _g = async_lock(&FX_BUILD_LOCK).lock().await;
+            let st = h.state::<AppState>();
+            if st.fx_hide_gen.load(Ordering::SeqCst) == hide_gen {
+                if let Some(w) = h.get_webview_window("fx") {
+                    if !w.is_visible().unwrap_or(false) {
+                        reset_fx_state(&st);
+                        let _ = w.destroy();
+                    }
+                }
+            }
+        });
+    });
+    hide_gen
+}
+
+fn spawn_fx_watchdog(app: &AppHandle, active_gen: u64) {
+    let h = app.clone();
+    std::thread::spawn(move || {
+        let mut wait_secs = FX_WATCHDOG_SECS;
+        loop {
+            std::thread::sleep(Duration::from_secs(wait_secs));
+            if EXITING.load(Ordering::SeqCst) {
+                return;
+            }
+            let (gen_ok, keep_secs) = {
+                let st = h.state::<AppState>();
+                if st.fx_hide_gen.load(Ordering::SeqCst) != active_gen {
+                    (false, None)
+                } else {
+                    (
+                        true,
+                        should_keep_fx_alive(
+                            st.fx_ring_active.load(Ordering::SeqCst),
+                            platform::lbutton_down(),
+                            st.fx_last_active_ms.load(Ordering::SeqCst),
+                            epoch_ms(),
+                        ),
+                    )
+                }
+            };
+            if !gen_ok {
+                return;
+            }
+            if let Some(next_wait) = keep_secs {
+                wait_secs = next_wait;
+                continue;
+            }
+            let retry_wait = tauri::async_runtime::block_on(async {
+                let _g = async_lock(&FX_BUILD_LOCK).lock().await;
+                let st = h.state::<AppState>();
+                if st.fx_hide_gen.load(Ordering::SeqCst) != active_gen {
+                    return None;
+                }
+                if let Some(next_wait) = should_keep_fx_alive(
+                    st.fx_ring_active.load(Ordering::SeqCst),
+                    platform::lbutton_down(),
+                    st.fx_last_active_ms.load(Ordering::SeqCst),
+                    epoch_ms(),
+                ) {
+                    return Some(next_wait);
+                }
+                st.fx_hide_gen.fetch_add(1, Ordering::SeqCst);
+                reset_fx_state(&st);
+                if let Some(w) = h.get_webview_window("fx") {
+                    let _ = w.hide();
+                    let res = w.destroy();
+                    log_line(
+                        st.cfg_path(),
+                        &format!("[fx] destroy (watchdog): ok={}", res.is_ok()),
+                    );
+                }
+                None
+            });
+            match retry_wait {
+                Some(next_wait) => {
+                    wait_secs = next_wait;
+                }
+                None => return,
+            }
+        }
+    });
+}
+
 #[tauri::command]
 async fn fx_show(app: AppHandle, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    state.fx_hide_gen.fetch_add(1, Ordering::SeqCst);
+    let active_gen = state.fx_hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let _g = async_lock(&FX_BUILD_LOCK).lock().await;
     let win = if let Some(w) = app.get_webview_window("fx") {
         w
@@ -2447,7 +2586,13 @@ async fn fx_show(app: AppHandle, state: State<'_, AppState>) -> Result<serde_jso
         let _ = built.set_ignore_cursor_events(true);
         built
     };
-    let (x, y, w, h) = platform::virtual_screen().ok_or_else(|| "取不到屏幕范围".to_string())?;
+    let Some((x, y, w, h)) = platform::virtual_screen() else {
+        if state.fx_hide_gen.load(Ordering::SeqCst) == active_gen {
+            reset_fx_state(&state);
+            schedule_fx_idle_destroy(&app, &state);
+        }
+        return Err("取不到屏幕范围".to_string());
+    };
     #[cfg(windows)]
     if let Ok(hwnd) = win.hwnd() {
         platform::set_hwnd_rect(hwnd.0 as isize, x, y, w, h, true);
@@ -2462,7 +2607,13 @@ async fn fx_show(app: AppHandle, state: State<'_, AppState>) -> Result<serde_jso
     }
     let _ = win.set_always_on_top(true);
     let _ = win.set_focusable(false);
-    win.show().map_err(|e| e.to_string())?;
+    if let Err(e) = win.show() {
+        if state.fx_hide_gen.load(Ordering::SeqCst) == active_gen {
+            reset_fx_state(&state);
+            schedule_fx_idle_destroy(&app, &state);
+        }
+        return Err(e.to_string());
+    }
     // 显示之后再设一次穿透：覆盖层必须完全不接收鼠标，否则松手事件会被它吃掉
     let _ = win.set_ignore_cursor_events(true);
     #[cfg(windows)]
@@ -2471,34 +2622,19 @@ async fn fx_show(app: AppHandle, state: State<'_, AppState>) -> Result<serde_jso
         platform::set_fx_hwnd(h);
         platform::bring_topmost_no_activate(h);
     }
+    if state.fx_hide_gen.load(Ordering::SeqCst) == active_gen {
+        state.fx_last_active_ms.store(epoch_ms(), Ordering::SeqCst);
+        spawn_fx_watchdog(&app, active_gen);
+    }
     Ok(serde_json::json!({ "x": x, "y": y, "w": w, "h": h }))
 }
 
 #[tauri::command]
 fn fx_hide(app: AppHandle, state: State<AppState>) {
-    if let Ok(mut pending) = state.pending_fx.lock() {
-        pending.clear();
-    }
-    platform::set_fx_hwnd(0);
+    reset_fx_state(&state);
     if let Some(win) = app.get_webview_window("fx") {
         let _ = win.hide();
-        let hide_gen = state.fx_hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        let h = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(4));
-            tauri::async_runtime::block_on(async move {
-                let _g = async_lock(&FX_BUILD_LOCK).lock().await;
-                let st = h.state::<AppState>();
-                if st.fx_hide_gen.load(Ordering::SeqCst) == hide_gen {
-                    if let Some(w) = h.get_webview_window("fx") {
-                        if !w.is_visible().unwrap_or(false) {
-                            platform::set_fx_hwnd(0);
-                            let _ = w.destroy();
-                        }
-                    }
-                }
-            });
-        });
+        schedule_fx_idle_destroy(&app, &state);
     }
 }
 
@@ -2510,10 +2646,20 @@ fn lbutton_down() -> bool {
 
 #[tauri::command]
 fn fx_send(app: AppHandle, state: State<AppState>, payload: serde_json::Value) {
+    let typ = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let layer = payload.get("layer").and_then(|v| v.as_str()).unwrap_or("");
+    if typ == "ring" {
+        state.fx_ring_active.store(true, Ordering::SeqCst);
+        state.fx_last_active_ms.store(epoch_ms(), Ordering::SeqCst);
+    } else if typ == "clear" {
+        if layer == "ring" || layer.is_empty() {
+            state.fx_ring_active.store(false, Ordering::SeqCst);
+        }
+    } else {
+        state.fx_last_active_ms.store(epoch_ms(), Ordering::SeqCst);
+    }
     if let Ok(mut q) = state.pending_fx.lock() {
-        let typ = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
         if typ == "clear" {
-            let layer = payload.get("layer").and_then(|v| v.as_str()).unwrap_or("");
             if layer == "ring" {
                 q.retain(|p| p.get("type").and_then(|v| v.as_str()) != Some("ring"));
             } else if layer == "fx" {
@@ -2540,6 +2686,13 @@ fn fx_take_pending(state: State<AppState>) -> Vec<serde_json::Value> {
 }
 
 // ---------- 截图 ----------
+fn reset_shot_state(state: &AppState) {
+    platform::set_shot_hwnd(0);
+    if let Ok(mut s) = state.shot.lock() {
+        *s = None;
+    }
+}
+
 #[tauri::command]
 async fn start_shot(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
     if !state.shot_enabled.load(Ordering::Relaxed) {
@@ -2723,10 +2876,7 @@ fn release_shot_raw(state: State<AppState>) {
 
 #[tauri::command]
 fn close_shot(app: AppHandle, state: State<AppState>) {
-    if let Ok(mut s) = state.shot.lock() {
-        *s = None;
-    }
-    platform::set_shot_hwnd(0);
+    reset_shot_state(&state);
     if let Some(win) = app.get_webview_window("shot") {
         let gen = state.shot_hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = win.hide();
@@ -2735,12 +2885,13 @@ fn close_shot(app: AppHandle, state: State<AppState>) {
             std::thread::sleep(Duration::from_millis(50));
             tauri::async_runtime::block_on(async move {
                 let _g = async_lock(&SHOT_BUILD_LOCK).lock().await;
-                if h.state::<AppState>().shot_hide_gen.load(Ordering::SeqCst) != gen {
+                let st = h.state::<AppState>();
+                if st.shot_hide_gen.load(Ordering::SeqCst) != gen {
                     return;
                 }
                 if let Some(w) = h.get_webview_window("shot") {
                     if !w.is_visible().unwrap_or(false) {
-                        platform::set_shot_hwnd(0);
+                        reset_shot_state(&st);
                         let _ = w.destroy();
                     }
                 }
@@ -3202,6 +3353,10 @@ async fn set_instances(app: AppHandle, n: u32) -> Result<u32, String> {
     for k in (want + 2)..=6 {
         let label = format!("pet{}", k);
         if let Some(win) = app.get_webview_window(&label) {
+            #[cfg(windows)]
+            if let Ok(hwnd) = win.hwnd() {
+                platform::unregister_pet_hwnd(hwnd.0 as isize);
+            }
             let _ = win.destroy();
             log_line(&cfg_path, &format!("inst {} destroyed", label));
         }
@@ -4206,25 +4361,17 @@ pub fn run() {
                     api.prevent_close();
                     hide_panel_restore(&window.app_handle());
                 } else if window.label() == "fx" {
-                    platform::set_fx_hwnd(0);
-                    if let Ok(mut pending) = window.app_handle().state::<AppState>().pending_fx.lock() {
-                        pending.clear();
-                    }
-                } else if window.label() == "sock" {
-                    platform::set_sock_hwnd(0);
                     let st = window.app_handle().state::<AppState>();
-                    st.sock_ready.store(false, Ordering::SeqCst);
-                    if let Ok(mut pending) = st.pending_sock.lock() {
-                        *pending = None;
-                    };
-                    if let Ok(mut pre) = st.pending_sock_preload.lock() {
-                        *pre = None;
-                    };
+                    st.fx_hide_gen.fetch_add(1, Ordering::SeqCst);
+                    reset_fx_state(&st);
+                } else if window.label() == "sock" {
+                    let st = window.app_handle().state::<AppState>();
+                    st.sock_hide_gen.fetch_add(1, Ordering::SeqCst);
+                    reset_sock_state(&st);
                 } else if window.label() == "shot" {
-                    platform::set_shot_hwnd(0);
-                    if let Ok(mut s) = window.app_handle().state::<AppState>().shot.lock() {
-                        *s = None;
-                    }
+                    let st = window.app_handle().state::<AppState>();
+                    st.shot_hide_gen.fetch_add(1, Ordering::SeqCst);
+                    reset_shot_state(&st);
                 } else if window.label() == "calibrator" {
                     api.prevent_close();
                     let st = window.app_handle().state::<AppState>();
@@ -4269,17 +4416,29 @@ pub fn run() {
                 }
             }
             if let tauri::WindowEvent::Destroyed = event {
-                if window.label() == "calibrator" {
+                let label = window.label();
+                if label == "calibrator" {
                     let st = window.app_handle().state::<AppState>();
+                    st.calibrator_close_gen.fetch_add(1, Ordering::SeqCst);
                     st.calibrator_closing.store(false, Ordering::SeqCst);
-                } else if window.label() == "sock" {
-                    platform::set_sock_hwnd(0);
+                } else if label == "sock" {
                     let st = window.app_handle().state::<AppState>();
-                    st.sock_ready.store(false, Ordering::SeqCst);
-                } else if window.label() == "fx" {
-                    platform::set_fx_hwnd(0);
-                } else if window.label() == "shot" {
-                    platform::set_shot_hwnd(0);
+                    st.sock_hide_gen.fetch_add(1, Ordering::SeqCst);
+                    reset_sock_state(&st);
+                } else if label == "fx" {
+                    let st = window.app_handle().state::<AppState>();
+                    st.fx_hide_gen.fetch_add(1, Ordering::SeqCst);
+                    reset_fx_state(&st);
+                } else if label == "shot" {
+                    let st = window.app_handle().state::<AppState>();
+                    st.shot_hide_gen.fetch_add(1, Ordering::SeqCst);
+                    reset_shot_state(&st);
+                } else if label.starts_with("pet") {
+                    #[cfg(windows)]
+                    {
+                        let h = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+                        platform::unregister_pet_hwnd(h);
+                    }
                 }
             }
             if let tauri::WindowEvent::Moved(pos) = event {
