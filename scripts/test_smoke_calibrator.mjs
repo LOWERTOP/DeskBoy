@@ -17,6 +17,15 @@ const eq = (a, b, m) => { N++; assert.equal(a, b, m); };
 const deep = (a, b, m) => { N++; assert.deepEqual(a, b, m); };
 const near = (a, b, eps, m) => { N++; assert.ok(Math.abs(a - b) <= eps, `${m}: ${a} vs ${b}`); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// 慢机器上固定 sleep 等不到异步编辑/恢复落账，历史步数会对不上（Dev.79 Windows 首轮即因此 flaky）。
+// 改为轮询等条件成立，超时才失败并报出卡在哪一步。
+const waitFor = async (cond, m, timeoutMs = 5000) => {
+  const t0 = Date.now();
+  while (!cond()) {
+    if (Date.now() - t0 > timeoutMs) assert.fail(`等待超时: ${m}`);
+    await sleep(10);
+  }
+};
 
 // ---------------- 最小 DOM 桩（select 值语义与浏览器一致：无此选项则 value='') ----------------
 const ctxCalls = new Map();
@@ -488,30 +497,41 @@ hist.flushPendingDirtyWork();
 // ================= 5. 撤销重做 history（多步、换动作不串） =================
 await loadSpec();
 await actUi.setEditMode('anchor');
-await main.applyPointClick(20, 480, true); await sleep(40);
+await main.applyPointClick(20, 480, true);
+await waitFor(() => effectiveFrameParams(act('a'), 0).ax === 20, '历史步1 锚点落账');
 hist.flushPendingDirtyWork();
+await waitFor(() => CS.historyUndo.length === 1, '历史步1 入栈');
 eq(effectiveFrameParams(act('a'), 0).ax, 20, '历史步1 改锚点');
 CS.selectedBox = { kind: 'micro', index: 0 }; geo.syncMicroInputs();
 $('microAmp').value = '12'; geo.applyMicroInputs('micro');
 hist.flushPendingDirtyWork();
+await waitFor(() => CS.historyUndo.length === 2, '历史步2 入栈');
 eq(regs('a')[0].amp, 12, '历史步2 改微动幅度');
-await actUi.selectAction('b', false); await sleep(20);
-await main.applyPointClick(50, 470, true); await sleep(40);
+await actUi.selectAction('b', false);
+await waitFor(() => CS.curActId === 'b', '切换到动作 b');
+await main.applyPointClick(50, 470, true);
+await waitFor(() => effectiveFrameParams(act('b'), 0).ax === 50, '历史步3 锚点落账');
 hist.flushPendingDirtyWork();
+await waitFor(() => CS.historyUndo.length === 3, '历史步3 入栈');
 eq(effectiveFrameParams(act('b'), 0).ax, 50, '历史步3 换动作改锚点');
-await hist.performUndo(); await sleep(30);
+await hist.performUndo();
+await waitFor(() => CS.historyUndo.length === 2 && !CS.restoringHistory, '撤销步3 完成');
 eq(CS.curActId, 'a', '撤销步3 回到快照动作上下文 a（数据不串）');
 eq(effectiveFrameParams(act('b'), 0).ax, 180, '撤销步3 恢复 b 锚点');
 eq(regs('a')[0].amp, 12, '撤销步3 不串 a 的微动');
-await hist.performUndo(); await sleep(30);
+await hist.performUndo();
+await waitFor(() => CS.historyUndo.length === 1 && !CS.restoringHistory, '撤销步2 完成');
 eq(regs('a')[0].amp, 6, '撤销步2 恢复幅度');
 eq(effectiveFrameParams(act('a'), 0).ax, 20, '撤销步2 不串锚点');
-await hist.performUndo(); await sleep(30);
+await hist.performUndo();
+await waitFor(() => CS.historyUndo.length === 0 && !CS.restoringHistory, '撤销步1 完成');
 eq(effectiveFrameParams(act('a'), 0).ax, 200, '撤销步1 恢复锚点');
 eq(CS.historyUndo.length, 0, '撤销到底栈空');
-await hist.performRedo(); await sleep(30);
+await hist.performRedo();
+await waitFor(() => !CS.restoringHistory && effectiveFrameParams(act('a'), 0).ax === 20, '重做步1 完成');
 eq(effectiveFrameParams(act('a'), 0).ax, 20, '重做步1');
-await hist.performRedo(); await sleep(30);
+await hist.performRedo();
+await waitFor(() => !CS.restoringHistory && regs('a')[0].amp === 12, '重做步2 完成');
 eq(regs('a')[0].amp, 12, '重做步2');
 // 撤销后新编辑清重做栈
 await hist.performUndo(); await sleep(30);
