@@ -356,6 +356,10 @@ body.panel-page {
 
 .switch.on::after { transform: translateX(16px); }
 
+/* 禁用开关变灰：主开关关闭后子开关即使处于 on 也不再显示蓝色 */
+.switch:disabled { background: rgba(148, 163, 184, 0.35); }
+.switch:disabled::after { background: rgba(255, 255, 255, 0.75); box-shadow: none; }
+
 .btn {
   border: none;
   border-radius: 10px;

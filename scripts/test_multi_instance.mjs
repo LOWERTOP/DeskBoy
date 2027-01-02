@@ -42,7 +42,7 @@ ok((lib.match(/instance::is_primary\(\)/g) || []).length >= 2, '开机自启/召
 ok(inst.includes('DaZhuang-primary'), '全局主实例标记互斥体');
 ok((updater.match(/crate::instance::update_temp_dir\(\)/g) || []).length === 3
   && lib.includes('instance::update_temp_dir()'), '更新临时目录按实例分开不互踩');
-ok(!hooks.includes('taskkill /F') && hooks.includes('StartsWith') && hooks.includes('$INSTDIR'), '安装器只结束安装目录进程不误杀其他文件夹实例');
+ok(!hooks.includes('taskkill /F') && !hooks.includes('Stop-Process') && !hooks.includes('StartsWith') && hooks.includes('DAZHUANG_INSTALL_DIR') && hooks.includes('$INSTDIR') && hooks.includes('$$paths -contains $$_.ExecutablePath'), '安装器通过环境变量传路径，仅检查精确大壮路径，不强制结束进程');
 
 // 6 安卓镜像一致（安卓无多开概念，前端改动同步即可）
 ok(read('../src/js/pet/main.js') === read('../android/app/src/main/assets/pet/js/pet/main.js'), '安卓镜像 main.js 一致');

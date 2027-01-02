@@ -23,20 +23,109 @@ fn fallback_path() -> PathBuf {
     // 目录一并隔离。旧版共用位置有配置而新位置没有时迁一份过来，
     // 升级后设置不丢；之后各实例写各的。
     let path = crate::instance::fallback_root().join("pet.ini");
-    if !path.exists() {
-        let legacy = path
-            .parent()
-            .and_then(|p| p.parent())
-            .and_then(|p| p.parent())
-            .map(|root| root.join("pet.ini"));
-        if let Some(legacy) = legacy.filter(|l| l.exists()) {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
+    let legacy = path.parent().and_then(|p| p.parent()).and_then(|p| p.parent())
+        .map(|root| root.join("pet.ini"));
+    if let Some(legacy) = legacy.filter(|l| l.exists()) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+            // Older portable fallback stored characters, the encrypted vault
+            // and the stash beside the legacy pet.ini. Copy each once, only
+            // when the instance directory has none of its own; never sync
+            // mutable WebView2 databases across copies.
+            let marker = parent.join(".legacy-characters-migrated");
+            if !marker.exists() {
+                let root = legacy.parent().unwrap_or(parent);
+                let characters = root.join("characters");
+                let mut ok = !characters.is_dir()
+                    || copy_legacy_characters(&characters, &parent.join("characters")).is_ok();
+                ok &= copy_legacy_file_if_absent(
+                    &root.join("vault.dat"), &parent.join("vault.dat")).is_ok();
+                ok &= copy_legacy_file_if_absent(
+                    &root.join("vault-auto.key"), &parent.join("vault-auto.key")).is_ok();
+                let stash = root.join("stash");
+                ok &= !stash.is_dir()
+                    || copy_legacy_dir_if_absent(&stash, &parent.join("stash")).is_ok();
+                if ok { let _ = std::fs::write(&marker, "1"); }
             }
-            let _ = std::fs::copy(&legacy, &path);
+            if !path.exists() { let _ = std::fs::copy(&legacy, &path); }
         }
     }
     path
+}
+
+fn copy_legacy_file_if_absent(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if dst.exists() || !src.is_file() { return Ok(()); }
+    if std::fs::symlink_metadata(src)?.file_type().is_symlink() { return Ok(()); }
+    let stage = dst.with_extension(format!("legacy-{}", std::process::id()));
+    let _ = std::fs::remove_file(&stage);
+    let copied = (|| -> std::io::Result<()> {
+        let mut input = std::fs::File::open(src)?;
+        let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(&stage)?;
+        std::io::copy(&mut input, &mut output)?;
+        output.sync_all()
+    })();
+    if copied.is_err() { let _ = std::fs::remove_file(&stage); return copied; }
+    // Publish only the complete file; rename fails rather than overwriting
+    // on Windows if another copy appeared meanwhile.
+    let renamed = std::fs::rename(&stage, dst);
+    if renamed.is_err() { let _ = std::fs::remove_file(&stage); }
+    renamed
+}
+
+fn copy_legacy_dir_if_absent(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if dst.exists() { return Ok(()); }
+    if std::fs::symlink_metadata(src)?.file_type().is_symlink() { return Ok(()); }
+    let stage = dst.with_extension(format!("legacy-{}", std::process::id()));
+    if stage.exists() { std::fs::remove_dir_all(&stage)?; }
+    let copied = copy_legacy_characters(src, &stage);
+    if copied.is_err() { let _ = std::fs::remove_dir_all(&stage); return copied; }
+    let renamed = std::fs::rename(&stage, dst);
+    if renamed.is_err() { let _ = std::fs::remove_dir_all(&stage); }
+    renamed
+}
+
+fn copy_legacy_characters(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(src)?.file_type().is_symlink() { return Ok(()); }
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_symlink() { continue; }
+        if entry.file_name() == ".dazhuang-stash.lock" { continue; }
+        let dest = dst.join(entry.file_name());
+        // Never overwrite a newer/customized role. Treat an existing whole role as authoritative.
+        if dest.exists() { continue; }
+        if kind.is_dir() {
+            // Publish completed role directories only; an interrupted staging directory is ignored.
+            let stage = dst.join(format!(".legacy-{}-{}", std::process::id(),
+                entry.file_name().to_string_lossy()));
+            if stage.exists() { std::fs::remove_dir_all(&stage)?; }
+            copy_legacy_characters(&entry.path(), &stage)?;
+            std::fs::rename(&stage, &dest)?;
+        } else if kind.is_file() {
+            // Stage then rename so an interrupted copy is never mistaken
+            // for a complete file on the next attempt.
+            let stage = dst.join(format!(".legacy-file-{}-{}", std::process::id(),
+                entry.file_name().to_string_lossy()));
+            let _ = std::fs::remove_file(&stage);
+            let copied = (|| -> std::io::Result<()> {
+                let mut source = std::fs::File::open(entry.path())?;
+                let mut output = std::fs::OpenOptions::new()
+                    .write(true).create_new(true).open(&stage)?;
+                std::io::copy(&mut source, &mut output)?;
+                output.sync_all()
+            })();
+            if let Err(e) = copied {
+                let _ = std::fs::remove_file(&stage);
+                return Err(e);
+            }
+            if let Err(e) = std::fs::rename(&stage, &dest) {
+                let _ = std::fs::remove_file(&stage);
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn file_writable(path: &Path) -> bool {
@@ -240,10 +329,9 @@ pub fn write(path: &Path, text: &str) -> Result<(), String> {
         }
     }
     if !renamed {
-        // Windows 上目标被杀软/索引临时占用时退回直接覆盖
-        let res = std::fs::write(path, merged.as_bytes());
+        // Never truncate the previous config when atomic replacement failed.
         let _ = std::fs::remove_file(&tmp);
-        res.map_err(|e| format!("写入配置失败: {}", e))?;
+        return Err("配置文件被占用，未替换原配置，请重试".into());
     }
     Ok(())
 }

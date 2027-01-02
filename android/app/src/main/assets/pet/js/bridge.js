@@ -571,7 +571,7 @@ export const bridge = {
           : (typeof maybeSpriteUrl === 'string' && maybeSpriteUrl ? [maybeSpriteUrl] : []))))
       .filter(u => typeof u === 'string' && u);
     const seq = (this._sockReqSeq = (this._sockReqSeq || 0) + 1);
-    const req = invoke('sock_start', {
+    const args = {
       x0, y0, tx, ty, scale, skin,
       spriteUrl: spriteUrls[0] || null,
       spriteUrls,
@@ -580,6 +580,16 @@ export const bridge = {
       nativeSprite: (opts && opts.nativeSprite) || null,
       nativeImpact: (opts && opts.nativeImpact) || null,
       nativeImpactKey: (opts && opts.nativeImpactKey) || null,
+    };
+    const req = invoke('sock_start', args).catch(async err => {
+      if (String(err).includes('native-impact-cache-miss') && seq === this._sockReqSeq) {
+        const { cachedNativeImpactSheet } = await import('./pet/sock_native.js');
+        const sheet = cachedNativeImpactSheet(args.nativeImpactKey);
+        if (seq !== this._sockReqSeq) throw err;
+        // Sheet was evicted locally: explicitly use WebView fallback instead of retrying a miss.
+        return invoke('sock_start', { ...args, nativeImpact: sheet, nativeSprite: sheet ? args.nativeSprite : null });
+      }
+      throw err;
     });
     this._sockStartReq = req; // sockHide 先等它落定，拿到本轮 gen 再 hide
     try {

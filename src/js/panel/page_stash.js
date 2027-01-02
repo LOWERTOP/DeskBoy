@@ -150,7 +150,7 @@ export function renderStash() {
         stashDir = (data && data.dir) || '';
         const box = scope.querySelector('#stash-items');
         if (!box) return; // 已切页
-        box.innerHTML = itemsHtml();
+        box.innerHTML = data && data.error ? `<div class="desc">${esc(data.error)}</div>` : itemsHtml();
         const cnt = scope.querySelector('#stash-count');
         if (cnt) {
           const t = stashItems.filter(i => i.kind === 'text').length;

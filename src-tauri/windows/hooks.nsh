@@ -1,23 +1,31 @@
 ; DeskBoy NSIS installer hooks
-; 安装/卸载前只结束安装目录下正在运行的旧进程，避免 exe 被占用无法覆盖。
-; 不同文件夹的大壮可以多开，不能再按进程名 taskkill 一锅端误杀其他
-; 文件夹的实例；按可执行文件路径前缀匹配，改名过的 exe 也覆盖。
-; ExecToStack 捕获输出不弹控制台窗口；更新助手在临时目录不在匹配内。
-; 注意：旧版若以管理员权限运行而安装器为普通权限，结束进程仍会被拒，
-; 此时需手动关闭旧版或以管理员身份运行安装器；应用内更新已改为
-; 先退出再启动安装器，正常更新路径不会走到这里。
-
-!macro KILL_OWN_INSTANCE
-  nsExec::ExecToStack `powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith('$INSTDIR\', [System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"`
+; Never stop every process below the installation directory. The app's updater
+; normally closes its own PID first; manual install/uninstall asks for exit.
+; Pass the directory via environment, never interpolate it into PowerShell code.
+!macro CHECK_OWN_INSTANCE
+  System::Call 'Kernel32::SetEnvironmentVariable(t "DAZHUANG_INSTALL_DIR", t "$INSTDIR") i.r0'
+  ${If} $0 == "0"
+    ${IfNot} ${Silent}
+      MessageBox MB_OK|MB_ICONSTOP "无法确认安装目录内的大壮是否正在运行，已中止。请先退出大壮后重试。"
+    ${EndIf}
+    Abort
+  ${EndIf}
+  nsExec::ExecToStack `powershell -NoProfile -NonInteractive -Command "$$ErrorActionPreference='Stop'; $$dir=[IO.Path]::GetFullPath($$env:DAZHUANG_INSTALL_DIR); $$paths=@([IO.Path]::Combine($$dir,'DaZhuang.exe'),[IO.Path]::Combine($$dir,'DeskBoy.exe')); $$found=Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -and ($$paths -contains $$_.ExecutablePath) }; if ($$found) { exit 10 }"`
   Pop $0
   Pop $1
-  Sleep 800
+  System::Call 'Kernel32::SetEnvironmentVariable(t "DAZHUANG_INSTALL_DIR", p 0) i.r1'
+  ${If} $0 != "0"
+    ${IfNot} ${Silent}
+      MessageBox MB_OK|MB_ICONSTOP "请先退出安装目录内正在运行的大壮，然后重新安装或卸载。若仍失败，请检查系统权限。"
+    ${EndIf}
+    Abort
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
-  !insertmacro KILL_OWN_INSTANCE
+  !insertmacro CHECK_OWN_INSTANCE
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  !insertmacro KILL_OWN_INSTANCE
+  !insertmacro CHECK_OWN_INSTANCE
 !macroend

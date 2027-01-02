@@ -68,6 +68,7 @@ mod platform {
     pub fn bring_window_to_front_no_show(_hwnd: isize) {}
     pub fn register_pet_hwnd(_hwnd: isize) {}
     pub fn unregister_pet_hwnd(_hwnd: isize) {}
+    pub fn native_sock_has_impact(_key: &str) -> bool { false }
     pub fn native_sock_available() -> bool { false }
     pub fn native_sock_stop(_gen: Option<u64>) {}
     pub fn native_sock_cache_impact(
@@ -610,25 +611,16 @@ fn apply_switches(state: &AppState, text: &str) {
     state
         .stash_paused
         .store(ini_bool(text, "stash_paused", false), Ordering::Relaxed);
-    state.stash_on.store(stash_on, Ordering::Relaxed);
+    let previous_stash_on = state.stash_on.swap(stash_on, Ordering::Relaxed);
     state.stash_text_on.store(stash_text, Ordering::Relaxed);
     state.stash_image_on.store(stash_image, Ordering::Relaxed);
-    state
-        .stash_text_max
-        .store(ini_u64(text, "stash_text_max", stash::TEXT_MAX_DEFAULT), Ordering::Relaxed);
-    state
-        .stash_image_max
-        .store(ini_u64(text, "stash_image_max", stash::IMAGE_MAX_DEFAULT), Ordering::Relaxed);
     let stash_text_max = ini_u64(text, "stash_text_max", stash::TEXT_MAX_DEFAULT);
     let stash_image_max = ini_u64(text, "stash_image_max", stash::IMAGE_MAX_DEFAULT);
-    // 存储位置（stash15）：pet.ini stash_dir 为空 = 默认同目录 stash/
-    let stash_dir_cfg = config::ini_get(text, "pet", "stash_dir").unwrap_or_default();
-    stash::set_dir_override(if stash_dir_cfg.trim().is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(stash_dir_cfg.trim()))
-    });
-    if ini_bool(text, "stash_enabled", true) {
+    let previous_text = state.stash_text_max.swap(stash_text_max, Ordering::Relaxed);
+    let previous_image = state.stash_image_max.swap(stash_image_max, Ordering::Relaxed);
+    if ini_bool(text, "stash_enabled", true)
+        && (!previous_stash_on
+            || previous_text != stash_text_max || previous_image != stash_image_max) {
         stash::apply_limits(state.cfg_path(), stash_text_max, stash_image_max);
     }
     #[cfg(windows)]
@@ -890,7 +882,28 @@ fn stash_limits_from_ini(text: &str) -> (u64, u64) {
 #[tauri::command]
 fn save_config(app: AppHandle, state: State<AppState>, text: String) -> Result<(), String> {
     let prev_pin = platform::pin_topmost();
-    apply_switches(&state, &text);
+    let _stash_guard = stash::directory_switch_lock();
+    // 保存失败回传前端，不再静默吞掉（只读/杀软拦截时用户能看到提示）；
+    // 先写盘完成再递增 config_gen，避免 quit 线程抢在写盘完成前 exit(0)。
+    // 桌宠定时落盘（如陪伴统计/位置保存）不持有面板窗口几何字段：
+    // 若 incoming text 缺失 panel_w/h/x/y，保留磁盘现有值，防止跨屏记忆的设置窗口位置被抹掉
+    let mut final_text = text;
+    let existing = config::read(state.cfg_path());
+    // Directory changes are transactional through stash_set_dir; stale UI snapshots must not undo them.
+    final_text = config::ini_set(&final_text, "pet", "stash_dir",
+        &config::ini_get(&existing, "pet", "stash_dir").unwrap_or_default());
+    for key in ["panel_w", "panel_h", "panel_x", "panel_y"] {
+        if config::ini_get(&final_text, "pet", key).is_none() {
+            if let Some(val) = config::ini_get(&existing, "pet", key) {
+                final_text = config::ini_set(&final_text, "pet", key, &val);
+            }
+        }
+    }
+    config::write(state.cfg_path(), &final_text)?;
+    drop(_stash_guard);
+    state.config_gen.fetch_add(1, Ordering::SeqCst);
+    apply_switches(&state, &final_text);
+
     let next_pin = platform::pin_topmost();
     #[cfg(windows)]
     if next_pin != prev_pin {
@@ -914,22 +927,7 @@ fn save_config(app: AppHandle, state: State<AppState>, text: String) -> Result<(
             }
         }
     }
-    // 保存失败回传前端，不再静默吞掉（只读/杀软拦截时用户能看到提示）；
-    // 先写盘完成再递增 config_gen，避免 quit 线程抢在写盘完成前 exit(0)。
-    // 桌宠定时落盘（如陪伴统计/位置保存）不持有面板窗口几何字段：
-    // 若 incoming text 缺失 panel_w/h/x/y，保留磁盘现有值，防止跨屏记忆的设置窗口位置被抹掉
-    let mut final_text = text;
-    let existing = config::read(state.cfg_path());
-    for key in ["panel_w", "panel_h", "panel_x", "panel_y"] {
-        if config::ini_get(&final_text, "pet", key).is_none() {
-            if let Some(val) = config::ini_get(&existing, "pet", key) {
-                final_text = config::ini_set(&final_text, "pet", key, &val);
-            }
-        }
-    }
-    let res = config::write(state.cfg_path(), &final_text);
-    state.config_gen.fetch_add(1, Ordering::SeqCst);
-    res
+    Ok(())
 }
 
 #[tauri::command]
@@ -1409,13 +1407,15 @@ async fn sock_prepare(
     // Windows 原生分层窗可用且前端已就绪静态贴图时，预缓存 Canvas 2D 星爆帧表且不拉起 sock WebView2 进程
     if platform::native_sock_available() && native_ready.unwrap_or(false) {
         if let Some(ref imp) = native_impact {
-            platform::native_sock_cache_impact(
+            if !platform::native_sock_cache_impact(
                 &imp.key,
                 imp.cols,
                 imp.frames,
                 imp.cell_px,
                 &imp.image_base64,
-            );
+            ) {
+                return Err("原生星爆帧表预热失败".into());
+            }
         }
         if app.get_webview_window("sock").is_some() {
             schedule_sock_destroy(&app, &state);
@@ -1466,6 +1466,15 @@ async fn sock_start(
 ) -> Result<u64, String> {
     // 先取建窗锁，避免重叠调用之间交错写 owner / pending_sock
     let _g = async_lock(&SOCK_BUILD_LOCK).lock().await;
+    // Cache misses are explicit; the same caller retries with its encoded sheet.
+    if platform::native_sock_available() && native_sprite.is_some()
+        && native_impact.is_none()
+        && native_impact_key.as_deref().is_some_and(|key| !platform::native_sock_has_impact(key))
+    {
+        return Err("native-impact-cache-miss".into());
+    }
+    // Every accepted takeover retires the previous native flight, including WebView fallback.
+    platform::native_sock_stop(None);
     // 来源仲裁（M17）：记录发起窗口与代次，后到者接管单 sock 窗口，
     // 先到者的 hide/move 带旧代次会被忽略，不误关接管者的飞袜
     let gen = SOCK_GEN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -4123,6 +4132,7 @@ async fn stash_copy(state: State<'_, AppState>, id: String) -> Result<(), String
     tauri::async_runtime::spawn_blocking(move || stash::copy_item(&cfg, &id))
         .await
         .map_err(|e| e.to_string())?
+        .map(|_| ())
 }
 
 /// 点击直达粘贴（stash11）：复制 -> 关抽屉 -> 恢复打开抽屉前的目标窗口
@@ -4133,7 +4143,7 @@ async fn stash_copy(state: State<'_, AppState>, id: String) -> Result<(), String
 async fn stash_copy_paste(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<String, String> {
     let cfg = state.cfg_path().clone();
     let cfg2 = cfg.clone();
-    tauri::async_runtime::spawn_blocking(move || stash::copy_item(&cfg2, &id))
+    let sequence = tauri::async_runtime::spawn_blocking(move || stash::copy_item(&cfg2, &id))
         .await
         .map_err(|e| e.to_string())??;
     let direct = std::fs::read_to_string(&cfg)
@@ -4151,13 +4161,14 @@ async fn stash_copy_paste(app: AppHandle, state: State<'_, AppState>, id: String
     std::thread::sleep(Duration::from_millis(70));
     #[cfg(windows)]
     {
-        if !platform::focus_window(target) {
+        if sequence != Some(platform::clipboard_sequence()) || !platform::focus_window(target) {
             let _ = app.emit_to("pet", "stash-paste-result", serde_json::json!({ "ok": false }));
             return Ok("copied-no-target".into());
         }
         std::thread::sleep(Duration::from_millis(40));
         // 发送前再核前台仍是目标，防 40ms 内用户切窗把内容打错地方
-        if platform::foreground_hwnd() != target {
+        if platform::foreground_hwnd() != target
+            || sequence != Some(platform::clipboard_sequence()) {
             return Ok("copied-no-target".into());
         }
         if platform::send_ctrl_v() {
@@ -4169,7 +4180,7 @@ async fn stash_copy_paste(app: AppHandle, state: State<'_, AppState>, id: String
     }
     #[cfg(not(windows))]
     {
-        let _ = target;
+        let _ = (target, sequence);
         Ok("copied".into())
     }
 }
@@ -4248,9 +4259,6 @@ async fn stash_set_dir(
     })
     .await
     .map_err(|e| e.to_string())??;
-    let text = config::read(&cfg);
-    let updated = config::ini_set(&text, "pet", "stash_dir", &trimmed);
-    config::write(&cfg, &updated).map_err(|e| e.to_string())?;
     emit_stash_changed_source(&app, "dir", "");
     Ok(serde_json::json!({ "dir": dir.to_string_lossy(), "note": note }))
 }
@@ -4309,7 +4317,7 @@ fn vault_try_auto_unlock(cfg: &PathBuf) -> bool {
         vault::clear_auto_key(cfg);
         return false;
     }
-    let Ok(text) = std::fs::read_to_string(vault::vault_path(cfg)) else { return false; };
+    let Ok(text) = vault::read_bounded(&vault::vault_path(cfg)) else { return false; };
     match vault::decrypt_with_key(&key, &text) {
         Ok((_salt, entries)) => {
             let mut st = vault::state().lock().unwrap_or_else(|e| e.into_inner());
@@ -4361,6 +4369,7 @@ fn vault_sync_auto_key(cfg: &PathBuf, key: &[u8; 32], salt: &[u8]) {
 
 #[tauri::command]
 fn vault_status(state: State<AppState>) -> serde_json::Value {
+    let _txn = vault::transaction();
     let cfg = state.cfg_path().clone();
     let exists = vault::vault_path(&cfg).exists();
     let unlocked = exists && vault_check_lock(&cfg);
@@ -4376,8 +4385,9 @@ fn vault_status(state: State<AppState>) -> serde_json::Value {
 async fn vault_setup(state: State<'_, AppState>, password: String) -> Result<(), String> {
     if password.chars().count() < 6 { return Err("主密码至少 6 位".into()); }
     let cfg = state.cfg_path().clone();
-    if vault::vault_path(&cfg).exists() { return Err("密码本已存在，请直接解锁".into()); }
     tauri::async_runtime::spawn_blocking(move || {
+        let _txn = vault::transaction();
+        if vault::vault_path(&cfg).exists() { return Err("密码本已存在，请直接解锁".into()); }
         let salt = vault::random_bytes(16);
         let key = vault::derive_key(&password, &salt, vault::ITERS);
         vault::save(&cfg, &key, &salt, &[])?;
@@ -4399,7 +4409,7 @@ fn vault_verify_password(cfg: &PathBuf, password: &str) -> Result<([u8; 32], Vec
             return Err(format!("错误次数过多，请 {secs} 秒后再试"));
         }
     }
-    let text = std::fs::read_to_string(vault::vault_path(cfg))
+    let text = vault::read_bounded(&vault::vault_path(cfg))
         .map_err(|_| "还没有密码本，请先设置主密码".to_string())?;
     match vault::decrypt_file(password, &text) {
         Ok((key, salt, entries)) => {
@@ -4426,6 +4436,7 @@ fn vault_verify_password(cfg: &PathBuf, password: &str) -> Result<([u8; 32], Vec
 async fn vault_unlock(state: State<'_, AppState>, password: String) -> Result<(), String> {
     let cfg = state.cfg_path().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _txn = vault::transaction();
         let (key, salt) = vault_verify_password(&cfg, &password)?;
         vault_sync_auto_key(&cfg, &key, &salt);
         Ok(())
@@ -4441,6 +4452,7 @@ async fn vault_set_lock_mins(state: State<'_, AppState>, mins: f64, password: Op
     if !mins.is_finite() || mins < 0.0 { return Err("自动锁定分钟不能为负数".into()); }
     let cfg = state.cfg_path().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _txn = vault::transaction();
         let write_mins = |cfg: &PathBuf| -> Result<(), String> {
             let text = config::read(cfg);
             let val = if mins == mins.trunc() { format!("{}", mins as i64) } else { format!("{mins}") };
@@ -4477,6 +4489,7 @@ async fn vault_set_lock_mins(state: State<'_, AppState>, mins: f64, password: Op
 
 #[tauri::command]
 fn vault_lock() {
+    let _txn = vault::transaction();
     // 手动锁定只清内存密钥/条目；自动锁定为 0（免密）时下次进密码区仍
     // 凭本机凭据自动打开（界面明示），改回 >0 才恢复输主密码
     if let Ok(mut st) = vault::state().lock() {
@@ -4487,6 +4500,7 @@ fn vault_lock() {
 
 #[tauri::command]
 fn vault_list(state: State<AppState>) -> Result<serde_json::Value, String> {
+    let _txn = vault::transaction();
     let cfg = state.cfg_path().clone();
     if !vault_check_lock(&cfg) { return Err("密码本已锁定".into()); }
     vault_touch();
@@ -4499,52 +4513,49 @@ fn vault_list(state: State<AppState>) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({ "items": items }))
 }
 
-fn vault_persist(cfg: &PathBuf) -> Result<(), String> {
-    let (key, entries) = {
-        let st = vault::state().lock().unwrap_or_else(|e| e.into_inner());
-        (st.key.ok_or("密码本已锁定")?, st.entries.clone())
-    };
+fn vault_persist(cfg: &PathBuf, entries: &[vault::VaultEntry]) -> Result<(), String> {
+    let key = vault::state().lock().unwrap_or_else(|e| e.into_inner())
+        .key.ok_or("密码本已锁定")?;
     let salt = vault::file_salt(cfg).ok_or("密码本文件不存在")?;
-    vault::save(cfg, &key, &salt, &entries)
+    vault::save(cfg, &key, &salt, entries)?;
+    let mut st = vault::state().lock().unwrap_or_else(|e| e.into_inner());
+    st.entries = entries.to_vec();
+    st.last_active_ms = vault::now_ms();
+    Ok(())
 }
 
 #[tauri::command]
 fn vault_save_entry(state: State<AppState>, entry: serde_json::Value) -> Result<String, String> {
+    let _txn = vault::transaction();
     let cfg = state.cfg_path().clone();
     if !vault_check_lock(&cfg) { return Err("密码本已锁定".into()); }
     let get = |k: &str| entry.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let mut id = get("id");
-    {
-        let mut st = vault::state().lock().unwrap_or_else(|e| e.into_inner());
-        if id.is_empty() {
-            id = format!("v{}", hex::encode(&vault::random_bytes(6)));
-            st.entries.insert(0, vault::VaultEntry {
-                id: id.clone(), name: get("name"), account: get("account"),
-                password: get("password"), note: get("note"), ts: vault::now_ms(),
-            });
-        } else if let Some(e) = st.entries.iter_mut().find(|e| e.id == id) {
-            e.name = get("name"); e.account = get("account");
-            let pw = get("password");
-            if !pw.is_empty() { e.password = pw; } // 编辑时密码留空=不改
-            e.note = get("note"); e.ts = vault::now_ms();
-        } else { return Err("条目不存在".into()); }
-    }
-    vault_persist(&cfg)?;
-    vault_touch();
+    let mut entries = vault::state().lock().unwrap_or_else(|e| e.into_inner()).entries.clone();
+    if id.is_empty() {
+        id = format!("v{}", hex::encode(&vault::random_bytes(6)));
+        entries.insert(0, vault::VaultEntry {
+            id: id.clone(), name: get("name"), account: get("account"),
+            password: get("password"), note: get("note"), ts: vault::now_ms(),
+        });
+    } else if let Some(e) = entries.iter_mut().find(|e| e.id == id) {
+        e.name = get("name"); e.account = get("account");
+        let pw = get("password");
+        if !pw.is_empty() { e.password = pw; }
+        e.note = get("note"); e.ts = vault::now_ms();
+    } else { return Err("条目不存在".into()); }
+    vault_persist(&cfg, &entries)?;
     Ok(id)
 }
 
 #[tauri::command]
 fn vault_delete(state: State<AppState>, id: String) -> Result<(), String> {
+    let _txn = vault::transaction();
     let cfg = state.cfg_path().clone();
     if !vault_check_lock(&cfg) { return Err("密码本已锁定".into()); }
-    {
-        let mut st = vault::state().lock().unwrap_or_else(|e| e.into_inner());
-        st.entries.retain(|e| e.id != id);
-    }
-    vault_persist(&cfg)?;
-    vault_touch();
-    Ok(())
+    let mut entries = vault::state().lock().unwrap_or_else(|e| e.into_inner()).entries.clone();
+    entries.retain(|e| e.id != id);
+    vault_persist(&cfg, &entries)
 }
 
 /// 复制账号/密码：服务端取明文进剪贴板，登记抑制防回流暂存箱，
@@ -4552,32 +4563,45 @@ fn vault_delete(state: State<AppState>, id: String) -> Result<(), String> {
 #[tauri::command]
 async fn vault_copy(state: State<'_, AppState>, id: String, field: String) -> Result<(), String> {
     let cfg = state.cfg_path().clone();
-    if !vault_check_lock(&cfg) { return Err("密码本已锁定".into()); }
-    let text = {
-        let st = vault::state().lock().unwrap_or_else(|e| e.into_inner());
-        let e = st.entries.iter().find(|e| e.id == id).ok_or("条目不存在")?;
-        if field == "account" { e.account.clone() } else { e.password.clone() }
-    };
-    if text.is_empty() { return Err("该字段为空".into()); }
-    stash::suppress_text(&text);
-    let secs = vault_cfg_num(&cfg, "vault_clip_secs", 20.0);
     tauri::async_runtime::spawn_blocking(move || {
-        let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
-        cb.set_text(text.clone()).map_err(|e| e.to_string())?;
-        if secs > 0.0 {
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs_f64(secs));
-                if let Ok(mut cb) = arboard::Clipboard::new() {
-                    if cb.get_text().map(|t| t == text).unwrap_or(false) {
-                        let _ = cb.set_text(String::new());
-                    }
-                }
-            });
+        let _txn = vault::transaction();
+        if !vault_check_lock(&cfg) { return Err("密码本已锁定".into()); }
+        let text = {
+            let st = vault::state().lock().unwrap_or_else(|e| e.into_inner());
+            let e = st.entries.iter().find(|e| e.id == id).ok_or("条目不存在")?;
+            if field == "account" { e.account.clone() } else if field == "password" {
+                e.password.clone()
+            } else { return Err("字段无效".into()); }
+        };
+        if text.is_empty() { return Err("该字段为空".into()); }
+        stash::suppress_text(&text);
+        let secs = vault_cfg_num(&cfg, "vault_clip_secs", 20.0).clamp(0.0, 86_400.0);
+        #[cfg(windows)]
+        {
+            let sequence = platform::copy_sensitive_text(&text)?;
+            if secs > 0.0 {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs_f64(secs));
+                    platform::clear_sensitive_if_sequence(sequence);
+                });
+            }
         }
+        #[cfg(not(windows))]
+        {
+            let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+            cb.set_text(text.clone()).map_err(|e| e.to_string())?;
+            if secs > 0.0 {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs_f64(secs));
+                    if let Ok(mut cb) = arboard::Clipboard::new() {
+                        if cb.get_text().map(|t| t == text).unwrap_or(false) { let _ = cb.set_text(String::new()); }
+                    }
+                });
+            }
+        }
+        vault_touch();
         Ok::<(), String>(())
-    }).await.map_err(|e| e.to_string())??;
-    vault_touch();
-    Ok(())
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -4585,7 +4609,8 @@ async fn vault_change_password(state: State<'_, AppState>, old_password: String,
     if new_password.chars().count() < 6 { return Err("新主密码至少 6 位".into()); }
     let cfg = state.cfg_path().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let text = std::fs::read_to_string(vault::vault_path(&cfg))
+        let _txn = vault::transaction();
+        let text = vault::read_bounded(&vault::vault_path(&cfg))
             .map_err(|_| "还没有密码本".to_string())?;
         let (_k, _s, entries) = vault::decrypt_file(&old_password, &text)
             .map_err(|_| "原主密码不对".to_string())?;
@@ -4604,8 +4629,11 @@ async fn vault_change_password(state: State<'_, AppState>, old_password: String,
 #[tauri::command]
 async fn vault_export(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
     let cfg = state.cfg_path().clone();
-    let text = std::fs::read_to_string(vault::vault_path(&cfg))
-        .map_err(|_| "还没有密码本".to_string())?;
+    let text = {
+        let _txn = vault::transaction();
+        vault::read_bounded(&vault::vault_path(&cfg))
+            .map_err(|_| "还没有密码本".to_string())?
+    };
     let app_c = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
         app_c.dialog().file().set_title("导出密码本加密备份")
@@ -4632,14 +4660,16 @@ async fn vault_import(app: AppHandle, state: State<'_, AppState>, password: Stri
     let Some(fp) = picked else { return Err("已取消".into()) };
     let path = fp.into_path().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
-        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let _txn = vault::transaction();
+        let text = vault::read_bounded(&path)?;
         let (key, salt, entries) = vault::decrypt_file(&password, &text)
             .map_err(|_| "备份的主密码不对，未导入".to_string())?;
         let dest = vault::vault_path(&cfg);
         if dest.exists() {
-            let _ = std::fs::copy(&dest, dest.with_extension("dat.bak"));
+            let previous = vault::read_bounded(&dest)?;
+            vault::write_private(&dest.with_extension("dat.bak"), previous.as_bytes())?;
         }
-        std::fs::write(&dest, &text).map_err(|e| e.to_string())?;
+        vault::write_private(&dest, text.as_bytes())?;
         vault_sync_auto_key(&cfg, &key, &salt);
         let mut st = vault::state().lock().unwrap_or_else(|e| e.into_inner());
         st.key = Some(key); st.entries = entries; st.fails = 0;
@@ -4738,7 +4768,7 @@ fn stash_set_paused_impl(app: &AppHandle, paused: bool) {
     let state = app.state::<AppState>();
     let text = config::read(state.cfg_path());
     let updated = config::ini_set(&text, "pet", "stash_paused", if paused { "1" } else { "0" });
-    let _ = config::write(state.cfg_path(), &updated);
+    if config::write(state.cfg_path(), &updated).is_err() { return; }
     apply_switches(&state, &updated);
     let payload = serde_json::json!({ "paused": paused });
     for label in ["pet", "panel", "stash"] {
@@ -6151,7 +6181,14 @@ pub fn run() {
             let text = config::read(&path);
             let accel = config::ini_get(&text, "pet", "hide_key")
                 .unwrap_or_else(|| "Ctrl+Alt+H".to_string());
+            let stash_dir_cfg = config::ini_get(&text, "pet", "stash_dir").unwrap_or_default();
+            stash::set_dir_override(if stash_dir_cfg.trim().is_empty() { None }
+                else { Some(PathBuf::from(stash_dir_cfg.trim())) });
             apply_switches(&state, &text);
+            if ini_bool(&text, "stash_enabled", true) {
+                let (text_max, image_max) = stash_limits_from_ini(&text);
+                stash::apply_limits(state.cfg_path(), text_max, image_max);
+            }
             register_hotkey_impl(&handle, Some(&state), &accel);
             if ini_bool(&text, "shot_enabled", false) {
                 let shot_accel = config::ini_get(&text, "pet", "shot_key")

@@ -8,6 +8,10 @@ import { SOCK_BOX, impactBucket, renderImpactLayerTo } from '../shared/sock_impa
 const BOX = SOCK_BOX;
 const spritePayloadCache = new Map();
 const uploadedImpactKeys = new Set();
+const encodedImpactSheets = new Map();
+export function cachedNativeImpactSheet(key) {
+  return encodedImpactSheets.get(key) || null;
+}
 
 function uint8ToBase64(bytes) {
   let bin = '';
@@ -34,8 +38,11 @@ export function buildNativeImpactSheet(scale, perfMode = false) {
   const steps = perfMode ? 18 : 28;
   const cellPx = Math.round(BOX * dpr);
   const key = `${kBucket.toFixed(2)}|${cellPx}|${steps}`;
-  if (uploadedImpactKeys.has(key)) {
+  if (uploadedImpactKeys.has(key) && encodedImpactSheets.has(key)) {
     return { key, sheet: null };
+  }
+  if (encodedImpactSheets.has(key)) {
+    return { key, sheet: encodedImpactSheets.get(key) };
   }
   const cols = 6;
   const rows = Math.ceil(steps / cols);
@@ -72,16 +79,14 @@ export function buildNativeImpactSheet(scale, perfMode = false) {
   if (comma < 0) return null;
   const imageBase64 = dataUrl.slice(comma + 1);
   if (!imageBase64) return null;
-  return {
-    key,
-    sheet: {
-      key,
-      cols,
-      frames: steps,
-      cellPx,
-      imageBase64,
-    },
-  };
+  const sheet = { key, cols, frames: steps, cellPx, imageBase64 };
+  if (encodedImpactSheets.size >= 4) {
+    const oldest = encodedImpactSheets.keys().next().value;
+    encodedImpactSheets.delete(oldest);
+    uploadedImpactKeys.delete(oldest);
+  }
+  encodedImpactSheets.set(key, sheet);
+  return { key, sheet };
 }
 
 export async function buildNativeSockPayload(skin, spriteOrUrls, scale, perfMode = false) {

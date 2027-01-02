@@ -7,6 +7,7 @@ import { esc } from './shared/modal.js';
 
 const root = document.getElementById('stash-root');
 let items = [];
+let listError = "";
 let tab = 'all';
 let vaultItems = null;
 let vaultState = 'unknown'; // unknown=未向 Rust 校验（显示加载中）/ locked / unlocked；不得把 unknown 当锁定渲染
@@ -120,7 +121,7 @@ function render() {
         ${[['all', '全部'], ['text', '文字'], ['image', '图片'], ['vault', '密码']].map(([k, n]) =>
           `<button role="tab" data-tab="${k}" class="${tab === k ? 'active' : ''}">${n}</button>`).join('')}
       </div>
-      <div class="list" id="list">${body}</div>
+      <div class="list" id="list">${tab !== 'vault' && listError ? `<div class="empty">${esc(listError)}</div>` : body}</div>
       <div class="foot"><span>${tab === 'vault' ? '复制后自动清剪贴板，不回流暂存箱' : '点击直接粘贴到光标处（可在管理页关闭）· 🔍 放大查看'}</span><span>↑↓ 选择 · Enter 复制</span></div>
       <div class="toast"></div>
     </div>${preview ? `
@@ -140,6 +141,7 @@ function render() {
 async function refresh() {
   const data = await bridge.stashList();
   items = (data && data.items) || [];
+  listError = (data && data.error) || "";
   if (preview && !items.some(i => i.id === preview.id)) preview = null;
   render();
 }

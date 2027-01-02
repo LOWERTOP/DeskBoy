@@ -224,6 +224,7 @@ pub fn bring_window_to_front(_hwnd: isize) {}
 pub fn bring_window_to_front_no_show(_hwnd: isize) {}
 pub fn register_pet_hwnd(_hwnd: isize) {}
 pub fn unregister_pet_hwnd(_hwnd: isize) {}
+pub fn native_sock_has_impact(_key: &str) -> bool { false }
 pub fn native_sock_available() -> bool { false }
 pub fn native_sock_stop(_gen: Option<u64>) {}
 pub fn native_sock_cache_impact(

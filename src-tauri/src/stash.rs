@@ -51,6 +51,124 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
 /// 用户自设存储位置（pet.ini stash_dir，stash15）；None = 默认 pet.ini 同目录 stash/。
 /// 密码本 vault.dat 不随此迁移，仍在 pet.ini 同目录。
 static DIR_OVERRIDE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+static DIR_LEASE: Mutex<Option<(PathBuf, std::fs::File)>> = Mutex::new(None);
+static DIR_SWITCH: Mutex<()> = Mutex::new(());
+pub(crate) fn directory_switch_lock() -> std::sync::MutexGuard<'static, ()> {
+    DIR_SWITCH.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn acquire_dir_lease(dir: &Path) -> Result<(PathBuf, std::fs::File), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let canonical = dir.canonicalize().map_err(|e| e.to_string())?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(windows)] {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Deny all sharing for the lifetime of the handle, released automatically on exit/crash.
+        opts.share_mode(0);
+    }
+    let file = opts.open(canonical.join(".dazhuang-stash.lock"))
+        .map_err(|e| format!("暂存目录正在被其他实例使用或不可写: {e}"))?;
+    #[cfg(unix)] {
+        use std::os::fd::AsRawFd;
+        extern "C" { fn flock(fd: i32, operation: i32) -> i32; }
+        if unsafe { flock(file.as_raw_fd(), 2 | 4) } != 0 {
+            return Err("暂存目录正在被其他实例使用".into());
+        }
+    }
+    Ok((canonical, file))
+}
+
+// Must be called while holding lock(). Never silently switch to a different folder
+// when a directory is busy: the UI must be able to show the error.
+fn leased_dir(cfg_path: &Path) -> Result<PathBuf, String> {
+    let dir = stash_dir(cfg_path);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let canonical = dir.canonicalize().map_err(|e| e.to_string())?;
+    let mut lease = DIR_LEASE.lock().unwrap_or_else(|e| e.into_inner());
+    if lease.as_ref().map(|(p, _)| p == &canonical).unwrap_or(false) { return Ok(canonical); }
+    *lease = Some(acquire_dir_lease(&canonical)?);
+    Ok(canonical)
+}
+
+fn valid_image_filename(name: &str) -> bool {
+    let stem = name.strip_suffix(".thumb.png").or_else(|| name.strip_suffix(".png"));
+    stem.and_then(|v| v.strip_prefix('i'))
+        .is_some_and(|id| id.len() == 16 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
+fn validate_index_names(index: &StashIndex) -> Result<(), String> {
+    for item in &index.items {
+        if item.kind != "image" { continue; }
+        for name in [&item.file, &item.thumb] {
+            if !valid_image_filename(name) {
+                return Err(format!("暂存图片路径无效: {}", item.id));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_index_files(dir: &Path, index: &StashIndex) -> Result<(), String> {
+    validate_index_names(index)?;
+    for item in &index.items {
+        if item.kind != "image" { continue; }
+        for name in [&item.file, &item.thumb] {
+            if !dir.join(name).is_file() {
+                return Err(format!("暂存图片文件缺失: {}，请先删除该条目再迁移", item.id));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn copy_new_or_identical(src: &Path, dst: &Path) -> Result<(), String> {
+    use std::io::{Read, Write};
+    if dst.exists() {
+        // A retry after interruption can reuse identical orphan files, but never overwrite an unrelated file.
+        let mut a = std::fs::File::open(src).map_err(|e| e.to_string())?;
+        let mut b = std::fs::File::open(dst).map_err(|e| e.to_string())?;
+        if a.metadata().map_err(|e| e.to_string())?.len() != b.metadata().map_err(|e| e.to_string())?.len() {
+            return Err("目标有不同的同名文件，拒绝覆盖".into());
+        }
+        let mut x = [0u8; 8192]; let mut y = [0u8; 8192];
+        loop {
+            let n = a.read(&mut x).map_err(|e| e.to_string())?;
+            b.read_exact(&mut y[..n]).map_err(|e| e.to_string())?;
+            if x[..n] != y[..n] { return Err("目标有不同的同名文件，拒绝覆盖".into()); }
+            if n == 0 { return Ok(()); }
+        }
+    }
+    let mut input = std::fs::File::open(src).map_err(|e| e.to_string())?;
+    // No final filename is published until the whole file has been copied and synced.
+    static COPY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temp = dst.with_extension(format!("migrate.{}.{}", std::process::id(),
+        COPY_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let result = (|| -> Result<(), String> {
+        let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)
+            .map_err(|e| e.to_string())?;
+        std::io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
+        output.flush().map_err(|e| e.to_string())?;
+        output.sync_all().map_err(|e| e.to_string())?;
+        drop(output);
+        // Hard-link publishes without overwriting even if a non-cooperating app creates dst.
+        if std::fs::hard_link(&temp, dst).is_err() {
+            // FAT/exFAT/remote volumes may not support hard links. create_new never overwrites.
+            let mut complete = std::fs::File::open(&temp).map_err(|e| e.to_string())?;
+            let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(dst)
+                .map_err(|e| e.to_string())?;
+            let copied = std::io::copy(&mut complete, &mut output).and_then(|_| output.sync_all());
+            drop(output);
+            if let Err(e) = copied {
+                let _ = std::fs::remove_file(dst);
+                return Err(e.to_string());
+            }
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&temp);
+    result
+}
 
 pub fn set_dir_override(dir: Option<PathBuf>) {
     let m = DIR_OVERRIDE.get_or_init(|| Mutex::new(None));
@@ -86,41 +204,59 @@ pub fn migrate_dir(
     cfg_path: &Path,
     target: Option<PathBuf>,
 ) -> Result<(PathBuf, String), String> {
+    let _switch = directory_switch_lock();
     let _g = lock();
-    let cur = stash_dir(cfg_path);
     let dest = target.clone().unwrap_or_else(|| default_stash_dir(cfg_path));
-    if dest == cur {
-        set_dir_override(target);
-        return Ok((dest, "存储位置未变化".into()));
-    }
-    std::fs::create_dir_all(&dest).map_err(|e| format!("无法创建目录 {}：{e}", dest.display()))?;
-    // 可写性探针：桌面等位置可能被安全软件拦，先确认能写再迁移/切换
-    let probe = dest.join(".dazhuang-write-probe");
-    std::fs::write(&probe, b"ok").map_err(|e| format!("目录不可写 {}：{e}", dest.display()))?;
-    let _ = std::fs::remove_file(&probe);
-    let note = if dest.join("index.json").is_file() {
-        "目标目录已有暂存数据，已切换到该目录（原目录文件保留）".to_string()
+    std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+    let dest = dest.canonicalize().map_err(|e| e.to_string())?;
+    // The current directory may be busy in another instance or damaged; that
+    // must not block switching away to a destination that already has data.
+    // Only the copy-out path needs the current directory's lease.
+    let cur_path = stash_dir(cfg_path);
+    let _ = std::fs::create_dir_all(&cur_path);
+    let cur_canon = cur_path.canonicalize().unwrap_or_else(|_| cur_path.clone());
+    let mut new_lease = None;
+    let note = if cur_canon == dest {
+        let _ = leased_dir(cfg_path)?;
+        "存储位置未变化".to_string()
     } else {
-        let mut copied = 0usize;
-        if cur.is_dir() {
-            let rd = std::fs::read_dir(&cur).map_err(|e| e.to_string())?;
-            for entry in rd.flatten() {
-                let p = entry.path();
-                if !p.is_file() {
-                    continue; // dragout/ 等子目录不迁
-                }
-                let name = entry.file_name();
-                std::fs::copy(&p, dest.join(&name))
-                    .map_err(|e| format!("迁移 {} 失败：{e}（未切换，原数据完好）", name.to_string_lossy()))?;
-                copied += 1;
-            }
-        }
-        if copied > 0 {
-            format!("现有条目已迁移到新位置（{copied} 个文件，原目录保留作备份）")
+        new_lease = Some(acquire_dir_lease(&dest)?);
+        if dest.join("index.json").exists() {
+            let text = std::fs::read_to_string(dest.join("index.json")).map_err(|e| e.to_string())?;
+            let index: StashIndex = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            validate_index_names(&index)?;
+            "目标已有暂存数据，原目录文件保留".to_string()
+        } else if leased_dir(cfg_path).is_err()
+            || load_index_checked(&cur_canon).is_err() {
+            // Current directory is busy in another instance or its index is
+            // unreadable: switching to a fresh empty directory is the UI
+            // recovery path. Original files are left untouched.
+            save_index(&dest, &StashIndex::default())?;
+            "原暂存目录不可用，已切换到空目录，原文件保留".to_string()
         } else {
-            "已切换到新位置，新入箱条目存到这里".to_string()
+            let cur = leased_dir(cfg_path)?;
+            let index = load_index_checked(&cur)?;
+            validate_index_files(&cur, &index)?;
+            for item in &index.items {
+                if item.kind == "image" {
+                    for name in [&item.file, &item.thumb] {
+                        copy_new_or_identical(&cur.join(name), &dest.join(name))?;
+                    }
+                }
+            }
+            validate_index_files(&dest, &index)?;
+            // Index is published last. A partial copy is not a valid destination.
+            save_index(&dest, &index)?;
+            "现有条目已迁移，原目录保留作备份".to_string()
         }
     };
+    let value = target.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let current = crate::config::read(cfg_path);
+    crate::config::write(cfg_path, &crate::config::ini_set(&current, "pet", "stash_dir", &value))?;
+    // Only after config succeeds publish the new in-memory location and lease.
+    if let Some(lease) = new_lease {
+        *DIR_LEASE.lock().unwrap_or_else(|e| e.into_inner()) = Some(lease);
+    }
     set_dir_override(target);
     Ok((dest, note))
 }
@@ -140,34 +276,43 @@ fn hash_bytes(parts: &[&[u8]]) -> String {
     hex::encode(h.finalize())
 }
 
-fn load_index(dir: &Path) -> StashIndex {
-    // 崩溃恢复：主索引缺失/损坏时依次回退 tmp、bak，整箱不消失
+fn load_index_checked(dir: &Path) -> Result<StashIndex, String> {
+    let mut present = false;
     for name in ["index.json", "index.json.tmp", "index.json.bak"] {
-        if let Ok(text) = std::fs::read_to_string(dir.join(name)) {
-            if let Ok(idx) = serde_json::from_str(&text) { return idx; }
+        let path = dir.join(name);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                present = true;
+                if let Ok(idx) = serde_json::from_str::<StashIndex>(&text) {
+                    // A single missing image file must not lock the whole stash:
+                    // text items stay usable and the broken entry can be deleted
+                    // from the UI. File existence is enforced only on migration.
+                    if validate_index_names(&idx).is_ok() { return Ok(idx); }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.to_string()),
         }
     }
-    StashIndex::default()
+    if present { return Err("暂存索引或图片损坏，未覆盖原文件".into()); }
+    Ok(StashIndex::default())
 }
 
 fn save_index(dir: &Path, idx: &StashIndex) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join("index.json.tmp");
-    let text = serde_json::to_string(idx).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    // 先把旧索引转 bak 再换新：任一步崩溃 load_index 都能回退，不丢整箱
-    let dst = dir.join("index.json");
-    let bak = dir.join("index.json.bak");
-    let _ = std::fs::remove_file(&bak);
-    let _ = std::fs::rename(&dst, &bak);
-    std::fs::rename(&tmp, &dst).map_err(|e| e.to_string())
+    let text = serde_json::to_vec(idx).map_err(|e| e.to_string())?;
+    crate::vault::write_private(&dir.join("index.json"), &text)?;
+    // Keep the backup at the committed generation, not a stale plaintext/history index.
+    // Never delete referenced image files if the backup cannot be committed.
+    crate::vault::write_private(&dir.join("index.json.bak"), &text)?;
+    let _ = std::fs::remove_file(dir.join("index.json.tmp"));
+    Ok(())
 }
 
 fn remove_item_files(dir: &Path, it: &StashItem) {
     for f in [&it.file, &it.thumb] {
         if !f.is_empty() {
             // 只删 stash 目录内纯文件名，防索引被篡改后误删外部文件
-            if Path::new(f).file_name().map(|n| n == f.as_str()).unwrap_or(false) {
+            if valid_image_filename(f) {
                 let _ = std::fs::remove_file(dir.join(f));
             }
         }
@@ -175,7 +320,8 @@ fn remove_item_files(dir: &Path, it: &StashItem) {
 }
 
 /// 淘汰：与 shared/stash_logic.js evictStashItems 同口径。
-fn evict(dir: &Path, idx: &mut StashIndex, text_max: u64, image_max: u64) {
+fn evict(idx: &mut StashIndex, text_max: u64, image_max: u64) -> Vec<StashItem> {
+    let mut removed = Vec::new();
     let (mut nt, mut ni) = (0u64, 0u64);
     let mut keep = Vec::with_capacity(idx.items.len());
     for it in idx.items.drain(..) {
@@ -193,10 +339,22 @@ fn evict(dir: &Path, idx: &mut StashIndex, text_max: u64, image_max: u64) {
         if count <= max {
             keep.push(it);
         } else {
-            remove_item_files(dir, &it);
+            removed.push(it);
         }
     }
     idx.items = keep;
+    removed
+}
+
+fn commit_removed(dir: &Path, idx: &StashIndex, removed: &[StashItem]) -> Result<(), String> {
+    save_index(dir, idx)?;
+    for item in removed {
+        if !idx.items.iter().any(|kept| kept.file == item.file && !item.file.is_empty()
+            || kept.thumb == item.thumb && !item.thumb.is_empty()) {
+            remove_item_files(dir, item);
+        }
+    }
+    Ok(())
 }
 
 pub enum AddResult {
@@ -222,14 +380,18 @@ pub fn suppress_text(text: &str) {
     let m = SUPPRESS.get_or_init(|| Mutex::new(Vec::new()));
     if let Ok(mut v) = m.lock() {
         let now = now_ms();
-        v.retain(|(_, t)| now - t < 600_000);
+        v.retain(|(_, t)| now - t < 600_000 && now >= *t);
         v.push((hash, now));
     }
 }
 pub fn is_suppressed(text: &str) -> bool {
     let hash = hash_bytes(&[b"text:", text.trim().as_bytes()]);
     let m = SUPPRESS.get_or_init(|| Mutex::new(Vec::new()));
-    m.lock().map(|v| v.iter().any(|(h, _)| h == &hash)).unwrap_or(false)
+    m.lock().map(|mut v| {
+        let now = now_ms();
+        v.retain(|(_, t)| now >= *t && now - t < 600_000);
+        v.iter().any(|(h, _)| h == &hash)
+    }).unwrap_or(false)
 }
 
 pub fn add_text(
@@ -239,6 +401,7 @@ pub fn add_text(
     text_max: u64,
     image_max: u64,
 ) -> Result<AddResult, String> {
+    if source == "clipboard" && is_suppressed(raw) { return Ok(AddResult::Existing); }
     let text: String = raw.trim().chars().take(TEXT_LEN_CAP).collect();
     if text.is_empty() {
         return Ok(AddResult::Existing);
@@ -248,8 +411,8 @@ pub fn add_text(
         return Ok(AddResult::Existing);
     }
     let _g = lock();
-    let dir = stash_dir(cfg_path);
-    let mut idx = load_index(&dir);
+    let dir = leased_dir(cfg_path)?;
+    let mut idx = load_index_checked(&dir)?;
     if touch_existing(&mut idx, &hash) {
         save_index(&dir, &idx)?;
         return Ok(AddResult::Existing);
@@ -269,8 +432,8 @@ pub fn add_text(
         thumb: String::new(),
     };
     idx.items.insert(0, item.clone());
-    evict(&dir, &mut idx, text_max, image_max);
-    save_index(&dir, &idx)?;
+    let removed = evict(&mut idx, text_max, image_max);
+    commit_removed(&dir, &idx, &removed)?;
     Ok(AddResult::New(item))
 }
 
@@ -314,8 +477,8 @@ pub fn add_image_rgba(
     }
     let hash = hash_bytes(&[b"image:", &w.to_le_bytes(), &h.to_le_bytes(), rgba]);
     let _g = lock();
-    let dir = stash_dir(cfg_path);
-    let mut idx = load_index(&dir);
+    let dir = leased_dir(cfg_path)?;
+    let mut idx = load_index_checked(&dir)?;
     if touch_existing(&mut idx, &hash) {
         save_index(&dir, &idx)?;
         return Ok(AddResult::Existing);
@@ -344,8 +507,8 @@ pub fn add_image_rgba(
         thumb,
     };
     idx.items.insert(0, item.clone());
-    evict(&dir, &mut idx, text_max, image_max);
-    save_index(&dir, &idx)?;
+    let removed = evict(&mut idx, text_max, image_max);
+    commit_removed(&dir, &idx, &removed)?;
     Ok(AddResult::New(item))
 }
 
@@ -403,8 +566,14 @@ pub(crate) fn b64_encode(data: &[u8]) -> String {
 /// 列表：图片只带缩略图 data URL（原图不进内存/不进 IPC），文字带全文。
 pub fn list_json(cfg_path: &Path) -> serde_json::Value {
     let _g = lock();
-    let dir = stash_dir(cfg_path);
-    let idx = load_index(&dir);
+    let dir = match leased_dir(cfg_path) {
+        Ok(d) => d,
+        Err(err) => return serde_json::json!({"items": [], "dir": stash_dir(cfg_path), "error": err}),
+    };
+    let idx = match load_index_checked(&dir) {
+        Ok(index) => index,
+        Err(err) => return serde_json::json!({"items": [], "dir": dir, "error": err}),
+    };
     let items: Vec<serde_json::Value> = idx
         .items
         .iter()
@@ -426,23 +595,22 @@ pub fn list_json(cfg_path: &Path) -> serde_json::Value {
     serde_json::json!({ "items": items, "dir": dir.to_string_lossy() })
 }
 
-pub fn get_item(cfg_path: &Path, id: &str) -> Option<StashItem> {
-    let _g = lock();
-    load_index(&stash_dir(cfg_path))
-        .items
-        .into_iter()
-        .find(|it| it.id == id)
+fn get_item(dir: &Path, id: &str) -> Result<StashItem, String> {
+    load_index_checked(dir)?.items.into_iter().find(|it| it.id == id)
+        .ok_or_else(|| "条目不存在".to_string())
 }
 
 /// 抽屉内放大预览（stash22）：按 id 读原图 PNG 转 data URL。
 /// 只读单张、设上限防超大图把 IPC/内存撑爆；列表仍只带缩略图。
 pub fn image_data_url(cfg_path: &Path, id: &str) -> Result<String, String> {
     const CAP: u64 = 32 * 1024 * 1024;
-    let it = get_item(cfg_path, id).ok_or_else(|| "条目不存在".to_string())?;
+    let _g = lock();
+    let dir = leased_dir(cfg_path)?;
+    let it = get_item(&dir, id)?;
     if it.kind != "image" || it.file.is_empty() {
         return Err("不是图片条目".into());
     }
-    let path = stash_dir(cfg_path).join(&it.file);
+    let path = dir.join(&it.file);
     let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
     if meta.len() > CAP {
         return Err("图片太大，无法预览".into());
@@ -452,29 +620,40 @@ pub fn image_data_url(cfg_path: &Path, id: &str) -> Result<String, String> {
 }
 
 /// 复制回剪贴板。自己复制回触发的监听靠哈希去重，不会重复入箱/弹提示。
-pub fn copy_item(cfg_path: &Path, id: &str) -> Result<(), String> {
-    let it = get_item(cfg_path, id).ok_or_else(|| "条目不存在".to_string())?;
+pub fn copy_item(cfg_path: &Path, id: &str) -> Result<Option<u32>, String> {
+    let _g = lock();
+    let dir = leased_dir(cfg_path)?;
+    let it = get_item(&dir, id)?;
     let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
     if it.kind == "text" {
-        cb.set_text(it.text).map_err(|e| e.to_string())
+        cb.set_text(it.text.clone()).map_err(|e| e.to_string())?;
+        #[cfg(windows)] {
+            let sequence = crate::platform::clipboard_sequence();
+            let same = cb.get_text().map(|text| text == it.text).unwrap_or(false);
+            return Ok((same && sequence != 0 && sequence == crate::platform::clipboard_sequence()).then_some(sequence));
+        }
     } else {
-        let dir = stash_dir(cfg_path);
         let img = image::open(dir.join(&it.file)).map_err(|e| e.to_string())?;
         let rgba = img.to_rgba8();
         let (w, h) = rgba.dimensions();
-        cb.set_image(arboard::ImageData {
-            width: w as usize,
-            height: h as usize,
-            bytes: rgba.into_raw().into(),
-        })
-        .map_err(|e| e.to_string())
+        let bytes = rgba.into_raw();
+        cb.set_image(arboard::ImageData { width: w as usize, height: h as usize,
+            bytes: std::borrow::Cow::Borrowed(&bytes) }).map_err(|e| e.to_string())?;
+        #[cfg(windows)] {
+            let sequence = crate::platform::clipboard_sequence();
+            let same = cb.get_image().map(|img| img.width == w as usize && img.height == h as usize
+                && img.bytes.as_ref() == bytes.as_slice()).unwrap_or(false);
+            return Ok((same && sequence != 0 && sequence == crate::platform::clipboard_sequence()).then_some(sequence));
+        }
     }
+    #[allow(unreachable_code)]
+    Ok(None)
 }
 
 pub fn set_pinned(cfg_path: &Path, id: &str, pinned: bool) -> Result<(), String> {
     let _g = lock();
-    let dir = stash_dir(cfg_path);
-    let mut idx = load_index(&dir);
+    let dir = leased_dir(cfg_path)?;
+    let mut idx = load_index_checked(&dir)?;
     if let Some(it) = idx.items.iter_mut().find(|it| it.id == id) {
         it.pinned = pinned;
     }
@@ -483,39 +662,39 @@ pub fn set_pinned(cfg_path: &Path, id: &str, pinned: bool) -> Result<(), String>
 
 pub fn delete_item(cfg_path: &Path, id: &str) -> Result<(), String> {
     let _g = lock();
-    let dir = stash_dir(cfg_path);
-    let mut idx = load_index(&dir);
+    let dir = leased_dir(cfg_path)?;
+    let mut idx = load_index_checked(&dir)?;
     if let Some(pos) = idx.items.iter().position(|it| it.id == id) {
         let it = idx.items.remove(pos);
-        remove_item_files(&dir, &it);
-    }
-    save_index(&dir, &idx)
+        commit_removed(&dir, &idx, &[it])
+    } else { Ok(()) }
 }
 
 /// 清空（keep_pinned=true 时保留置顶）。
 pub fn clear(cfg_path: &Path, keep_pinned: bool) -> Result<(), String> {
     let _g = lock();
-    let dir = stash_dir(cfg_path);
-    let mut idx = load_index(&dir);
+    let dir = leased_dir(cfg_path)?;
+    let mut idx = load_index_checked(&dir)?;
     let mut keep = Vec::new();
+    let mut removed = Vec::new();
     for it in idx.items.drain(..) {
         if keep_pinned && it.pinned {
             keep.push(it);
         } else {
-            remove_item_files(&dir, &it);
+            removed.push(it);
         }
     }
     idx.items = keep;
-    save_index(&dir, &idx)
+    if removed.is_empty() { Ok(()) } else { commit_removed(&dir, &idx, &removed) }
 }
 
 /// 上限变更后立即按新上限淘汰（面板改小上限时调用）。
 pub fn apply_limits(cfg_path: &Path, text_max: u64, image_max: u64) {
     let _g = lock();
-    let dir = stash_dir(cfg_path);
-    let mut idx = load_index(&dir);
-    evict(&dir, &mut idx, text_max, image_max);
-    let _ = save_index(&dir, &idx);
+    let Ok(dir) = leased_dir(cfg_path) else { return; };
+    let Ok(mut idx) = load_index_checked(&dir) else { return; };
+    let removed = evict(&mut idx, text_max, image_max);
+    if !removed.is_empty() { let _ = commit_removed(&dir, &idx, &removed); }
 }
 
 /// 拖出文件清单（stash9）：图片给 stash 目录内原文件真实路径；文字拼一个临时 txt
@@ -523,8 +702,8 @@ pub fn apply_limits(cfg_path: &Path, text_max: u64, image_max: u64) {
 /// 只读条目、不删除不改索引；id 不存在/文件缺失的跳过，全空报错。
 pub fn drag_out_files(cfg_path: &Path, ids: &[String]) -> Result<Vec<PathBuf>, String> {
     let _g = lock();
-    let dir = stash_dir(cfg_path);
-    let idx = load_index(&dir);
+    let dir = leased_dir(cfg_path)?;
+    let idx = load_index_checked(&dir)?;
     let mut files: Vec<PathBuf> = Vec::new();
     let mut texts: Vec<String> = Vec::new();
     for id in ids {
@@ -565,4 +744,59 @@ pub fn drag_out_files(cfg_path: &Path, ids: &[String]) -> Result<Vec<PathBuf>, S
         .map(|p| std::path::absolute(&p).unwrap_or(p))
         .collect();
     Ok(files)
+}
+
+
+#[cfg(test)]
+mod audit_regression {
+    use super::*;
+    #[test]
+    fn expired_suppression_and_recoverable_index() {
+        let dummy = "test-only-never-a-real-password";
+        SUPPRESS.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap()
+            .push((hash_bytes(&[b"text:", dummy.as_bytes()]), now_ms() - 600_001));
+        assert!(!is_suppressed(dummy));
+        suppress_text(dummy);
+        assert!(is_suppressed(dummy));
+
+        let dir = std::env::temp_dir().join(format!("deskboy-audit-index-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = StashIndex::default();
+        save_index(&dir, &empty).unwrap();
+        assert!(load_index_checked(&dir).unwrap().items.is_empty());
+        std::fs::write(dir.join("index.json"), b"broken").unwrap();
+        assert!(load_index_checked(&dir).unwrap().items.is_empty());
+        std::fs::write(dir.join("index.json.bak"), b"broken").unwrap();
+        assert!(load_index_checked(&dir).is_err());
+        // One missing image file must not lock text items out of the stash.
+        let mut idx = StashIndex::default();
+        idx.items.push(serde_json::from_value(serde_json::json!({
+            "id": "t1", "kind": "text", "hash": "h1", "ts": 1, "text": "keep me"
+        })).unwrap());
+        idx.items.push(serde_json::from_value(serde_json::json!({
+            "id": "i1", "kind": "image", "hash": "h2", "ts": 2,
+            "file": "i0123456789abcdef.png",
+            "thumb": "i0123456789abcdef.thumb.png"
+        })).unwrap());
+        save_index(&dir, &idx).unwrap();
+        let loaded = load_index_checked(&dir).unwrap();
+        assert_eq!(loaded.items.len(), 2);
+        assert!(validate_index_files(&dir, &loaded).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_refuses_unrelated_names_and_incomplete_images() {
+        let dir = std::env::temp_dir().join(format!("deskboy-audit-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a");
+        let b = dir.join("b");
+        std::fs::write(&a, "wanted").unwrap();
+        std::fs::write(&b, "unrelated").unwrap();
+        assert!(copy_new_or_identical(&a, &b).is_err());
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "unrelated");
+        assert!(!valid_image_filename("../unrelated.png"));
+        assert!(valid_image_filename("i0123456789abcdef.thumb.png"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

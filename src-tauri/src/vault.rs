@@ -14,6 +14,29 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 pub const ITERS: u32 = 600_000;
+const MAX_VAULT_BYTES: u64 = 32 * 1024 * 1024;
+static VAULT_TXN: Mutex<()> = Mutex::new(());
+pub fn transaction() -> std::sync::MutexGuard<'static, ()> {
+    VAULT_TXN.lock().unwrap_or_else(|e| e.into_inner())
+}
+pub fn read_bounded(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut text = String::new();
+    file.take(MAX_VAULT_BYTES + 1).read_to_string(&mut text).map_err(|e| e.to_string())?;
+    if text.len() as u64 > MAX_VAULT_BYTES { return Err("密码本文件过大".into()); }
+    Ok(text)
+}
+fn validate_file(f: &VaultFile) -> Result<(), String> {
+    // v1 shipped with a fixed KDF. Reject unsupported parameters instead of silently
+    // re-saving with a different header and a key derived from the old parameters.
+    if f.v != 1 || f.iters != ITERS { return Err("密码本版本或 KDF 参数不支持".into()); }
+    if f.salt.len() != 32 || f.nonce.len() != 24 || f.tag.len() != 64
+        || f.ct.len() as u64 > MAX_VAULT_BYTES || f.ct.len() % 2 != 0 {
+        return Err("密码本参数无效".into());
+    }
+    Ok(())
+}
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct VaultEntry {
@@ -219,9 +242,7 @@ pub fn encrypt_entries(
 /// 用派生密钥直接解密（免密自动解锁走这条；tag 不符即拒绝，不回明文）
 pub fn decrypt_with_key(key: &[u8; 32], text: &str) -> Result<(Vec<u8>, Vec<VaultEntry>), String> {
     let f: VaultFile = serde_json::from_str(text).map_err(|_| "密码本文件损坏或不是备份文件".to_string())?;
-    if f.v != 1 {
-        return Err("密码本版本不支持".into());
-    }
+    validate_file(&f)?;
     let salt = hex::decode(&f.salt).map_err(|_| "文件损坏".to_string())?;
     let nonce_v = hex::decode(&f.nonce).map_err(|_| "文件损坏".to_string())?;
     let nonce: [u8; 12] = nonce_v.try_into().map_err(|_| "文件损坏".to_string())?;
@@ -239,9 +260,7 @@ pub fn decrypt_with_key(key: &[u8; 32], text: &str) -> Result<(Vec<u8>, Vec<Vaul
 
 pub fn decrypt_file(password: &str, text: &str) -> Result<([u8; 32], Vec<u8>, Vec<VaultEntry>), String> {
     let f: VaultFile = serde_json::from_str(text).map_err(|_| "密码本文件损坏或不是备份文件".to_string())?;
-    if f.v != 1 {
-        return Err("密码本版本不支持".into());
-    }
+    validate_file(&f)?;
     let salt = hex::decode(&f.salt).map_err(|_| "文件损坏".to_string())?;
     let key = derive_key(password, &salt, f.iters);
     let (salt, entries) = decrypt_with_key(&key, text)?;
@@ -250,18 +269,12 @@ pub fn decrypt_file(password: &str, text: &str) -> Result<([u8; 32], Vec<u8>, Ve
 
 pub fn save(cfg_path: &Path, key: &[u8; 32], salt: &[u8], entries: &[VaultEntry]) -> Result<(), String> {
     let text = encrypt_entries(key, salt, entries)?;
-    let path = vault_path(cfg_path);
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = path.with_extension("dat.tmp");
-    std::fs::write(&tmp, &text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    write_private(&vault_path(cfg_path), text.as_bytes())
 }
 
 /// 当前盐：从文件读（改密/保存时用）；无文件返回 None
 pub fn file_salt(cfg_path: &Path) -> Option<Vec<u8>> {
-    let text = std::fs::read_to_string(vault_path(cfg_path)).ok()?;
+    let text = read_bounded(&vault_path(cfg_path)).ok()?;
     let f: VaultFile = serde_json::from_str(&text).ok()?;
     hex::decode(&f.salt).ok()
 }
@@ -295,18 +308,27 @@ pub fn auto_key_exists(cfg_path: &Path) -> bool {
     auto_key_path(cfg_path).exists()
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    if let Some(dir) = path.parent() { std::fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
+    let tmp = path.with_extension(format!("tmp.{}.{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    let result = (|| -> Result<(), String> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)] {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
+        file.write_all(bytes).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(&tmp); }
+    result
 }
 
 /// Windows：DPAPI 绑定当前登录账户加密（UI_FORBIDDEN 不弹窗，带应用 entropy，
@@ -471,6 +493,17 @@ mod tests {
     use super::*;
     fn entry() -> Vec<VaultEntry> {
         vec![VaultEntry { id: "v1".into(), name: "邮箱".into(), account: "a@b.c".into(), password: "s3cret!密码".into(), note: "n".into(), ts: 1 }]
+    }
+    #[test]
+    fn reject_unbounded_or_incompatible_kdf() {
+        let text = serde_json::json!({"v":1,"iters":4294967295u64,
+            "salt":"00".repeat(16),"nonce":"00".repeat(12),
+            "ct":"00","tag":"00".repeat(32)}).to_string();
+        assert!(decrypt_file("dummy", &text).err().unwrap().contains("KDF"));
+        let mut parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        parsed["iters"] = serde_json::json!(ITERS);
+        parsed["salt"] = serde_json::json!("00");
+        assert!(decrypt_file("dummy", &parsed.to_string()).err().unwrap().contains("参数"));
     }
     #[test]
     fn roundtrip_and_wrong_password() {

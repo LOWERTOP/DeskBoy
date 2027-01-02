@@ -162,6 +162,12 @@ extern "system" {
     fn RemoveClipboardFormatListener(hwnd: isize) -> i32;
     fn IsClipboardFormatAvailable(format: u32) -> i32;
     fn RegisterClipboardFormatW(name: *const u16) -> u32;
+    fn OpenClipboard(hwnd: isize) -> i32;
+    fn CloseClipboard() -> i32;
+    fn EmptyClipboard() -> i32;
+    fn SetClipboardData(format: u32, memory: isize) -> isize;
+    fn GetClipboardSequenceNumber() -> u32;
+    fn ShowWindowAsync(hwnd: isize, cmd_show: i32) -> i32;
     fn GetDC(hwnd: isize) -> isize;
     fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
     fn GetIconInfo(h_icon: isize, info: *mut IconInfo) -> i32;
@@ -208,6 +214,10 @@ extern "system" {
     fn GetModuleHandleW(name: *const u16) -> isize;
     fn GetCurrentProcessId() -> u32;
     fn GetCurrentThreadId() -> u32;
+    fn GlobalAlloc(flags: u32, bytes: usize) -> isize;
+    fn GlobalLock(memory: isize) -> *mut std::ffi::c_void;
+    fn GlobalUnlock(memory: isize) -> i32;
+    fn GlobalFree(memory: isize) -> isize;
 }
 
 #[link(name = "gdi32")]
@@ -1524,6 +1534,7 @@ fn is_pet_overlay_hwnd(hwnd: isize) -> bool {
         && (is_pet_hwnd(hwnd)
             || hwnd == FX_HWND.load(Ordering::Relaxed)
             || hwnd == SOCK_HWND.load(Ordering::Relaxed)
+            || hwnd == NATIVE_SOCK_HWND.load(Ordering::Relaxed)
             || hwnd == SHOT_HWND.load(Ordering::Relaxed))
 }
 
@@ -1638,6 +1649,7 @@ pub fn foreground_is_transient() -> bool {
 fn relift_pet_overlays() {
     for overlay in [
         SOCK_HWND.load(Ordering::Relaxed),
+        NATIVE_SOCK_HWND.load(Ordering::Relaxed),
         FX_HWND.load(Ordering::Relaxed),
     ] {
         if overlay != 0
@@ -2600,6 +2612,96 @@ fn sensitive_clip_formats() -> &'static [u32] {
     FMTS.get_or_init(|| register_clip_formats(&["ExcludeClipboardContentFromMonitorProcessing"]))
 }
 
+pub fn clipboard_sequence() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+/// Own the clipboard with a real hidden HWND; OpenClipboard(NULL) followed by
+/// EmptyClipboard leaves no owner and SetClipboardData can fail.
+fn with_clipboard<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    unsafe {
+        let class = wide("STATIC");
+        let hwnd = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), 0,
+            0, 0, 0, 0, -3, 0, GetModuleHandleW(std::ptr::null()), std::ptr::null());
+        if hwnd == 0 { return Err("无法创建剪贴板所有者".into()); }
+        let mut opened = false;
+        for _ in 0..20 {
+            if OpenClipboard(hwnd) != 0 { opened = true; break; }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        if !opened {
+            DestroyWindow(hwnd);
+            return Err("剪贴板正忙，请重试".into());
+        }
+        let result = f();
+        CloseClipboard();
+        DestroyWindow(hwnd);
+        result
+    }
+}
+
+unsafe fn put_clipboard_bytes(format: u32, bytes: &[u8]) -> Result<(), String> {
+    // GMEM_MOVEABLE; SetClipboardData owns the allocation only on success.
+    let h = GlobalAlloc(0x0002, bytes.len().max(1));
+    if h == 0 { return Err("剪贴板内存分配失败".into()); }
+    let ptr = GlobalLock(h) as *mut u8;
+    if ptr.is_null() { GlobalFree(h); return Err("剪贴板内存锁定失败".into()); }
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+    GlobalUnlock(h);
+    if SetClipboardData(format, h) == 0 {
+        GlobalFree(h);
+        return Err("写入剪贴板失败".into());
+    }
+    Ok(())
+}
+
+/// Publish exclusion formats *before* writing the secret and release the
+/// clipboard only when all formats are present. Never fall back to plain text.
+pub fn copy_sensitive_text(text: &str) -> Result<u32, String> {
+    if text.contains('\0') { return Err("密码包含不支持的空字符".into()); }
+    let mut utf16: Vec<u8> = text.encode_utf16().chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes).collect();
+    let result = with_clipboard(|| unsafe {
+        let names = ["ExcludeClipboardContentFromMonitorProcessing",
+            "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"];
+        let formats: Vec<u32> = names.iter().map(|name|
+            RegisterClipboardFormatW(wide(name).as_ptr())).collect();
+        if formats.contains(&0) { return Err("无法设置敏感剪贴板格式".into()); }
+        if EmptyClipboard() == 0 { return Err("无法清空剪贴板".into()); }
+        let write = (|| {
+            for format in formats { put_clipboard_bytes(format, &0u32.to_le_bytes())?; }
+            put_clipboard_bytes(CF_UNICODETEXT, &utf16)
+        })();
+        if write.is_err() { EmptyClipboard(); }
+        write
+    });
+    utf16.fill(0);
+    // The sequence number only reaches its final value once the clipboard is
+    // closed; sampling it while still open would make the auto-clear timer
+    // compare against a stale value and never fire.
+    result.map(|()| clipboard_sequence())
+}
+
+pub fn clear_sensitive_if_sequence(sequence: u32) {
+    let _ = with_clipboard(|| unsafe {
+        if clipboard_sequence() == sequence && sensitive_clip_formats().iter()
+            .any(|&format| IsClipboardFormatAvailable(format) != 0) {
+            EmptyClipboard();
+        }
+        Ok(())
+    });
+}
+
+// Format checks must bracket the read: another process may publish a sensitive
+// clipboard between the first check and arboard opening it.
+fn read_monitor_text(cb: &mut arboard::Clipboard) -> Option<(u32, String)> {
+    let sequence = clipboard_sequence();
+    if sequence == 0 || should_skip_clipboard_read() { return None; }
+    let text = cb.get_text().map(|t| t.trim().to_string()).unwrap_or_default();
+    if clipboard_sequence() != sequence || should_skip_clipboard_read() { return None; }
+    Some((sequence, text))
+}
+
 fn should_skip_clipboard_read() -> bool {
     unsafe {
         if IsClipboardFormatAvailable(CF_HDROP) != 0 {
@@ -2694,8 +2796,8 @@ pub fn start_clipboard_listener(app: AppHandle) {
         let mut last = if CLIP_ENABLED.load(Ordering::SeqCst) && !should_skip_clipboard_read() {
             cb = arboard::Clipboard::new().ok();
             cb.as_mut()
-                .and_then(|c| c.get_text().ok())
-                .map(|t| t.trim().to_string())
+                .and_then(read_monitor_text)
+                .map(|(_, t)| t)
                 .unwrap_or_default()
         } else {
             String::new()
@@ -2719,8 +2821,8 @@ pub fn start_clipboard_listener(app: AppHandle) {
                     }
                     last = cb
                         .as_mut()
-                        .and_then(|c| c.get_text().ok())
-                        .map(|t| t.trim().to_string())
+                        .and_then(read_monitor_text)
+                        .map(|(_, t)| t)
                         .unwrap_or_default();
                 }
                 ClipCmd::Update(mut seq) => {
@@ -2756,7 +2858,7 @@ pub fn start_clipboard_listener(app: AppHandle) {
                         cb = arboard::Clipboard::new().ok();
                     }
                     if let Some(c) = cb.as_mut() {
-                        let text = c.get_text().map(|t| t.trim().to_string()).unwrap_or_default();
+                        let Some((read_seq, text)) = read_monitor_text(c) else { last.clear(); continue; };
                         if !text.is_empty() {
                             if text != last {
                                 last = text.clone();
@@ -2780,12 +2882,14 @@ pub fn start_clipboard_listener(app: AppHandle) {
                                 }
                             }
                         } else {
+                            last.clear();
                             // 文字为空才看图片（Word 等图文混排不误存图片）
                             let st = app.state::<crate::AppState>();
                             if st.stash_on.load(Ordering::Relaxed)
                                 && st.stash_image_on.load(Ordering::Relaxed)
                             {
                                 if let Ok(img) = c.get_image() {
+                                    if clipboard_sequence() != read_seq || should_skip_clipboard_read() { continue; }
                                     crate::stash_clipboard_image(
                                         &app,
                                         st.cfg_path(),
@@ -3195,12 +3299,13 @@ pub fn capture_screen() -> Option<ScreenShot> {    unsafe {
             },
             colors: [0; 3],
         };
-        let lines = if ok != 0 {
+        // GetDIBits requires the bitmap not to be selected into a DC.
+        let restored = if old != 0 && old != -1 { SelectObject(mem, old) } else { 0 };
+        let lines = if ok != 0 && restored != 0 && restored != -1 {
             GetDIBits(mem, bmp, 0, h as u32, out[54..].as_mut_ptr(), &mut bi, DIB_RGB_COLORS)
         } else {
             0
         };
-        SelectObject(mem, old);
         DeleteObject(bmp);
         DeleteDC(mem);
         ReleaseDC(0, hdc);
@@ -3473,6 +3578,8 @@ const NATIVE_SOCK_FX_DUR: f64 = 1.15;
 const NATIVE_SOCK_SHAKE_DUR: f64 = 0.30;
 
 static NATIVE_SOCK_GEN: AtomicU64 = AtomicU64::new(0);
+static NATIVE_SOCK_HWND: AtomicIsize = AtomicIsize::new(0);
+static NATIVE_SOCK_OWNER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static NATIVE_SOCK_CLASS_REG: OnceLock<std::sync::Mutex<bool>> = OnceLock::new();
 static NATIVE_IMPACT_CACHE: OnceLock<std::sync::Mutex<Option<BakedImpactSet>>> = OnceLock::new();
 
@@ -3487,14 +3594,11 @@ pub fn native_sock_available() -> bool {
 }
 
 pub fn native_sock_stop(gen: Option<u64>) {
-    match gen {
-        Some(g) => {
-            let _ = NATIVE_SOCK_GEN.compare_exchange(g, 0, Ordering::SeqCst, Ordering::SeqCst);
-        }
-        None => {
-            NATIVE_SOCK_GEN.store(0, Ordering::SeqCst);
-        }
-    }
+    let _guard = NATIVE_SOCK_OWNER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if gen.is_some() && gen != Some(NATIVE_SOCK_GEN.load(Ordering::SeqCst)) { return; }
+    NATIVE_SOCK_GEN.store(0, Ordering::SeqCst);
+    let hwnd = NATIVE_SOCK_HWND.swap(0, Ordering::SeqCst);
+    if hwnd != 0 { unsafe { ShowWindowAsync(hwnd, 0); } }
 }
 
 fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
@@ -3678,6 +3782,10 @@ pub fn native_sock_cache_impact(
     true
 }
 
+pub fn native_sock_has_impact(key: &str) -> bool {
+    get_cached_impact_frames(Some(key)).is_some()
+}
+
 fn get_cached_impact_frames(key: Option<&str>) -> Option<(i32, std::sync::Arc<Vec<Vec<u8>>>)> {
     let k = key?;
     let cache = NATIVE_IMPACT_CACHE.get_or_init(|| std::sync::Mutex::new(None));
@@ -3730,7 +3838,10 @@ pub fn native_sock_start(
     }
     let sprite_bgra = rgba_to_premul_bgra(&sprite_rgba);
 
-    NATIVE_SOCK_GEN.store(gen, Ordering::SeqCst);
+    {
+        let _guard = NATIVE_SOCK_OWNER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        NATIVE_SOCK_GEN.store(gen, Ordering::SeqCst);
+    }
     let dur = fly_dur.clamp(0.15, 10.0);
     let mscale = if mon_scale.is_finite() && mon_scale > 0.25 {
         mon_scale
@@ -3742,10 +3853,10 @@ pub fn native_sock_start(
 
     std::thread::spawn(move || unsafe {
         let reset_gen = || {
+            let _guard = NATIVE_SOCK_OWNER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             if NATIVE_SOCK_GEN.load(Ordering::SeqCst) == gen {
-                set_sock_hwnd(0);
-                let _ =
-                    NATIVE_SOCK_GEN.compare_exchange(gen, 0, Ordering::SeqCst, Ordering::SeqCst);
+                NATIVE_SOCK_HWND.store(0, Ordering::SeqCst);
+                NATIVE_SOCK_GEN.store(0, Ordering::SeqCst);
             }
         };
         let cls_name: Vec<u16> = "DeskBoyNativeSock\0".encode_utf16().collect();
@@ -3800,19 +3911,26 @@ pub fn native_sock_start(
         if let Ok(mut registered) = reg_lock.lock() {
             *registered = true;
         }
-        set_sock_hwnd(hwnd);
+        {
+            let _guard = NATIVE_SOCK_OWNER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            if NATIVE_SOCK_GEN.load(Ordering::SeqCst) != gen {
+                DestroyWindow(hwnd);
+                return;
+            }
+            NATIVE_SOCK_HWND.store(hwnd, Ordering::SeqCst);
+        }
 
         let screen_dc = GetDC(0);
         if screen_dc == 0 {
-            DestroyWindow(hwnd);
             reset_gen();
+            DestroyWindow(hwnd);
             return;
         }
         let mem_dc = CreateCompatibleDC(screen_dc);
         if mem_dc == 0 {
             ReleaseDC(0, screen_dc);
-            DestroyWindow(hwnd);
             reset_gen();
+            DestroyWindow(hwnd);
             return;
         }
         let bmi = BitmapInfo {
@@ -3843,8 +3961,8 @@ pub fn native_sock_start(
         if hbmp == 0 || bits_ptr.is_null() {
             DeleteDC(mem_dc);
             ReleaseDC(0, screen_dc);
-            DestroyWindow(hwnd);
             reset_gen();
+            DestroyWindow(hwnd);
             return;
         }
         let old_obj = SelectObject(mem_dc, hbmp);
@@ -3890,7 +4008,12 @@ pub fn native_sock_start(
             &blend,
             ULW_ALPHA,
         );
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        {
+            let _guard = NATIVE_SOCK_OWNER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            if NATIVE_SOCK_GEN.load(Ordering::SeqCst) == gen {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
 
         let mut last_ix = ix0;
         let mut last_iy = iy0;
@@ -4031,11 +4154,8 @@ pub fn native_sock_start(
         DeleteObject(hbmp);
         DeleteDC(mem_dc);
         ReleaseDC(0, screen_dc);
+        reset_gen();
         DestroyWindow(hwnd);
-        if NATIVE_SOCK_GEN.load(Ordering::SeqCst) == gen {
-            set_sock_hwnd(0);
-            let _ = NATIVE_SOCK_GEN.compare_exchange(gen, 0, Ordering::SeqCst, Ordering::SeqCst);
-        }
     });
     true
 }

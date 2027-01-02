@@ -26,14 +26,14 @@ ok(stashRs.includes('let file = format!("{stem}.png")'), 'webp 解码后统一�
 // ── 2. 存储位置 ──
 ok(stashRs.includes('pub fn migrate_dir') && stashRs.includes('set_dir_override'),
   'Rust 迁移/切换存储位置');
-ok(stashRs.includes('目标目录已有暂存数据') && stashRs.includes('原目录'),
+ok(stashRs.includes('目标已有暂存数据') && stashRs.includes('原目录'),
   '目标已有数据切换过去、原目录保留不删');
-ok(stashRs.includes('.dazhuang-write-probe'), '切换前探针确认目录可写，失败不切换');
+ok(stashRs.includes('acquire_dir_lease(&dest)') && stashRs.includes('validate_index_names(&index)') && stashRs.includes('validate_index_files(&cur, &index)'), '切换前独占可写目录并核验索引');
 ok(lib.includes('fn stash_set_dir') && lib.includes('fn stash_pick_dir')
   && lib.includes('stash_set_dir,') && lib.includes('stash_pick_dir,'),
   'stash_set_dir/stash_pick_dir 命令注册');
-ok(lib.includes('config::ini_get(text, "pet", "stash_dir")'),
-  '启动/保存时从 pet.ini 恢复存储位置');
+ok(lib.includes('config::ini_get(&text, "pet", "stash_dir")') && stashRs.includes('crate::config::write(cfg_path'),
+  '启动时恢复存储位置、迁移事务写配置');
 ok(bridge.includes("invoke('stash_set_dir'") && bridge.includes("tryInvoke('stash_pick_dir'"),
   'bridge 存储位置命令');
 for (const id of ['stash-dir-input', 'stash-dir-pick', 'stash-dir-apply', 'stash-dir-default']) {
