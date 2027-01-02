@@ -1,4 +1,5 @@
 import { rewriteManifestExportPaths } from './webp_utils.js';
+import { autoBakeBlinkPatchesForSave, collectActionBlinkPatchFiles } from './blink_bake.js';
 export { rewriteManifestExportPaths };
 // 角色助手：角色 CRUD、导出目录偏好（IndexedDB）与文件保存对话框
 import { bridge } from '../bridge.js';
@@ -958,6 +959,17 @@ $('btnExportZip').onclick = async () => {
     const variantIds = exportAllVariants
       ? CS.curSpec.variants.map(v => v.id)
       : [CS.curVariant];
+    await autoBakeBlinkPatchesForSave({
+      spec: CS.curSpec,
+      variantIds,
+      getActionMediaFn: getActionMedia,
+      encodePatchCanvasFn: canvasToRuntimeProxyBytes,
+      editedAssetsMap: editedAssets,
+      pendingRawBlobsMap: pendingRawBlobs,
+      pendingDeleteAssetsSet: pendingDeleteAssets,
+      resolveDiskRelPathFn: resolveDiskRelPath,
+      assetKeyFn: assetKey
+    });
     const manifest = buildExportManifest(variantIds);
     const entries = [];
     const added = new Set(['character.json']);
@@ -1085,9 +1097,11 @@ $('btnExportZip').onclick = async () => {
           await pushAsset(variantId, rel, c);
         }
         if (act.blink && act.blink.closedFile) await pushAsset(variantId, act.blink.closedFile);
-        const ovClosed = act.skinOverrides && act.skinOverrides[variantId] && act.skinOverrides[variantId].blink
-          && act.skinOverrides[variantId].blink.closedFile;
+        for (const pf of collectActionBlinkPatchFiles(act.blink)) await pushAsset(variantId, pf);
+        const ovBlink = act.skinOverrides && act.skinOverrides[variantId] && act.skinOverrides[variantId].blink;
+        const ovClosed = ovBlink && ovBlink.closedFile;
         if (ovClosed) await pushAsset(variantId, ovClosed);
+        for (const pf of collectActionBlinkPatchFiles(ovBlink)) await pushAsset(variantId, pf);
         if (act.projectile && act.projectile.file) await pushAsset(variantId, act.projectile.file);
         const ovProj = effectiveProjectile(act, variantId);
         if (ovProj && ovProj.file) await pushAsset(variantId, ovProj.file);

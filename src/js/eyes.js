@@ -342,7 +342,7 @@ export function detectEyeCoarse(canvas) {
   return [best[1],best[2]].map(c=>{const w=c[2]-c[0]+1,h=c[3]-c[1]+1;
     return [Math.max(0,c[0]-w*0.5),Math.max(0,c[1]-h*0.7),Math.min(W,c[2]+w*0.5),Math.min(H,c[3]+h*0.9)];});
 }
-const REFINED_BLINK_POSES = new Set([
+export const REFINED_BLINK_POSES = new Set([
   'glance', 'doze', 'phone', 'blank', 'surprise', 'huglegs', 'sniff',
   'sitgrieve', 'scratch', 'footup', 'liechin', 'liehead', 'lieknee', 'typing', 'shy'
 ]);
@@ -495,4 +495,114 @@ export function nextAutoEyeGroup(existingList, selectedGrp = 0) {
     if (countOf(g) < 2) return g;
   }
   return base;
+}
+
+// 计算眼框列表在原图 W×H 空间内的旋转外接矩形（外扩 pad 像素，用于局部闭眼贴片裁剪）
+export function computeEyePatchRect(boxes, W, H, pad = 10) {
+  if (!Array.isArray(boxes) || !boxes.length || !(W > 0) || !(H > 0)) return null;
+  const p = Math.max(0, Number(pad) || 0);
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let valid = 0;
+  for (const r of boxes) {
+    if (!Array.isArray(r) || r.length < 4) continue;
+    const x0 = Number(r[0]), y0 = Number(r[1]), x1 = Number(r[2]), y1 = Number(r[3]);
+    if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) continue;
+    const deg = r.length >= 5 && Number.isFinite(Number(r[4])) ? Number(r[4]) : 0;
+    const cx = (x0 + x1) * 0.5, cy = (y0 + y1) * 0.5;
+    const hw = Math.abs(x1 - x0) * 0.5 + p;
+    const hh = Math.abs(y1 - y0) * 0.5 + p;
+    const rad = deg * Math.PI / 180;
+    const cosA = Math.abs(Math.cos(rad)), sinA = Math.abs(Math.sin(rad));
+    const ex = hw * cosA + hh * sinA;
+    const ey = hw * sinA + hh * cosA;
+    if (cx - ex < minX) minX = cx - ex;
+    if (cy - ey < minY) minY = cy - ey;
+    if (cx + ex > maxX) maxX = cx + ex;
+    if (cy + ey > maxY) maxY = cy + ey;
+    valid++;
+  }
+  if (!valid || !Number.isFinite(minX)) return null;
+  const x = Math.max(0, Math.floor(minX));
+  const y = Math.max(0, Math.floor(minY));
+  const x2 = Math.min(W, Math.ceil(maxX));
+  const y2 = Math.min(H, Math.ceil(maxY));
+  const w = x2 - x, h = y2 - y;
+  if (w < 2 || h < 2) return null;
+  return { x, y, w, h };
+}
+
+// 烘焙增量缓存签名：仅当原图、尺寸、眼框/分组或精细度变化时重新烘焙
+export function computeBlinkBakeSignature({ frameFile = '', iw = 0, ih = 0, boxes = null, fixed = false, refined = false, editedStamp = 0 } = {}) {
+  const normList = Array.isArray(boxes)
+    ? boxes.filter(r => Array.isArray(r) && r.length >= 4).map(r => {
+      const out = [
+        Math.round(Number(r[0]) * 10) / 10,
+        Math.round(Number(r[1]) * 10) / 10,
+        Math.round(Number(r[2]) * 10) / 10,
+        Math.round(Number(r[3]) * 10) / 10
+      ];
+      if (r.length >= 5 && Number.isFinite(Number(r[4])) && Math.abs(Number(r[4])) > 0.05) {
+        out.push(Math.round(Number(r[4]) * 10) / 10);
+      } else if (r.length >= 6) {
+        out.push(0);
+      }
+      if (r.length >= 6) out.push(eyeBoxGroup(r));
+      return out;
+    })
+    : null;
+  return `v1|${Math.round(iw)}x${Math.round(ih)}|${fixed ? 1 : 0}|${refined ? 1 : 0}|${String(frameFile || '')}|${editedStamp || 0}|${JSON.stringify(normList)}`;
+}
+
+// 烘焙单组/全眼局部闭眼贴片（返回裁剪后的小画布及原图偏移坐标，并释放中间全尺寸画布）
+export function bakeClosedPatchCanvas(sourceCanvas, boxes, fixed = true, refined = false, pad = 10) {
+  if (!sourceCanvas) return null;
+  const W = sourceCanvas.width || 0, H = sourceCanvas.height || 0;
+  if (W <= 0 || H <= 0) return null;
+  let useBoxes = Array.isArray(boxes) && boxes.length ? boxes : null;
+  let useFixed = !!fixed;
+  if (!useBoxes) {
+    useBoxes = detectEyeCoarse(sourceCanvas);
+    useFixed = false;
+  }
+  if (!Array.isArray(useBoxes) || !useBoxes.length) return null;
+  const rect = computeEyePatchRect(useBoxes, W, H, pad);
+  if (!rect) return null;
+  const full = synthClosed(cloneCanvas(sourceCanvas), useBoxes, useFixed, refined);
+  if (!full) return null;
+  const patch = document.createElement('canvas');
+  patch.width = rect.w;
+  patch.height = rect.h;
+  patch.getContext('2d').drawImage(full, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+  try { full.width = 0; full.height = 0; } catch (_) {}
+  return { canvas: patch, x: rect.x, y: rect.y, w: rect.w, h: rect.h, iw: W, ih: H };
+}
+
+// 烘焙多眼组（>=2 组）透明底局部闭眼贴片列表，每组仅保留该组眼区且裁剪为小画布
+export function bakeClosedGroupPatches(sourceCanvas, boxes, fixed = true, refined = false, pad = 8) {
+  if (!sourceCanvas || !Array.isArray(boxes) || !boxes.length) return null;
+  const W = sourceCanvas.width || 0, H = sourceCanvas.height || 0;
+  if (W <= 0 || H <= 0) return null;
+  const groups = groupEyeBoxes(boxes);
+  if (groups.length < 2) return null;
+  const out = [];
+  const safePad = Math.max(6, Number(pad) || 8);
+  for (const g of groups) {
+    const rect = computeEyePatchRect(g.boxes, W, H, safePad);
+    if (!rect) continue;
+    const fullPatch = synthClosedGroupPatch(sourceCanvas, g.boxes, fixed, refined);
+    if (!fullPatch) continue;
+    const patch = document.createElement('canvas');
+    patch.width = rect.w;
+    patch.height = rect.h;
+    patch.getContext('2d').drawImage(fullPatch, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+    try { fullPatch.width = 0; fullPatch.height = 0; } catch (_) {}
+    out.push({ group: g.group, canvas: patch, x: rect.x, y: rect.y, w: rect.w, h: rect.h, iw: W, ih: H });
+  }
+  if (out.length < 2) {
+    for (const item of out) {
+      try { item.canvas.width = 0; item.canvas.height = 0; } catch (_) {}
+    }
+    return null;
+  }
+  return out;
 }

@@ -7,6 +7,7 @@ import { CS, MAX_HISTORY, allocateUniqueCharMeta, assetKey, clamp, editedAssets,
 import { MAX_ENTRY_BYTES } from '../shared/zip.js';
 import { fetchBytesLimited } from '../shared/remote_import.js';
 import { applyMatteToFrame, assetRootFor, blobUrlFromBytes, canvasToRuntimeProxyBytes, getActionMedia, syncMatteControlsUI } from './media.js';
+import { autoBakeBlinkPatchesForSave, collectActionBlinkPatchFiles } from './blink_bake.js';
 import { computeEditorView, drawEditor, drawPreviews } from './renderer.js';
 import { renderActionList, renderSourceSelectors, selectAction, syncInputs } from './actions_ui.js';
 
@@ -330,6 +331,19 @@ export async function saveAllChanges({ manual = false, silent = false } = {}) {
         }
 
         updateSaveUI('saving');
+        if (isDesktopWritable() && (CS.curSpec.installed || CS.curSpec.builtin || manual)) {
+          await autoBakeBlinkPatchesForSave({
+            spec: CS.curSpec,
+            variantIds: [CS.curVariant],
+            getActionMediaFn: getActionMedia,
+            encodePatchCanvasFn: canvasToRuntimeProxyBytes,
+            editedAssetsMap: editedAssets,
+            pendingRawBlobsMap: pendingRawBlobs,
+            pendingDeleteAssetsSet: pendingDeleteAssets,
+            resolveDiskRelPathFn: resolveDiskRelPath,
+            assetKeyFn: assetKey
+          });
+        }
         const manifest = buildExportManifest();
         const manifestJson = JSON.stringify(manifest);
 
@@ -438,6 +452,7 @@ export async function saveAllChanges({ manual = false, silent = false } = {}) {
             for (const a of CS.curSpec.actions) {
               for (const fr of a.frames) await uploadIfNeeded(fr.file, true);
               if (a.blink && a.blink.closedFile) await uploadIfNeeded(a.blink.closedFile, false);
+              for (const pf of collectActionBlinkPatchFiles(a.blink)) await uploadIfNeeded(pf, false);
               if (a.projectile && a.projectile.file) await uploadIfNeeded(a.projectile.file, false);
               if (a.skinOverrides && typeof a.skinOverrides === 'object') {
                 for (const [vid, ov] of Object.entries(a.skinOverrides)) {
@@ -449,6 +464,7 @@ export async function saveAllChanges({ manual = false, silent = false } = {}) {
                     }
                   }
                   if (ov.blink && ov.blink.closedFile) await uploadIfNeeded(ov.blink.closedFile, false, vid);
+                  for (const pf of collectActionBlinkPatchFiles(ov.blink)) await uploadIfNeeded(pf, false, vid);
                   if (ov.projectile && ov.projectile.file) await uploadIfNeeded(ov.projectile.file, false, vid);
                 }
               }
@@ -461,6 +477,7 @@ export async function saveAllChanges({ manual = false, silent = false } = {}) {
             for (const item of editedAssets.values()) {
               if (item) activeDiskRels.add(item.diskRelPath || item.relFile);
             }
+            for (const dRel of pendingRawBlobs.keys()) activeDiskRels.add(dRel);
             for (const diskRel of Array.from(pendingDeleteAssets)) {
               if (!activeDiskRels.has(diskRel)) {
                 await bridge.deleteCharacterAsset(CS.curSpec.id, diskRel, false).catch(() => null);

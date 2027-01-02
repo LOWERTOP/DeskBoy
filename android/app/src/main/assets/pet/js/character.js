@@ -245,7 +245,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '3.0.1-62-Dev.78',
+    version: '3.0.1-62-Dev.79',
     builtin: true,
     avatar: 'avatar_shy.webp',
     defaultScale: DEFAULT_SCALE,
@@ -537,6 +537,7 @@ export function deriveBuiltinBarefootBaseActions() {
       delete blink.eyeFixedList;
       delete blink.eyeCoarseList;
       delete blink.frameKeys;
+      delete blink.bakedPatches;
     }
     const effects = clone(act.effects || {});
     const ovMicro = (ov && ov.microMotion && typeof ov.microMotion === 'object')

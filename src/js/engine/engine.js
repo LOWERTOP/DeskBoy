@@ -342,7 +342,61 @@ export class Engine {
         const cMedia = await loadMediaFrames(cUrls, effClosedFile, { staticOnly });
         if (cMedia && cMedia.frames.length) closedImg = cMedia.frames[0].source;
       }
-      return { act, frameEntries, closedImg };
+      let bakedLoaded = null;
+      if (effBlinkMode === 'auto' && !closedImg) {
+        const ovBaked = ovAct && ovAct.blink && Array.isArray(ovAct.blink.bakedPatches)
+          ? ovAct.blink.bakedPatches : null;
+        const sharedBaked = act.blink && Array.isArray(act.blink.bakedPatches)
+          ? act.blink.bakedPatches : null;
+        const bakedList = ovBaked || sharedBaked;
+        if (bakedList && bakedList.length) {
+          const loadSmallPatch = async (relFile) => {
+            if (typeof relFile !== 'string' || !relFile.trim()) return null;
+            const pUrls = resolveAssetUrls(charSpec, variantId, relFile.trim(), urlOpts);
+            const pMedia = await loadMediaFrames(pUrls, relFile.trim(), { staticOnly: true }).catch(() => null);
+            return (pMedia && pMedia.frames && pMedia.frames.length) ? pMedia.frames[0].source : null;
+          };
+          const loadedArr = await Promise.all(frameEntries.map(async (fe, idx) => {
+            const be = bakedList[idx];
+            if (!be || typeof be !== 'object') return null;
+            const iw = sourceWidth(fe.source), ih = sourceHeight(fe.source);
+            if (Number(be.iw) > 0 && Number(be.ih) > 0
+              && (Math.abs(Number(be.iw) - iw) > 1 || Math.abs(Number(be.ih) - ih) > 1)) {
+              return null;
+            }
+            if (Array.isArray(be.groups) && be.groups.length >= 2) {
+              const gLoaded = await Promise.all(be.groups.map(async g => {
+                if (!g || !(Number(g.w) > 0) || !(Number(g.h) > 0)) return null;
+                const img = await loadSmallPatch(g.file);
+                if (!img) return null;
+                return {
+                  group: Number(g.group) || 0,
+                  img,
+                  x: Number(g.x) || 0,
+                  y: Number(g.y) || 0,
+                  w: Number(g.w),
+                  h: Number(g.h)
+                };
+              }));
+              return gLoaded.every(Boolean) ? { groups: gLoaded } : null;
+            }
+            if (typeof be.file === 'string' && be.file.trim() && Number(be.w) > 0 && Number(be.h) > 0) {
+              const img = await loadSmallPatch(be.file);
+              if (!img) return null;
+              return {
+                img,
+                x: Number(be.x) || 0,
+                y: Number(be.y) || 0,
+                w: Number(be.w),
+                h: Number(be.h)
+              };
+            }
+            return null;
+          }));
+          if (loadedArr.some(Boolean)) bakedLoaded = loadedArr;
+        }
+      }
+      return { act, frameEntries, closedImg, bakedLoaded };
     }));
 
     const validActions = loadedActions.filter(Boolean);
@@ -455,8 +509,9 @@ export class Engine {
     const autoBlinkSprites = new Map();
     const eyeCoarseMap = {};
     const eyeFixedMap = {};
+    const bakedBlinkStats = { loaded: 0, runtimeFallback: 0 };
     for (const item of validActions) {
-      const { act, frameEntries } = item;
+      const { act, frameEntries, bakedLoaded } = item;
       if (effBlinkCfg(act).mode === 'auto' && frameEntries[0]) {
         // 多帧动作（含自定义多帧 GIF / 戴耳机 / 扔袜子）逐帧合成闭眼帧，键为 act#idx；单帧沿用 act.id
         const ovBlink0 = variantOv(act) && variantOv(act).blink;
@@ -468,6 +523,12 @@ export class Engine {
         for (const idx of idxs) {
           const src = frameEntries[idx] && frameEntries[idx].source;
           if (!src) continue;
+          const bakedEntry = bakedLoaded && bakedLoaded[idx];
+          if (bakedEntry) {
+            bakedBlinkStats.loaded++;
+            continue;
+          }
+          bakedBlinkStats.runtimeFallback++;
           const iw = sourceWidth(src), ih = sourceHeight(src);
           // 闭眼合成必须在原帧尺寸画布上做：眼位标定是原帧坐标。
           // 旧版把帧居中填充到全动作最大画布（rawCW×rawCH）再合成，眼位未加填充偏移；
@@ -487,6 +548,7 @@ export class Engine {
         }
       }
     }
+    this.bakedBlinkStats = bakedBlinkStats;
     const autoClosedRaw = autoBlinkSprites.size
       ? buildClosedMap(autoBlinkSprites, eyeCoarseMap, eyeFixedMap)
       : new Map();
@@ -538,7 +600,7 @@ export class Engine {
 
     let rawCW = 1, rawCH = 1;
     const resolvedItems = validActions.map(item => {
-      const { act, frameEntries, closedImg } = item;
+      const { act, frameEntries, closedImg, bakedLoaded } = item;
       const ovPose = variantOv(act);
       const tablePose = (charSpec.builtin && charSpec.id === 'dazhuang'
         && legacySharedApplies(act) === false)
@@ -595,7 +657,7 @@ export class Engine {
           isProxy: lay.isProxy, isHiRes: lay.isHiRes
         };
       });
-      return { act, resolvedFrames, closedImg };
+      return { act, resolvedFrames, closedImg, bakedLoaded };
     });
     if (charSpec.id === 'dazhuang') {
       // 原生角色效应归一化坐标统一对齐到标准竖姿基准画布（472×525），
@@ -668,8 +730,17 @@ export class Engine {
       ctx2.drawImage(src, 0, 0, sw, sh, -ax, -ay, iw, ih);
       ctx2.restore();
     };
+    const drawTransformedSubRect = (ctx2, src, sw, sh, px, py, pw, ph, rf) => {
+      const { s, ax, ay, rot, flipX, flipY } = rf;
+      ctx2.save();
+      ctx2.translate(anchorX, anchorY);
+      if (rot) ctx2.rotate(rot * Math.PI / 180);
+      ctx2.scale((flipX ? -1 : 1) * s, (flipY ? -1 : 1) * s);
+      ctx2.drawImage(src, 0, 0, sw, sh, px - ax, py - ay, pw, ph);
+      ctx2.restore();
+    };
     for (const item of resolvedItems) {
-      const { act, resolvedFrames, closedImg } = item;
+      const { act, resolvedFrames, closedImg, bakedLoaded } = item;
       const compiledFrames = [];
 
       for (const rf of resolvedFrames) {
@@ -688,6 +759,7 @@ export class Engine {
 
         let closedCanvas = null;
         let closedPatch = null;
+        const baked = bakedLoaded && bakedLoaded[idx];
         if (idx === 0 && closedImg) {
           const cw = sourceWidth(closedImg), ch = sourceHeight(closedImg);
           const closedRf = (cw > 0 && ch > 0 && iw > 0 && ih > 0 && (Math.abs(cw - iw) > 2 || Math.abs(ch - ih) > 2))
@@ -705,6 +777,27 @@ export class Engine {
           ccx.imageSmoothingEnabled = true;
           ccx.imageSmoothingQuality = 'high';
           drawTransformed(ccx, closedImg, cw, ch, closedRf);
+        } else if (baked && baked.img) {
+          const bsw = sourceWidth(baked.img), bsh = sourceHeight(baked.img);
+          const patchRect = projectBoxesToCanvasPatchRect(
+            [[baked.x, baked.y, baked.x + baked.w, baked.y + baked.h]], tr, CW, CH, 2
+          );
+          if (patchRect) {
+            const pc = makeCanvas(patchRect.w, patchRect.h);
+            const pcx = pc.getContext('2d');
+            pcx.imageSmoothingEnabled = true;
+            pcx.imageSmoothingQuality = 'high';
+            pcx.translate(-patchRect.x, -patchRect.y);
+            drawTransformedSubRect(pcx, baked.img, bsw, bsh, baked.x, baked.y, baked.w, baked.h, rf);
+            closedPatch = { canvas: pc, x: patchRect.x, y: patchRect.y, w: patchRect.w, h: patchRect.h };
+          } else {
+            closedCanvas = makeCanvas(CW, CH);
+            const ccx = closedCanvas.getContext('2d');
+            ccx.imageSmoothingEnabled = true;
+            ccx.imageSmoothingQuality = 'high';
+            drawTransformed(ccx, fe.source, iw, ih, rf);
+            drawTransformedSubRect(ccx, baked.img, bsw, bsh, baked.x, baked.y, baked.w, baked.h, rf);
+          }
         } else if (autoKey) {
           const rc = autoClosedRaw.get(autoKey);
           const autoBoxes = eyeFixedMap[autoKey] || eyeCoarseMap[autoKey] || null;
@@ -727,26 +820,50 @@ export class Engine {
         }
 
         let closedGroups = null;
-        const rawGroups = autoClosedGroupsRaw.get(`${act.id}#${idx}`) || (idx === 0 ? autoClosedGroupsRaw.get(act.id) : null);
-        if (Array.isArray(rawGroups) && rawGroups.length >= 2 && !(idx === 0 && closedImg)) {
-          closedGroups = rawGroups.map(g => {
-            const patchRect = projectBoxesToCanvasPatchRect(g.boxes, tr, CW, CH, 14);
+        if (baked && Array.isArray(baked.groups) && baked.groups.length >= 2 && !(idx === 0 && closedImg)) {
+          closedGroups = baked.groups.map(g => {
+            const gsw = sourceWidth(g.img), gsh = sourceHeight(g.img);
+            const patchRect = projectBoxesToCanvasPatchRect(
+              [[g.x, g.y, g.x + g.w, g.y + g.h]], tr, CW, CH, 2
+            );
             if (patchRect) {
               const pc = makeCanvas(patchRect.w, patchRect.h);
               const pcx = pc.getContext('2d');
               pcx.imageSmoothingEnabled = true;
               pcx.imageSmoothingQuality = 'high';
               pcx.translate(-patchRect.x, -patchRect.y);
-              drawTransformed(pcx, g.canvas, iw, ih, rf);
+              drawTransformedSubRect(pcx, g.img, gsw, gsh, g.x, g.y, g.w, g.h, rf);
               return { group: g.group, canvas: null, patch: { canvas: pc, x: patchRect.x, y: patchRect.y, w: patchRect.w, h: patchRect.h } };
             }
             const gc = makeCanvas(CW, CH);
             const gcx = gc.getContext('2d');
             gcx.imageSmoothingEnabled = true;
             gcx.imageSmoothingQuality = 'high';
-            drawTransformed(gcx, g.canvas, iw, ih, rf);
+            drawTransformedSubRect(gcx, g.img, gsw, gsh, g.x, g.y, g.w, g.h, rf);
             return { group: g.group, canvas: gc, patch: null };
           });
+        } else {
+          const rawGroups = autoClosedGroupsRaw.get(`${act.id}#${idx}`) || (idx === 0 ? autoClosedGroupsRaw.get(act.id) : null);
+          if (Array.isArray(rawGroups) && rawGroups.length >= 2 && !(idx === 0 && closedImg)) {
+            closedGroups = rawGroups.map(g => {
+              const patchRect = projectBoxesToCanvasPatchRect(g.boxes, tr, CW, CH, 14);
+              if (patchRect) {
+                const pc = makeCanvas(patchRect.w, patchRect.h);
+                const pcx = pc.getContext('2d');
+                pcx.imageSmoothingEnabled = true;
+                pcx.imageSmoothingQuality = 'high';
+                pcx.translate(-patchRect.x, -patchRect.y);
+                drawTransformed(pcx, g.canvas, iw, ih, rf);
+                return { group: g.group, canvas: null, patch: { canvas: pc, x: patchRect.x, y: patchRect.y, w: patchRect.w, h: patchRect.h } };
+              }
+              const gc = makeCanvas(CW, CH);
+              const gcx = gc.getContext('2d');
+              gcx.imageSmoothingEnabled = true;
+              gcx.imageSmoothingQuality = 'high';
+              drawTransformed(gcx, g.canvas, iw, ih, rf);
+              return { group: g.group, canvas: gc, patch: null };
+            });
+          }
         }
 
         compiledFrames.push({

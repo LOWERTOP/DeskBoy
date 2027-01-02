@@ -115,6 +115,17 @@ export function rewriteManifestExportPaths(manifest, diskPathRemap) {
       const users = variants.filter(v => !(ovMap && ovMap[v.id] && ovMap[v.id].blink && ovMap[v.id].blink.closedFile));
       act.blink.closedFile = rewriteShared(act.blink.closedFile, users.length ? users : variants);
     }
+    if (act.blink && Array.isArray(act.blink.bakedPatches)) {
+      for (const entry of act.blink.bakedPatches) {
+        if (!entry || typeof entry !== 'object') continue;
+        if (typeof entry.file === 'string' && entry.file) entry.file = rewriteShared(entry.file, variants);
+        if (Array.isArray(entry.groups)) {
+          for (const g of entry.groups) {
+            if (g && typeof g.file === 'string' && g.file) g.file = rewriteShared(g.file, variants);
+          }
+        }
+      }
+    }
     if (act.projectile && act.projectile.file) {
       const users = variants.filter(v => !(ovMap && ovMap[v.id] && ovMap[v.id].projectile && ovMap[v.id].projectile.file));
       act.projectile.file = rewriteShared(act.projectile.file, users.length ? users : variants);
@@ -130,6 +141,17 @@ export function rewriteManifestExportPaths(manifest, diskPathRemap) {
           }
         }
         if (ov.blink && ov.blink.closedFile) ov.blink.closedFile = rewriteForVariant(vObj, ov.blink.closedFile);
+        if (ov.blink && Array.isArray(ov.blink.bakedPatches)) {
+          for (const entry of ov.blink.bakedPatches) {
+            if (!entry || typeof entry !== 'object') continue;
+            if (typeof entry.file === 'string' && entry.file) entry.file = rewriteForVariant(vObj, entry.file);
+            if (Array.isArray(entry.groups)) {
+              for (const g of entry.groups) {
+                if (g && typeof g.file === 'string' && g.file) g.file = rewriteForVariant(vObj, g.file);
+              }
+            }
+          }
+        }
         if (ov.projectile && ov.projectile.file) ov.projectile.file = rewriteForVariant(vObj, ov.projectile.file);
       }
     }
