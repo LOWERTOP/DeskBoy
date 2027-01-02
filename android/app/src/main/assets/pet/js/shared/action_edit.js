@@ -165,6 +165,15 @@ export function buildActionEditSave({ existingAct, rawAction, variant, edits }) 
       delete base.projectile;
     }
   }
+  const imagesChanged = sources.length !== oldFrames.length || sources.some((f, i) => f !== oldFrames[i]?.file);
+  if (anchorChanged || imagesChanged) {
+    for (const ov of Object.values(base.skinOverrides || {})) {
+      if (!ov) continue;
+      delete ov.motionSheets;
+      if (imagesChanged && ov.blink) delete ov.blink.bakedPatches;
+    }
+    if (imagesChanged && base.blink) delete base.blink.bakedPatches;
+  }
   return base;
 }
 

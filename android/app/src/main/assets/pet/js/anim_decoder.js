@@ -174,6 +174,9 @@ export async function decodeBlobMedia(blob, fileName = '') {
 export async function loadMediaFrames(urls, hintName = '', opts = {}) {
   const list = Array.isArray(urls) ? urls.filter(Boolean) : [urls].filter(Boolean);
   const staticOnly = !!(opts && opts.staticOnly);
+  // 图集在调用端已有解码预算，每格必须保留原始像素。普通静图仍走 1024 上限。
+  const atlas = staticOnly && opts?.atlasSize;
+  const matchesAtlas = (w, h) => w === atlas[0] && h === atlas[1] && w <= MAX_DIM && h <= MAX_DIM;
   for (const url of list) {
     const ext = extOf(url) || extOf(hintName);
     const animMime = ANIM_EXT_MIME[ext];
@@ -207,7 +210,11 @@ export async function loadMediaFrames(urls, hintName = '', opts = {}) {
                 const img = await loadImageElement(objUrl);
                 if (img) {
                   const nw = img.naturalWidth || img.width, nh = img.naturalHeight || img.height;
-                  const k = Math.min(1, MAX_CANVAS_DIM / Math.max(1, nw), MAX_CANVAS_DIM / Math.max(1, nh));
+                  if (atlas && !matchesAtlas(nw, nh)) {
+                    URL.revokeObjectURL(objUrl);
+                    continue;
+                  }
+                  const k = atlas ? 1 : Math.min(1, MAX_CANVAS_DIM / Math.max(1, nw), MAX_CANVAS_DIM / Math.max(1, nh));
                   const source = makeFrameCanvas(img, Math.round(nw * k), Math.round(nh * k));
                   URL.revokeObjectURL(objUrl);
                   return {
@@ -291,6 +298,10 @@ export async function loadMediaFrames(urls, hintName = '', opts = {}) {
     const img = await loadImageElement(url);
     if (img) {
       const nw = img.naturalWidth || img.width, nh = img.naturalHeight || img.height;
+      if (atlas) {
+        if (!matchesAtlas(nw, nh)) continue;
+        return { animated: false, width: nw, height: nh, url, frames: [{ source: img, dur: null }] };
+      }
       // 超大静图等比压进 canvas，避免原图解码位图常驻（M19）
       const k = Math.min(1, MAX_CANVAS_DIM / Math.max(1, nw), MAX_CANVAS_DIM / Math.max(1, nh));
       const source = k < 1 ? makeFrameCanvas(img, Math.round(nw * k), Math.round(nh * k)) : img;

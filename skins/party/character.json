@@ -48,7 +48,19 @@
             ],
             "gap": null,
             "mode": "auto",
-            "userEdited": true
+            "userEdited": true,
+            "bakedPatches": [
+              {
+                "sig": "v1|768x768|1|0|actions/001.webp|0|[[385,138,427,159],[304,140,347,162]]",
+                "iw": 768,
+                "ih": 768,
+                "file": "factory_blink_patch_image_2_1_00111_0.png",
+                "x": 294,
+                "y": 128,
+                "w": 143,
+                "h": 44
+              }
+            ]
           },
           "microMotion": {
             "amp": 8,
@@ -124,7 +136,65 @@
           "noLegacyRef": true,
           "proxySize": 768,
           "s": 1.1943,
-          "userEdited": true
+          "userEdited": true,
+          "motionSheets": [
+            {
+              "file": "motion_da893903f7bf1707e7ce.webp",
+              "frame": 0,
+              "region": 0,
+              "mode": "breath",
+              "x": 143,
+              "y": 115,
+              "w": 128,
+              "h": 95,
+              "overlay": false,
+              "pieces": null,
+              "width": 431,
+              "height": 408
+            },
+            {
+              "file": "motion_04363cddee361d2ace48.webp",
+              "frame": 0,
+              "region": 1,
+              "mode": "nod",
+              "x": 192,
+              "y": 241,
+              "w": 34,
+              "h": 49,
+              "overlay": false,
+              "pieces": null,
+              "width": 431,
+              "height": 408
+            },
+            {
+              "file": "motion_5eafe8fdbb38c0c215fe.webp",
+              "frame": 0,
+              "region": 0,
+              "mode": "breath",
+              "x": 286,
+              "y": 231,
+              "w": 255,
+              "h": 188,
+              "overlay": false,
+              "pieces": null,
+              "width": 862,
+              "height": 816
+            },
+            {
+              "file": "motion_737edaa4daff957797d5.webp",
+              "frame": 0,
+              "region": 1,
+              "mode": "nod",
+              "x": 385,
+              "y": 482,
+              "w": 66,
+              "h": 97,
+              "overlay": false,
+              "pieces": null,
+              "width": 862,
+              "height": 816
+            }
+          ]
         }
       }
     },
@@ -172,7 +242,19 @@
             ],
             "gap": null,
             "mode": "auto",
-            "userEdited": true
+            "userEdited": true,
+            "bakedPatches": [
+              {
+                "sig": "v1|768x768|1|0|actions/002.webp|0|[[413,135,451,158]]",
+                "iw": 768,
+                "ih": 768,
+                "file": "factory_blink_patch_image_2_1_4_0.png",
+                "x": 403,
+                "y": 125,
+                "w": 58,
+                "h": 43
+              }
+            ]
           },
           "microMotion": {
             "amp": 10,
@@ -264,7 +346,37 @@
           "proxySize": 768,
           "rot": 0,
           "s": 1.1243,
-          "userEdited": true
+          "userEdited": true,
+          "motionSheets": [
+            {
+              "file": "motion_4d00103f2e41bba06a94.webp",
+              "frame": 0,
+              "region": 0,
+              "mode": "nod",
+              "x": 149,
+              "y": 138,
+              "w": 131,
+              "h": 114,
+              "overlay": false,
+              "pieces": null,
+              "width": 431,
+              "height": 408
+            },
+            {
+              "file": "motion_0fdb27bde43c8a127d58.webp",
+              "frame": 0,
+              "region": 0,
+              "mode": "nod",
+              "x": 300,
+              "y": 278,
+              "w": 259,
+              "h": 225,
+              "overlay": false,
+              "pieces": null,
+              "width": 862,
+              "height": 816
+            }
+          ]
         }
       }
     },
@@ -320,7 +432,19 @@
             ],
             "gap": null,
             "mode": "auto",
-            "userEdited": true
+            "userEdited": true,
+            "bakedPatches": [
+              {
+                "sig": "v1|768x768|1|0|actions/003.webp|0|[[486,117,532,152,18.5],[565,145,601,178,21.6]]",
+                "iw": 768,
+                "ih": 768,
+                "file": "factory_blink_patch_image_2_1_0.png",
+                "x": 468,
+                "y": 97,
+                "w": 151,
+                "h": 100
+              }
+            ]
           },
           "microMotion": {
             "amp": 10,
@@ -396,7 +520,65 @@
           "noLegacyRef": true,
           "proxySize": 768,
           "s": 1.2,
-          "userEdited": true
+          "userEdited": true,
+          "motionSheets": [
+            {
+              "file": "motion_1ec42f0c7be775e06467.webp",
+              "frame": 0,
+              "region": 0,
+              "mode": "breath",
+              "x": 235,
+              "y": 137,
+              "w": 80,
+              "h": 93,
+              "overlay": false,
+              "pieces": null,
+              "width": 431,
+              "height": 408
+            },
+            {
+              "file": "motion_9e4d79ea1cc233ca1f2b.webp",
+              "frame": 0,
+              "region": 1,
+              "mode": "nod",
+              "x": 162,
+              "y": 249,
+              "w": 45,
+              "h": 45,
+              "overlay": false,
+              "pieces": null,
+              "width": 431,
+              "height": 408
+            },
+            {
+              "file": "motion_f3c2412c6224d5832bbd.webp",
+              "frame": 0,
+              "region": 0,
+              "mode": "breath",
+              "x": 470,
+              "y": 275,
+              "w": 159,
+              "h": 184,
+              "overlay": false,
+              "pieces": null,
+              "width": 862,
+              "height": 816
+            },
+            {
+              "file": "motion_fad6d9dec9abc558151b.webp",
+              "frame": 0,
+              "region": 1,
+              "mode": "nod",
+              "x": 326,
+              "y": 499,
+              "w": 87,
+              "h": 89,
+              "overlay": false,
+              "pieces": null,
+              "width": 862,
+              "height": 816
+            }
+          ]
         }
       }
     },
@@ -452,7 +634,19 @@
             ],
             "gap": null,
             "mode": "auto",
-            "userEdited": true
+            "userEdited": true,
+            "bakedPatches": [
+              {
+                "sig": "v1|768x768|1|0|actions/004.webp|0|[[453,144,495,174,27.3],[519,182,547,208,34.1]]",
+                "iw": 768,
+                "ih": 768,
+                "file": "factory_blink_patch_image_2_1_2_0.png",
+                "x": 434,
+                "y": 122,
+                "w": 132,
+                "h": 106
+              }
+            ]
           },
           "microMotion": {
             "amp": 8,
@@ -544,7 +738,65 @@
           "proxySize": 768,
           "rot": 8,
           "s": 1.3,
-          "userEdited": true
+          "userEdited": true,
+          "motionSheets": [
+            {
+              "file": "motion_f4476b05d569d4991066.webp",
+              "frame": 0,
+              "region": 0,
+              "mode": "sway",
+              "x": 154,
+              "y": 229,
+              "w": 52,
+              "h": 53,
+              "overlay": false,
+              "pieces": null,
+              "width": 431,
+              "height": 408
+            },
+            {
+              "file": "motion_36781719c3b00c4cdeda.webp",
+              "frame": 0,
+              "region": 1,
+              "mode": "sway",
+              "x": 246,
+              "y": 140,
+              "w": 57,
+              "h": 77,
+              "overlay": false,
+              "pieces": null,
+              "width": 431,
+              "height": 408
+            },
+            {
+              "file": "motion_59740058c7d72c9d76e4.webp",
+              "frame": 0,
+              "region": 0,
+              "mode": "sway",
+              "x": 309,
+              "y": 460,
+              "w": 102,
+              "h": 103,
+              "overlay": false,
+              "pieces": null,
+              "width": 862,
+              "height": 816
+            },
+            {
+              "file": "motion_f1efc065cc86b14f222c.webp",
+              "frame": 0,
+              "region": 1,
+              "mode": "sway",
+              "x": 492,
+              "y": 280,
+              "w": 113,
+              "h": 153,
+              "overlay": false,
+              "pieces": null,
+              "width": 862,
+              "height": 816
+            }
+          ]
         }
       }
     },
@@ -600,7 +852,19 @@
             ],
             "gap": null,
             "mode": "auto",
-            "userEdited": true
+            "userEdited": true,
+            "bakedPatches": [
+              {
+                "sig": "v1|768x768|1|0|actions/005.webp|0|[[511,151,544,169,2.7],[457,150,481,164,-1.4]]",
+                "iw": 768,
+                "ih": 768,
+                "file": "factory_blink_patch_image_2_1_3_0.png",
+                "x": 446,
+                "y": 139,
+                "w": 109,
+                "h": 42
+              }
+            ]
           },
           "microMotion": {
             "amp": 12,
@@ -677,7 +941,37 @@
           "proxySize": 768,
           "rot": -7,
           "s": 1.4,
-          "userEdited": true
+          "userEdited": true,
+          "motionSheets": [
+            {
+              "file": "motion_b12d31b3d88b7b70f3ae.webp",
+              "frame": 0,
+              "region": 0,
+              "mode": "nod",
+              "x": 126,
+              "y": 197,
+              "w": 40,
+              "h": 48,
+              "overlay": false,
+              "pieces": null,
+              "width": 431,
+              "height": 408
+            },
+            {
+              "file": "motion_261f4a4d8ed908d7851a.webp",
+              "frame": 0,
+              "region": 0,
+              "mode": "nod",
+              "x": 252,
+              "y": 396,
+              "w": 79,
+              "h": 93,
+              "overlay": false,
+              "pieces": null,
+              "width": 862,
+              "height": 816
+            }
+          ]
         }
       }
     },
@@ -733,7 +1027,19 @@
             ],
             "gap": null,
             "mode": "auto",
-            "userEdited": true
+            "userEdited": true,
+            "bakedPatches": [
+              {
+                "sig": "v1|768x768|1|0|actions/006.webp|0|[[535,156,565,178,-12.2],[493,168,513,186,-13.3]]",
+                "iw": 768,
+                "ih": 768,
+                "file": "factory_blink_patch_image_2_1_6_0.png",
+                "x": 479,
+                "y": 141,
+                "w": 100,
+                "h": 60
+              }
+            ]
           },
           "microMotion": {
             "amp": 10,
@@ -782,7 +1088,37 @@
           "proxySize": 768,
           "rot": -4,
           "s": 1.4,
-          "userEdited": true
+          "userEdited": true,
+          "motionSheets": [
+            {
+              "file": "motion_3c75e01fc211eeb9e377.webp",
+              "frame": 0,
+              "region": 0,
+              "mode": "breath",
+              "x": 149,
+              "y": 102,
+              "w": 133,
+              "h": 154,
+              "overlay": false,
+              "pieces": null,
+              "width": 431,
+              "height": 408
+            },
+            {
+              "file": "motion_50ca4d38968123872305.webp",
+              "frame": 0,
+              "region": 0,
+              "mode": "breath",
+              "x": 301,
+              "y": 205,
+              "w": 261,
+              "h": 307,
+              "overlay": false,
+              "pieces": null,
+              "width": 862,
+              "height": 816
+            }
+          ]
         }
       }
     },
@@ -838,7 +1174,19 @@
             ],
             "gap": null,
             "mode": "auto",
-            "userEdited": true
+            "userEdited": true,
+            "bakedPatches": [
+              {
+                "sig": "v1|768x768|1|0|actions/007.webp|0|[[447,122,494,145,-13.5],[525,114,561,136,-3]]",
+                "iw": 768,
+                "ih": 768,
+                "file": "factory_blink_patch_image_2_1_5_0.png",
+                "x": 432,
+                "y": 102,
+                "w": 141,
+                "h": 61
+              }
+            ]
           },
           "microMotion": {
             "amp": 8,
@@ -902,7 +1250,37 @@
           "proxySize": 768,
           "rot": 3,
           "s": 1.15,
-          "userEdited": true
+          "userEdited": true,
+          "motionSheets": [
+            {
+              "file": "motion_87c636891c11e68b420a.webp",
+              "frame": 0,
+              "region": 0,
+              "mode": "breath",
+              "x": 244,
+              "y": 147,
+              "w": 80,
+              "h": 76,
+              "overlay": false,
+              "pieces": null,
+              "width": 431,
+              "height": 408
+            },
+            {
+              "file": "motion_6fc6ef0fbe0a8a6a2cda.webp",
+              "frame": 0,
+              "region": 0,
+              "mode": "breath",
+              "x": 489,
+              "y": 294,
+              "w": 159,
+              "h": 152,
+              "overlay": false,
+              "pieces": null,
+              "width": 862,
+              "height": 816
+            }
+          ]
         }
       }
     },
@@ -1103,7 +1481,37 @@
           "blink": {
             "mode": "auto",
             "userEdited": true
-          }
+          },
+          "motionSheets": [
+            {
+              "file": "motion_392d4221191f8d8dffeb.webp",
+              "frame": 0,
+              "region": 1,
+              "mode": "tears",
+              "x": 233,
+              "y": 169,
+              "w": 38,
+              "h": 33,
+              "overlay": true,
+              "pieces": null,
+              "width": 431,
+              "height": 408
+            },
+            {
+              "file": "motion_15b264a94e2bd66660f9.webp",
+              "frame": 0,
+              "region": 1,
+              "mode": "tears",
+              "x": 471,
+              "y": 345,
+              "w": 68,
+              "h": 53,
+              "overlay": true,
+              "pieces": null,
+              "width": 862,
+              "height": 816
+            }
+          ]
         }
       }
     }

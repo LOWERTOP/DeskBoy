@@ -1,3 +1,4 @@
+import { factoryTile, primeFactoryMotion } from './factory_motion.js';
 import { bakeOverlays, releaseOverlayMap } from './overlay_bake.js';
 // 角色助手热保存、换肤、跨屏后共享这条路径。按实际显示像素烘焙，避免角色包
 // 携带每种缩放比例的图集。只为当前动作和即将播放的动作解码，优先响应输入。
@@ -36,7 +37,7 @@ function* loopsFor(frame, view, meta) {
       }
     }
   }
-  if (!cfg || cfg.enabled === false || effects.blush?.enabled) return;
+  if (!cfg || cfg.enabled === false) return;
   const steps = view._microQuantSteps();
   const multi = Array.isArray(cfg.regions) && cfg.regions.length;
   const regions = multi ? cfg.regions.slice(0, 16) : [cfg];
@@ -46,8 +47,10 @@ function* loopsFor(frame, view, meta) {
     if (!g) continue;
     const overlap = previous.some(b => intersects(g, b));
     previous.push(g);
-    if (overlap || g.aw * g.ah > view.bakePixelLimit ||
+    if (overlap || view._touchesBlush(g, effects.blush) || g.aw * g.ah > view.bakePixelLimit ||
         (r.mode === 'scratch' && resolveFxTrigger(r) !== 'always')) continue;
+    const sheet = factoryTile(view, view.act, frame.idx, multi ? i : -1);
+    if (sheet && !sheet.overlay && sheet.mode === r.mode) continue;
     const seconds = Number(r.period ?? cfg.period);
     const period = Math.max(0.3, seconds > 0 ? seconds : 3);
     const seen = new Set();
@@ -55,6 +58,8 @@ function* loopsFor(frame, view, meta) {
     for (let k = 1; k < steps; k++) {
       const phase = motionPhase(k, steps);
       if (!phase || seen.has(phase)) continue;
+      // 挠头在正负峰处也恰好回到原位，无需写入贴片，继续烘焙后半圈。
+      if (r.mode === 'scratch' && (phase * 4) % steps === 0) continue;
       seen.add(phase);
       draws.push(() => view._microMotionOne(k * period / steps, effects.microMotion, frame,
         multi ? r : null, multi ? i : -1, true));
@@ -75,8 +80,7 @@ async function bakeAction(engine, id, valid) {
   view.blend = null;
   view.blinkT0 = 0;
   view.baking = true;
-  view.stage = makeCanvas(engine.W, engine.petH);
-  view.stageCtx = view.stage.getContext('2d', { willReadFrequently: true });
+  view.stage = null;
   view.bakePixelLimit = Math.min(MAX_BAKE_PIXELS, LOOP_BYTES / (4 * view._microQuantSteps() / 2));
   try {
     let count = 0;
@@ -90,6 +94,10 @@ async function bakeAction(engine, id, valid) {
       }
       for (const { params, draws } of loopsFor(frame, view, meta)) {
         if (!valid() || count + draws.length > 96) return;
+        if (!view.stage) {
+          view.stage = makeCanvas(engine.W, engine.petH);
+          view.stageCtx = view.stage.getContext('2d', { willReadFrequently: true });
+        }
         const image = view._sc(id + '#' + frame.idx, frame.canvas);
         const store = await openLoopStore(image, [
           id, frame.idx, view.W, view.petH, view.dpr, view.hip, view.anchorX, view.anchorY,
@@ -142,6 +150,7 @@ export function scheduleMotionBake(engine) {
   releaseOverlayMap(pending?.overlays);
   const job = { stage, act, perf, overlays: new Map(), overlayBytes: 0 };
   engine._motionJob = job;
+  primeFactoryMotion(engine, act);
   const valid = () => stage === engine.stage && act === engine.act
     && engine._motionJob === job && engine.perfMode === perf;
   clearTimeout(engine._motionTimer);
@@ -150,6 +159,8 @@ export function scheduleMotionBake(engine) {
       for (const id of new Set([act, nextAction(engine)])) {
         if (!id || !valid()) return;
         await idleTurn();
+        if (!valid()) return;
+        await primeFactoryMotion(engine, id);
         if (valid()) await bakeAction(engine, id, valid);
       }
     } catch (error) {

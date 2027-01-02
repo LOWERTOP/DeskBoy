@@ -1,3 +1,4 @@
+import { primeFactoryMotion, releaseFactoryMotion } from './factory_motion.js';
 import { drawBakedOverlay } from './overlay_bake.js';
 import { scheduleMotionBake, swingStep, releaseMotionJob } from './motion_bake.js';
 import { drawFrame, scheduleFramePacking } from './frame_cache.js';
@@ -578,6 +579,7 @@ export class Engine {
     }
     this._frameSeqCache = new Map();
 
+    this._factoryUrls = file => resolveAssetUrls(charSpec, variantId, file, urlOpts);
     this.charSpec = charSpec;
     this.charId = charSpec.id;
     this.variantId = variantId;
@@ -981,6 +983,8 @@ export class Engine {
     }
   }
 
+  primeMotion(id) { return primeFactoryMotion(this, id); }
+
   async reloadCharacter(charSpec, variantId, opts = {}) {
     // 合并高频切换（coalesce）：快速连点皮肤/角色只保留最后一次，跳过中间无用解码
     this._pendingReload = { charSpec, variantId, opts };
@@ -1281,6 +1285,7 @@ export class Engine {
       this.canvas.style.width = (totalWc * cssK).toFixed(2) + 'px';
       this.canvas.style.height = (totalHc * cssK).toFixed(2) + 'px';
     }
+    releaseFactoryMotion(this);
     releaseMotionJob(this);
     releaseCanvas(this.stage);
     releaseCanvas(this.blendBuf);
@@ -1381,6 +1386,7 @@ export class Engine {
   _releaseCompiledFrames() {
     clearTimeout(this._packTimer);
     this._packTimer = null;
+    releaseFactoryMotion(this);
     releaseMotionJob(this);
     for (const frames of this.actionFrames.values()) {
       if (!Array.isArray(frames)) continue;
@@ -1837,6 +1843,7 @@ export class Engine {
     }
     this.prevAct = this.act;
     this.act = key;
+    primeFactoryMotion(this, key);
     this.actT0 = now;
     this.history.push(key);
     if (this.history.length > 8) this.history = this.history.slice(-8);

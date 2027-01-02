@@ -11,6 +11,7 @@ import {
 import { computeRotatedAABB, planMicroWarpBudget, warpMicroRegionPixels } from '../shared/micro_motion.js';
 import { fxRegionActive, isMicroOverlayFxMode } from '../shared/micro_fx.js';
 import { motionPhase, motionCurve, LEG_SWING_STEPS, LOOP_STEPS } from '../shared/motion_plan.js';
+import { drawFactoryCell, factoryTile, warpCell } from './factory_motion.js';
 import { readLoopTile } from './loop_store.js';
 import { intersects, swingStep } from './motion_bake.js';
 import { perfMicroQuantSteps } from '../shared/perf_mode.js';
@@ -150,6 +151,18 @@ class MicroMotionMixin {
     }
     this.legSwingCache._totalBytes = (this.legSwingCache._totalBytes || 0) + bytes;
     this.legSwingCache.set(cacheKey, tile);
+  }
+
+  // 腮红实时改变底图，但不应阻止同一动作里远离脸颊的微动复用图块。
+  _touchesBlush(g, cfg) {
+    if (!cfg?.enabled) return false;
+    const tr = this.poseTransform.get(this.act);
+    const rk = tr ? (tr.rawCW * (tr.effS ?? tr.s) / this.CW) : 1;
+    return (cfg.cheeks || DEFAULT_SHY_CHEEK).some(([x, y, rr]) => {
+      const [mx, my] = this._mapNormPt(this.act, x, y);
+      const r = Math.max(3, rr * rk * this.W * 1.06) + 1;
+      return intersects(g, { ax0: mx * this.W - r, ay0: my * this.petH - r, aw: 2 * r, ah: 2 * r });
+    });
   }
 
   _blush(now, cfg) {
@@ -346,7 +359,11 @@ class MicroMotionMixin {
       ? Math.min(3, Math.floor(clamp((now - this.blinkT0) / Math.max(0.05, this.blinkDur || 0.2), 0, 0.999) * 4)) : -1;
     if (this.baking && aw * ah > this.bakePixelLimit) return;
     const groupBlink = !blinkDecoupled && frame?.closedGroups?.some(g => this.blinkGroupStates.get(g.group)?.blinkT0);
-    const useCache = !overlap && !meta?.effects?.blush?.enabled && !this.blend && !groupBlink && aw * ah * 4 <= 32 * 1024 * 1024;
+    const useCache = !overlap && !this._touchesBlush(geometry, meta?.effects?.blush) && !this.blend && !groupBlink && aw * ah * 4 <= 32 * 1024 * 1024;
+    if (!this.baking && useCache && blinkBucket < 0 && this.squashK >= 0.995) {
+      const sheet = factoryTile(this, this.act, frameIdx, regionIdx);
+      if (sheet && !sheet.overlay && sheet.mode === mode && drawFactoryCell(this, ctx, sheet, warpCell(index))) return;
+    }
     const cacheKey = `mms${this._microQuantSteps()}|${this.charRev || 0}|${this.variantId || ''}|${this.act}|${frameIdx}|${frame?.rasterRevision || 0}|${regionIdx}|${mode}|${phase}|${blinkBucket}|${Math.round(rawAmp * 10)}|${Math.round(adjAngle * 2)}|${ax0}|${ay0}|${aw}|${ah}|${nodTopHinge ? 1 : 0}`;
     if (useCache) {
       const hit = this._lruGet(this.microCache, cacheKey);

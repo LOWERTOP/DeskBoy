@@ -3,6 +3,7 @@ import { drawMicroFxRegion, fxRegionActive, isMicroOverlayFxMode, resolveFxTrigg
 import { makeCanvas, releaseCanvas, clamp } from '../shared/math.js';
 import { perfParticleDensity } from '../shared/perf_mode.js';
 import { computeOpaqueBounds } from '../matting.js';
+import { factoryTile, drawFactoryCell } from './factory_motion.js';
 import { idleTurn } from './frame_cache.js';
 
 const MAX_BYTES = 4 * 1024 * 1024;
@@ -19,7 +20,22 @@ export function releaseOverlayMap(overlays) {
   overlays.clear();
 }
 
+function overlaySheet(engine, region, idx) {
+  if (!engine._factory?.size || (engine.perfMode && !['notes','zzz'].includes(region.mode))) return;
+  const meta = engine.getActionMeta(engine.act);
+  const cfg = engine._effMicroCfg(meta, meta.effects?.microMotion, idx);
+  const index = cfg?.regions?.length ? cfg.regions.indexOf(region) : -1;
+  const sheet = factoryTile(engine, engine.act, idx, index);
+  return sheet?.overlay && sheet.mode === region.mode ? sheet : null;
+}
+
 export function drawBakedOverlay(engine, ctx, region, idx, now) {
+  const sheet = overlaySheet(engine, region, idx);
+  if (sheet) {
+    const period = clamp(Number(region.period) > 0 ? Number(region.period) : 2.4, 0.3, 30);
+    const k = engine._microQuantizedStep(now, period) * 60 / engine._microQuantSteps();
+    if (drawFactoryCell(engine, ctx, sheet, k)) return true;
+  }
   const loop = engine._motionJob?.overlays?.get(region)?.get(idx);
   if (!loop) return false;
   const tile = loop.tiles[engine._microQuantizedStep(now, loop.period)];
@@ -34,6 +50,7 @@ export async function bakeOverlays(engine, frame, cfg, valid) {
   for (const r of regions.slice(0, 16)) {
     if (!r || !Array.isArray(r.box) || !isMicroOverlayFxMode(r.mode) || r.mode === 'board' || r.mode === 'ghost'
         || resolveFxTrigger(r) !== 'always' || !fxRegionActive(r, {}, engine.fxSwitches)) continue;
+    if (overlaySheet(engine, r, frame.idx)) continue;
     if (!valid() || job.overlayBytes >= MAX_BYTES) return;
     const { W, H, headroom, petH } = engine;
     const b = engine._mapImageNormBox(engine.act, frame.idx, r.box, true);

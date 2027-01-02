@@ -174,6 +174,9 @@ export function buildExportManifest(variantIds = null) {
       for (const [vid, ov] of Object.entries(a.skinOverrides)) {
         if (!ov || (Array.isArray(variantIds) && variantIds.length && !variantIds.includes(vid))) continue;
         mergedOverrides[vid] = JSON.parse(JSON.stringify(ov));
+        // 图集依赖整套画布布局。自定义保存和导出使用新的动作轨迹和本机缓存，
+        // 不让出厂图集覆盖用户刚改的素材、姿态或选区。
+        delete mergedOverrides[vid].motionSheets;
       }
     }
     // 导出内置大壮 ZIP 时会移除 builtin 并重命名 id，必须把内置皮肤表中的眨眼/微动基线物化到 skinOverrides，

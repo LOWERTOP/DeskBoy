@@ -1,4 +1,5 @@
 // 远程角色包（character.json 或 .zip/.deskboy）校验、抓取与安装公共工具
+import { collectActionBlinkPatchFiles } from './baked_assets.js';
 import { parseZipBlob, unwrapTopFolder, MAX_ZIP_BYTES, MAX_ENTRY_BYTES } from './zip.js';
 
 const RESERVED_CHAR_IDS = new Set(['dazhuang', 'dazhuang_online', 'builtin', 'default', 'assets']);
@@ -120,6 +121,18 @@ export function collectCharacterAssetPaths(manifest) {
     if (Array.isArray(act.frames)) {
       for (const f of act.frames) {
         if (f && f.file) files.push(f.file);
+      }
+    }
+    files.push(...collectActionBlinkPatchFiles(act.blink));
+    for (const variant of variants) {
+      const ov = act.skinOverrides?.[variant?.id];
+      if (!ov) continue;
+      const addVariant = file => add(joinDirAndFile(variant.dir, file));
+      for (const file of collectActionBlinkPatchFiles(ov.blink)) addVariant(file);
+      if (Array.isArray(ov.motionSheets)) {
+        for (const sheet of ov.motionSheets) {
+          if (/^motion_[a-f0-9]{20}\.webp$/.test(sheet?.file)) addVariant(sheet.file);
+        }
       }
     }
     if (act.blink && act.blink.closedFile) files.push(act.blink.closedFile);

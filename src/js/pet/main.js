@@ -486,6 +486,7 @@ export async function applyConfig(cfg, initial) {
           nextAct = pickUserLoopAction();
         }
         engine.act = nextAct;
+        await engine.primeMotion(nextAct);
         engine.prevAct = nextAct;
         engine.actT0 = tSw;
         engine.blend = null;
