@@ -2,22 +2,20 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   MICRO_FX_MODES, FX_TRIGGERS, FX_DEFAULT_TRIGGER, defaultFxTrigger,
   resolveFxTrigger, fxRegionActive, drawMicroFxRegion,
 } from '../src/js/shared/micro_fx.js';
 import { warpMicroRegionPixels, planMicroWarpBudget, MICRO_WARP_PIXEL_BUDGET } from '../src/js/shared/micro_motion.js';
 
-const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-let n = 0;
-const ok = (c, m) => { assert.ok(c, m); n++; };
+import { harness, root } from './test_harness.mjs';
+const { ok, bump, count } = harness();
 
 const NEW = ['vein', 'blush', 'tears', 'steam', 'snow', 'leaves', 'sakura', 'sparkle',
   'breathBubble', 'halo', 'ripple', 'landRing', 'ghost', 'exclaim', 'question'];
 for (const m of NEW) ok(MICRO_FX_MODES.includes(m), `新特效 ${m} 在枚举内`);
-assert.equal(MICRO_FX_MODES.length, 24); n++;
-assert.equal(FX_TRIGGERS.length, 14); n++;
+assert.equal(MICRO_FX_MODES.length, 24); bump();
+assert.equal(FX_TRIGGERS.length, 26); // feed4 +catch/grab/throw/hover
 
 // 默认触发合理
 const expectDef = { vein: 'warn', blush: 'pet', tears: 'cry', steam: 'warn', snow: 'always',
@@ -25,35 +23,35 @@ const expectDef = { vein: 'warn', blush: 'pet', tears: 'cry', steam: 'warn', sno
   ripple: 'click', landRing: 'land', ghost: 'drag', exclaim: 'remind', question: 'body',
   hearts: 'pet', sweat: 'click', board: 'always', dust: 'land', notes: 'music',
   typingBubbles: 'typing', zzz: 'doze', dizzy: 'drag', scratch: 'always' };
-for (const [m, t] of Object.entries(expectDef)) assert.equal(defaultFxTrigger(m), t, `${m} 默认触发`); n += 24;
+for (const [m, t] of Object.entries(expectDef)) assert.equal(defaultFxTrigger(m), t, `${m} 默认触发`); bump(24);
 
 // 触发判定：显式 trigger
 for (const t of FX_TRIGGERS) {
   const reg = { mode: 'snow', trigger: t, enabled: true };
   assert.equal(fxRegionActive(reg, {}), t === 'always', `trigger=${t} 无信号`);
   assert.equal(fxRegionActive(reg, { [t]: true }), true, `trigger=${t} 有信号`);
-  n += 2;
+  bump(2);
 }
 ok(!fxRegionActive({ mode: 'snow', trigger: 'always', enabled: false }, {}), 'disabled 不显示');
 
 // 老包兼容：无 trigger 按现行为
-assert.equal(fxRegionActive({ mode: 'zzz' }, { zzz: true }), true); n++;
-assert.equal(fxRegionActive({ mode: 'zzz' }, { zzz: false }), false); n++;
-assert.equal(fxRegionActive({ mode: 'notes', alwaysOn: false }, {}), false); n++;
-assert.equal(fxRegionActive({ mode: 'notes', alwaysOn: false }, { notes: true }), true); n++;
-assert.equal(fxRegionActive({ mode: 'notes', alwaysOn: true }, {}), true); n++;
-assert.equal(fxRegionActive({ mode: 'hearts' }, { hearts: true }), true); n++;
-assert.equal(fxRegionActive({ mode: 'sweat' }, { sweat: true }), true); n++;
-assert.equal(fxRegionActive({ mode: 'board' }, { board: true }), true); n++;
-assert.equal(fxRegionActive({ mode: 'scratch' }, {}), true); n++;
+assert.equal(fxRegionActive({ mode: 'zzz' }, { zzz: true }), true); bump();
+assert.equal(fxRegionActive({ mode: 'zzz' }, { zzz: false }), false); bump();
+assert.equal(fxRegionActive({ mode: 'notes', alwaysOn: false }, {}), false); bump();
+assert.equal(fxRegionActive({ mode: 'notes', alwaysOn: false }, { notes: true }), true); bump();
+assert.equal(fxRegionActive({ mode: 'notes', alwaysOn: true }, {}), true); bump();
+assert.equal(fxRegionActive({ mode: 'hearts' }, { hearts: true }), true); bump();
+assert.equal(fxRegionActive({ mode: 'sweat' }, { sweat: true }), true); bump();
+assert.equal(fxRegionActive({ mode: 'board' }, { board: true }), true); bump();
+assert.equal(fxRegionActive({ mode: 'scratch' }, {}), true); bump();
 // 新特效无 trigger 按默认
-assert.equal(fxRegionActive({ mode: 'vein' }, {}), false); n++;
-assert.equal(fxRegionActive({ mode: 'vein' }, { warn: true }), true); n++;
-assert.equal(fxRegionActive({ mode: 'snow' }, {}), true); n++;
+assert.equal(fxRegionActive({ mode: 'vein' }, {}), false); bump();
+assert.equal(fxRegionActive({ mode: 'vein' }, { warn: true }), true); bump();
+assert.equal(fxRegionActive({ mode: 'snow' }, {}), true); bump();
 // resolve 回填
-assert.equal(resolveFxTrigger({ mode: 'notes', alwaysOn: true }), 'always'); n++;
-assert.equal(resolveFxTrigger({ mode: 'vein', trigger: 'pet' }), 'pet'); n++;
-assert.equal(resolveFxTrigger({ mode: 'vein' }), 'warn'); n++;
+assert.equal(resolveFxTrigger({ mode: 'notes', alwaysOn: true }), 'always'); bump();
+assert.equal(resolveFxTrigger({ mode: 'vein', trigger: 'pet' }), 'pet'); bump();
+assert.equal(resolveFxTrigger({ mode: 'vein' }), 'warn'); bump();
 
 // 绘制：每新特效有绘制操作且粒子数有上限
 function mockCtx() {
@@ -81,8 +79,8 @@ for (const m of NEW) {
 const pkg = { actions: [{ id: 'a', effects: { microMotion: { regions: NEW.map(m => ({ mode: m, trigger: FX_DEFAULT_TRIGGER[m], alwaysOn: FX_DEFAULT_TRIGGER[m] === 'always', amp: 6, period: 2.4, box: [0.1, 0.1, 0.9, 0.9] })) } },
   skinOverrides: { v1: { microMotion: { regions: [{ mode: 'vein', trigger: 'cry', alwaysOn: false, box: [0, 0, 1, 1] }] } } } }] };
 const rt = JSON.parse(JSON.stringify(pkg));
-assert.deepEqual(rt, pkg); n++;
-assert.equal(rt.actions[0].skinOverrides.v1.microMotion.regions[0].trigger, 'cry'); n++;
+assert.deepEqual(rt, pkg); bump();
+assert.equal(rt.actions[0].skinOverrides.v1.microMotion.regions[0].trigger, 'cry'); bump();
 
 // 助手保存不丢 trigger：microRegionsOf 保留 trigger/alwaysOn（静态断言）
 const geo = fs.readFileSync(path.join(root, 'src/js/calibrator/geometry.js'), 'utf8');
@@ -129,9 +127,9 @@ for (const ev of ['pet', 'poke', 'press', 'warn', 'cry', 'body']) {
     ok(allow.size >= 1, '至少一个选区执行');
     for (const i of allow) seen.add(i);
   }
-  assert.equal(seen.size, 16, '轮转覆盖全部选区'); n++;
+  assert.equal(seen.size, 16, '轮转覆盖全部选区'); bump();
   // 小选区全放行
-  assert.equal(planMicroWarpBudget(Array(16).fill(1000)).size, 16); n++;
+  assert.equal(planMicroWarpBudget(Array(16).fill(1000)).size, 16); bump();
 }
 
-console.log(`interact27 fx triggers: ${n} assertions passed`);
+console.log(`interact27 fx triggers: ${count()} assertions passed`);

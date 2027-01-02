@@ -1,5 +1,6 @@
 // 设置面板：外观、角色与皮肤变体
 import { bridge } from '../bridge.js';
+import { friendlyImportError } from '../shared/import_error.js';
 import { getActiveCharState, setActiveCharState } from '../config.js';
 import { resolveAssetUrls, resolveAvatarUrls } from '../character.js';
 import { PS, esc, openModalDialog, askText, syncActiveChar, reload, toast, saveNow, render, scaleRow, bindScaleRow } from './store.js';
@@ -243,7 +244,7 @@ export function renderLook() {
         try {
           const entry = await bridge.importCharacterFolder();
           if (entry) await switchToImported(entry);
-        } catch (err) { toast('导入失败：' + err); }
+        } catch (err) { toast(friendlyImportError(err), 4200); }
         finally { impDir.disabled = false; }
       });
 
@@ -254,7 +255,7 @@ export function renderLook() {
         try {
           const entry = await bridge.importCharacterZip();
           if (entry) await switchToImported(entry);
-        } catch (err) { toast('导入失败：' + (err && err.message ? err.message : err), 3200); }
+        } catch (err) { toast(friendlyImportError(err), 4200); }
         finally { impZip.disabled = false; }
       });
 
@@ -309,7 +310,7 @@ export function renderLook() {
           });
           await switchToImported(entry);
         } catch (err) {
-          toast('URL 导入失败：' + (err && err.message ? err.message : err), 4200);
+          toast(friendlyImportError(err), 4200);
         } finally {
           impUrl.disabled = false;
         }

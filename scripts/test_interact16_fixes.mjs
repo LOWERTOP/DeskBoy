@@ -2,11 +2,9 @@
 // 1 面板已开右键重开不置顶：unminimize+同步 bring+AttachThreadInput 方向
 // 2 戳头切默认待机与刚才动作反复横跳：互动结束回互动前动作
 // 3 Ctrl+滚轮面板数值不动：pet-size 广播+面板同步状态/基线/DOM
-import assert from 'node:assert';
-import fs from 'node:fs';
-const read = p => fs.readFileSync(new URL('../' + p, import.meta.url), 'utf8');
-let n = 0;
-const ok = (c, m) => { assert.ok(c, m); n++; };
+
+import { harness } from './test_harness.mjs';
+const { ok, read, count } = harness();
 
 const lib = read('src-tauri/src/lib.rs');
 const win = read('src-tauri/src/win.rs');
@@ -41,4 +39,4 @@ ok(store.includes('PS.saveBaseline.pet.size = sz'), '基线同步防旧大小写
 ok(store.includes("'look-' + 'scale'"), '滑杆 DOM 同步');
 ok(store.includes("'look-' + 'scale-num'"), '数值框 DOM 同步');
 
-console.log(`test_interact16_fixes: ${n} assertions passed`);
+console.log(`test_interact16_fixes: ${count()} assertions passed`);

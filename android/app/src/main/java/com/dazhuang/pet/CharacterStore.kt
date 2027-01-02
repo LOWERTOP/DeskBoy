@@ -223,6 +223,19 @@ object CharacterStore {
         }
     }
 
+    /** 角色助手保存时删待删素材（feed7）：路径校验同写入，文件不存在视为已删 */
+    fun deleteCharacterAsset(ctx: Context, charId: String, relPath: String): String {
+        return try {
+            val target = resolveSafeAssetFile(ctx, charId, relPath)
+            if (target.exists() && !target.delete()) {
+                throw IllegalStateException("删除素材失败")
+            }
+            JSONObject().put("ok", true).toString()
+        } catch (e: Exception) {
+            JSONObject().put("__error", e.message ?: "删除素材失败").toString()
+        }
+    }
+
     fun deleteCharacterAction(ctx: Context, charId: String, actionId: String): String {
         return try {
             val dir = safeCharDir(ctx, charId)

@@ -3,12 +3,9 @@
 // 2 惊讶动作点头切回默认：返回目标只在 remain>0 时记录，短停留/到期临界漏记；
 //    且 setLoop 每次 apply 踢走一切非轮换动作。修复必须通用——用户自加图片
 //    的自定义动作（不在任何内置表/名单）同样恢复原动作。
-import assert from 'node:assert';
-import fs from 'node:fs';
-const read = p => fs.readFileSync(new URL('../' + p, import.meta.url), 'utf8');
-let n = 0;
-const ok = (c, m) => { assert.ok(c, m); n++; };
-const eq = (a, b, m) => { assert.strictEqual(a, b, m); n++; };
+
+import { harness } from './test_harness.mjs';
+const { ok, eq, read, count } = harness();
 
 // ---- 1 数值框样式统一 ----
 const css = read('src/css/panel.css');
@@ -17,7 +14,7 @@ const pageInteract = read('src/js/panel/page_interact.js');
 ok(css.includes('.input.num-inline { width: 72px;'), '行内数值框统一 class');
 ok(store.includes('class="input num-inline" type="number" aria-label="桌宠大小数值"'), '大小数值框用 .input 同样式+aria-label');
 ok(!store.includes('style="width:62px'), '大小数值框无 inline 漂移样式');
-eq((pageInteract.match(/class="input num-inline" type="number"/g) || []).length, 3, '互动阈值三框同 class');
+eq((pageInteract.match(/class="input num-inline" type="number"/g) || []).length, 11, '互动阈值三框+打字/截图/电源保持+低电量阈值+双击Ctrl间隔+喂食间隔/个数/时限框同 class（feed1）');
 ok(!pageInteract.includes('style="width:72px;text-align:right"'), '互动阈值无 inline 漂移样式');
 // 全面板所有 number 输入都带 .input（与动作间隔 g-switch-min 同源样式）
 for (const f of ['src/js/panel/store.js', 'src/js/panel/page_actions.js', 'src/js/panel/page_interact.js',
@@ -89,4 +86,4 @@ ok(!/surprise|blank|glance|music/.test(planSrc), '返回计划无内置动作名
 const engine = read('src/js/engine/engine.js');
 ok(engine.includes('prev.has(this.act) && !this.loopOrder.includes(this.act)'), 'setLoop 只踢刚取消勾选动作');
 
-console.log(`test_interact17_fixes: ${n} assertions passed`);
+console.log(`test_interact17_fixes: ${count()} assertions passed`);

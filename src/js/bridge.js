@@ -78,6 +78,46 @@ if (_platform === 'android') {
   };
 }
 
+// ---------- Tauri invoke 样板收敛（stash32） ----------
+// 各方法只声明命令/参数/回退值；平台判定与 try/catch 口径集中在此。
+const invoke = (cmd, args, opts) => (args === undefined && opts === undefined
+  ? TAURI.core.invoke(cmd) : TAURI.core.invoke(cmd, args, opts));
+// 非桌面或失败回 fallback（调用方每次传新字面量，不共享可变对象）
+async function tryInvoke(cmd, args, fallback) {
+  if (!hasTauri) return fallback;
+  try { return await invoke(cmd, args); } catch (e) { return fallback; }
+}
+// 成功 true / 非桌面或失败 false
+async function tryInvokeOk(cmd, args) {
+  if (!hasTauri) return false;
+  try { await invoke(cmd, args); return true; } catch (e) { return false; }
+}
+// 成功 '' / 失败错误文案 / 非桌面 nonTauriMsg（密码本口径）
+async function tryInvokeErr(cmd, args, nonTauriMsg) {
+  if (!hasTauri) return nonTauriMsg;
+  try { await invoke(cmd, args); return ''; } catch (e) { return String(e); }
+}
+// 发后不管：非桌面 no-op，失败忽略
+async function voidInvoke(cmd, args) {
+  if (!hasTauri) return;
+  try { await invoke(cmd, args); } catch (e) { /* 忽略 */ }
+}
+// 非桌面回 fallback，桌面错误照常抛（调用方处理）
+async function invokeOr(cmd, args, fallback) {
+  if (!hasTauri) return fallback;
+  return invoke(cmd, args);
+}
+// 安卓 PetBridge JSON 返回统一解析：__error 转抛错（角色管理五处曾各写一遍）
+function parseAndroidJson(raw) {
+  const res = JSON.parse(raw || '{}');
+  if (res && res.__error) throw new Error(res.__error);
+  return res;
+}
+function androidJsonCall(name, args, fallback) {
+  if (!hasAndroid || !window.PetBridge || !window.PetBridge[name]) return fallback;
+  return parseAndroidJson(window.PetBridge[name](...args));
+}
+
 export const bridge = {
   get platform() {
     // 惰性求值：每次访问都重新探测，防止模块加载早期 PetBridge 未就绪
@@ -121,7 +161,7 @@ export const bridge = {
   async _initOnce() {
     const platform = platformDetect();
     if (platform === 'desktop') {
-      this.info = await TAURI.core.invoke('get_env');
+      this.info = await invoke('get_env');
       // 仅懒订阅已通过 bridge.on() 注册的事件，避免每个辅窗盲目监听全部 ~30 个事件
       await Promise.all([...listeners.keys()].map(ev => this._ensureDesktopListen(ev)));
     } else if (platform === 'android') {
@@ -154,6 +194,15 @@ export const bridge = {
     return () => this.off(event, cb);
   },
 
+  // 同 on，但等桌面事件监听真正注册完才 resolve（fx/sock 小窗 boot 时
+  // 先等监听就绪再 take_pending，防刚注册完前投递被吞；stash32 收敛直连）
+  async onReady(event, cb) {
+    if (!listeners.has(event)) listeners.set(event, []);
+    listeners.get(event).push(cb);
+    if (hasTauri) await this._ensureDesktopListen(event);
+    return () => this.off(event, cb);
+  },
+
   off(event, cb) {
     const arr = listeners.get(event);
     if (!arr) return;
@@ -181,20 +230,20 @@ export const bridge = {
   },
 
   async loadConfig() {
-    if (hasTauri) return await TAURI.core.invoke('load_config');
+    if (hasTauri) return await invoke('load_config');
     if (hasAndroid) return window.PetBridge.loadConfig();
     return localStorage.getItem('pet.ini') || '';
   },
 
   async saveConfig(text) {
-    if (hasTauri) return await TAURI.core.invoke('save_config', { text });
+    if (hasTauri) return await invoke('save_config', { text });
     if (hasAndroid) return window.PetBridge.saveConfig(text);
     localStorage.setItem('pet.ini', text);
   },
 
   async setWindowRect(x, y, w, h) {
     if (hasTauri) {
-      return await TAURI.core.invoke('set_window_rect', { x, y, w, h });
+      return await invoke('set_window_rect', { x, y, w, h });
     }
     if (hasAndroid && window.PetBridge.setWindowRect) {
       window.PetBridge.setWindowRect(x | 0, y | 0, w | 0, h | 0);
@@ -215,69 +264,81 @@ export const bridge = {
   // ---------- 圆环快捷菜单 / 特效覆盖层 ----------
   async fxShow() {
     if (!hasTauri) return null;
-    try { return await TAURI.core.invoke('fx_show'); } catch (e) { return { error: String(e) }; }
+    try { return await invoke('fx_show'); } catch (e) { return { error: String(e) }; }
   },
 
-  async fxHide() {
-    if (!hasTauri) return;
-    try { await TAURI.core.invoke('fx_hide'); } catch (e) { /* 忽略 */ }
+  async fxHide() { await voidInvoke('fx_hide', undefined); },
+
+  // 喂食拖拽防选中文字：光标在食物上/拖拽中临时取消 fx 层穿透接管鼠标
+  async fxSetIgnore(ignore) { await voidInvoke('fx_set_ignore', { ignore: !!ignore }); },
+
+  async fxSend(payload) { await voidInvoke('fx_send', { payload }); },
+
+  // 安卓喂食全屏层：原生全屏透明窗画食物、拖喂回调 __petFeedDrop；
+  // 返回 false 表示原生不支持（无 TouchableRegion 穿透），前端退回画布内散落
+  feedScreenShow(json) {
+    if (hasAndroid && window.PetBridge && window.PetBridge.feedScreenShow) {
+      try { return !!window.PetBridge.feedScreenShow(json); } catch (_) { return false; }
+    }
+    return false;
+  },
+  feedScreenPet(x, y, r) {
+    if (hasAndroid && window.PetBridge && window.PetBridge.feedScreenPet) {
+      try { window.PetBridge.feedScreenPet(x | 0, y | 0, r | 0); } catch (_) {}
+    }
+  },
+  feedScreenClear() {
+    if (hasAndroid && window.PetBridge && window.PetBridge.feedScreenClear) {
+      try { window.PetBridge.feedScreenClear(); } catch (_) {}
+    }
   },
 
-  async fxSend(payload) {
-    if (!hasTauri) return;
-    try { await TAURI.core.invoke('fx_send', { payload }); } catch (e) { /* 忽略 */ }
-  },
+  async fxTakePending() { return tryInvoke('fx_take_pending', undefined, []); },
 
-  async fxTakePending() {
-    if (!hasTauri) return [];
-    try { return await TAURI.core.invoke('fx_take_pending'); } catch (e) { return []; }
-  },
-
-  async lbuttonDown() {
-    if (!hasTauri) return false;
-    try { return !!await TAURI.core.invoke('lbutton_down'); } catch (e) { return false; }
-  },
+  async lbuttonDown() { return !!(await tryInvoke('lbutton_down', undefined, false)); },
 
   async openPath(path) {
     if (!hasTauri) return false;
-    try { await TAURI.core.invoke('open_path', { path }); return true; } catch (e) {
+    try { await invoke('open_path', { path }); return true; } catch (e) {
       try { console.warn('open_path failed', path, e); } catch (_) { /* 忽略 */ }
       return false;
     }
   },
 
-  async pickPath(kind = 'file') {
-    if (!hasTauri) return null;
-    try { return await TAURI.core.invoke('pick_path', { kind }); } catch (e) { return null; }
+  // 圆环系统命令：只传白名单枚举 id / 自定义 exe 路径，Rust 分发；返回 '' 成功、否则错误文案
+  async runRingCommand(cmd, path = '') {
+    if (!hasTauri) return '当前平台不支持系统命令';
+    try { await invoke('run_ring_command', { cmd, path }); return ''; }
+    catch (e) { return String(e && e.message ? e.message : e); }
   },
+
+  async sysinfoOpen(anchor) { return tryInvoke('sysinfo_open', { anchor: anchor || null }, null); },
+  async sysinfoClose() { await voidInvoke('sysinfo_close', undefined); },
+  async sysinfoSample() { return tryInvoke('sysinfo_sample', undefined, null); },
+
+  async pickPath(kind = 'file') { return tryInvoke('pick_path', { kind }, null); },
+
+  // 圆环真图标：{ w, h, rgba } 或 null（非 Windows/网址/提取失败），前端矢量兜底
+  async getPathIcon(path) { return tryInvoke('get_path_icon', { path }, null); },
 
   // ---------- 截图 ----------
-  async startShot() {
-    if (!hasTauri) return false;
-    try { return await TAURI.core.invoke('start_shot'); } catch (e) { return false; }
-  },
+  async startShot() { return tryInvoke('start_shot', undefined, false); },
 
-  async takeShotData() {
-    if (!hasTauri) return null;
-    try { return await TAURI.core.invoke('take_shot_data'); } catch (e) { return null; }
-  },
+  async takeShotData() { return tryInvoke('take_shot_data', undefined, null); },
 
-  async releaseShotRaw() {
-    if (!hasTauri) return;
-    try { await TAURI.core.invoke('release_shot_raw'); } catch (e) { /* 忽略 */ }
-  },
+  async releaseShotRaw() { await voidInvoke('release_shot_raw', undefined); },
 
   async saveShotFile(bytes) {
     if (!hasTauri) return null;
     const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    return await TAURI.core.invoke('save_shot_file', buf);
+    return await invoke('save_shot_file', buf);
   },
 
   async copyImage(w, h, rgba) {
     if (!hasTauri) return { ok: false, error: '当前平台不支持' };
     const buf = rgba instanceof Uint8Array ? rgba : new Uint8Array(rgba);
     try {
-      await TAURI.core.invoke('copy_image', buf, {
+      await invoke('copy_image', buf, {
         headers: { 'x-w': String(w), 'x-h': String(h) }
       });
       return { ok: true };
@@ -286,50 +347,115 @@ export const bridge = {
     }
   },
 
-  async closeShot() {
-    if (!hasTauri) return;
-    try { await TAURI.core.invoke('close_shot'); } catch (e) { /* 忽略 */ }
+  // stash18: 带本次会话 seq，旧会话延迟定时器不误关新会话/提前发 end
+  async closeShot(seq) { await voidInvoke('close_shot', { seq: Number.isFinite(seq) ? seq : null }); },
+
+  async pinShot(w, h, rgba, x, y) {
+    if (!hasTauri) return false;
+    const buf = rgba instanceof Uint8Array ? rgba : new Uint8Array(rgba);
+    try {
+      return await invoke('pin_shot', buf, {
+        headers: { 'x-w': String(w), 'x-h': String(h), 'x-x': String(x | 0), 'x-y': String(y | 0) }
+      });
+    } catch (e) { return false; }
   },
 
-  async registerShotHotkey(accel) {
-    if (!hasTauri) return false;
-    try { return await TAURI.core.invoke('register_shot_hotkey', { accel }); } catch (e) { return false; }
+  async registerShotHotkey(accel) { return tryInvoke('register_shot_hotkey', { accel }, false); },
+
+  // ---------- 暂存箱（仅桌面 Tauri；安卓无此能力，全部干净 no-op） ----------
+  async registerStashHotkey(accel) { return tryInvoke('register_stash_hotkey', { accel }, false); },
+
+  async stashList() { return tryInvoke('stash_list', undefined, { items: [], dir: '' }); },
+
+  async stashImageData(id) {
+    if (!hasTauri) return '';
+    return await invoke('stash_image_data', { id });
   },
+  async stashCopyPaste(id) {
+    if (!TAURI) return 'copied';
+    try { return await invoke('stash_copy_paste', { id }); } catch (e) { return 'error'; }
+  },
+  async stashCopy(id) { return tryInvokeOk('stash_copy', { id }); },
+
+  // 密码本（仅桌面；安卓隐藏入口，no-op）
+  async vaultStatus() { return tryInvoke('vault_status', undefined, { exists: false, unlocked: false }); },
+  async vaultSetup(password) { return tryInvokeErr('vault_setup', { password }, '仅桌面可用'); },
+  async vaultUnlock(password) { return tryInvokeErr('vault_unlock', { password }, '仅桌面可用'); },
+  // 自动锁定分钟：0=免密进入（锁定态开启须带主密码验证）；>0 清免密凭据恢复输密码
+  async vaultSetLockMins(mins, password) { return tryInvokeErr('vault_set_lock_mins', { mins, password: password || null }, '仅桌面可用'); },
+  async vaultLock() { await voidInvoke('vault_lock'); },
+  async vaultList() { return tryInvoke('vault_list', undefined, null); },
+  async vaultSaveEntry(entry) { return tryInvokeErr('vault_save_entry', { entry }, '仅桌面可用'); },
+  async vaultDelete(id) { return tryInvokeOk('vault_delete', { id }); },
+  async vaultCopy(id, field) { return tryInvokeErr('vault_copy', { id, field }, '仅桌面可用'); },
+  async vaultChangePassword(oldPassword, newPassword) { return tryInvokeErr('vault_change_password', { oldPassword, newPassword }, '仅桌面可用'); },
+  async vaultExport() { return tryInvoke('vault_export', undefined, false); },
+  async vaultImport(password) { return tryInvokeErr('vault_import', { password }, '仅桌面可用'); },
+
+  async stashDelete(id) { return tryInvokeOk('stash_delete', { id }); },
+
+  async stashPin(id, pinned) { return tryInvokeOk('stash_pin', { id, pinned: !!pinned }); },
+
+  async stashClear(keepPinned) { return tryInvokeOk('stash_clear', { keepPinned: !!keepPinned }); },
+
+  // 存储位置（stash15）：设置/迁移，抛错字符串 = 失败原因（未切换）
+  async stashSetDir(path) {
+    if (!hasTauri) throw new Error('仅桌面端可用');
+    return await invoke('stash_set_dir', { path: String(path || '') });
+  },
+
+  async stashPickDir() { return tryInvoke('stash_pick_dir', undefined, null); },
+
+  async stashAddImage(w, h, rgba, source) {
+    if (!hasTauri) return false;
+    const buf = rgba instanceof Uint8Array ? rgba : new Uint8Array(rgba);
+    try {
+      return await invoke('stash_add_image', buf, {
+        headers: { 'x-w': String(w), 'x-h': String(h), 'x-source': String(source || 'drop') }
+      });
+    } catch (e) { return false; }
+  },
+
+  async stashAddFiles(paths) {
+    if (!hasTauri) return { added: 0, errors: [] };
+    try { return await invoke('stash_add_files', { paths }); }
+    catch (e) { return { added: 0, errors: [String(e)] }; }
+  },
+
+  async stashSetPaused(paused) { await voidInvoke('stash_set_paused', { paused: !!paused }); },
+
+  async stashOpenDrawer(anchor, source) { return tryInvokeOk('stash_open_drawer', { anchor: anchor || null, source: source || null }); },
+
+  async stashSetAnchor(anchor) { if (anchor) await voidInvoke('stash_set_anchor', { anchor }); },
+
+  async stashDrawerDragging(on) { await voidInvoke('stash_drawer_dragging', { on: !!on }); },
+
+  async stashCloseDrawer() { await voidInvoke('stash_close_drawer', undefined); },
+
+  // 拖出（stash9）：选中条目按文件列表拖放；返回 true=已放下，false=取消，抛错字符串=失败
+  async stashDragOut(ids) {
+    if (!hasTauri) return false;
+    return await invoke('stash_drag_out', { ids });
+  },
+
+  async stashToggleDrawer(anchor, source) { return tryInvoke('stash_toggle_drawer', { anchor: anchor || null, source: source || null }, false); },
 
   // ---------- 桌面右键菜单 ----------
-  async setSummonMenu(on) {
-    if (!hasTauri) return false;
-    try { await TAURI.core.invoke('set_summon_menu', { on: !!on }); return true; } catch (e) { return false; }
-  },
+  async setSummonMenu(on) { return tryInvokeOk('set_summon_menu', { on: !!on }); },
 
-  async setTaskbarGuard(on) {
-    if (!hasTauri) return;
-    try { await TAURI.core.invoke('set_taskbar_guard', { on: !!on }); } catch (e) { /* 忽略 */ }
-  },
+  async setTaskbarGuard(on) { await voidInvoke('set_taskbar_guard', { on: !!on }); },
 
-  async setDockTarget(hwnd) {
-    if (!hasTauri) return;
-    try { await TAURI.core.invoke('set_dock_target', { hwnd: Number(hwnd) || 0 }); } catch (e) { /* 忽略 */ }
-  },
+  async setDockTarget(hwnd) { await voidInvoke('set_dock_target', { hwnd: Number(hwnd) || 0 }); },
 
   // ---------- 多只大壮 ----------
-  async instReport(x, y, w, h, vx, vy) {
-    if (!hasTauri) return;
-    try { await TAURI.core.invoke('inst_report', { x, y, w, h, vx, vy }); } catch (e) { /* 忽略 */ }
-  },
+  async instReport(x, y, w, h, vx, vy) { await voidInvoke('inst_report', { x, y, w, h, vx, vy }); },
 
-  async instPeers() {
-    if (!hasTauri) return [];
-    try { return await TAURI.core.invoke('inst_peers'); } catch (e) { return []; }
-  },
+  async instPeers() { return tryInvoke('inst_peers', undefined, []); },
 
-  async setInstances(n) {
-    if (!hasTauri) return 0;
-    try { return await TAURI.core.invoke('set_instances', { n: Number(n) || 0 }); } catch (e) { return 0; }
-  },
+  async setInstances(n) { return tryInvoke('set_instances', { n: Number(n) || 0 }, 0); },
 
   async getLayout() {
-    if (hasTauri) return await TAURI.core.invoke('get_layout');
+    if (hasTauri) return await invoke('get_layout');
     if (hasAndroid && window.PetBridge.getScreen) {
       // 悬浮窗自身只有桌宠那么大，不能用窗口尺寸当屏幕尺寸，
       // 否则拖拽范围会被压在一个小格子里
@@ -361,7 +487,7 @@ export const bridge = {
       for (let i = 0; i < len; i++) {
         if (cells[i]) packed[i >> 3] |= (1 << (i & 7));
       }
-      return await TAURI.core.invoke('set_hit_mask', packed, {
+      return await invoke('set_hit_mask', packed, {
         headers: { 'x-w': String(iw), 'x-h': String(ih), 'x-packed': '1' }
       });
     }
@@ -377,13 +503,6 @@ export const bridge = {
     }
   },
 
-  // 安卓：原生像素级 TouchableRegion 是否可用（不可用时前端回退紧缩窗口防挡点击）
-  isTouchRegionActive() {
-    if (hasAndroid && window.PetBridge && window.PetBridge.isTouchRegionActive) {
-      try { return !!window.PetBridge.isTouchRegionActive(); } catch (_) { return false; }
-    }
-    return false;
-  },
 
   // 安卓：静态裁切矩形（相对画布左上角，逻辑 dp），窗口收缩到人物并集范围，透明留白不挡点击
   setCropRect(x, y, w, h) {
@@ -392,29 +511,25 @@ export const bridge = {
     }
   },
 
-  async setIgnoreCursor(ignore) {
-    if (hasTauri) return await TAURI.core.invoke('set_ignore_cursor', { ignore });
-  },
+  async setIgnoreCursor(ignore) { return invokeOr('set_ignore_cursor', { ignore }, undefined); },
 
-  async setDragging(on) {
-    if (hasTauri) return await TAURI.core.invoke('set_dragging', { on });
-  },
+  async setDragging(on) { return invokeOr('set_dragging', { on }, undefined); },
 
   // 拖拽结束后主动向原生要一次“可吸附位置”。
   // 原生会按桌宠当前所在显示器重新计算，跨屏时不会把桌宠吸回主屏。
   async requestSeat() {
-    if (hasTauri) return await TAURI.core.invoke('request_seat').catch(() => null);
+    if (hasTauri) return await invoke('request_seat').catch(() => null);
     return null;
   },
 
   async showPet(show) {
-    if (hasTauri) return await TAURI.core.invoke('show_pet', { show });
+    if (hasTauri) return await invoke('show_pet', { show });
     if (hasAndroid && window.PetBridge.showPet) window.PetBridge.showPet(!!show);
   },
 
   async setPetsHidden(hidden) {
     if (hasTauri) {
-      try { await TAURI.core.invoke('set_pets_hidden', { hidden: !!hidden }); } catch (e) { /* 忽略 */ }
+      try { await invoke('set_pets_hidden', { hidden: !!hidden }); } catch (e) { /* 忽略 */ }
       return;
     }
     // 安卓只有一个悬浮窗（主宠 IS_MAIN）：setHidden 走的是 setPetsHidden 而不是 showPet，
@@ -422,15 +537,9 @@ export const bridge = {
     if (hasAndroid && window.PetBridge.showPet) window.PetBridge.showPet(!hidden);
   },
 
-  async snapTarget(x0, x1, y, tol) {
-    if (!hasTauri) return null;
-    try { return await TAURI.core.invoke('snap_target', { x0, x1, y, tol }); } catch (e) { return null; }
-  },
+  async snapTarget(x0, x1, y, tol) { return tryInvoke('snap_target', { x0, x1, y, tol }, null); },
 
-  async cursorPos() {
-    if (!hasTauri) return null;
-    try { return await TAURI.core.invoke('cursor_pos'); } catch (e) { return null; }
-  },
+  async cursorPos() { return tryInvoke('cursor_pos', undefined, null); },
 
   async sockPrepare(skin, spriteOrUrls = '', opts = null) {
     if (!hasTauri) return;
@@ -438,7 +547,7 @@ export const bridge = {
       : (typeof spriteOrUrls === 'string' && spriteOrUrls ? [spriteOrUrls] : []))
       .filter(u => typeof u === 'string' && u);
     try {
-      await TAURI.core.invoke('sock_prepare', {
+      await invoke('sock_prepare', {
         skin,
         spriteUrl: spriteUrls[0] || null,
         spriteUrls,
@@ -460,7 +569,7 @@ export const bridge = {
           : (typeof maybeSpriteUrl === 'string' && maybeSpriteUrl ? [maybeSpriteUrl] : []))))
       .filter(u => typeof u === 'string' && u);
     const seq = (this._sockReqSeq = (this._sockReqSeq || 0) + 1);
-    const req = TAURI.core.invoke('sock_start', {
+    const req = invoke('sock_start', {
       x0, y0, tx, ty, scale, skin,
       spriteUrl: spriteUrls[0] || null,
       spriteUrls,
@@ -484,53 +593,35 @@ export const bridge = {
     }
     const immediate = !!(opts && opts.immediate);
     try {
-      await TAURI.core.invoke('sock_hide',
+      await invoke('sock_hide',
         { gen: typeof this._sockGen === 'number' ? this._sockGen : null, immediate });
     } catch (e) { /* 忽略 */ }
   },
 
   async openPanel(page = 'look') {
-    if (hasTauri) return await TAURI.core.invoke('open_panel', { page });
+    if (hasTauri) return await invoke('open_panel', { page });
     if (hasAndroid && window.PetBridge.openPanel) window.PetBridge.openPanel(page);
     else dispatch('panel-open', { page });
   },
 
   async closePanel() {
-    if (hasTauri) return await TAURI.core.invoke('close_panel');
+    if (hasTauri) return await invoke('close_panel');
     if (hasAndroid && window.PetBridge.closePanel) window.PetBridge.closePanel();
     else dispatch('panel-close', {});
   },
 
-  async setPanelPrefill(text) {
-    if (hasTauri) {
-      try { await TAURI.core.invoke('set_panel_prefill', { text: String(text || '') }); } catch (e) { /* 忽略 */ }
-    }
-  },
+  async setPanelPrefill(text) { await voidInvoke('set_panel_prefill', { text: String(text || '') }); },
 
-  async takePanelPrefill() {
-    if (hasTauri) {
-      try { return await TAURI.core.invoke('take_panel_prefill'); } catch (e) { return null; }
-    }
-    return null;
-  },
+  async takePanelPrefill() { return tryInvoke('take_panel_prefill', undefined, null); },
 
-  async registerHotkey(accel) {
-    if (hasTauri) return await TAURI.core.invoke('register_hotkey', { accel });
-    return false;
-  },
+  async registerHotkey(accel) { return invokeOr('register_hotkey', { accel }, false); },
 
-  async getAutostart() {
-    if (hasTauri) { try { return await TAURI.core.invoke('get_autostart'); } catch (e) { return null; } }
-    return null;
-  },
+  async getAutostart() { return tryInvoke('get_autostart', undefined, null); },
 
-  async setAutostart(on) {
-    if (hasTauri) return await TAURI.core.invoke('set_autostart', { on });
-    return false;
-  },
+  async setAutostart(on) { return invokeOr('set_autostart', { on }, false); },
 
   async checkUpdate() {
-    if (hasTauri) return await TAURI.core.invoke('check_update');
+    if (hasTauri) return await invoke('check_update');
     if (hasAndroid && window.PetBridge.checkUpdate) {
       return JSON.parse(window.PetBridge.checkUpdate());
     }
@@ -538,7 +629,7 @@ export const bridge = {
   },
 
   async downloadUpdate() {
-    if (hasTauri) return await TAURI.core.invoke('download_update');
+    if (hasTauri) return await invoke('download_update');
     if (hasAndroid && window.PetBridge.downloadUpdate) {
       return window.PetBridge.downloadUpdate();
     }
@@ -546,7 +637,7 @@ export const bridge = {
   },
 
   async installUpdate(path) {
-    if (hasTauri) return await TAURI.core.invoke('install_update', { path });
+    if (hasTauri) return await invoke('install_update', { path });
     if (hasAndroid && window.PetBridge.installUpdate) {
       return window.PetBridge.installUpdate(path || '');
     }
@@ -558,20 +649,17 @@ export const bridge = {
   },
 
   async listCharacters() {
-    if (hasTauri) return await TAURI.core.invoke('list_characters');
+    if (hasTauri) return await invoke('list_characters');
     if (hasAndroid && window.PetBridge && window.PetBridge.listCharacters) {
       try { return JSON.parse(window.PetBridge.listCharacters()) || []; } catch (_) { return []; }
     }
     return [];
   },
 
-  async importCharacterFolder() {
-    if (hasTauri) return await TAURI.core.invoke('import_character_folder');
-    return null;
-  },
+  async importCharacterFolder() { return invokeOr('import_character_folder', undefined, null); },
 
   async importCharacterZip() {
-    if (hasTauri) return await TAURI.core.invoke('import_character_zip');
+    if (hasTauri) return await invoke('import_character_zip');
     if (hasAndroid && window.PetBridge && window.PetBridge.importCharacterZip) {
       return await runAndroidAsync(cbId => window.PetBridge.importCharacterZip(cbId));
     }
@@ -585,19 +673,13 @@ export const bridge = {
     return null;
   },
 
-  async createCharacter(name) {
-    if (hasTauri) return await TAURI.core.invoke('create_character', { name });
-    return null;
-  },
+  async createCharacter(name) { return invokeOr('create_character', { name }, null); },
 
-  async pickActionFiles(multiple = true) {
-    if (hasTauri) return await TAURI.core.invoke('pick_action_files', { multiple: !!multiple });
-    return [];
-  },
+  async pickActionFiles(multiple = true) { return invokeOr('pick_action_files', { multiple: !!multiple }, []); },
 
   async upsertCharacterAction({ charId, action, frameSources = [], closedSource = null, projectileSource = null, bindingsPatch = null }) {
     if (hasTauri) {
-      return await TAURI.core.invoke('upsert_character_action', {
+      return await invoke('upsert_character_action', {
         charId, action, frameSources, closedSource, projectileSource, bindingsPatch
       });
     }
@@ -605,28 +687,16 @@ export const bridge = {
   },
 
   async deleteCharacterAction(charId, actionId) {
-    if (hasTauri) return await TAURI.core.invoke('delete_character_action', { charId, actionId });
-    if (hasAndroid && window.PetBridge && window.PetBridge.deleteCharacterAction) {
-      const res = JSON.parse(window.PetBridge.deleteCharacterAction(String(charId || ''), String(actionId || '')) || '{}');
-      if (res && res.__error) throw new Error(res.__error);
-      return res;
-    }
-    return null;
+    if (hasTauri) return await invoke('delete_character_action', { charId, actionId });
+    return androidJsonCall('deleteCharacterAction', [String(charId || ''), String(actionId || '')], null);
   },
 
   async saveCharacterManifest(charId, manifest) {
-    if (hasTauri) return await TAURI.core.invoke('save_character_manifest', { charId, manifest });
-    if (hasAndroid && window.PetBridge && window.PetBridge.saveCharacterManifest) {
-      const res = JSON.parse(window.PetBridge.saveCharacterManifest(String(charId || ''), JSON.stringify(manifest || {})) || '{}');
-      if (res && res.__error) throw new Error(res.__error);
-      return res;
-    }
-    return null;
+    if (hasTauri) return await invoke('save_character_manifest', { charId, manifest });
+    return androidJsonCall('saveCharacterManifest', [String(charId || ''), JSON.stringify(manifest || {})], null);
   },
 
-  async setPanelTitle(title) {
-    if (hasTauri) return await TAURI.core.invoke('set_panel_title', { title: String(title || '') });
-  },
+  async setPanelTitle(title) { return invokeOr('set_panel_title', { title: String(title || '') }, undefined); },
 
   async saveCharacterAsset(charId, relPath, bytes, emitEvent = true) {
     if (hasAndroid && window.PetBridge && (window.PetBridge.saveCharacterAssetBegin || window.PetBridge.saveCharacterAsset)) {
@@ -647,11 +717,7 @@ export const bridge = {
       };
       const cid = String(charId || '');
       const rel = String(relPath || '');
-      const parseRes = raw => {
-        const res = JSON.parse(raw || '{}');
-        if (res && res.__error) throw new Error(res.__error);
-        return res;
-      };
+      const parseRes = parseAndroidJson;
       if (window.PetBridge.saveCharacterAssetBegin
           && window.PetBridge.saveCharacterAssetChunk
           && window.PetBridge.saveCharacterAssetCommit) {
@@ -676,7 +742,7 @@ export const bridge = {
     }
     if (hasTauri) {
       const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-      return await TAURI.core.invoke('save_character_asset', buf, {
+      return await invoke('save_character_asset', buf, {
         headers: {
           'x-char-id': encodeURIComponent(String(charId || '')),
           'x-rel-path': encodeURIComponent(String(relPath || '')),
@@ -689,63 +755,41 @@ export const bridge = {
 
   async deleteCharacterAsset(charId, relPath, emitEvent = true) {
     if (hasTauri) {
-      return await TAURI.core.invoke('delete_character_asset', { charId, relPath, emitEvent: !!emitEvent });
+      return await invoke('delete_character_asset', { charId, relPath, emitEvent: !!emitEvent });
     }
-    return null;
+    // 安卓角色助手保存时删待删素材（feed7 补桥，此前恒 null 静默不删）
+    return androidJsonCall('deleteCharacterAsset',
+      [String(charId || ''), String(relPath || '')], null);
   },
 
   async renameCharacter(charId, name) {
-    if (hasTauri) return await TAURI.core.invoke('rename_character', { charId, name });
-    if (hasAndroid && window.PetBridge && window.PetBridge.renameCharacter) {
-      const res = JSON.parse(window.PetBridge.renameCharacter(String(charId || ''), String(name || '')) || '{}');
-      if (res && res.__error) throw new Error(res.__error);
-      return res;
-    }
-    return null;
+    if (hasTauri) return await invoke('rename_character', { charId, name });
+    return androidJsonCall('renameCharacter', [String(charId || ''), String(name || '')], null);
   },
 
   async deleteCharacter(charId) {
-    if (hasTauri) return await TAURI.core.invoke('delete_character', { charId });
-    if (hasAndroid && window.PetBridge && window.PetBridge.deleteCharacter) {
-      const res = JSON.parse(window.PetBridge.deleteCharacter(String(charId || '')) || '{}');
-      if (res && res.__error) throw new Error(res.__error);
-      return res;
-    }
+    if (hasTauri) return await invoke('delete_character', { charId });
+    return androidJsonCall('deleteCharacter', [String(charId || '')], undefined);
   },
 
   async resetBuiltinCharacter() {
-    if (hasTauri) return await TAURI.core.invoke('reset_builtin_character');
-    if (hasAndroid && window.PetBridge && window.PetBridge.resetBuiltinCharacter) {
-      const res = JSON.parse(window.PetBridge.resetBuiltinCharacter() || '{}');
-      if (res && res.__error) throw new Error(res.__error);
-      return res;
-    }
+    if (hasTauri) return await invoke('reset_builtin_character');
+    return androidJsonCall('resetBuiltinCharacter', [], undefined);
   },
 
-  async openCharactersDir() {
-    if (hasTauri) return await TAURI.core.invoke('open_characters_dir');
-  },
+  async openCharactersDir() { return invokeOr('open_characters_dir', undefined, undefined); },
 
-  async getExportDir() {
-    if (hasTauri) return await TAURI.core.invoke('get_export_dir');
-    return '';
-  },
+  async getExportDir() { return invokeOr('get_export_dir', undefined, ''); },
 
-  async setExportDir(dir) {
-    if (hasTauri) return await TAURI.core.invoke('set_export_dir', { dir: String(dir || '') });
-    return '';
-  },
+  async setExportDir(dir) { return invokeOr('set_export_dir', { dir: String(dir || '') }, ''); },
 
-  async pickExportDir() {
-    if (hasTauri) return await TAURI.core.invoke('pick_export_dir');
-    return null;
-  },
+  async pickExportDir() { return invokeOr('pick_export_dir', undefined, null); },
 
   async saveExportFile({ defaultName, filterName = '文件', filterExts = [], bytes }) {
     if (!hasTauri) return null;
     const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     const exts = Array.isArray(filterExts) ? filterExts.join(',') : '';
-    return await TAURI.core.invoke('save_export_file', buf, {
+    return await invoke('save_export_file', buf, {
       headers: {
         'x-default-name': encodeURIComponent(String(defaultName || 'export.bin')),
         'x-filter-name': encodeURIComponent(String(filterName || '文件')),
@@ -755,18 +799,26 @@ export const bridge = {
   },
 
   async openCalibrator(charId = null) {
-    if (hasTauri) return await TAURI.core.invoke('open_calibrator', { charId });
+    if (hasTauri) return await invoke('open_calibrator', { charId });
+    if (hasAndroid && window.PetBridge && window.PetBridge.openCalibrator) {
+      // 安卓全屏 WebView Activity 打开角色助手，返回键关闭回面板（feed7）
+      return window.PetBridge.openCalibrator(String(charId || ''));
+    }
+    throw new Error('当前环境不支持打开角色助手');
   },
 
   async destroyCalibrator(gen = null) {
     if (hasTauri) {
       const args = Number.isFinite(gen) ? { gen } : {};
-      return await TAURI.core.invoke('destroy_calibrator', args);
+      return await invoke('destroy_calibrator', args);
+    }
+    if (hasAndroid && window.PetBridge && window.PetBridge.closePanel) {
+      return window.PetBridge.closePanel();
     }
   },
 
   async quit() {
-    if (hasTauri) return await TAURI.core.invoke('quit_app');
+    if (hasTauri) return await invoke('quit_app');
     if (hasAndroid && window.PetBridge.quit) return window.PetBridge.quit();
   },
 
@@ -792,7 +844,7 @@ export const bridge = {
     });
     if (hasTauri) {
       try {
-        const res = await TAURI.core.invoke('proxy_fetch', {
+        const res = await invoke('proxy_fetch', {
           url: clean,
           maxBytes: Math.min(256 * 1024 * 1024, Math.max(1, Math.round(maxBytes))),
           timeoutMs: Math.min(120000, Math.max(1000, Math.round(timeoutMs)))
@@ -834,6 +886,40 @@ export const bridge = {
     }
     return fetch(clean, opts);
   },
+
+  // ---------- 小窗/日志直连收敛（stash32） ----------
+  // 调试日志：非桌面 no-op，失败不抛不留 unhandled rejection
+  debugLog(msg) {
+    if (!hasTauri) return;
+    try {
+      const p = invoke('debug_log', { msg: String(msg) });
+      if (p && p.catch) p.catch(() => {});
+    } catch (e) { /* 忽略 */ }
+  },
+
+  // 当前窗口原生拖动（暂存抽屉标题栏）
+  async startWindowDrag() {
+    const win = TAURI && TAURI.window && TAURI.window.getCurrentWindow
+      ? TAURI.window.getCurrentWindow() : null;
+    if (win && win.startDragging) await win.startDragging();
+  },
+
+  // 截图钉图小窗（pin.js）
+  async pinTake() { return invokeOr('pin_take', undefined, null); },
+  async pinZoom(dir) { await voidInvoke('pin_zoom', { dir }); },
+  async pinClose() { await voidInvoke('pin_close', undefined); },
+
+  // 飞袜小窗（sock.js）：move/hide 带代次 gen，Rust 侧忽略过期 gen
+  sockWindowMove(cx, cy, gen) {
+    if (!hasTauri) return;
+    invoke('sock_move', { cx, cy, gen }).catch(() => {});
+  },
+  sockWindowHide(gen) {
+    if (!hasTauri) return;
+    invoke('sock_hide', { gen }).catch(() => {});
+  },
+  async sockTakePending() { return invokeOr('sock_take_pending', undefined, null); },
+  async sockTakePreload() { return invokeOr('sock_take_preload', undefined, null); },
 
   version() {
     return (this.info && this.info.version) || 'preview';

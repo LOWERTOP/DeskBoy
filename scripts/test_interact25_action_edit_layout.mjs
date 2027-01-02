@@ -1,12 +1,10 @@
 // interact.25: 编辑弹窗去掉帧间隔/尺寸/锚点四项（归角色助手实时预览），
 // 弹窗保存不得触碰 frameDur/s/ax/ay 任何槽位
-import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { buildActionEditSave } from '../src/js/shared/action_edit.js';
 
-let n = 0;
-const eq = (a, b, m) => { assert.strictEqual(a, b, m); n++; };
-const ok = (v, m) => { assert.ok(v, m); n++; };
+import { harness } from './test_harness.mjs';
+const { ok, eq, count } = harness();
 
 const act = {
   id: 'liehead', label: '侧卧', category: 'idle', playback: 'loop', frameDur: 0.24,
@@ -68,7 +66,7 @@ const main = readFileSync(new URL('../src/js/calibrator/main.js', import.meta.ur
 ok(main.includes("inFrameDur') &&") || main.includes('inFrameDur'), '帧间隔实时接线');
 ok(main.includes('act.frameDur = Math.min(5'), '改值即写 frameDur 预览生效');
 
-console.log(`test_interact25_action_edit_layout: ${n} assertions passed`);
+console.log(`test_interact25_action_edit_layout: ${count()} assertions passed`);
 
 // flyDur 不设人为上限：5/30/120 全链逐值保留，只防无效值
 import { normalizeProjFlyDur } from '../src/js/shared/action_edit.js';
@@ -101,4 +99,4 @@ const panelSrc = readFileSync(new URL('../src/js/panel/page_actions.js', import.
 ok(!/act-proj-flydur[^>]*max=/.test(panelSrc), '弹窗输入无 max 上限');
 const calHtml = readFileSync(new URL('../src/calibrator.html', import.meta.url), 'utf8');
 ok(!/apProjFlyDur[^>]*max=/.test(calHtml), '助手输入无 max 上限');
-console.log(`test_interact25 flyDur-nocap: total ${n} assertions passed`);
+console.log(`test_interact25 flyDur-nocap: total ${count()} assertions passed`);

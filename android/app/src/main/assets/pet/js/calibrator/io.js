@@ -72,7 +72,7 @@ export function openRenameDialog() {
     }
     if (nextName === CS.curSpec.name) { close(); return; }
     try {
-      if (CS.curSpec.installed && bridge.isDesktop()) {
+      if (CS.curSpec.installed && (bridge.isDesktop() || bridge.isAndroid())) {
         const entry = await bridge.renameCharacter(CS.curSpec.id, nextName);
         CS.curSpec.name = nextName;
         if (CS.curSpec.raw) CS.curSpec.raw.name = nextName;
@@ -116,11 +116,11 @@ export function deleteCurrentCharacter() {
   const targetName = CS.curSpec.name || CS.curSpec.id;
   const targetId = CS.curSpec.id;
   const targetSession = CS.curSessionKey;
-  const isDisk = !!CS.curSpec.installed && bridge.isDesktop();
+  const isDisk = !!CS.curSpec.installed && (bridge.isDesktop() || bridge.isAndroid());
   openConfirmDialog({
     title: '删除自定义角色',
     html: isDisk
-      ? `确定删除已安装角色「<b>${escHtml(targetName)}</b>」吗？该角色目录与素材将从磁盘永久移除。`
+      ? `确定删除已安装角色「<b>${escHtml(targetName)}</b>」吗？该角色目录与素材将永久移除。`
       : `确定移除导入的临时角色「<b>${escHtml(targetName)}</b>」吗？将释放其本地缓存并切回内置大壮。`,
     async onConfirm() {
       try {

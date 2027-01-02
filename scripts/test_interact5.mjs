@@ -39,16 +39,16 @@ test('设置页无桌面右键召唤行，帮助同步删除，配置键保留',
 
 // 2 键盘监听/听歌检测/剪贴板提醒在交互与显示分组
 test('三项归位交互与显示（桌面同组、移动同组）', () => {
-  const desktop = setup.slice(setup.indexOf('右键菜单'));
+  const desktop = setup.slice(setup.indexOf('右键动作'));
   const grp = 0; // 切片起点即桌面「交互与显示」分组首行
-  const nextGrp = desktop.indexOf('快捷键与截图');
+  const nextGrp = desktop.indexOf('>快捷键</div>');
   assert.ok(nextGrp > grp);
   for (const k of ['键盘监听', '听歌检测', '剪贴板提醒']) {
     const i = desktop.indexOf(k);
     assert.ok(i > grp && i < nextGrp, `${k} 应在交互与显示分组内`);
   }
   assert.ok(!setup.includes('陪伴与趣味互动'));
-  const mobile = setup.slice(0, setup.indexOf('右键菜单'));
+  const mobile = setup.slice(0, setup.indexOf('右键动作'));
   const mGrp = mobile.indexOf('交互与显示');
   assert.ok(mGrp > 0);
   for (const k of ['剪贴板提醒', '听歌检测']) {

@@ -77,7 +77,7 @@ export function renderSourceSelectors() {
     $('btnDeleteActTop').style.display = (CS.curSpec && CS.curSpec.actions && CS.curSpec.actions.length > 1) ? 'inline-block' : 'none';
   }
   if ($('btnResetBuiltin')) {
-    $('btnResetBuiltin').style.display = (bridge.isDesktop() && CS.curSpec && CS.curSpec.builtin && CS.curSpec.hasOverride)
+    $('btnResetBuiltin').style.display = ((bridge.isDesktop() || bridge.isAndroid()) && CS.curSpec && CS.curSpec.builtin && CS.curSpec.hasOverride)
       ? 'inline-block' : 'none';
   }
 

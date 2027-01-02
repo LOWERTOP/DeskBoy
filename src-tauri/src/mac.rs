@@ -137,6 +137,25 @@ pub fn audio_peak() -> Option<f64> {
     None
 }
 
+/// 电源状态（stash8）：pmset -g batt 解析；无电池 present=false。
+pub fn power_state() -> serde_json::Value {
+    let out = std::process::Command::new("pmset").args(["-g", "batt"]).output();
+    let text = match out {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
+        Err(_) => return serde_json::json!({ "present": false, "ac": false, "charging": false, "pct": null }),
+    };
+    let ac = text.contains("AC Power");
+    let pct: Option<f64> = text.split('%').next()
+        .and_then(|head| head.rsplit(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|n| n.parse::<f64>().ok());
+    serde_json::json!({
+        "present": pct.is_some(),
+        "ac": ac,
+        "charging": text.contains("; charging"),
+        "pct": pct,
+    })
+}
+
 pub fn audio_reset() {}
 
 /// 虚拟屏幕矩形：macOS 覆盖层坐标走逻辑点，这里取主屏逻辑尺寸近似。
@@ -182,16 +201,27 @@ pub fn apply_shot_rect(_hwnd: isize, _x: i32, _y: i32, _w: i32, _h: i32) {}
 pub fn bring_topmost_no_activate(_hwnd: isize) {}
 pub fn show_window_no_activate(_hwnd: isize, _topmost: bool, _click_through: bool) {}
 pub fn refresh_window_frame(_hwnd: isize) {}
-pub fn set_pin_topmost(_on: bool) {}
+static PIN_TOPMOST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+pub fn set_pin_topmost(on: bool) {
+    PIN_TOPMOST.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn pin_topmost() -> bool {
+    PIN_TOPMOST.load(std::sync::atomic::Ordering::Relaxed)
+}
+pub fn set_findme_enabled(_on: bool) {}
+pub fn register_aux_topmost(_hwnd: isize) {}
+pub fn unregister_aux_topmost(_hwnd: isize) {}
+pub fn foreground_is_transient() -> bool { false }
 pub fn set_pet_visible(_visible: bool) {}
 pub fn set_pet_dragging(_hwnd: isize, _on: bool) {}
-pub fn set_fullscreen(_on: bool) {}
 pub fn set_dock_target(_pet_hwnd: isize, _target_hwnd: isize) {}
 pub fn clear_dock_targets() {}
 pub fn force_pin_topmost(_hwnd: isize) {}
 pub fn demote_from_topmost(_hwnd: isize) {}
 pub fn rbutton_down() -> bool { false }
 pub fn bring_window_to_front(_hwnd: isize) {}
+pub fn bring_window_to_front_no_show(_hwnd: isize) {}
 pub fn register_pet_hwnd(_hwnd: isize) {}
 pub fn unregister_pet_hwnd(_hwnd: isize) {}
 pub fn native_sock_available() -> bool { false }
@@ -217,4 +247,22 @@ pub fn local_timestamp() -> Option<String> {
     }
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if s.len() == 15 { Some(s) } else { None }
+}
+
+/// 暂存拖出（stash9）：mac 暂未实现原生文件拖放，干净报错不崩。
+pub fn set_drag_out_active(_on: bool) {}
+pub fn focus_window(_hwnd: isize) -> bool { false }
+pub fn send_ctrl_v() -> bool { false }
+pub fn z_diag() -> String { String::new() }
+pub fn drag_out_files(_paths: &[std::path::PathBuf]) -> Result<bool, String> {
+    Err("macOS 暂不支持拖出，可点条目复制后粘贴".into())
+}
+
+static SHOT_EDITING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+pub fn set_shot_editing(on: bool) {
+    SHOT_EDITING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn shot_editing() -> bool {
+    SHOT_EDITING.load(std::sync::atomic::Ordering::Relaxed)
 }

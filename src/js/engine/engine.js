@@ -12,10 +12,12 @@ import { loadMediaFrames } from '../anim_decoder.js';
 import { buildClosedMap, buildClosedGroupsMap, resolveBlinkGroupTiming } from '../eyes.js';
 import { computeAutoFit } from '../matting.js';
 import { computeFrameLayout, projectFramePoint, projectNormPoint, computeEffectMetrics, resolveFxConfig } from '../shared/frame_layout.js';
-import { drawMicroFxRegion, fxRegionActive, isFxTrigger, isMicroOverlayFxMode } from '../shared/micro_fx.js';
-import { perfParticleCount, perfParticleDensity } from '../shared/perf_mode.js';
+import { drawMicroFxRegion, fxRegionActive, isFxTrigger, isMicroOverlayFxMode, defaultTearParticlesSuppressed, rawFxRegions, renderableFxRegions, fallbackBoardRegion } from '../shared/micro_fx.js';
+import { perfParticleCount, adaptiveFxDensity, fxEmaNext } from '../shared/perf_mode.js';
 import { avoidPool } from '../shared/inst_dedup.js';
 import { resolveInteractSlot } from '../shared/interact_logic.js';
+import { unionBoxes } from '../shared/android_crop.js';
+import { releaseCanvas, releaseCanvases, collectActionFrameCanvases, releaseCacheEntry } from '../shared/canvas_release.js';
 
 import {
   SWITCH_FADE, FX_DUR, BLINK_GAP, BLINK_DUR, BLINK_TYPING_GAP,
@@ -44,7 +46,7 @@ export function keyPos(ch) {
 
 import {
   nowSec, rand, clamp, ease,
-  makeCanvas, releaseCanvas, sourceWidth, sourceHeight,
+  makeCanvas, sourceWidth, sourceHeight,
   normalizeRefCanvas, normPt, normBoxes,
 } from '../shared/math.js';
 import { computeRotatedAABB } from '../shared/micro_motion.js';
@@ -185,6 +187,7 @@ export class Engine {
     this.osd = null;
     this.say = null;        // 头部互动台词气泡 {text,t0,dur,nx,ny}
     this.particles = [];    // 头部互动粒子（爱心/泪珠），数量克制、播完即清
+    this.feedItems = [];    // 喂食喷洒物件（pet/feed 同步，画进画布并入命中掩膜）
     this.eyeBoxes = new Map(); // act#frameIdx -> 原图坐标眼框（头部判定用）
     this.squashK = 1;
     // 拖拽阻尼单摆物理状态（绕抓取锚点旋转，零平移偏移）
@@ -597,7 +600,9 @@ export class Engine {
     this._dragPadSeq = (this._dragPadSeq || 0) + 1;
     // 与 _mapHip 保持同一钳制区间 [0.05, 0.98]，避免脚底锚点低于画布 90% 时被强行抬高几像素
     this.hip = clamp(anchorY / CH, 0.05, 0.98);
-    this._releaseCompiledFrames();
+    // 旧皮肤编译帧先留引用，编译成功后显式释放 GPU 后备（仅断引用要等 GC，
+    // 换肤后 GPU/内存不立即回落）；加载失败抛错时旧皮肤仍可用、不释放
+    const oldFrameCanvases = collectActionFrameCanvases(this.actionFrames);
     this.sprites = new Map();
     this.closed = new Map();
     this.actionFrames = new Map();
@@ -894,6 +899,22 @@ export class Engine {
     for (const rc of autoClosedRaw.values()) releaseCanvas(rc);
     for (const gs of autoClosedGroupsRaw.values()) {
       if (Array.isArray(gs)) for (const g of gs) releaseCanvas(g && g.canvas);
+    }
+
+    // 编译完成：旧皮肤帧 + 本次临时源图/闭眼合成中间画布立即释放，
+    // 不等 GC（小黄人 289 帧名义约 2.39GiB，滞留即任务管理器不回落）
+    {
+      const seen = new Set(collectActionFrameCanvases(this.actionFrames));
+      releaseCanvases(oldFrameCanvases, seen);
+      const temp = [];
+      for (const item of validActions) {
+        for (const fe of item.frameEntries || []) temp.push(fe && fe.source);
+        temp.push(item.closedImg);
+      }
+      for (const c of autoBlinkSprites.values()) temp.push(c);
+      for (const c of autoClosedRaw.values()) temp.push(c);
+      for (const gs of autoClosedGroupsRaw.values()) for (const g of gs || []) temp.push(g && g.canvas);
+      releaseCanvases(temp, seen);
     }
 
     // 绝对大小标尺（10 = 40px Win10 任务栏高度）：清单声明了冻结参考高度
@@ -1287,11 +1308,9 @@ export class Engine {
     }
     releaseFactoryMotion(this);
     releaseMotionJob(this);
-    releaseCanvas(this.stage);
-    releaseCanvas(this.blendBuf);
-    releaseCanvas(this.blinkBuf);
-    releaseCanvas(this.scratch);
+    releaseCanvases([this.stage, this.blendBuf, this.blinkBuf, this.scratch]);
     releaseCanvas(this._hitSmall);
+    if (this.blend) { releaseCanvas(this.blend.snap); }
     this.stage = makeCanvas(W, petH);
     scheduleFramePacking(this);
     this.stageCtx = this.stage.getContext('2d', { willReadFrequently: true });
@@ -1372,7 +1391,7 @@ export class Engine {
   }
 
   _clearCache(cache) {
-    for (const v of cache.values()) this._releaseCacheEntry(v);
+    for (const entry of cache.values()) releaseCacheEntry(entry);
     cache.clear();
     cache._totalBytes = 0;
   }
@@ -1443,6 +1462,7 @@ export class Engine {
       cache._totalBytes = Math.max(0, (cache._totalBytes || 0) - (prev._bytes || 0));
       this._releaseCacheEntry(prev);
       cache.delete(key);
+      releaseCacheEntry(prev);
     }
     const entry = { ...val, _bytes: bytes };
     cache.set(key, entry);
@@ -1454,6 +1474,7 @@ export class Engine {
       cache._totalBytes = Math.max(0, cache._totalBytes - (oldestVal?._bytes || 0));
       this._releaseCacheEntry(oldestVal);
       cache.delete(oldestKey);
+      releaseCacheEntry(oldestVal);
     }
   }
 
@@ -2144,18 +2165,43 @@ export class Engine {
     const stageY = by - (this.spinPadT || 0) - this.headroom;
     const nx = clamp(stageX / Math.max(1, this.W), 0, 1);
     const ny = clamp(stageY / Math.max(1, this.petH), 0, 1);
+    const hb = this._headBoxNow(now);
+    if (!hb) return { head: null, nx, ny };
+    const [sx, sy] = inverseFramePoint(
+      { ...hb.tr, anchorX: this.anchorX, anchorY: this.anchorY },
+      nx * this.CW, ny * this.CH);
+    return { head: pointInBox(hb.box, sx, sy), nx, ny };
+  }
+
+  /** 当前帧头部判定框（原图坐标）+ 帧变换；无眼框/无帧返回 null。
+   *  headHitAtClient 判定与 headRegionNorm 开发者显示共用，保证同口径。 */
+  _headBoxNow(now = nowSec()) {
     const frame = this.currentFrame(now);
-    if (!frame || !frame.transform) return { head: null, nx, ny };
+    if (!frame || !frame.transform) return null;
     const boxes = this.eyeBoxes.get(`${this.act}#${frame.idx}`)
       || this.eyeBoxes.get(`${this.act}#0`);
-    if (!boxes) return { head: null, nx, ny };
+    if (!boxes) return null;
     const tr = frame.transform;
     const box = headBoxFromEyes(boxes, tr.iw, tr.ih);
-    if (!box) return { head: null, nx, ny };
-    const [sx, sy] = inverseFramePoint(
-      { ...tr, anchorX: this.anchorX, anchorY: this.anchorY },
-      nx * this.CW, ny * this.CH);
-    return { head: pointInBox(box, sx, sy), nx, ny };
+    if (!box) return null;
+    return { box, tr };
+  }
+
+  /**
+   * 开发者模式摸头区显示：头部框四角经正向帧变换（flip/rot/scale/锚点，
+   * 与 headHitAtClient 逆变换互逆）投影为 stage 归一化坐标 [[nx,ny]×4]。
+   * 无眼框返回 null，调用方按上半身降级显示。仅开发者模式开启时调用。
+   */
+  headRegionNorm(now = nowSec()) {
+    const hb = this._headBoxNow(now);
+    if (!hb || !(this.CW > 0) || !(this.CH > 0)) return null;
+    const layout = { ...hb.tr, anchorX: this.anchorX, anchorY: this.anchorY };
+    const { box } = hb;
+    return [[box.x0, box.y0], [box.x1, box.y0], [box.x1, box.y1], [box.x0, box.y1]]
+      .map(([x, y]) => {
+        const [px, py] = projectFramePoint(layout, x, y);
+        return [px / this.CW, py / this.CH];
+      });
   }
 
   /**
@@ -2239,6 +2285,11 @@ export class Engine {
       doze: st.doze === true,
       music: st.music === true || (Array.isArray(this.notes) && this.notes.length > 0),
       typing: st.typing === true || (Array.isArray(this.bubbles) && this.bubbles.length > 0),
+      shot: st.shot === true || on('shot'),
+      findme: on('findme'), feed: on('feed'), feedwin: on('feedwin'), feedlose: on('feedlose'),
+      power: st.power === true || on('power'),
+      unplug: st.unplug === true || on('unplug'),
+      lowbatt: st.lowbatt === true || on('lowbatt'),
       // legacy
       zzz: this.zzzEnabled !== false,
       dizzy: (Number(this.dizzy) > 0.02) || !!this.dragging,
@@ -2249,6 +2300,46 @@ export class Engine {
       hearts: Array.isArray(this.particles) && this.particles.some(pt => pt && pt.kind === 'heart'),
       sweat: now < (Number(this.sweatUntil) || 0) || !!this.dragging,
     };
+  }
+
+  /** 当前动作生效特效选区（皮肤覆盖/逐帧口径与渲染一致），供默认流泪抑制判定。 */
+  currentFxRegions() {
+    const meta = this.getActionMeta ? this.getActionMeta(this.act) : null;
+    const eff = (meta && meta.effects) || {};
+    const cfg = this._effMicroCfg ? this._effMicroCfg(meta, eff.microMotion, 0) : null;
+    if (!cfg || cfg.enabled === false) return [];
+    return rawFxRegions(cfg);
+  }
+
+  /**
+   * 用户是否为连戳警告/哭配置了自定义特效（fix3）：扫当前角色全部动作的
+   * 特效选区（含当前皮肤覆盖），任一 warn/cry 触发或泪珠选区（含关掉的）
+   * 即视为已接管，默认流泪粒子不再叠加。未配置时老行为不变。
+   */
+  hasCustomWarnCryFx() {
+    const cryActId = this.charSpec && this.charSpec.bindings ? this.charSpec.bindings.cry : null;
+    if (defaultTearParticlesSuppressed(this.currentFxRegions(), !!cryActId && cryActId === this.act)) return true;
+    const acts = (this.charSpec && Array.isArray(this.charSpec.actions)) ? this.charSpec.actions : [];
+    for (const a of acts) {
+      const mm = a && a.effects && a.effects.microMotion;
+      const lists = [mm && mm.regions];
+      const ov = a && a.skinOverrides && a.skinOverrides[this.variantId];
+      if (ov && ov.microMotion) {
+        lists.push(ov.microMotion.regions);
+        if (Array.isArray(ov.microMotion.list)) {
+          for (const slot of ov.microMotion.list) lists.push(slot && slot.regions);
+        }
+      }
+      if (mm && Array.isArray(mm.list)) {
+        for (const slot of mm.list) lists.push(slot && slot.regions);
+      }
+      for (const regs of lists) {
+        // 非 cry 动作上未编辑的默认实化泪珠（fix3 误实化）不算接管，默认粒子照常；
+        // 真编辑过的泪珠与 warn/cry 自定义特效仍覆盖默认流泪
+        if (defaultTearParticlesSuppressed(regs, !!cryActId && cryActId === a.id)) return true;
+      }
+    }
+    return false;
   }
 
   /** 爱心/泪珠粒子：数量克制（≤14/次、总量 ≤28），寿命到自动清，不常驻。 */
@@ -2333,7 +2424,7 @@ export class Engine {
     if (this.portal || this.dragShake > 0.001 || Math.abs(this.dragAngle) > 0.001) return true;
     this._pruneTransientFx(now);
     if (this.bubbles.length || this.notes.length || this.fx.length || this.board || this.osd
-      || this.say || this.particles.length) return true;
+      || this.say || this.particles.length || (this.feedItems && this.feedItems.length)) return true;
     const boardAct = this.resolveBinding ? this.resolveBinding('remindBoard') : null;
     if (!this.remind && (this.act === 'sign' || this.act === boardAct)
       && (this.charId === 'dazhuang' || this.act === 'sign')) {
@@ -2417,6 +2508,7 @@ export class Engine {
     if (Math.abs(ws - this.dpr) > 0.01 || Math.abs(webDpr - (this._webDpr || webDpr)) > 0.01) {
       this.resize(true);
     }
+    const _fxT0 = performance.now();
     const dt = this._lastFrameNow
       ? clamp(now - this._lastFrameNow, 0.001, 0.1) : 0.016;
     this._lastFrameNow = now;
@@ -2648,10 +2740,7 @@ export class Engine {
         st.clearRect(0, 0, W, petH);
         st.drawImage(this.blendBuf, 0, 0);
       }
-      if (t >= 1) {
-        if (this.blend && this.blend.snap) releaseCanvas(this.blend.snap);
-        this.blend = null;
-      }
+      if (t >= 1) { releaseCanvas(this.blend.snap); this.blend = null; }
     }
 
     const meta = metaPre;
@@ -2742,20 +2831,28 @@ export class Engine {
     const _fxFrameIdx = frame ? frame.idx : 0;
     const _mFxCfg = this._effMicroCfg(meta, eff.microMotion, _fxFrameIdx);
     // 旧包只有单框 microMotion{mode,box}（无 regions）时同样渲染特效，与角色助手预览口径一致
-    const _mFxRawRegs = (_mFxCfg && Array.isArray(_mFxCfg.regions) && _mFxCfg.regions.length)
-      ? _mFxCfg.regions
-      : ((_mFxCfg && Array.isArray(_mFxCfg.box)) ? [_mFxCfg] : []);
-    const _mFxRegs = (_mFxCfg && _mFxCfg.enabled !== false)
-      ? _mFxRawRegs.filter(r => r && r.enabled !== false && isMicroOverlayFxMode(r.mode) && Array.isArray(r.box) && r.box.length >= 4)
-      : [];
+    const _mFxRawRegs = rawFxRegions(_mFxCfg);
+    // 非 cry 动作上未编辑的默认实化泪珠不渲染（只属于勾选连戳哭泣的动作）；
+    // 真编辑过的泪珠是用户配置，照常渲染（判定单源 renderableFxRegions）
+    const _cryBound = !!(this.charSpec && this.charSpec.bindings && this.charSpec.bindings.cry === this.act);
+    const _mFxRegs = renderableFxRegions(_mFxCfg, _cryBound);
+    // 提醒有文字但当前动作没配提醒牌选区：按默认框兜底举牌，文字不丢失
+    // （关掉的 board / noDefaultBoard / 整组关闭时 fallback 返回 null，尊重用户配置）
+    if (this.board && this.board.text) {
+      const _fb = fallbackBoardRegion(_mFxRawRegs, _mFxCfg);
+      if (_fb) _mFxRegs.push(_fb);
+    }
+    if (!_mFxRegs.length) this.fxAmbientActive = false;
     if (_mFxRegs.length) {
       const phrases = (Array.isArray(this.signPhrases) && this.signPhrases.length) ? this.signPhrases : SIGN_PHRASES;
       const boardTxt = this.board && this.board.text
         ? this.board.text
         : phrases[Math.floor(Math.max(0, now - (this.actT0 || now)) / SIGN_PHRASE_DUR) % phrases.length];
       const fxState = this._fxTriggerState(now);
+      this.fxAmbientActive = false;
       for (const r of _mFxRegs) {
         if (!fxRegionActive(r, fxState, this.fxSwitches)) continue;
+        if (['snow', 'leaves', 'sakura', 'sparkle', 'steam', 'halo', 'breathBubble'].includes(r.mode)) this.fxAmbientActive = true;
         if (r.mode === 'ghost' && this.stage) {
           // 拖拽残影：stage 半透明偏移副本，限 3 重、按拖拽速度反向拖尾，不新增常驻重绘
           const vx = clamp(Number(this.dragVelX) || 0, -1600, 1600);
@@ -2776,15 +2873,17 @@ export class Engine {
           y: headroom + box[1] * petH,
           w: (box[2] - box[0]) * W,
           h: (box[3] - box[1]) * petH,
-        }, now, { boardText: boardTxt, density: perfParticleDensity(this.perfMode) });
+        }, now, { boardText: boardTxt, density: adaptiveFxDensity(this._fxEmaMs || 0, this.perfMode) });
       }
     }
 
+    this._drawFeedItems(ctx, now);
     this._drawParticles(ctx, now);
     this._drawSayBubble(ctx, now);
     this._drawOSD(ctx, now);
     ctx.restore();
     this._stageRendered = true;
+    this._fxEmaMs = fxEmaNext(this._fxEmaMs || 0, performance.now() - _fxT0);
   }
 
   isThrowMirrorFrame(meta, frameIdx) {
@@ -2797,43 +2896,53 @@ export class Engine {
     return frameIdx >= startIdx && frameIdx <= launchIdx;
   }
 
-  /** 所有动作帧不透明像素的并集包围盒（相对画布 CW×CH 的 0~1 比例）。
-   *  用于安卓静态窗口裁切：换动作/换帧窗口尺寸不变，避免画面弹跳 */
-  unionContentBox() {
-    if (this._unionBoxFrames === this.actionFrames) return this._unionBox;
+  // 单帧可见包围盒（64×76 缩略扫描）：并集/动作盒逐帧扫描后合并，
+  // 结果由 unionContentBox/actionContentBox 按帧表身份缓存
+  _scanFrameBox(cv) {
+    if (!cv || !this.CW || !this.CH) return null;
     const cols = 64, rows = 76;
     if (!this._unionSmall) {
       this._unionSmall = makeCanvas(cols, rows);
       this._unionSmallCtx = this._unionSmall.getContext('2d', { willReadFrequently: true });
     }
     const sx = this._unionSmallCtx;
+    sx.clearRect(0, 0, cols, rows);
+    sx.drawImage(cv, 0, 0, this.CW, this.CH, 0, 0, cols, rows);
+    const d = sx.getImageData(0, 0, cols, rows).data;
     let minC = cols, minR = rows, maxC = -1, maxR = -1;
-    for (const frames of this.actionFrames.values()) {
-      for (const f of frames) {
-        if (!f || !f.canvas) continue;
-        sx.clearRect(0, 0, cols, rows);
-        drawFrame(sx, f.canvas, cols, rows);
-        const d = sx.getImageData(0, 0, cols, rows).data;
-        for (let r = 0; r < rows; r++) {
-          const base = r * cols;
-          for (let c = 0; c < cols; c++) {
-            if (d[(base + c) * 4 + 3] > 24) {
-              if (c < minC) minC = c;
-              if (c > maxC) maxC = c;
-              if (r < minR) minR = r;
-              if (r > maxR) maxR = r;
-            }
-          }
+    for (let r = 0; r < rows; r++) {
+      const base = r * cols;
+      for (let c = 0; c < cols; c++) {
+        if (d[(base + c) * 4 + 3] > 24) {
+          if (c < minC) minC = c;
+          if (c > maxC) maxC = c;
+          if (r < minR) minR = r;
+          if (r > maxR) maxR = r;
         }
       }
     }
-    this._unionBoxFrames = this.actionFrames;
-    this._unionBox = maxC >= 0 ? {
+    return maxC >= 0 ? {
       x: minC / cols,
       y: minR / rows,
       w: (maxC + 1 - minC) / cols,
       h: (maxR + 1 - minR) / rows
     } : null;
+  }
+
+  /** 所有动作帧不透明像素的并集包围盒（相对画布 CW×CH 的 0~1 比例）。
+   *  用于安卓静态窗口裁切：换动作/换帧窗口尺寸不变，避免画面弹跳 */
+  unionContentBox() {
+    if (this._unionBoxFrames === this.actionFrames) return this._unionBox;
+    // 逐帧扫描合并（结果按帧表身份缓存，见上方 _unionBoxFrames）
+    let box = null;
+    for (const frames of this.actionFrames.values()) {
+      for (const f of frames) {
+        if (!f || !f.canvas) continue;
+        box = unionBoxes(box, this._scanFrameBox(f.canvas));
+      }
+    }
+    this._unionBoxFrames = this.actionFrames;
+    this._unionBox = box;
     return this._unionBox;
   }
 
@@ -2847,41 +2956,13 @@ export class Engine {
     }
     if (this._actionBoxCache.has(actId)) return this._actionBoxCache.get(actId);
     const frames = this.actionFrames.get(actId) || [];
-    const cols = 64, rows = 76;
-    if (!this._unionSmall) {
-      this._unionSmall = makeCanvas(cols, rows);
-      this._unionSmallCtx = this._unionSmall.getContext('2d', { willReadFrequently: true });
-    }
-    const sx = this._unionSmallCtx;
-    let minC = cols, minR = rows, maxC = -1, maxR = -1;
-    const scan = (cv) => {
-      if (!cv) return;
-      sx.clearRect(0, 0, cols, rows);
-      drawFrame(sx, cv, cols, rows);
-      const d = sx.getImageData(0, 0, cols, rows).data;
-      for (let r = 0; r < rows; r++) {
-        const base = r * cols;
-        for (let c = 0; c < cols; c++) {
-          if (d[(base + c) * 4 + 3] > 24) {
-            if (c < minC) minC = c;
-            if (c > maxC) maxC = c;
-            if (r < minR) minR = r;
-            if (r > maxR) maxR = r;
-          }
-        }
-      }
-    };
+    let box = null;
     for (const f of frames) {
       if (!f) continue;
-      scan(f.canvas);
-      scan(f.closedCanvas);
+      box = unionBoxes(box, f._boxAll !== undefined
+        ? f._boxAll
+        : unionBoxes(this._scanFrameBox(f.canvas), this._scanFrameBox(f.closedCanvas)));
     }
-    const box = maxC >= 0 ? {
-      x: minC / cols,
-      y: minR / rows,
-      w: (maxC + 1 - minC) / cols,
-      h: (maxR + 1 - minR) / rows
-    } : null;
     this._actionBoxCache.set(actId, box);
     return box;
   }
@@ -2932,6 +3013,16 @@ export class Engine {
       sx.drawImage(this.stage, -px, -py + this.headroom);
     } else {
       sx.drawImage(this.stage, 0, this.headroom);
+    }
+    if (this.feedItems && this.feedItems.length) {
+      const totalH = this.headroom + this.petH;
+      const r = Math.max(14, this.W * 0.1);
+      sx.fillStyle = '#fff';
+      for (const it of this.feedItems) {
+        sx.beginPath();
+        sx.arc(it.x * this.W, it.y * totalH, r, 0, Math.PI * 2);
+        sx.fill();
+      }
     }
     sx.restore();
     const d = sx.getImageData(0, 0, cols, rows).data;

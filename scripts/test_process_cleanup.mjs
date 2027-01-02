@@ -16,7 +16,7 @@ const macRs = read('src-tauri/src/mac.rs');
 
 // 1. unregister_pet_hwnd 存在并接通三端 + set_instances + Destroyed
 assert.match(winRs, /pub fn unregister_pet_hwnd\(hwnd:\s*isize\)/, 'win.rs 应实现 unregister_pet_hwnd');
-assert.match(winRs, /PET_HWNDS\.get\(\)[\s\S]*?IsWindow\(h\)[\s\S]*?DOCK_TARGETS\.get\(\)/, 'win.rs unregister_pet_hwnd 应同时清理 PET_HWNDS 与 DOCK_TARGETS');
+assert.match(winRs, /PET_HWNDS\.get\(\)[\s\S]*?IsWindow\(h\)[\s\S]*?(?:DOCK_TARGETS\.get\(\)|set_dock_target\(hwnd,\s*0\))/, 'win.rs unregister_pet_hwnd 应同时清理 PET_HWNDS 与 DOCK_TARGETS');
 assert.match(macRs, /pub fn unregister_pet_hwnd\(_hwnd:\s*isize\)\s*\{\}/, 'mac.rs 应提供 unregister_pet_hwnd stub');
 assert.match(libRs, /pub fn unregister_pet_hwnd\(_hwnd:\s*isize\)\s*\{\}/, 'lib.rs 非 win/mac 平台 stub 应提供 unregister_pet_hwnd');
 
@@ -87,8 +87,8 @@ for (const fnName of ['reset_fx_state(&st);', 'reset_sock_state(&st);', 'reset_s
   assert.ok(closeBlock.includes(fnName), `CloseRequested 应调用 ${fnName}`);
   assert.ok(destroyedBlock.includes(fnName), `Destroyed 应调用 ${fnName}`);
 }
-assert.match(destroyedBlock, /label\.starts_with\("pet"\)[\s\S]*?platform::unregister_pet_hwnd\(h\);/, 'Destroyed 应对 pet* 注销 HWND');
-assert.match(destroyedBlock, /label == "calibrator"[\s\S]*?calibrator_close_gen\.fetch_add/, 'Destroyed 应递增 calibrator_close_gen 让旧兜底线程失效');
+assert.match(destroyedBlock, /window\.label\(\)\.starts_with\("pet"\)[\s\S]*?platform::unregister_pet_hwnd\(h\);/, 'Destroyed 应对 pet* 注销 HWND');
+assert.match(destroyedBlock, /window\.label\(\) == "calibrator"[\s\S]*?calibrator_close_gen\.fetch_add/, 'Destroyed 应递增 calibrator_close_gen 让旧兜底线程失效');
 
 // 确认未改动用户要求跳过的 #4（未引入自定义 scheduler）
 assert.doesNotMatch(libRs, /schedule_delayed|cancel_delayed|DelayedScheduler/);

@@ -3,9 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = p => readFileSync(join(root, p), 'utf8');
 function walk(dir, ext) {
   const out = [];
@@ -16,8 +14,8 @@ function walk(dir, ext) {
   }
   return out;
 }
-let n = 0;
-const ok = (cond, msg) => { assert.ok(cond, msg); n++; };
+import { harness, root } from './test_harness.mjs';
+const { ok, bump, count } = harness();
 
 // 1. 动作节奏弹窗必须有触发元素（此前只有 handler，弹窗不可达）
 const actions = read('src/js/panel/page_actions.js');
@@ -41,7 +39,7 @@ const handlerBlock = rust.match(/generate_handler!\[([\s\S]*?)\]/)[1];
 const handlerCmds = new Set(handlerBlock.split(',').map(s => s.trim()).filter(Boolean));
 const jsFiles = walk('src/js', '.js');
 for (const f of jsFiles) {
-  for (const m of read(f).matchAll(/invoke\(\s*'([a-z_0-9]+)'/g)) {
+  for (const m of read(f).matchAll(/\b(?:invoke|tryInvoke|tryInvokeOk|tryInvokeErr|voidInvoke|invokeOr)\(\s*'([a-z_0-9]+)'/g)) {
     ok(handlerCmds.has(m[1]), `${f} invoke('${m[1]}') 应在 Rust 命令表中`);
   }
 }
@@ -52,6 +50,9 @@ const ktMethods = new Set([...kt.matchAll(/@JavascriptInterface\s*\n\s*fun\s+(\w
 for (const f of jsFiles) {
   for (const m of read(f).matchAll(/PetBridge\.(\w+)/g)) {
     ok(ktMethods.has(m[1]), `${f} PetBridge.${m[1]} 应有 Kotlin 实现`);
+  }
+  for (const m of read(f).matchAll(/androidJsonCall\(\s*'(\w+)'/g)) {
+    ok(ktMethods.has(m[1]), `${f} androidJsonCall('${m[1]}') 应有 Kotlin 实现`);
   }
 }
 
@@ -88,7 +89,7 @@ await assert.rejects(
     },
   }),
   /过大/, '超上限的远程包应在下载前被拒');
-n++;
+bump();
 ok(sawSignal, '远程抓取应带超时 signal');
 
-console.log(`test_smoke_static: ${n} assertions passed`);
+console.log(`test_smoke_static: ${count()} assertions passed`);

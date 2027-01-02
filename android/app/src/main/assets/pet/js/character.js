@@ -18,6 +18,12 @@ export const BINDING_SLOTS = [
   { key: 'typing', label: '打字互动', desc: '监听到全局键盘敲击时切换' },
   { key: 'hover', label: '悬停互动', desc: '鼠标悬停角色 2 秒时切换' },
   { key: 'music', label: '听歌检测', desc: '检测到系统播放声音时切换' },
+  { key: 'shot', label: '截图互动', desc: '按下截图（快捷键/立即截图）时切换，编辑期间保持' },
+  { key: 'power', label: '接通电源', desc: '插上电源时切换（拔电源共用此动作）' },
+  { key: 'lowbatt', label: '电量低', desc: '电量跌破阈值且未接电源时切换' },
+  { key: 'findme', label: '双击Ctrl找我', desc: '连按两次 Ctrl 时切换（未绑默认张望）' },
+  { key: 'feed', label: '喂食', desc: '喂食喷洒喂到/成功时切换（未绑只说话）' },
+  { key: 'catch', label: '双手接住', desc: '电脑端拖图片到身上入暂存时切换（可加双手接住动作图绑定，未绑只说话）' },
   { key: 'remindBoard', label: '提醒举牌', desc: '闹钟到期展示提醒牌时切换' },
   { key: 'remindThrow', label: '超时投掷', desc: '提醒超时未取消时循环投掷道具' },
   { key: 'poke', label: '戳头互动', desc: '单击/轻戳头部时切换' },
@@ -245,7 +251,7 @@ function buildBuiltinDazhuangRaw() {
     id: 'dazhuang',
     name: '大壮',
     author: 'LOWERTOP',
-    version: '3.0.1-62-Dev.85',
+    version: '3.3.1-77-Dev.01',
     builtin: true,
     avatar: 'avatar_shy.webp',
     defaultScale: DEFAULT_SCALE,
@@ -272,6 +278,9 @@ function buildBuiltinDazhuangRaw() {
       typing: 'typing',
       hover: 'shy',
       music: 'music',
+      shot: 'surprise',
+      power: 'laugh',
+      lowbatt: 'doze',
       remindBoard: 'sign',
       remindThrow: 'sock',
       // 头部互动第一版：现有动作顶替表情（发呆=嫌弃 / 害羞=摸头 / 刺眼闭眼=按压抗议
@@ -860,7 +869,7 @@ export class CharacterRegistry {
                 installed: true,
                 isBuiltin: true,
                 hasOverride: true,
-                overrideFiles: Array.isArray(item.override_files) ? item.override_files : []
+                overrideFiles: Array.isArray(item.override_files) ? item.override_files : (Array.isArray(item.overrideFiles) ? item.overrideFiles : [])
               });
               if (spec.actions.length) {
                 nextMap.set('dazhuang', spec);
@@ -876,7 +885,7 @@ export class CharacterRegistry {
             id: item.id,
             rev: item.rev || 0,
             installed: true,
-            overrideFiles: Array.isArray(item.override_files) ? item.override_files : []
+            overrideFiles: Array.isArray(item.override_files) ? item.override_files : (Array.isArray(item.overrideFiles) ? item.overrideFiles : [])
           });
           if (spec.actions.length) {
             nextMap.set(spec.id, spec);

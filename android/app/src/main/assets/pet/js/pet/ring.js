@@ -4,7 +4,10 @@ import { engine, S, now, clamp, pushWindowRect, log  } from './state.js';
 import { monitorAt, clampToVisibleMonitors } from './geometry.js';
 import { layoutNow, moveWindow } from './seat.js';
 import { clearDragRaf, cancelHold } from './physics.js';
-import { pickUserLoopAction } from './main.js';
+import { pickUserLoopAction, stashAnchorRect } from './main.js';
+import { ringCommandLabel, normalizeRingCommand } from '../shared/ring_command.js';
+import { devOverlayOn } from '../shared/dev_overlay.js';
+import { ringSectorAt } from '../shared/ring_hold.js';
 
 // ---------- 圆环快捷菜单 ----------
 const RING_R = 112;
@@ -20,9 +23,17 @@ export function ringItems() {
       : path.replace(/^.*[\\/]/, ''));
     return {
       kind,
-      label: raw.replace(/\s+/g, ' ').slice(0, 24) || (kind === 'url' ? '网址' : '文件')
+      // path 供 fx 层提取真图标（网址/添加/命令预设走矢量兜底，自定义 exe 取真图标）
+      path,
+      cmd: kind === 'command' ? String(it.cmd || '') : '',
+      label: (raw || (kind === 'command' ? ringCommandLabel(it.cmd) : '')).replace(/\s+/g, ' ').slice(0, 24)
+        || (kind === 'url' ? '网址' : kind === 'command' ? '系统命令' : '文件')
     };
   });
+  // 暂存扇区可选（默认关）：插在快捷项之后、「添加」之前，不打乱快捷项索引
+  if (S.cfg && S.cfg.pet && S.cfg.pet.stash_enabled !== 0 && S.cfg.pet.stash_ring) {
+    list.push({ kind: 'stash', label: '暂存' });
+  }
   list.push({ kind: 'add', label: '添加' });
   return list;
 }
@@ -40,6 +51,7 @@ export async function openRing(cx, cy) {
     }
     // 展开期间已经松手（或长按被取消）：直接收起，不触发任何扇区
     if (!S.holdStartAt || !(await bridge.lbuttonDown())) {
+      if (devOverlayOn(S.cfg && S.cfg.pet)) log('ring-diag: openRing released-during-open');
       bridge.fxHide();
       return false;
     }
@@ -54,7 +66,11 @@ export async function openRing(cx, cy) {
     S.ring = { cx: rcx, cy: rcy, items: ringItems(), active: -1, id: 'ring' + Date.now(), r };
     S.ring.active = ringHit(cx, cy);
     sendRing();
-    cancelHold(); // 圆环已出现，3 秒长按开面板不再计时
+    if (devOverlayOn(S.cfg && S.cfg.pet)) {
+      log('ring-diag: openRing ok cx=' + Math.round(rcx) + ' cy=' + Math.round(rcy)
+        + ' r=' + Math.round(r) + ' items=' + S.ring.items.length);
+    }
+    cancelHold('ring-open'); // 圆环已出现，3 秒长按开面板不再计时
     return true;
   } finally {
     S.ringOpening = false;
@@ -80,17 +96,7 @@ export function closeRing() {
 
 export function ringHit(x, y) {
   if (!S.ring) return -1;
-  const dx = x - S.ring.cx;
-  const dy = y - S.ring.cy;
-  const d = Math.hypot(dx, dy);
-  const R = S.ring.r || RING_R;
-  if (d < R * 0.44) return -2;
-  if (d > R * 1.3) return -1;
-  const n = S.ring.items.length;
-  if (!n) return -1;
-  let a = Math.atan2(dy, dx) + Math.PI / 2;
-  if (a < 0) a += Math.PI * 2;
-  return Math.min(n - 1, Math.floor((a / (Math.PI * 2)) * n));
+  return ringSectorAt(S.ring.cx, S.ring.cy, S.ring.r || RING_R, S.ring.items.length, x, y);
 }
 
 export function updateRingCursor(x, y) {
@@ -111,8 +117,18 @@ export function resolveRing() {
   const it = r.items[r.active];
   if (!it) return;
   if (it.kind === 'add') { bridge.openPanel('ring'); return; }
+  if (it.kind === 'stash') { bridge.stashToggleDrawer(stashAnchorRect()); return; }
   const item = (S.cfg.ring || [])[r.active];
-  if (!item || !item.path) return;
+  if (!item) return;
+  if (item.kind === 'command') {
+    const norm = normalizeRingCommand(item.cmd, item.path);
+    if (!norm) { engine.setOSD('info', '系统命令配置无效', 0, 2.6); return; }
+    bridge.runRingCommand(norm.cmd, norm.path).then(err => {
+      if (err) engine.setOSD('info', err, 0, 2.6);
+    });
+    return;
+  }
+  if (!item.path) return;
   bridge.openPath(item.path).then(ok => {
     if (ok) return;
     engine.setOSD('info', item.kind === 'url' ? '网址打不开，检查链接' : '找不到这个文件或文件夹', 0, 2.6);

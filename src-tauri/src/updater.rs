@@ -153,13 +153,31 @@ pub fn newer(remote: &str, local: &str) -> bool {
     false
 }
 
+/// 更新源统计用 UA：DaZhuang/<版本> (<平台>; <架构>)，便于服务端按平台/版本拆分存量。
+fn user_agent() -> String {
+    let platform = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "android") {
+        "android"
+    } else {
+        std::env::consts::OS
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        other => other,
+    };
+    format!("DaZhuang/{} ({platform}; {arch})", env!("CARGO_PKG_VERSION"))
+}
+
 pub fn http_client_builder(
     timeout: Duration,
 ) -> Result<reqwest::blocking::ClientBuilder, String> {
     let mut builder = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(timeout)
-        .user_agent("DeskBoy");
+        .user_agent(user_agent());
     let (mode, url) = current_proxy();
     match mode.as_str() {
         "direct" => {
@@ -411,7 +429,7 @@ fn download_from(
 ) -> Result<PathBuf, (String, bool)> {
     let client = strict_https_client(Duration::from_secs(600)).map_err(|e| (e, false))?;
     let ext = asset_ext_from_url(&info.url);
-    let dir = std::env::temp_dir().join("dazhuang-update");
+    let dir = crate::instance::update_temp_dir();
     std::fs::create_dir_all(&dir).map_err(|e| (e.to_string(), false))?;
     // version 来自远程清单，拼进文件名时只保留安全字符，防 ../ 穿越临时目录
     let safe_ver: String = info
@@ -570,7 +588,7 @@ pub fn strip_verbatim(p: &std::path::Path) -> String {
 
 /// 启动后后台清理上次更新遗留的过期临时安装包与助手副本，避免 `%TEMP%\dazhuang-update` 无限增长
 pub fn cleanup_stale_temp() {
-    let dir = std::env::temp_dir().join("dazhuang-update");
+    let dir = crate::instance::update_temp_dir();
     let Ok(rd) = std::fs::read_dir(&dir) else {
         return;
     };
@@ -711,7 +729,7 @@ fn spawn_update_helper(installer: &str) -> Result<(), String> {
     // 只用 CREATE_NO_WINDOW，绝不能叠加 DETACHED_PROCESS（叠加后前者失效弹窗）
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = std::env::temp_dir().join("dazhuang-update");
+    let dir = crate::instance::update_temp_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let helper = dir.join("dazhuang-update-helper.exe");
     // 复制失败常见于上次助手还没退出占用文件：换带 PID 的名字再试

@@ -8,10 +8,10 @@
 import assert from 'node:assert';
 import fs from 'node:fs';
 globalThis.window = globalThis.window || {};
-let n = 0;
-const ok = (c, m) => { assert.ok(c, m); n++; };
-const eq = (a, b, m) => { assert.strictEqual(a, b, m); n++; };
-const deep = (a, b, m) => { assert.deepStrictEqual(a, b, m); n++; };
+import { harness } from './test_harness.mjs';
+const { ok, eq, bump, count } = harness();
+
+const deep = (a, b, m) => { assert.deepStrictEqual(a, b, m); bump(); };
 const clone = v => JSON.parse(JSON.stringify(v));
 
 // fixture 是 kaiwen 个人包数据，不进公开仓库；缺失时回退内置脱敏合成数据，确保公共 CI 仍全量执行回归
@@ -277,4 +277,4 @@ ok(!page.includes('curOv.ax = Math.round(axVal)'), '无基础值覆盖 ov 旧代
   ok(rust.includes('manifest["defaultAction"]'), '原生 bindingsPatch 同步 defaultAction');
   ok(rust.includes('保留 eyeFixed'), '原生闭眼帧合并 blink 不整替');
 }
-console.log(`test_interact19_action_sync: ${n} assertions passed`);
+console.log(`test_interact19_action_sync: ${count()} assertions passed`);

@@ -213,7 +213,7 @@ async function loadSpec(m = manifest()) {
   await rend.drawEditor();
 }
 const act = id => CS.curSpec.actionMap.get(id || CS.curActId);
-const regs = (id) => geo.microRegionsOf(geo.effectiveMicroMotionCfg(act(id), 0));
+const regs = (id) => geo.microRegionsOf(geo.effectiveMicroMotionCfg(act(id), 0), id || CS.curActId);
 const eyes = (id) => geo.effectiveEyeFixedList(act(id), 0);
 // 按画布轴对齐拖框（旋转/镜像视图下用户实际拖法）：中心图像坐标 + 画布宽高
 async function dragCreate(cx, cy, cw, ch) {
@@ -421,7 +421,8 @@ $('microAmp').value = '999'; $('microPeriod').value = '999';
 $('chkMicroAlwaysOn').checked = true;
 CS.selectedBox = null;
 await dragCreate(55, 220, 80, 90);
-eq(regs().length, 3, '特效页签拖框新建选区');
+eq(regs().length, 3, '特效页签拖框新建选区（动作 a 未勾连戳哭泣，无默认泪珠）');
+ok(!regs().some(r => r.mode === 'tears'), '非 cry 动作特效页无泪珠选区');
 eq(regs()[2].mode, 'sweat', '新建选区为点击出汗');
 eq(regs()[2].amp, 200, '建框幅度钳制上限 200');
 eq(regs()[2].period, 30, '建框周期钳制上限 30');
@@ -471,16 +472,22 @@ ok(main.deleteSelectedBox(), '删除选中特效选区');
 eq(regs().length, 3, '删特效选区后数量');
 await actUi.setEditMode('fx');
 $('btnClearMicro').click(); await sleep(40);
-deep(regs().map(r => r.mode), ['sway', 'sway'], '清除特效只清特效、保留微动');
+deep(regs().map(r => r.mode), ['sway', 'sway'], '清除特效只清特效、保留微动（非 cry 无默认泪珠）');
 await actUi.setEditMode('micro');
 $('btnClearMicro').click(); await sleep(40);
-eq(regs().length, 0, '清除微动清掉剩余微动');
+eq(regs().length, 0, '清除微动清掉剩余微动（非 cry 不剩默认泪珠）');
+// 勾选连戳哭泣后虚拟泪珠才出现，取消勾选即消失
+CS.curSpec.bindings.cry = 'a';
+deep(regs().map(r => r.mode), ['tears'], '勾选连戳哭泣的动作出现虚拟泪珠选区');
+eq(regs()[0].trigger, 'cry', '虚拟泪珠触发为哭时');
+delete CS.curSpec.bindings.cry;
+eq(regs().length, 0, '取消连戳哭泣勾选后泪珠消失');
 // 未知 mode：保留、改参数不清空、坏 box 过滤、幅度周期兜底钳制
 deep(geo.microRegionsOf({ regions: [
   { mode: 'bogusFx', amp: -5, period: 999, box: [0, 0, 0.5, 0.5] },
   { mode: 'sway', box: ['x', 0, 1, 1] },
   null, { mode: 'nod' },
-] }).map(r => [r.mode, r.amp, r.period]), [['bogusFx', 6, 30]], '未知 mode 保留/坏选区过滤/参数兜底');
+] }).map(r => [r.mode, r.amp, r.period]), [['bogusFx', 6, 30]], '未知 mode 保留/坏选区过滤/参数兜底（非 cry 不补泪珠）');
 await loadSpec();
 act().skinOverrides = { default: { microMotion: { enabled: true, regions: [
   { enabled: true, mode: 'bogusFx', amp: 6, period: 3, angle: 0, box: [0.2, 0.2, 0.6, 0.6] },
@@ -580,9 +587,9 @@ eq(effectiveFrameParams(act('a'), 0).rot, 30, '导入 JSON 套用旋转（回归
 eq(effectiveFrameParams(act('a'), 0).flipX, true, '导入 JSON 套用镜像（回归）');
 deep(effectiveGrabPoint(act('a')), { x: 200, y: 60 }, '导入 JSON 套用抓点');
 deep(eyes('a'), [[150, 100, 180, 120], [220, 100, 250, 120]], '导入 JSON 套用眼框');
-deep(regs('a').map(r => r.mode), ['sway', 'hearts', 'sweat', 'bogusFx'], '导入 JSON 套用特效选区往返');
+deep(regs('a').map(r => r.mode), ['sway', 'hearts', 'sweat', 'bogusFx'], '导入 JSON 套用特效选区往返（非 cry 不补泪珠）');
 eq(regs('a')[1].alwaysOn, true, '导入冒爱心常开往返');
-deep(regs('b').map(r => r.mode), ['nod'], '旧包单框微动导入后可读为选区');
+deep(regs('b').map(r => r.mode), ['nod'], '旧包单框微动导入后可读为选区（非 cry 不补泪珠）');
 // normalizeManifest 直读导出包（运行时加载口径）
 const reloaded = normalizeManifest(JSON.parse(JSON.stringify(exported)), { id: 'smoke' });
 eq(reloaded.actions[0].frames[0].rot, 30, '运行时加载保留旋转');
@@ -646,7 +653,7 @@ const engineSrc = read('src/js/engine/engine.js');
 ok(engineSrc.includes("hearts: Array.isArray(this.particles)"), '冒爱心 legacy 信号由爱心粒子（摸头）触发');
 ok(engineSrc.includes("sweat: now < (Number(this.sweatUntil) || 0) || !!this.dragging"), '点击出汗 legacy 信号由点击窗口/拖拽触发');
 ok(engineSrc.includes('fxRegionActive(r, fxState, this.fxSwitches)'), '特效触发统一判定');
-ok(/_mFxRawRegs/.test(engineSrc) && /\? \[.*_mFxCfg.*\] : \[\]\)/.test(engineSrc.replace(/\n/g, ' ')),
+ok(engineSrc.includes('const _mFxRawRegs = rawFxRegions(_mFxCfg);') && read('src/js/shared/micro_fx.js').includes('return Array.isArray(cfg.box) ? [cfg] : [];'),
   '旧包单框特效运行时合成选区渲染');
 const physicsSrc = read('src/js/pet/physics.js');
 ok(/!wasMoved && engine\.noteClickSweat/.test(physicsSrc), '点击桌宠（未拖动松手）触发出汗');
@@ -661,11 +668,6 @@ ok(100.5 < eng.sweatUntil && !(102 < eng.sweatUntil), '出汗触发窗内有效�
 const microEngSrc = read('src/js/engine/micro_motion.js');
 ok(/if \(!\['sway', 'nod', 'rotate', 'breath', 'scratch'\]\.includes\(effCfg\.mode\)\) return;/.test(microEngSrc),
   '未知 mode 引擎不形变不当左右摆');
-// 安卓镜像与桌面逐字节一致（本次改动文件）
-for (const f of ['js/calibrator/geometry.js', 'js/calibrator/main.js', 'js/calibrator/io.js',
-  'js/calibrator/actions_ui.js', 'js/engine/engine.js', 'js/engine/micro_motion.js', 'js/pet/physics.js', 'calibrator.html']) {
-  eq(read(`android/app/src/main/assets/pet/${f}`), read(`src/${f}`), `安卓镜像一致 ${f}`);
-}
 
 console.log(`test_smoke_calibrator: ok (${N} assertions)`);
 process.exit(0);

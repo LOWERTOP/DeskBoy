@@ -1,11 +1,8 @@
 // interact.24: 投掷物飞行时长 projectile.flyDur（默认 0.5s，老包无此字段不变）
-import assert from 'node:assert';
-import { readFileSync } from 'node:fs';
 import { effectiveActionEditFields, buildActionEditSave, normalizeProjFlyDur, PROJ_FLY_DUR_DEFAULT } from '../src/js/shared/action_edit.js';
 
-let n = 0;
-const eq = (a, b, m) => { assert.strictEqual(a, b, m); n++; };
-const ok = (v, m) => { assert.ok(v, m); n++; };
+import { harness } from './test_harness.mjs';
+const { ok, eq, read, count } = harness();
 
 eq(PROJ_FLY_DUR_DEFAULT, 0.5, '默认飞行时长 0.5s（与旧写死值一致）');
 eq(normalizeProjFlyDur(undefined), 0.5, '老包无 flyDur 用默认');
@@ -57,7 +54,7 @@ saved = buildActionEditSave({ existingAct: act, rawAction: JSON.parse(JSON.strin
 eq(saved.projectile, undefined, '清除投掷物删除 projectile');
 
 // 运行时链路源码守卫：normalize 保留、launch 传参、sock 按 flyDur 飞行
-const read = p => readFileSync(new URL(p, import.meta.url), 'utf8');
+
 ok(read('../src/js/character.js').includes('flyDur'), 'character normalize 保留 flyDur');
 ok(read('../src/js/pet/reactions.js').includes('proj.flyDur'), 'launchProjectile 下发 flyDur');
 ok(read('../src/js/bridge.js').includes('flyDur'), 'bridge sockStart 传 flyDur');
@@ -65,7 +62,7 @@ ok(read('../src/js/sock.js').includes('p.flyDur'), 'sock 窗口按 payload flyDu
 ok(read('../src/js/panel/page_actions.js').includes('act-proj-flydur'), '动作编辑投掷物旁有飞行时长入口');
 ok(read('../src/calibrator.html').includes('apProjFlyDur'), '角色助手投掷物旁有飞行时长入口');
 
-console.log(`test_interact24_proj_flydur: ${n} assertions passed`);
+console.log(`test_interact24_proj_flydur: ${count()} assertions passed`);
 
 // ---- 互动统计实时刷新（桌面）----
 const { mergeStatSnapshot } = await import('../src/js/shared/interact_logic.js');
@@ -83,4 +80,4 @@ ok(pi.includes("cmd: 'stat-request'"), '面板打开期间周期请求统计');
 ok(pi.includes("bridge.on('pet-stat'"), '面板监听主宠统计回传');
 ok(read('../src/js/pet/main.js').includes("p.cmd === 'stat-request'"), '主宠响应统计请求');
 ok(read('../src/js/panel/store.js').includes('statSyncOff'), '切页清理统计监听不常驻');
-console.log(`test_interact24 total: ${n} assertions passed`);
+console.log(`test_interact24 total: ${count()} assertions passed`);

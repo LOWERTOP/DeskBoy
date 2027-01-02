@@ -1,6 +1,6 @@
 // 设置面板：系统设置、快捷键与自动更新
 import { bridge } from '../bridge.js';
-import { PS, esc, openModalDialog, setUpdateStatus, setUpdateBusy, handleDownloadDone, cancelHotkeyCapture, toast, scheduleSave, normalizeHotkey, save, bindSwitches , switchHtml } from './store.js';
+import { PS, esc, openModalDialog, setUpdateStatus, setUpdateBusy, handleDownloadDone, toast, scheduleSave, save, bindHotkeyCapture, bindSwitches , switchHtml } from './store.js';
 import { openHelpModal } from './page_help.js';
 
 // ---------------- 设置 ----------------
@@ -25,41 +25,44 @@ export function renderSetup() {
         <div class="grid2">
           <div class="row"><div class="grow"><div class="label">剪贴板提醒</div></div>${switchHtml(!!p.clip, 'clip')}</div>
           <div class="row"><div class="grow"><div class="label">听歌检测</div></div>${switchHtml(!!p.music, 'music')}</div>
-          <div class="row"><div class="grow"><div class="label">性能模式</div><div class="desc">待机降帧、画面无变化不重绘、常开特效粒子减半，降低 CPU 与发热；待机动画略不如全帧顺滑，拖拽/抛飞/互动/提醒/预览自动恢复全帧</div></div>${switchHtml(!!p.perf_mode, 'perf_mode')}</div>
-          <div class="row"><div class="grow"><div class="label">开发者模式：显示覆盖范围</div><div class="desc">红框/红斜纹=窗口实际覆盖（挡点击）范围，绿框=人物可见像素范围；判断裁切是否正确用，关闭不显示、不影响穿透与拖拽</div></div>${switchHtml(!!p.dev_overlay, 'dev_overlay')}</div>
         </div>
       </div>` : `
       <div class="section setting-group">
         <div class="section-title">交互与显示</div>
-        <div class="row"><div class="grow"><div class="label">右键菜单</div><div class="desc">右键角色打开本设置面板</div></div>${switchHtml(p.right_click !== 0, 'right_click')}</div>
+        <div class="row"><div class="grow"><div class="label">右键动作</div><div class="desc">右键角色打开设置面板 / 暂存抽屉 / 无动作；选后两者时设置从托盘菜单进（安卓长按面板是另一个开关，不受影响）</div></div>
+          <select class="input" id="right-action" style="width:150px" aria-label="右键动作">
+            <option value="panel" ${p.right_action === 'panel' ? 'selected' : ''}>打开设置面板</option>
+            <option value="stash" ${p.right_action === 'stash' ? 'selected' : ''}>打开暂存抽屉</option>
+            <option value="off" ${p.right_action === 'off' ? 'selected' : ''}>关闭</option>
+          </select></div>
+        <div class="row"><div class="grow"><div class="label">中键动作</div><div class="desc">中键点角色打开暂存抽屉 / 设置面板 / 无动作</div></div>
+          <select class="input" id="middle-action" style="width:150px" aria-label="中键动作">
+            <option value="stash" ${p.middle_action === 'stash' ? 'selected' : ''}>打开暂存抽屉</option>
+            <option value="panel" ${p.middle_action === 'panel' ? 'selected' : ''}>打开设置面板</option>
+            <option value="off" ${p.middle_action === 'off' ? 'selected' : ''}>关闭</option>
+          </select></div>
         <div class="row"><div class="grow"><div class="label">吸附窗口</div><div class="desc">坐到前台窗口上边缘并跟随移动，关闭则固定在原地</div></div>${switchHtml(!!p.follow, 'follow')}</div>
         <div class="row${p.pin_topmost !== 0 ? ' ia-disabled' : ''}" id="taskbar-guard-row"><div class="grow"><div class="label">任务栏遮挡保护</div><div class="desc" id="taskbar-guard-desc">${p.pin_topmost !== 0 ? '已开启全屏置顶，默认压在任务栏之上；关闭全屏置顶后可调整' : '桌宠与任务栏重叠时保持在任务栏之上（遇到全屏应用自动让位）'}</div></div>${switchHtml(p.taskbar_guard !== 0, 'taskbar_guard', p.pin_topmost !== 0)}</div>
-        <div class="row"><div class="grow"><div class="label">全屏置顶</div><div class="desc">置于所有应用（含全屏与任务栏）之上；关闭后吸附窗口仅高于目标窗口，自由放置不挡全屏</div></div>${switchHtml(p.pin_topmost !== 0, 'pin_topmost')}</div>
-        <div class="row"><div class="grow"><div class="label">贴边偷看</div><div class="desc">靠近屏幕四边时半露头偷偷眨眼，点击或拖出即恢复</div></div>${switchHtml(!!p.snap_edge, 'snap_edge')}</div>
+        <div class="row"><div class="grow"><div class="label">全屏置顶</div><div class="desc">非全屏任何情况下居首位：置于所有普通应用、任务栏、开始菜单、右键菜单之上（重叠时会盖住这些浮层），全屏应用仍自动让位不压游戏；关闭后保持在普通窗口之上，遇到全屏应用、开始菜单自动让位</div></div>${switchHtml(p.pin_topmost !== 0, 'pin_topmost')}</div>
         <div class="row"><div class="grow"><div class="label">键盘监听</div><div class="desc">敲键盘时切换打字互动（关闭可降低 CPU 占用）</div></div>${switchHtml(p.key_log !== 0, 'key_log')}</div>
         <div class="row"><div class="grow"><div class="label">听歌检测</div><div class="desc">扬声器播放声音时自动戴耳机（仅 Windows）</div></div>${switchHtml(!!p.music, 'music')}</div>
-        <div class="row"><div class="grow"><div class="label">剪贴板提醒</div><div class="desc">复制文字后点击角色快速添加提醒</div></div>${switchHtml(!!p.clip, 'clip')}</div>
-        <div class="row"><div class="grow"><div class="label">性能模式</div><div class="desc">待机降到约 14fps、画面无变化不重绘、微动低频更新、常开特效粒子减半，Surface/核显/打游戏时更省 CPU 与电量；代价是待机动画略不如全帧顺滑，拖拽/抛飞/互动/提醒/预览自动恢复全帧，结束回落</div></div>${switchHtml(!!p.perf_mode, 'perf_mode')}</div>
-        <div class="row"><div class="grow"><div class="label">开发者模式：显示覆盖范围</div><div class="desc">红框/红斜纹=窗口实际覆盖（挡点击）范围，绿框=人物可见像素范围；判断裁切是否正确用，关闭不显示、不影响穿透与拖拽</div></div>${switchHtml(!!p.dev_overlay, 'dev_overlay')}</div>
+        <div class="row"><div class="grow"><div class="label">剪贴板提醒</div><div class="desc">复制文字后头顶提示；暂存箱开启时在暂存条目上加提醒、点角色照常互动，关闭暂存时点角色快速加提醒</div></div>${switchHtml(!!p.clip, 'clip')}</div>
       </div>
       <div class="section setting-group">
-        <div class="section-title">快捷键与截图</div>
+        <div class="section-title">快捷键</div>
         <div class="row"><div class="grow"><div class="label">显示 / 隐藏桌宠</div>
           <div class="desc">点击「修改」后按下新组合键</div></div>
           <input class="input" id="hotkey" readonly value="${esc(p.hide_key)}" style="width:126px">
           <button class="btn" id="hotkey-cap">${PS.captureHotkey ? '请按组合键' : '修改'}</button>
         </div>
-        <div class="row"><div class="grow"><div class="label">启用截图功能</div>
-          <div class="desc">默认关闭；开启后可使用截图快捷键与「立即截图」</div></div>${switchHtml(!!p.shot_enabled, 'shot_enabled')}</div>
-        <div class="row" id="shot-key-row" style="opacity:${p.shot_enabled ? 1 : 0.52}"><div class="grow"><div class="label">截图快捷键</div>
-          <div class="desc">框选、标注、文字、马赛克与自定义保存路径</div></div>
-          <input class="input" id="shotkey" readonly value="${esc(p.shot_key || 'Ctrl+Alt+S')}" style="width:126px">
-          <button class="btn" id="shotkey-cap" ${p.shot_enabled ? '' : 'disabled'}>修改</button>
-          <button class="btn primary" id="shot-now" ${p.shot_enabled ? '' : 'disabled'}>立即截图</button>
-        </div>
       </div>`}
       <div class="section setting-group">
         <div class="section-title">系统与配置</div>
+        <div class="row"><div class="grow"><div class="label">性能模式</div><div class="desc">待机降到约 14fps、画面无变化不重绘、微动低频更新、常开特效粒子减半，Surface/核显/打游戏时更省 CPU 与电量；代价是待机动画略不如全帧顺滑，拖拽/抛飞/互动/提醒/预览自动恢复全帧，结束回落</div></div>${switchHtml(!!p.perf_mode, 'perf_mode')}</div>
+        <div class="row"><div class="grow"><div class="label">开发者模式：显示覆盖范围</div><div class="desc">红框/红斜纹=窗口实际覆盖（挡点击）范围，绿框=人物可见像素范围，橙色=摸头判定区（眼框推导，无眼框按上半身降级并标注）、蓝虚线框=身体区；圆环打开时另显示扇区边界/中心圆/触发半径（品红外圈=1.3R判定边界）。判断裁切与判定范围用，关闭不显示、不影响穿透、拖拽与判定</div></div>${switchHtml(!!p.dev_overlay, 'dev_overlay')}</div>
+        ${mobile || (bridge.info && bridge.info.platform === 'macos') ? '' : `
+        <div class="row"><div class="grow"><div class="label">悬停系统信息</div><div class="desc">鼠标在大壮身上静止悬停达到设定秒数，弹出网络/CPU/内存/硬盘信息窗（每秒刷新、可滚动，移开或点击大壮关闭；仅显示期间采样）</div></div>${switchHtml(p.hover_info !== 0, 'hover_info')}</div>
+        <div class="row"><div class="grow"><div class="label">悬停触发时长（秒）</div><div class="desc">默认 3 秒；可填任意正数，上限自设不钳制</div></div><input class="input num-inline" type="number" id="hover-info-secs" step="0.5" min="0" value="${Number.isFinite(Number(p.hover_info_secs)) && Number(p.hover_info_secs) > 0 ? Number(p.hover_info_secs) : 3}" aria-label="悬停触发时长秒"></div>`}
         ${mobile ? '' : `<div class="row"><div class="grow"><div class="label">开机自启</div><div class="desc">登录系统后自动启动桌宠</div></div>${switchHtml(!!p.autostart, 'autostart')}</div>`}
         <div class="row"><div class="grow"><div class="label">配置文件</div>
           <div class="desc">所有设置、统计与提醒统一保存在单个 <code>pet.ini</code> 中，可直接拷贝迁移。</div></div>
@@ -101,6 +104,17 @@ export function renderSetup() {
       </div>`;
     },
     bind(scope) {
+      const raSel = scope.querySelector('#right-action');
+      if (raSel) raSel.addEventListener('change', () => {
+        PS.cfg.pet.right_action = raSel.value;
+        scheduleSave();
+      });
+      const maSel = scope.querySelector('#middle-action');
+      if (maSel) maSel.addEventListener('change', () => {
+        PS.cfg.pet.middle_action = maSel.value;
+        PS.cfg.pet.stash_middle = maSel.value === 'off' ? 0 : 1;
+        scheduleSave();
+      });
       bindSwitches(scope, (tag, val) => {
         PS.cfg.pet[tag] = val ? 1 : 0;
         if (tag === 'pin_topmost') {
@@ -120,19 +134,13 @@ export function renderSetup() {
               : '桌宠与任务栏重叠时保持在任务栏之上（遇到全屏应用自动让位）';
           }
         }
-        if (tag === 'shot_enabled') {
-          const on = !!PS.cfg.pet.shot_enabled;
-          const row = scope.querySelector('#shot-key-row');
-          const capBtn = scope.querySelector('#shotkey-cap');
-          const shotBtn = scope.querySelector('#shot-now');
-          if (row) row.style.opacity = on ? '1' : '0.52';
-          if (capBtn) capBtn.disabled = !on;
-          if (shotBtn) shotBtn.disabled = !on;
-          if (!on && PS.captureHotkey) {
-            cancelHotkeyCapture();
-            if (capBtn) capBtn.textContent = '修改';
-          }
-        }
+        scheduleSave();
+      });
+      const his = scope.querySelector('#hover-info-secs');
+      if (his) his.addEventListener('change', () => {
+        const n = Number(his.value);
+        PS.cfg.pet.hover_info_secs = (Number.isFinite(n) && n > 0) ? n : 3;
+        his.value = PS.cfg.pet.hover_info_secs;
         scheduleSave();
       });
       const helpBtn = scope.querySelector('#btn-open-help');
@@ -265,95 +273,12 @@ export function renderSetup() {
           setUpdateBusy(false);
         }
       });
-      const hk = scope.querySelector('#hotkey');
-      const cap = scope.querySelector('#hotkey-cap');
-      if (hk && cap) cap.addEventListener('click', () => {
-        cancelHotkeyCapture();
-        PS.captureHotkey = true;
-        cap.textContent = '请按组合键…';
-        const onKey = async e => {
-          e.preventDefault();
-          e.stopPropagation();
-          if (e.key === 'Escape') {
-            cancelHotkeyCapture();
-            cap.textContent = '修改';
-            return;
-          }
-          const { mods, name } = normalizeHotkey(e);
-          if (!name) return;
-          if (!mods.length) {
-            toast('请至少包含一个修饰键');
-            return;
-          }
-          const accel = [...mods, name].join('+');
-          if (accel === PS.cfg.pet.shot_key) {
-            toast('与截图快捷键相同，请换一个组合');
-            return;
-          }
-          cancelHotkeyCapture();
-          cap.textContent = '修改';
-          const prev = PS.cfg.pet.hide_key;
-          const ok = await bridge.registerHotkey(accel);
-          if (!ok) {
-            hk.value = prev;
-            toast('快捷键注册失败，可能已被系统或其它软件占用');
-            return;
-          }
-          hk.value = accel;
-          PS.cfg.pet.hide_key = accel;
-          save();
-          toast('快捷键已更新：' + accel);
-        };
-        PS.hotkeyHandler = onKey;
-        document.addEventListener('keydown', onKey, true);
-      });
-      const sk = scope.querySelector('#shotkey');
-      const scap = scope.querySelector('#shotkey-cap');
-      const nowBtn = scope.querySelector('#shot-now');
-      if (nowBtn) nowBtn.addEventListener('click', () => {
-        if (!PS.cfg.pet.shot_enabled) return;
-        bridge.closePanel();
-        setTimeout(() => bridge.startShot(), 260);
-      });
-      if (sk && scap) scap.addEventListener('click', () => {
-        cancelHotkeyCapture();
-        PS.captureHotkey = true;
-        scap.textContent = '请按组合键…';
-        const onKey = async e => {
-          e.preventDefault();
-          e.stopPropagation();
-          if (e.key === 'Escape') {
-            cancelHotkeyCapture();
-            scap.textContent = '修改';
-            return;
-          }
-          const { mods, name } = normalizeHotkey(e);
-          if (!name) return;
-          if (!mods.length) {
-            toast('请至少包含一个修饰键');
-            return;
-          }
-          const accel = [...mods, name].join('+');
-          if (accel === PS.cfg.pet.hide_key) {
-            toast('与显示/隐藏快捷键相同，请换一个组合');
-            return;
-          }
-          cancelHotkeyCapture();
-          scap.textContent = '修改';
-          const prev = PS.cfg.pet.shot_key;
-          const ok = await bridge.registerShotHotkey(accel);
-          if (!ok) {
-            sk.value = prev;
-            toast('快捷键注册失败，可能已被系统或其它软件占用');
-            return;
-          }
-          sk.value = accel;
-          PS.cfg.pet.shot_key = accel;
-          save();
-          toast('截图快捷键已更新：' + accel);
-        };
-        PS.hotkeyHandler = onKey;
-        document.addEventListener('keydown', onKey, true);
+      bindHotkeyCapture({
+        cap: scope.querySelector('#hotkey-cap'), input: scope.querySelector('#hotkey'),
+        petKey: 'hide_key', conflictKeys: ['shot_key', 'stash_key'],
+        conflictMsg: '与截图快捷键相同，请换一个组合',
+        register: accel => bridge.registerHotkey(accel),
+        successLabel: '快捷键已更新：',
       });
     }
   };

@@ -31,7 +31,7 @@ const startBlock = libRs.slice(libRs.indexOf('async fn sock_start('), libRs.inde
 ok(startBlock.includes('state.sock_hide_gen.fetch_add(1, Ordering::SeqCst);'),
   'sock_start 必须递增 sock_hide_gen 取消所有预热/隐藏回收计时');
 
-const hideBlock = libRs.slice(libRs.indexOf('async fn sock_hide('), libRs.indexOf('async fn open_panel('));
+const hideBlock = libRs.slice(libRs.indexOf('async fn sock_hide('), libRs.indexOf('fn hide_pets_for_shot('));
 ok(hideBlock.includes('schedule_sock_destroy(&app, &state);'),
   'sock_hide 必须复用 schedule_sock_destroy');
 ok(!hideBlock.includes('std::thread::spawn'),

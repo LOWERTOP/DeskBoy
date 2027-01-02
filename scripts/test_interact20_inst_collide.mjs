@@ -1,11 +1,8 @@
 // 回归 interact.20：多只大壮物理碰撞开关 + 圆环文案改 3 秒左右（只改文本）。
 // 现有碰撞为多只时常开，开关默认开启保持老用户手感；关闭可重叠。
-import assert from 'node:assert';
-import fs from 'node:fs';
 globalThis.window = globalThis.window || {};
-let n = 0;
-const ok = (c, m) => { assert.ok(c, m); n++; };
-const eq = (a, b, m) => { assert.strictEqual(a, b, m); n++; };
+import { harness } from './test_harness.mjs';
+const { ok, eq, read, count } = harness();
 
 const { instCollideEnabled, collideVx } = await import(
   new URL('../src/js/shared/inst_collide.js', import.meta.url));
@@ -91,7 +88,7 @@ const peerOf = pet => ({ x: pet.x, y: 0, w: W, h: H, vx: pet.vx });
 }
 
 // ---- 源码守卫：门控在帧循环内、无新增轮询、面板开关与禁用、移动端不显示 ----
-const read = p => fs.readFileSync(new URL('../' + p, import.meta.url), 'utf8');
+
 const phys = read('src/js/pet/physics.js');
 ok(phys.includes('instCollideEnabled(S.cfg && S.cfg.pet)'), 'updateCollide 读开关门控');
 ok(phys.includes('collideStep({'), '碰撞走位置分离纯函数（interact.21）');
@@ -113,4 +110,4 @@ for (const [name, src] of [['page_ring', ring], ['page_help', help], ['page_inte
   ok(!src.includes('3 秒左右'), `${name} 无误导性 3 秒左右圆环文案`);
 }
 
-console.log(`test_interact20_inst_collide: ${n} assertions passed`);
+console.log(`test_interact20_inst_collide: ${count()} assertions passed`);

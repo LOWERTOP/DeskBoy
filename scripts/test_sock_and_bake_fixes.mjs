@@ -271,7 +271,7 @@ class MockSockLifecycle {
 
   const engSrc = readText('src/js/engine/engine.js');
   assert.match(engSrc, /import \{ scheduleMotionBake, swingStep, releaseMotionJob \} from '\.\/motion_bake\.js';/);
-  assert.match(engSrc, /releaseMotionJob\(this\);\s*\n\s*releaseCanvas\(this\.stage\);/);
+  assert.match(engSrc, /releaseMotionJob\(this\);\s*\n\s*releaseCanvases\(\[this\.stage,/);
   const relMatch = engSrc.match(/_releaseCompiledFrames\(\)\s*\{[\s\S]*?\n  \}/);
   assert.ok(relMatch, '_releaseCompiledFrames should exist');
   assert.match(relMatch[0], /clearTimeout\(this\._packTimer\)/);

@@ -4,6 +4,7 @@ import { SCALE_MIN, SCALE_MAX } from '../config.js';
 import { canvas, engine, INST, IS_MAIN, HOVER_DELAY, SHY_HOLD, SLIDE_DUR, S, now, clamp, pushWindowRect, syncDockTarget } from './state.js';
 import { monitorAt, headLine, seatAnchorY, seatBottomY, clampToVisibleMonitors } from './geometry.js';
 import { isLoopAction, refreshLayoutNow, stopLayoutPoll, wakeTick } from './main.js';
+import { eventInteract } from './react_common.js';
 
 export function setHidden(hidden) {
   S.hidden = hidden;
@@ -231,5 +232,10 @@ export function onHover(p) {
     return;
   }
   S.hoverT0 = now();
+  // 悬停台词：进入跃迁才说，30 秒节流防鼠标进出刷屏
+  if (!S.dragging && !S.remind && now() - (S.hoverSayAt || 0) > 30) {
+    S.hoverSayAt = now();
+    eventInteract('hover', now(), { fx: 'hover' });
+  }
 }
 

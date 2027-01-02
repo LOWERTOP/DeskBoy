@@ -16,7 +16,7 @@
         android:usesCleartextTraffic="true">
 
         <activity
-            android:name=".MainActivity"
+            android:name="com.dazhuang.pet.MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
             android:screenOrientation="portrait">
@@ -27,7 +27,15 @@
         </activity>
 
         <activity
-            android:name=".PanelActivity"
+            android:name="com.dazhuang.pet.PanelActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.Pet" />
+
+        <activity
+            android:name="com.dazhuang.pet.CalibratorActivity"
             android:exported="false"
             android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|keyboardHidden"
@@ -35,7 +43,7 @@
             android:theme="@style/Theme.Pet" />
 
         <service
-            android:name=".PetOverlayService"
+            android:name="com.dazhuang.pet.PetOverlayService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property

@@ -2,14 +2,16 @@
 // 不以含透明边/旋转留白的整窗包围盒判定。box 为 actionContentBox 的
 // 画布比例盒（帧编译已含 flip/rot/锚点变换）；padL/baseW 为窗口布局逻辑像素，
 // scale 为显示器物理缩放。无盒/坏盒回退整窗（旧行为），绝不抛错。
+import { visibleBoxSpanX } from './android_crop.js';
+
 export function visibleThrowEdges({ box, padL = 0, baseW, winW, scale = 1 } = {}) {
   const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
   const W = Number.isFinite(winW) && winW > 0 ? winW : 0;
   const fallback = { left: 0, right: W * s, width: W * s };
-  if (!box || ![box.x, box.w, padL, baseW].every(Number.isFinite)
-    || !(baseW > 0) || !(box.w > 0)) return fallback;
-  const left = Math.max(0, Math.min(W, padL + box.x * baseW)) * s;
-  const right = Math.max(0, Math.min(W, padL + (box.x + box.w) * baseW)) * s;
+  const span = visibleBoxSpanX(box, padL, baseW);
+  if (!span) return fallback;
+  const left = Math.max(0, Math.min(W, span.left)) * s;
+  const right = Math.max(0, Math.min(W, span.right)) * s;
   if (!(right > left)) return fallback;
   return { left, right, width: right - left };
 }

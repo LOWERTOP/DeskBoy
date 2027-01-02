@@ -1,11 +1,10 @@
 // interact.7：拖拽绕过路径回归 + 气泡一体轮廓 + URL 导入 zip 判定
-import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { clampPetPosition } from '../src/js/shared/bounds.js';
 import { isZipPayload, inspectRemoteCharacterUrl } from '../src/js/shared/remote_import.js';
 
-let n = 0;
-const ok = (cond, msg) => { assert.ok(cond, msg); n++; };
+import { harness } from './test_harness.mjs';
+const { ok, count } = harness();
 
 // 模拟真实拖拽事件序列：光标一路拖到任务栏下方深处，每帧落点经
 // 磁吸(可能贴底边+2)→钳制→中央 moveWindow 钳制，锚点永不越工作区底边
@@ -41,4 +40,4 @@ ok(isZipPayload('https://x.example/api/posts/12/import', 'application/octet-stre
 ok(!isZipPayload('https://x.example/character.json', 'application/json', new Uint8Array([0x7b])), 'character.json not zip');
 ok(inspectRemoteCharacterUrl('http://192.168.1.5/pack.zip').warnings.length === 2, 'http+intranet warnings');
 ok(inspectRemoteCharacterUrl('https://kejiruanku.cc.cd/api/posts/12/import.zip').warnings.length === 0, 'https public no warning');
-console.log(`interact7 ${n} assertions passed`);
+console.log(`interact7 ${count()} assertions passed`);

@@ -1,10 +1,7 @@
 // 回归测试：Dev.66 多屏截图跨屏调整、头部按压抗议放宽手抖、互动暂停切换(停止3s恢复)、底栏角色助手入口
-import assert from 'node:assert/strict';
-import fs from 'node:fs';
 
-const read = p => fs.readFileSync(new URL('../' + p, import.meta.url), 'utf8');
-let n = 0;
-const ok = (c, m) => { assert.ok(c, m); n++; };
+import { harness } from './test_harness.mjs';
+const { ok, read, count } = harness();
 
 const win = read('src-tauri/src/win.rs');
 const lib = read('src-tauri/src/lib.rs');
@@ -27,7 +24,7 @@ ok(shotBlock.includes('for delay_ms in [60u64, 160u64]'), 'start_shot 对延迟 
 // 2. 按压头部出现抗议：防止 6px 微抖误切拖拽
 ok(interact.includes('export function interactHeadPressPending()'), 'interact.js 导出 interactHeadPressPending');
 ok(interact.includes('export function interactPressDragThreshold()'), 'interact.js 导出 interactPressDragThreshold');
-ok(interact.includes('gestCfg().pressMaxDist + 2'), '头部按压等待期间放宽桌面拖拽起手阈值');
+ok(interact.includes('pressMaxDist: gestCfg().pressMaxDist') && read('src/js/shared/ring_hold.js').includes('pressMaxDist : 14) + 2'), '头部按压等待期间放宽桌面拖拽起手阈值（stash25 移入 ring_hold 纯逻辑）');
 ok(physics.includes('dist < interactPressDragThreshold() * s'), 'pollDragCursor 使用动态按压拖拽阈值');
 
 // 3. 互动时暂停自动切换动作，停止互动 3 秒后恢复切换计时
@@ -43,7 +40,7 @@ for (const fn of ['doPokeHead', 'doPressHead', 'doPetHead', 'doPokeBody']) {
 }
 ok(petMain.includes('const interactPaused = isInteractPausingSwitch(t);'), 'main.js 查询互动暂停状态');
 ok(petMain.includes('engine.dwellUntil += tickDt;'), '互动暂停期间冻结 dwellUntil 倒计时');
-ok(petMain.includes('if (!busy && !interactPaused && t >= engine.dwellUntil && !S.musicOn)'), '互动暂停期间禁止自动切换动作');
+ok(petMain.includes('if (!busy && !interactPaused && t >= engine.dwellUntil && !S.musicOn && !(S.react && S.react.active))'), '互动暂停/截图电源保持期间禁止自动切换动作');
 
 // 4. 设置窗口右下角「角色助手」入口（同 Desktop 胶囊形状、默认同版本字色、悬停同 Desktop 样式）
 ok(store.includes('class="chip footer-cal-btn" id="btn-footer-calibrator"'), 'footer 含角色助手胶囊按钮且复用 .chip 形态');
@@ -56,4 +53,4 @@ ok(footerBtnCss.includes('color: rgb(var(--ink-2));'), '默认字色与左侧版
 ok(footerBtnCss.includes('background: rgba(var(--brand), 0.12);'), '悬停背景与左侧 Desktop 胶囊一致');
 ok(footerBtnCss.includes('color: rgb(var(--brand-3));'), '悬停字色与左侧 Desktop 胶囊一致');
 
-console.log(`test_dev66_fixes: ${n} assertions passed`);
+console.log(`test_dev66_fixes: ${count()} assertions passed`);

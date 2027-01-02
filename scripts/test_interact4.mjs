@@ -134,7 +134,7 @@ test('退出按钮与删除角色按钮同色（interact.5）', () => {
 test('电脑端面板标题随角色名，托盘/app 名未改', () => {
   assert.ok(store.includes('bridge.setPanelTitle(title)'));
   assert.ok(store.includes('document.title = title'));
-  assert.ok(bridge.includes("invoke('set_panel_title'"));
+  assert.ok(bridge.includes("invokeOr('set_panel_title'"));
   assert.ok(rust.includes('fn set_panel_title'));
   const conf = read('src-tauri/tauri.conf.json');
   assert.ok(conf.includes('"productName": "DaZhuang"') || conf.includes('大壮'));
@@ -156,13 +156,13 @@ test('删除二次确认/先切回/失败不半删', () => {
   assert.ok(help.includes('内置「大壮」不可删'));
 });
 
-test('圆环单独成页：导航六项、移动端隐藏、配置迁出设置页', () => {
+test('圆环单独成页：导航七项（含暂存）、移动端隐藏圆环/暂存、配置迁出设置页', () => {
   assert.ok(store.includes("['ring', '圆环']"));
-  const order = ['外观', '动作', '互动', '圆环', '提醒', '设置']
+  const order = ['外观', '动作', '互动', '圆环', '提醒', '暂存', '设置']
     .map(n => store.indexOf(`'${n}'`));
   assert.ok(order.every((v, i) => v > 0 && (i === 0 || v > order[i - 1])), '导航顺序');
   assert.ok(store.includes('visiblePages'));
-  assert.ok(store.includes("k !== 'ring' || !bridge.isAndroid()"), '移动端隐藏圆环页');
+  assert.ok(store.includes("(k !== 'ring' && k !== 'stash') || !bridge.isAndroid()"), '移动端隐藏圆环/暂存页');
   assert.ok(store.includes("PS.page = bridge.isAndroid() ? 'setup' : 'ring'"));
   assert.ok(!setup.includes('renderRing') && !setup.includes('ring-section'));
   const ring = read('src/js/panel/page_ring.js');

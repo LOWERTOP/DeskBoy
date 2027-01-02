@@ -12,11 +12,8 @@ import { dirname, join } from 'node:path';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const src = readFileSync(join(root, 'src/js/pet/main.js'), 'utf8').replace(/\r\n/g, '\n');
-const mirror = readFileSync(
-  join(root, 'android/app/src/main/assets/pet/js/pet/main.js'), 'utf8').replace(/\r\n/g, '\n');
 
-// ---- 静态守卫：src 与 Android 镜像逐字一致，修复点都在，旧无条件路径不在 ----
-assert.strictEqual(src, mirror, 'src 与 Android 镜像 petmain.js 必须逐字一致');
+// ---- 静态守卫：修复点都在，旧无条件路径不在（镜像一致由 refactor_suite 全量 diff 守） ----
 assert.ok(src.includes('snapEdgeChanged && snapEdgeOn'),
   '强制偷看必须只在 snap_edge 切换时触发');
 assert.ok(!/else if \(pet\.snap_edge && !S\.peek/.test(src),

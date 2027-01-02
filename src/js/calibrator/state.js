@@ -6,6 +6,7 @@ import {
 import { CharacterRegistry } from '../character.js';
 import { clamp, rgbToHex, hexToRgb } from '../shared/math.js';
 import { esc as escHtml } from '../shared/modal.js';
+import { bridge } from '../bridge.js';
 
 export { clamp, rgbToHex, hexToRgb, escHtml };
 
@@ -199,11 +200,10 @@ export async function refreshLivePetScale(spec = CS.curSpec) {
     }
   } catch (_) {}
   try {
-    const t = typeof window !== 'undefined' ? window.__TAURI__ : null;
-    if (t && t.core && typeof t.core.invoke === 'function') {
+    if (bridge.isDesktop()) {
       const [cfgRes, layoutRes] = await Promise.allSettled([
-        t.core.invoke('load_config'),
-        t.core.invoke('get_layout'),
+        bridge.loadConfig(),
+        bridge.getLayout(),
       ]);
       if (layoutRes.status === 'fulfilled' && layoutRes.value) {
         CS.liveTaskbarLogicalH = resolveTaskbarLogicalHeight(layoutRes.value, screenGap, osDefaultH);

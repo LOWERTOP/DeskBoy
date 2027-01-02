@@ -6,6 +6,7 @@ import { normalizeManifest, resolveAssetUrls, fallbackEffectiveRefH } from '../c
 import { canvasToPngBytes } from '../matting.js';
 import { CS, MAX_HISTORY, allocateUniqueCharMeta, assetKey, clamp, editedAssets, effectiveFrameParams, frameMatteMap, isBuiltinDazhuang, isReservedId, mediaCache, pendingDeleteAssets, pendingRawBlobs, rawSourceBackup, registry, resolveDiskRelPath, sessionChars, setToast , $ } from './state.js';
 import { MAX_ENTRY_BYTES } from '../shared/zip.js';
+import { cleanUneditedDefaultTearsCfg } from '../shared/micro_fx.js';
 import { fetchBytesLimited } from '../shared/remote_import.js';
 import { applyMatteToFrame, assetRootFor, blobUrlFromBytes, canvasToRuntimeProxyBytes, getActionMedia, syncMatteControlsUI } from './media.js';
 import { autoBakeBlinkPatchesForSave, collectActionBlinkPatchFiles } from './blink_bake.js';
@@ -220,6 +221,18 @@ export function buildExportManifest(variantIds = null) {
     }
     if (Object.keys(mergedOverrides).length) obj.skinOverrides = mergedOverrides;
     else delete obj.skinOverrides;
+    // 非 cry 动作不带默认泪珠进包：fix3 已实化未编辑的默认泪珠在保存/导出时清理
+    // （含未打开编辑过的动作与皮肤覆盖）；真编辑过的泪珠保留
+    if (!(CS.curSpec.bindings && CS.curSpec.bindings.cry === a.id)) {
+      const mm = obj.effects && obj.effects.microMotion;
+      const cleanedMm = cleanUneditedDefaultTearsCfg(mm);
+      if (cleanedMm !== mm) obj.effects = { ...obj.effects, microMotion: cleanedMm };
+      if (obj.skinOverrides) {
+        for (const ov of Object.values(obj.skinOverrides)) {
+          if (ov && ov.microMotion) ov.microMotion = cleanUneditedDefaultTearsCfg(ov.microMotion);
+        }
+      }
+    }
     if (a.grabPoint) obj.grabPoint = { x: Math.round(a.grabPoint.x), y: Math.round(a.grabPoint.y) };
     else delete obj.grabPoint;
     if (a.projectile) obj.projectile = a.projectile;
@@ -243,15 +256,17 @@ export function updateExportBox(force = false) {
   $('outBox').value = JSON.stringify(buildExportManifest(), null, 2);
 }
 
-export function isDesktopWritable() {
-  return bridge.isDesktop() && !!CS.curSpec && !CS.curSpec.baseUrl;
+// 落盘可写：桌面 Tauri 与安卓 PetBridge 都有 saveCharacterManifest/Asset（feed7 安卓同口径），
+// 浏览器预览无落盘桥只存草稿；在线 URL 角色先导入为本地再热保存
+export function isDiskWritable() {
+  return (bridge.isDesktop() || bridge.isAndroid()) && !!CS.curSpec && !CS.curSpec.baseUrl;
 }
 
 export function isDirty() {
   if (!CS.curSpec) return false;
   if (JSON.stringify(buildExportManifest()) !== CS.lastSavedManifestJson) return true;
   if (pendingRawBlobs.size > 0) return true;
-  const desk = isDesktopWritable();
+  const desk = isDiskWritable();
   for (const item of editedAssets.values()) {
     if (!item) continue;
     if (desk ? !item.savedToDisk : !item.savedDraft) return true;
@@ -261,8 +276,8 @@ export function isDirty() {
 
 export function canAutoSaveNow() {
   if (!CS.curSpec) return false;
-  if (bridge.isDesktop()) {
-    return (isDesktopWritable() && (!!CS.curSpec.installed || !!CS.curSpec.builtin)) || !!CS.curSpec.baseUrl;
+  if (bridge.isDesktop() || bridge.isAndroid()) {
+    return (isDiskWritable() && (!!CS.curSpec.installed || !!CS.curSpec.builtin)) || !!CS.curSpec.baseUrl;
   }
   return true;
 }
@@ -271,14 +286,14 @@ export function updateSaveUI(mode = null) {
   const badge = $('saveStatusBadge');
   const topBtn = $('btnSaveTop');
   const bottomBtn = $('btnSaveTauri');
-  const desktopCustom = isDesktopWritable();
+  const diskWritable = isDiskWritable();
   if (topBtn) {
-    topBtn.textContent = desktopCustom
+    topBtn.textContent = diskWritable
       ? (CS.curSpec.builtin ? '保存' : (CS.curSpec.installed ? '保存修改' : '保存并安装'))
       : '保存草稿';
   }
   if (bottomBtn) {
-    bottomBtn.style.display = desktopCustom ? 'inline-block' : 'none';
+    bottomBtn.style.display = diskWritable ? 'inline-block' : 'none';
     bottomBtn.textContent = CS.curSpec && (CS.curSpec.installed || CS.curSpec.builtin) ? '保存到角色并热生效' : '保存并安装到桌宠';
   }
   if (!badge) return;
@@ -336,7 +351,7 @@ export async function saveAllChanges({ manual = false, silent = false } = {}) {
         }
 
         updateSaveUI('saving');
-        if (isDesktopWritable() && (CS.curSpec.installed || CS.curSpec.builtin || manual)) {
+        if (isDiskWritable() && (CS.curSpec.installed || CS.curSpec.builtin || manual)) {
           await autoBakeBlinkPatchesForSave({
             spec: CS.curSpec,
             variantIds: [CS.curVariant],
@@ -352,7 +367,7 @@ export async function saveAllChanges({ manual = false, silent = false } = {}) {
         const manifest = buildExportManifest();
         const manifestJson = JSON.stringify(manifest);
 
-        if (isDesktopWritable()) {
+        if (isDiskWritable()) {
           if (!CS.curSpec.installed && !CS.curSpec.builtin && !manual) {
             // 草稿写入失败（配额满/存储异常）必须抛错标保存失败，
             // 不能吞错后把 lastSaved/savedDraft 标成已保存误导用户
@@ -550,7 +565,7 @@ export async function saveAllChanges({ manual = false, silent = false } = {}) {
           if (manual) {
             const tip = CS.curSpec.builtin
               ? '内置「大壮」不可直接覆盖安装，已暂存草稿（可点「导出角色 ZIP」或「下载 JSON」）'
-              : (bridge.isDesktop()
+              : ((bridge.isDesktop() || bridge.isAndroid())
                 ? '在线 URL 角色已暂存草稿，请先导入为本地角色后再直接热保存'
                 : '已保存配置草稿（浏览器预览模式请点「导出角色 ZIP」或「下载 JSON」落盘）');
             setToast(tip);

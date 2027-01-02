@@ -1,18 +1,30 @@
 // 设置面板：圆环快捷菜单配置
 import { bridge } from '../bridge.js';
 import { PS, esc, askText, toast, scheduleSave, saveNow, render, bindSwitches, switchHtml, openModalDialog } from './store.js';
+import { fallbackIconKind, pathIconCacheKey, decodePathIcon } from '../shared/ring_icon.js';
+import { RING_COMMAND_PRESETS, ringCommandLabel, validateCustomCommandPath } from '../shared/ring_command.js';
+
+// 列表图标：先画矢量通用图标（不依赖 emoji 字体），真图标异步回来再替换
+const RING_ICON_SVG = {
+  folder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8A2 2 0 0 1 21 9.5v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="#fbbf24" stroke="#b45309"/><path d="M3 10.5h18" stroke="rgba(180,83,9,.55)" fill="none"/></svg>',
+  file: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2.5h8L19 7.5v13a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20.5v-16A1.5 1.5 0 0 1 6.5 3z" fill="#f1f5f9" stroke="#64748b"/><path d="M14 2.5v5h5" fill="#cbd5e1" stroke="#64748b"/><path d="M8.5 12.5h7M8.5 15.5h7M8.5 18.5h4.5" stroke="#0284c7" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  globe: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="rgba(56,189,248,.25)" stroke="#0284c7" stroke-width="1.8"/><ellipse cx="12" cy="12" rx="4" ry="9" fill="none" stroke="#0284c7" stroke-width="1.3"/><path d="M3.5 8.5h17M3 12h18M3.5 15.5h17" stroke="#0284c7" stroke-width="1.3" fill="none"/></svg>',
+  gear: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="#78350f"/><path d="M12 2.5l1.6 3.2 3.4-1.2 1 3.4 3.6.4-1.4 3.3 2.6 2.5-3 2 1 3.5-3.6-.2-1.3 3.4-3.4-1.6-3.4 1.6-1.3-3.4-3.6.2 1-3.5-3-2 2.6-2.5-1.4-3.3 3.6-.4 1-3.4 3.4 1.2z" fill="rgba(251,191,36,.85)" stroke="#b45309"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="#0284c7" stroke-width="3" stroke-linecap="round"/></svg>'
+};
 
 // ---------------- 圆环快捷菜单 ----------------
 export function renderRing() {
-  const KIND_LABEL = { file: '文件', dir: '文件夹', url: '网址' };
+  const KIND_LABEL = { file: '文件', dir: '文件夹', url: '网址', command: '系统命令' };
   return {
     html() {
       const list = PS.cfg.ring || [];
       const rows = list.length ? list.map((it, i) => `
         <div class="row">
+          <span class="ring-ico" data-ring-ico="${i}">${RING_ICON_SVG[fallbackIconKind(it.kind, it.path)]}</span>
           <div class="grow">
             <div class="label">${esc(it.name || it.path)}</div>
-            <div class="desc">${esc(KIND_LABEL[it.kind] || '文件')} · ${esc(it.path)}</div>
+            <div class="desc">${esc(KIND_LABEL[it.kind] || '文件')} · ${esc(it.kind === 'command' ? (it.cmd === 'custom' ? it.path : ringCommandLabel(it.cmd)) : it.path)}</div>
           </div>
           <button class="icon-btn" data-up="${i}" title="上移" aria-label="上移 ${esc(it.name || it.path)}" ${i === 0 ? 'disabled' : ''}>↑</button>
           <button class="icon-btn" data-down="${i}" title="下移" aria-label="下移 ${esc(it.name || it.path)}" ${i === list.length - 1 ? 'disabled' : ''}>↓</button>
@@ -28,9 +40,10 @@ export function renderRing() {
           <button class="btn" id="ring-add-file">＋ 文件</button>
           <button class="btn" id="ring-add-dir">＋ 文件夹</button>
           <button class="btn" id="ring-add-url">＋ 网址</button>
+          <button class="btn" id="ring-add-command" ${bridge.info && bridge.info.platform === 'macos' ? 'disabled title="系统命令仅 Windows"' : ''}>＋ 系统命令</button>
           <button class="btn ghost" id="ring-reset">恢复默认</button>
         </div>
-        <div class="hint">最多 7 个快捷方式，另有一个「添加」扇区；↑↓ 调整扇区顺序。圆环配置仅电脑端显示（手机长按已用于打开设置，不显示圆环页）。</div>
+        <div class="hint">最多 7 个快捷方式，另有一个「添加」扇区；↑↓ 调整扇区顺序。系统命令为白名单预设（锁屏/关显示器/静音/清回收站/SSMS/事件查看器）或自定义 .exe 程序，仅 Windows。圆环配置仅电脑端显示（手机长按已用于打开设置，不显示圆环页）。</div>
       </div>`;
     },
     bind(scope) {
@@ -112,6 +125,49 @@ export function renderRing() {
         await saveNow({ ring: true });
         render();
       };
+      const addCommand = async () => {
+        if ((PS.cfg.ring || []).length >= 7) { toast('最多 7 个快捷方式'); return; }
+        const picked = await new Promise(resolve => {
+          openModalDialog({
+            title: '添加系统命令',
+            bodyHtml: `<div style="display:flex;flex-direction:column;gap:6px">${RING_COMMAND_PRESETS.map(pr =>
+              `<button type="button" class="btn ghost" data-cmd="${pr.id}" style="text-align:left">${pr.label}</button>`).join('')}</div>
+              <div class="hint" style="margin-top:8px">白名单预设直接执行；自定义程序只允许选 .exe/.com 文件，不支持脚本与参数。</div>`,
+            footHtml: '<button type="button" class="btn ghost" id="rc-cancel" autofocus>取消</button>',
+            onMount(dlg) {
+              dlg.querySelector('#rc-cancel').addEventListener('click', () => { dlg.close('cancel'); resolve(null); });
+              dlg.querySelectorAll('[data-cmd]').forEach(b => b.addEventListener('click', () => { dlg.close('ok'); resolve(b.dataset.cmd); }));
+            }
+          });
+        });
+        if (!picked) return;
+        let path = '';
+        let name = ringCommandLabel(picked);
+        if (picked === 'custom') {
+          const f = await bridge.pickPath('file');
+          if (!f) return;
+          const v = validateCustomCommandPath(f);
+          if (!v.ok) { toast(v.error); return; }
+          path = v.path;
+          name = path.replace(/^.*[\\/]/, '').replace(/\.(exe|com)$/i, '');
+        }
+        const customName = await askText({
+          title: '自定义显示名称', label: '圆环扇区上显示的名称（留空则使用默认名）',
+          placeholder: name, value: name
+        });
+        if (customName === null) return;
+        if (!PS.cfg.ring) PS.cfg.ring = [];
+        if (PS.cfg.ring.length >= 7) { toast('最多 7 个快捷方式'); return; }
+        PS.cfg.ring.push({
+          kind: 'command', cmd: picked,
+          path: path.replace(/[\u0000-\u001f\u007f]/g, ''),
+          name: (customName.trim() || name).replace(/[\u0000-\u001f\u007f]/g, '')
+        });
+        await saveNow({ ring: true });
+        render();
+      };
+      const cmdBtn = scope.querySelector('#ring-add-command');
+      if (cmdBtn) cmdBtn.addEventListener('click', addCommand);
       scope.querySelector('#ring-add-file').addEventListener('click', () => add('file'));
       scope.querySelector('#ring-add-dir').addEventListener('click', () => add('dir'));
       scope.querySelector('#ring-add-url').addEventListener('click', () => add('url'));
@@ -175,6 +231,27 @@ export function renderRing() {
           await saveNow({ ring: true });
           render();
         });
+      });
+      // 真图标异步替换矢量兜底（失败/超时就保留矢量，永不空白）
+      scope.querySelectorAll('[data-ring-ico]').forEach(el => {
+        const i = Number(el.dataset.ringIco);
+        const item = (PS.cfg.ring || [])[i];
+        const key = item && pathIconCacheKey(item.kind, item.path);
+        if (!key) return;
+        bridge.getPathIcon(key).then(data => {
+          const dec = decodePathIcon(data);
+          if (!dec || !el.isConnected) return;
+          const cur = (PS.cfg.ring || [])[i];
+          if (!cur || cur.path !== item.path) return;
+          const c = document.createElement('canvas');
+          c.width = dec.w;
+          c.height = dec.h;
+          c.getContext('2d').putImageData(new ImageData(dec.data, dec.w, dec.h), 0, 0);
+          const img = document.createElement('img');
+          img.alt = '';
+          img.src = c.toDataURL();
+          el.replaceChildren(img);
+        }).catch(() => { /* 保留矢量兜底 */ });
       });
     }
   };

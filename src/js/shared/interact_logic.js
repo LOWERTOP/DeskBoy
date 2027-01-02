@@ -154,10 +154,14 @@ export function hoverStrokePet(stats, cfg = INTERACT) {
 }
 
 // ---------- 台词与互动配置（interact.2） ----------
-export const INTERACT_LINE_CATS = ['poke', 'press', 'angry', 'cry', 'body', 'pet'];
+export const INTERACT_LINE_CATS = ['poke', 'press', 'angry', 'cry', 'body', 'pet', 'shot', 'power', 'unplug', 'lowbatt', 'findme', 'feeddrag', 'feedwin', 'feedlose', 'catch', 'grab', 'throw', 'land', 'typing', 'music', 'hover', 'doze', 'remind'];
 export const INTERACT_LINE_LABELS = {
   poke: '戳头', press: '按压头部', angry: '连戳警告',
-  cry: '连戳哭泣', body: '戳身体', pet: '摸头',
+  cry: '连戳哭泣', body: '戳身体', pet: '摸头', shot: '截图',
+  power: '接通电源', unplug: '拔掉电源', lowbatt: '电量低', findme: '双击Ctrl找我',
+  feeddrag: '喂食拖拽提示', feedwin: '喂食成功', feedlose: '喂食超时',
+  catch: '拖图接住', grab: '抓起', throw: '抛飞', land: '落地',
+  typing: '打字', music: '听歌', hover: '悬停', doze: '犯困', remind: '提醒',
 };
 export const DEFAULT_INTERACT_LINES = {
   poke: ['干嘛。', '别戳啦。', '嗯？有事？'],
@@ -166,6 +170,23 @@ export const DEFAULT_INTERACT_LINES = {
   cry: ['……呜。', '呜呜，别戳了……'],
   body: ['嗯？'],
   pet: [], // 摸头默认只冒爱心不说话，用户可自己加台词
+  shot: ['咔嚓！', '拍好了吗？'], // 截图结束关窗后弹（编辑期间桌宠被截图层盖住）
+  power: ['充上电啦！', '电量回血中~'],
+  unplug: ['拔掉电源了，省着点用哦'],
+  lowbatt: ['电量低啦，快给我充电…', '要没电了…'],
+  findme: ['我在这儿,我在这儿', '在这儿呢,别找啦!'],
+  feeddrag: ['爸爸喂我'],
+  feedwin: ['爸爸真棒'],
+  feedlose: ['爸爸继续努力'],
+  catch: ['爸爸放心交给我吧'],
+  grab: ['哎？抓我干嘛', '放我下来~'],
+  throw: ['飞起来啦~', '哇啊啊——'],
+  land: ['哎哟', '落地啦，没事没事'],
+  typing: ['陪爸爸打字', '敲敲敲，加油'],
+  music: ['好听好听', '跟着节奏摇~'],
+  hover: ['看我干嘛', '被你发现啦'],
+  doze: ['好困……', '眯一会儿……'],
+  remind: [], // 提醒已有举牌文字，默认不重复弹气泡，用户可自己加
 };
 export const INTERACT_LINE_MAX_LEN = 60;
 export const INTERACT_LINE_MAX_COUNT = 20;
@@ -232,9 +253,9 @@ export function effectiveInteractLines(userLines, charLines) {
   return out;
 }
 
-export const INTERACT_SWITCHES = ['enabled', 'poke', 'press', 'pet', 'escalate', 'bubble', 'particles',
+export const INTERACT_SWITCHES = ['enabled', 'poke', 'press', 'pet', 'shot', 'power', 'unplug', 'lowbatt', 'findme', 'feed', 'catch', 'grab', 'throw', 'land', 'typing', 'music', 'hover', 'doze', 'remind', 'escalate', 'bubble', 'particles',
   'fxEmotion', 'fxAmbient', 'fxFeedback'];
-export const INTERACT_ACTION_SLOTS = ['poke', 'pet', 'press', 'angry', 'cry'];
+export const INTERACT_ACTION_SLOTS = ['poke', 'pet', 'press', 'angry', 'cry', 'shot', 'power', 'lowbatt', 'findme', 'feed', 'catch'];
 
 const clampNum = (v, lo, hi, dflt) => {
   const n = Number(v);
@@ -249,7 +270,7 @@ const clampNum = (v, lo, hi, dflt) => {
 export function normalizeInteractConfig(raw) {
   const src = (raw && typeof raw === 'object') ? raw : {};
   const cfg = {};
-  for (const k of INTERACT_SWITCHES) cfg[k] = src[k] === undefined ? 1 : (src[k] ? 1 : 0);
+  for (const k of INTERACT_SWITCHES) cfg[k] = src[k] === undefined ? ((k === 'unplug' || k === 'feed') ? 0 : 1) : (src[k] ? 1 : 0);
   cfg.warnAt = Math.round(clampNum(src.warnAt, 2, 20, INTERACT.angerWarnAt));
   cfg.cryAt = Math.round(clampNum(src.cryAt, cfg.warnAt + 1, 30, Math.max(INTERACT.angerCryAt, cfg.warnAt + 1)));
   cfg.pressDur = Math.round(clampNum(src.pressDur, 0.3, 2, INTERACT.pressDur) * 100) / 100;
@@ -282,6 +303,13 @@ export function interactAllowed(cfg, kind, flags = {}) {
   if (kind === 'body' && !c.poke) return false;
   if (kind === 'press' && !c.press) return false;
   if (kind === 'pet' && !c.pet) return false;
+  if (kind === 'shot' && !c.shot) return false;
+  if (kind === 'power' && !c.power) return false;
+  if (kind === 'unplug' && !c.unplug) return false;
+  if (kind === 'lowbatt' && !c.lowbatt) return false;
+  if (kind === 'findme' && !c.findme) return false;
+  if ((kind === 'feeddrag' || kind === 'feedwin' || kind === 'feedlose') && !c.feed) return false;
+  if (['catch', 'grab', 'throw', 'land', 'typing', 'music', 'hover', 'doze', 'remind'].includes(kind) && !c[kind]) return false;
   if (!flags.isMain) return false;
   if (!flags.ready || flags.hidden || flags.autoHidden) return false;
   if (flags.remind || flags.show || flags.peek || flags.phys || flags.ring || flags.hoverPreview) return false;
@@ -356,7 +384,7 @@ export function mergeStatSnapshot(cur, next) {
     return { ...c, ...n, total: Math.max(num(c.total), num(n.total)) };
   }
   const out = { ...c, ...n };
-  for (const k of ['secs', 'keys', 'touch', 'poke', 'pet', 'press', 'cry', 'total']) {
+  for (const k of ['secs', 'keys', 'touch', 'poke', 'pet', 'press', 'cry', 'shots', 'power', 'lowbatt', 'findme', 'feed', 'feedwin', 'catch', 'grab', 'throw', 'land', 'total']) {
     out[k] = Math.max(num(c[k]), num(n[k]));
   }
   if (!out.date) out.date = c.date || '';

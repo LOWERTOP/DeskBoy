@@ -8,9 +8,24 @@ import {
   applySelectionDrag,
   shapeBounds,
   findTopHitShapeIndex,
+  textFontPx,
+  snapshotShape,
+  shapesEqual,
+  shapeSelectHandles,
+  hitShapeHandle,
+  computeShapeDragBounds,
+  transformShape,
+  mosaicRegion,
+  TEXT_FONT_MIN,
+  TEXT_FONT_MAX,
   computeToolbarPosition,
   pickActiveMonitorRect,
-  computeOverlayHintPosition
+  computeOverlayHintPosition,
+  computeTipPosition,
+  resolveShotPointerAction,
+  resolveShotCursor,
+  shapeSliderValue,
+  withShapeSize
 } from './shared/shot_selection.js';
 
 const view = document.getElementById('view');
@@ -27,10 +42,14 @@ let sel = null;           // 框选区域（物理像素）
 let selDrag = null;
 let shape = null;         // 正在绘制的标注
 let shapes = [];          // 已完成标注
-let undoStack = [];       // 撤销历史（支持新增与橡皮擦删除恢复）
+let undoStack = [];       // 撤销历史（新增/删除/移动缩放）
+let redoStack = [];       // 重做历史（新操作清空）
+let selectedShape = null; // 当前选中标注（对象引用；框选工具下可拖动/拖角，Delete 删除）
+let shapeDrag = null;     // 选中标注拖拽中 { shape, handle, startX, startY, orig, bounds0 }
 let erasing = false;      // 橡皮擦按住划过逐个删除
 let eraserHoverIdx = -1;  // 橡皮擦悬停高亮的标记索引
 let sizeDragging = false; // 是否正在拖动粗细滑块
+let sizeEdit = null;      // 选中标注滑块调大小会话 { shape, before }，松手记一条撤销
 let loadingShot = false;
 let reloadQueued = false;
 let ioBusy = false;
@@ -57,13 +76,7 @@ function toast(msg, isErr = false) {
   toast._t = setTimeout(() => el.classList.remove('show'), 2200);
 }
 
-function logShot(msg) {
-  try {
-    if (window.__TAURI__ && window.__TAURI__.core) {
-      window.__TAURI__.core.invoke('debug_log', { msg: 'shot: ' + String(msg) });
-    }
-  } catch (e) { /* 忽略 */ }
-}
+function logShot(msg) { bridge.debugLog('shot: ' + String(msg)); }
 
 function activeMonCssRect(selRectCss = null, avoidPt = null) {
   if (!shot) return { left: 0, top: 0, width: window.innerWidth || 800, height: window.innerHeight || 600 };
@@ -77,13 +90,33 @@ function activeMonCssRect(selRectCss = null, avoidPt = null) {
     height: shot.monH * sy
   };
   const mons = Array.isArray(shot.monitors) && shot.monitors.length
-    ? shot.monitors.map(m => ({
-        left: (m.x - shot.x) * sx,
-        top: (m.y - shot.y) * sy,
-        width: m.w * sx,
-        height: m.h * sy
-      }))
+    ? shot.monitors.map(m => {
+        const mon = {
+          left: (m.x - shot.x) * sx,
+          top: (m.y - shot.y) * sy,
+          width: m.w * sx,
+          height: m.h * sy
+        };
+        // 工作区（避开任务栏）：旧数据无 work_* 时不带 work，定位层回退整屏
+        if (Number.isFinite(m.work_x) && Number.isFinite(m.work_y) && m.work_w > 0 && m.work_h > 0) {
+          mon.work = {
+            left: (m.work_x - shot.x) * sx,
+            top: (m.work_y - shot.y) * sy,
+            width: m.work_w * sx,
+            height: m.work_h * sy
+          };
+        }
+        return mon;
+      })
     : [fallbackMon];
+  // fallbackMon 本身不带 work：与 monitors 中同矩形的那块对上时借它的工作区，
+  // 免得光标/选区落在所有屏外回退时工具栏又压到任务栏上
+  if (!fallbackMon.work) {
+    const same = mons.find(m => m.work
+      && Math.abs(m.left - fallbackMon.left) < 1 && Math.abs(m.top - fallbackMon.top) < 1
+      && Math.abs(m.width - fallbackMon.width) < 1 && Math.abs(m.height - fallbackMon.height) < 1);
+    if (same) fallbackMon.work = same.work;
+  }
   return pickActiveMonitorRect(mons, selRectCss, avoidPt, fallbackMon);
 }
 
@@ -100,6 +133,7 @@ function selCssRect() {
   return { left, top, right, bottom, width: right - left, height: bottom - top };
 }
 
+document.addEventListener('contextmenu', e => e.preventDefault()); // 拦 WebView2 原生菜单（更多工具/放大缩放，stash23）
 function positionUI(avoidPt = null) {
   const sr = selCssRect();
   const mon = activeMonCssRect(sr, avoidPt);
@@ -107,16 +141,21 @@ function positionUI(avoidPt = null) {
   const tip = document.getElementById('tip');
   const toastEl = document.getElementById('toast');
   const avoidRects = [];
+  let barRect = null;
   if (bar) {
     const bw = bar.offsetWidth || 540;
     const bh = bar.offsetHeight || 42;
-    const pos = computeToolbarPosition(sr, { width: bw, height: bh }, mon, avoidPt, 10);
+    const tipReserve = !sr && tip ? (tip.offsetHeight || 28) + 6 : 0;
+    const pos = computeToolbarPosition(sr, { width: bw, height: bh }, mon, avoidPt, 10, tipReserve);
     bar.style.left = pos.left + 'px';
     bar.style.top = pos.top + 'px';
-    avoidRects.push({ left: pos.left, top: pos.top, width: bw, height: bh });
+    // CSS 初始 visibility:hidden 防左上角闪烁；首次定位完成才显示
+    bar.style.visibility = 'visible';
+    barRect = { left: pos.left, top: pos.top, width: bw, height: bh };
+    avoidRects.push(barRect);
     const pop = document.getElementById('sizePop');
     if (pop) {
-      const below = pos.top < mon.top + 84;
+      const below = pos.top < (mon.work ? mon.work.top : mon.top) + 84;
       pop.classList.toggle('below', below);
       if (!pop.hidden) {
         const pr = pop.getBoundingClientRect();
@@ -124,15 +163,16 @@ function positionUI(avoidPt = null) {
       }
     }
   }
-  if (tip) {
-    const tipPos = computeOverlayHintPosition(
+  if (tip && barRect) {
+    // stash22：帮助栏紧贴工具栏下方跟随（下方放不下翻上方），不再固定屏幕底部
+    const tipPos = computeTipPosition(
       { width: tip.offsetWidth || 320, height: tip.offsetHeight || 28 },
-      mon, avoidRects, 'bottom', 8
+      barRect, mon, 6
     );
     tip.style.left = tipPos.left + 'px';
     tip.style.bottom = 'auto';
     tip.style.top = tipPos.top + 'px';
-    tip.style.visibility = tipPos.hidden ? 'hidden' : '';
+    tip.style.visibility = '';
   }
   if (toastEl) {
     const toastPos = computeOverlayHintPosition(
@@ -147,6 +187,8 @@ function positionUI(avoidPt = null) {
 function setBarPassThrough(active) {
   const bar = document.getElementById('bar');
   if (bar) bar.classList.toggle('dragging-pass', !!active);
+  const tip = document.getElementById('tip');
+  if (tip) tip.classList.toggle('dragging-pass', !!active);
 }
 
 function measureTextWidth(s, fs) {
@@ -157,9 +199,26 @@ function measureTextWidth(s, fs) {
   return w;
 }
 
+function setSelected(s) {
+  selectedShape = s && shapes.includes(s) ? s : null;
+  const btn = document.getElementById('delShape');
+  if (btn) btn.disabled = !selectedShape;
+  syncSizeSlider(); // 滑块位置同步到选中元素当前大小；取消选中回到新建默认值
+}
+
+// 选中标注仍在列表中才有效（撤销/橡皮擦删掉后自动失效）
+function selShape() {
+  if (selectedShape && !shapes.includes(selectedShape)) setSelected(null);
+  return selectedShape;
+}
+
 function commitShape(s) {
   shapes.push(s);
   undoStack.push({ op: 'add', shape: s });
+  redoStack = [];
+  // 刚确认的标注自动选中：切到框选工具即可拖动/拖角，Delete 可直接删；
+  // 继续用绘制工具画下一笔不受影响（落笔即取消选中，见 pointerdown）
+  setSelected(s);
 }
 
 function eraseAt(px, py) {
@@ -167,37 +226,110 @@ function eraseAt(px, py) {
   if (idx < 0) return false;
   const [removed] = shapes.splice(idx, 1);
   undoStack.push({ op: 'erase', shape: removed, index: idx });
+  redoStack = [];
+  if (removed === selectedShape) setSelected(null);
   eraserHoverIdx = findTopHitShapeIndex(shapes, px, py, dpr, measureTextWidth);
   scheduleRedraw();
   return true;
 }
 
-function performUndo() {
-  if (undoStack.length) {
-    const rec = undoStack.pop();
-    if (rec.op === 'add') {
-      const idx = shapes.lastIndexOf(rec.shape);
-      if (idx >= 0) shapes.splice(idx, 1);
-      else if (shapes.length) shapes.pop();
-    } else if (rec.op === 'erase') {
-      const at = Math.max(0, Math.min(rec.index, shapes.length));
-      shapes.splice(at, 0, rec.shape);
-    }
-  } else if (shapes.length) {
-    shapes.pop();
-  }
-  eraserHoverIdx = -1;
+function deleteSelected() {
+  const s = selShape();
+  if (!s) return;
+  const idx = shapes.indexOf(s);
+  shapes.splice(idx, 1);
+  undoStack.push({ op: 'erase', shape: s, index: idx });
+  redoStack = [];
+  setSelected(null);
   redraw();
 }
 
-function updateSizePreview(showPop = false) {
+function applyHistory(rec, dir) {
+  // dir: 'undo' | 'redo'，两种方向互为逆操作
+  if (rec.op === 'add') {
+    if (dir === 'undo') {
+      const idx = shapes.lastIndexOf(rec.shape);
+      if (idx >= 0) shapes.splice(idx, 1);
+      else if (shapes.length) shapes.pop();
+    } else if (!shapes.includes(rec.shape)) {
+      shapes.push(rec.shape);
+    }
+  } else if (rec.op === 'erase') {
+    if (dir === 'undo') {
+      const at = Math.max(0, Math.min(rec.index, shapes.length));
+      if (!shapes.includes(rec.shape)) shapes.splice(at, 0, rec.shape);
+    } else {
+      const idx = shapes.indexOf(rec.shape);
+      if (idx >= 0) shapes.splice(idx, 1);
+    }
+  } else if (rec.op === 'transform') {
+    // 原地恢复几何，保持对象引用（选中态不失效，马赛克缓存按坐标键自动重算）；
+    // 先删快照里没有的字段（如缩放后新增的 fontPx），免得撤销残留
+    const snap = snapshotShape(dir === 'undo' ? rec.before : rec.after);
+    for (const k of Object.keys(rec.shape)) if (!(k in snap)) delete rec.shape[k];
+    Object.assign(rec.shape, snap);
+  }
+}
+
+function performUndo() {
+  if (undoStack.length) {
+    const rec = undoStack.pop();
+    applyHistory(rec, 'undo');
+    redoStack.push(rec);
+  } else if (shapes.length) {
+    shapes.pop();
+    redoStack = [];
+  }
+  eraserHoverIdx = -1;
+  selShape();
+  syncSizeSlider();
+  redraw();
+}
+
+function performRedo() {
+  if (!redoStack.length) return;
+  const rec = redoStack.pop();
+  applyHistory(rec, 'redo');
+  undoStack.push(rec);
+  eraserHoverIdx = -1;
+  selShape();
+  syncSizeSlider();
+  redraw();
+}
+
+// 滑块当前应显示的值：选中标注显示其大小，未选中显示新建默认值（stash24）
+function displaySize() {
+  return selectedShape && shapes.includes(selectedShape)
+    ? shapeSliderValue(selectedShape)
+    : size;
+}
+
+function syncSizeSlider(showPop = false) {
+  const input = document.getElementById('size');
+  if (input) input.value = String(displaySize());
+  updateSizePreview(showPop);
+}
+
+// 一次滑块拖动（或键盘一格）结束：大小真变了才记一条撤销，可 Ctrl+Z 回退
+function commitSizeEdit() {
+  if (!sizeEdit) return;
+  const { shape: s, before } = sizeEdit;
+  sizeEdit = null;
+  if (shapes.includes(s) && !shapesEqual(before, s)) {
+    undoStack.push({ op: 'transform', shape: s, before, after: snapshotShape(s) });
+    redoStack = [];
+  }
+  scheduleRedraw(); // 马赛克精确重采样
+}
+
+function updateSizePreview(showPop = false, dispVal = displaySize()) {
   const dot = document.getElementById('sizeDot');
   const val = document.getElementById('sizeVal');
   const pop = document.getElementById('sizePop');
   const popDot = document.getElementById('sizePopDot');
   const popVal = document.getElementById('sizePopVal');
-  const inlineDia = Math.max(4, Math.min(16, Math.round(size * 0.7 + 2)));
-  const realDia = Math.max(2, Math.min(24, Math.round(size)));
+  const inlineDia = Math.max(4, Math.min(16, Math.round(dispVal * 0.7 + 2)));
+  const realDia = Math.max(2, Math.min(24, Math.round(dispVal)));
   if (dot) {
     dot.style.width = inlineDia + 'px';
     dot.style.height = inlineDia + 'px';
@@ -227,16 +359,25 @@ async function loadShot() {
       if (!data || !data.w || !data.h) {
         toast('没有可用的截图数据', true);
         clearTimeout(closeTimer);
-        closeTimer = setTimeout(() => bridge.closeShot(), 800);
+        closeTimer = setTimeout(() => bridge.closeShot(lastShotSeq), 800);
         return;
       }
       if (data.seq && data.seq === lastShotSeq) {
         continue;
       }
       if (data.seq) lastShotSeq = data.seq;
+      const barEl = document.getElementById('bar');
+      if (barEl) barEl.style.visibility = 'hidden';
       if (activeTextCancel) activeTextCancel();
       shapes = [];
       undoStack = [];
+      redoStack = [];
+      selectedShape = null;
+      shapeDrag = null;
+      sizeEdit = null;
+      syncSizeSlider();
+      const delBtn = document.getElementById('delShape');
+      if (delBtn) delBtn.disabled = true;
       sel = null;
       selDrag = null;
       shape = null;
@@ -312,11 +453,7 @@ function hitRadius() {
 // 马赛克结果缓存：redraw 每帧重算 getImageData+逐像素循环会卡（M13）
 const mosaicCache = new WeakMap();
 function mosaicCanvas(s, isPreview = false) {
-  const x0 = Math.max(0, Math.min(shot.w - 1, Math.round(Math.min(s.x0, s.x1))));
-  const y0 = Math.max(0, Math.min(shot.h - 1, Math.round(Math.min(s.y0, s.y1))));
-  const x1 = Math.max(0, Math.min(shot.w, Math.round(Math.max(s.x0, s.x1))));
-  const y1 = Math.max(0, Math.min(shot.h, Math.round(Math.max(s.y0, s.y1))));
-  const w = x1 - x0, h = y1 - y0;
+  const { x0, y0, w, h } = mosaicRegion(s, shot.w, shot.h);
   if (w <= 2 || h <= 2) return null;
   const scaleK = s.dpr || dpr || 1;
   const cell = Math.max(8, Math.round(s.size * 3 * scaleK));
@@ -397,7 +534,7 @@ function drawShape(c, s, ox = 0, oy = 0, isPreview = false) {
       c.stroke();
     }
   } else if (s.type === 'text') {
-    c.font = `600 ${Math.round(Math.max(14, s.size * 5) * k)}px ${FONT}`;
+    c.font = `600 ${textFontPx(s, dpr)}px ${FONT}`;
     c.textBaseline = 'top';
     c.fillText(s.text, s.x0, s.y0);
   } else if (s.type === 'mosaic') {
@@ -412,7 +549,9 @@ function redraw() {
   ctx.clearRect(0, 0, view.width, view.height);
   ctx.drawImage(base, 0, 0);
   for (let i = 0; i < shapes.length; i++) {
-    drawShape(ctx, shapes[i]);
+    // 拖拽中的马赛克按预览节流重采样（60ms），松手后 redraw 精确重算
+    drawShape(ctx, shapes[i], 0, 0, !!((shapeDrag && shapes[i] === shapeDrag.shape)
+      || (sizeDragging && shapes[i] === selectedShape)));
     if (tool === 'eraser' && i === eraserHoverIdx) {
       const b = shapeBounds(shapes[i], dpr, measureTextWidth);
       if (b) {
@@ -476,6 +615,29 @@ function redraw() {
       ctx.fillStyle = '#f8fafc';
       ctx.textBaseline = 'top';
       ctx.fillText(label, bx + padX, by + padY);
+      ctx.restore();
+    }
+  }
+  // 选中标注框+手柄：画在压暗层与裁剪选区之上（标注在选区外也看得见），
+  // 只在编辑视图出现，compose 导出不画。橡皮擦工具下不画，免得与悬停框混淆。
+  const picked = tool !== 'eraser' ? selShape() : null;
+  if (picked) {
+    const b = shapeBounds(picked, dpr, measureTextWidth);
+    if (b) {
+      const sc = uiScale();
+      ctx.save();
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = Math.max(1.5, 1.8 * sc);
+      ctx.setLineDash([5 * sc, 3 * sc]);
+      ctx.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+      ctx.setLineDash([]);
+      const hs = Math.max(4, 4.5 * sc);
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#d97706';
+      for (const h of shapeSelectHandles(b, picked.type === 'text')) {
+        ctx.fillRect(h.x - hs, h.y - hs, hs * 2, hs * 2);
+        ctx.strokeRect(h.x - hs, h.y - hs, hs * 2, hs * 2);
+      }
       ctx.restore();
     }
   }
@@ -553,29 +715,73 @@ function askTextInline() {
   });
 }
 
+// 选中标注拖拽口径（stash21，纠正 stash20 只认框选工具）：除橡皮擦外任意
+// 工具下，点中已确认标注/选中框手柄/选中框内直接编辑拖拽，不用先切工具；
+// 空白处才按当前工具新建/框选。优先级：选中手柄 > 裁剪选区边框/角 >
+// 标注本体（矩形含内部）> 选中框内 > 当前工具默认动作。决策走共享纯函数
+// resolveShotPointerAction/resolveShotCursor，冒烟与实机同一口径。
+function beginShapeDrag(s, handle, p) {
+  setSelected(s);
+  shapeDrag = {
+    shape: s, handle, startX: p[0], startY: p[1],
+    orig: snapshotShape(s),
+    bounds0: shapeBounds(s, dpr, measureTextWidth)
+  };
+  view.style.cursor = handle === 'move' ? 'move' : selectionCursor(handle);
+  setBarPassThrough(true);
+}
+
+function beginSelDrag(hit, p, ev) {
+  selDrag = { mode: hit, orig: normSel(), startX: p[0], startY: p[1] };
+  view.style.cursor = selectionCursor(hit);
+  setBarPassThrough(true);
+  positionUI({ x: ev.clientX, y: ev.clientY });
+}
+
+// 当前指针位置的命中上下文（pointerdown/hover 共用，保证光标与落点一致）
+function pointerContext(p) {
+  const picked = selShape();
+  const pb = picked ? shapeBounds(picked, dpr, measureTextWidth) : null;
+  return {
+    tool,
+    cropHit: hitSelectionHandle(p[0], p[1], sel, hitRadius()),
+    shapeHandle: pb ? hitShapeHandle(p[0], p[1], pb, hitRadius(), picked.type === 'text') : null,
+    // 编辑点选带 filled（矩形内部整块可抓）；橡皮擦不带，只认边框/线条
+    shapeIdx: findTopHitShapeIndex(shapes, p[0], p[1], dpr, measureTextWidth,
+      tool === 'eraser' ? {} : { filled: true }),
+    inPickedBounds: !!(pb && p[0] >= pb.x0 && p[0] <= pb.x1 && p[1] >= pb.y0 && p[1] <= pb.y1),
+    picked
+  };
+}
+
 view.addEventListener('pointerdown', async ev => {
   if (ev.button !== 0 || !base) return;
   view.setPointerCapture(ev.pointerId);
   const p = clampPt(toImg(ev));
-  const hit = hitSelectionHandle(p[0], p[1], sel, hitRadius());
-  // 任意工具下命中选区四角/四边均可直接调整选区大小；仅框选工具下拖拽内部平移或外部重画
-  if (hit && (tool === 'select' || hit !== 'move')) {
-    const orig = normSel();
-    selDrag = { mode: hit, orig, startX: p[0], startY: p[1] };
-    view.style.cursor = selectionCursor(hit);
-    setBarPassThrough(true);
+  const cx = pointerContext(p);
+  const action = resolveShotPointerAction(cx);
+  if (action === 'shape-resize') {
+    beginShapeDrag(cx.picked, cx.shapeHandle, p);
     positionUI({ x: ev.clientX, y: ev.clientY });
-  } else if (tool === 'select') {
+  } else if (action === 'shape-move') {
+    beginShapeDrag(cx.shapeIdx >= 0 ? shapes[cx.shapeIdx] : cx.picked, 'move', p);
+    positionUI({ x: ev.clientX, y: ev.clientY });
+  } else if (action === 'crop-resize' || action === 'crop-move') {
+    if (tool === 'select') setSelected(null);
+    beginSelDrag(cx.cropHit, p, ev);
+  } else if (action === 'crop-new') {
+    setSelected(null); // 点空白取消选中，走原裁剪重画
     selDrag = { mode: 'new', x0: p[0], y0: p[1] };
     sel = { x0: p[0], y0: p[1], x1: p[0], y1: p[1] };
     view.style.cursor = 'crosshair';
     setBarPassThrough(true);
-  } else if (tool === 'eraser') {
+  } else if (action === 'erase') {
     erasing = true;
     setBarPassThrough(true);
     eraseAt(p[0], p[1]);
     positionUI({ x: ev.clientX, y: ev.clientY });
-  } else if (tool === 'text') {
+  } else if (action === 'text') {
+    setSelected(null);
     positionUI({ x: ev.clientX, y: ev.clientY });
     const curDpr = dpr;
     const text = await askTextInline();
@@ -585,10 +791,12 @@ view.addEventListener('pointerdown', async ev => {
     }
     positionUI();
   } else if (tool === 'pen') {
+    setSelected(null);
     shape = { type: 'pen', points: [p], color, size, dpr };
     setBarPassThrough(true);
     positionUI({ x: ev.clientX, y: ev.clientY });
   } else {
+    setSelected(null);
     shape = { type: tool, x0: p[0], y0: p[1], x1: p[0], y1: p[1], color, size, dpr };
     setBarPassThrough(true);
     positionUI({ x: ev.clientX, y: ev.clientY });
@@ -599,22 +807,32 @@ view.addEventListener('pointerdown', async ev => {
 view.addEventListener('pointermove', ev => {
   if (!base) return;
   const p = clampPt(toImg(ev));
-  if (!selDrag && !shape && !erasing) {
-    const hit = hitSelectionHandle(p[0], p[1], sel, hitRadius());
-    if (hit && (tool === 'select' || hit !== 'move')) {
-      view.style.cursor = selectionCursor(hit);
-      if (eraserHoverIdx !== -1) { eraserHoverIdx = -1; scheduleRedraw(); }
-    } else if (tool === 'eraser') {
-      const idx = findTopHitShapeIndex(shapes, p[0], p[1], dpr, measureTextWidth);
-      view.style.cursor = idx >= 0 ? 'pointer' : 'cell';
-      if (idx !== eraserHoverIdx) { eraserHoverIdx = idx; scheduleRedraw(); }
-    } else {
-      view.style.cursor = 'crosshair';
-      if (eraserHoverIdx !== -1) { eraserHoverIdx = -1; scheduleRedraw(); }
-    }
+  if (!selDrag && !shape && !erasing && !shapeDrag) {
+    const cx = pointerContext(p);
+    view.style.cursor = resolveShotCursor(cx);
+    const hoverIdx = tool === 'eraser' ? cx.shapeIdx : -1;
+    if (hoverIdx !== eraserHoverIdx) { eraserHoverIdx = hoverIdx; scheduleRedraw(); }
     return;
   }
-  if (selDrag) {
+  if (shapeDrag) {
+    const d = shapeDrag;
+    const opts = { minSize: Math.max(8, 8 * uiScale()) };
+    if (d.shape.type === 'text' && d.handle !== 'move') {
+      // 文字四角等比缩放，字号钳制在 [TEXT_FONT_MIN, TEXT_FONT_MAX]
+      const base = Number.isFinite(d.orig.fontPx) && d.orig.fontPx > 0
+        ? d.orig.fontPx
+        : Math.max(14, (d.orig.size || 4) * 5);
+      opts.uniform = true;
+      opts.minScale = TEXT_FONT_MIN / base;
+      opts.maxScale = TEXT_FONT_MAX / base;
+    }
+    const b1 = computeShapeDragBounds(
+      d.bounds0, d.handle, d.startX, d.startY, p[0], p[1], shot.w, shot.h, opts);
+    // 每次都从拖拽起点快照映射，不增量累积误差；原地写回保持对象引用
+    Object.assign(d.shape, transformShape(d.orig, d.bounds0, b1));
+    positionUI({ x: ev.clientX, y: ev.clientY });
+    scheduleRedraw();
+  } else if (selDrag) {
     sel = applySelectionDrag(selDrag, p[0], p[1], shot.w, shot.h);
     positionUI({ x: ev.clientX, y: ev.clientY });
     scheduleRedraw();
@@ -637,6 +855,20 @@ view.addEventListener('pointermove', ev => {
 
 function finishPointer() {
   setBarPassThrough(false);
+  if (shapeDrag) {
+    const d = shapeDrag;
+    shapeDrag = null;
+    // 几何真变了才记一条撤销（纯点选不记）；redraw 让马赛克精确重采样
+    if (!shapesEqual(d.orig, d.shape)) {
+      undoStack.push({
+        op: 'transform', shape: d.shape,
+        before: d.orig, after: snapshotShape(d.shape)
+      });
+      redoStack = [];
+    }
+    positionUI();
+    redraw();
+  }
   if (selDrag) {
     selDrag = null;
     sel = normSel();
@@ -649,7 +881,9 @@ function finishPointer() {
     redraw();
   }
   if (shape) {
-    commitShape(shape);
+    const degenerate = shape.type !== 'pen'
+      && Math.abs(shape.x1 - shape.x0) < 4 && Math.abs(shape.y1 - shape.y0) < 4;
+    if (!degenerate) commitShape(shape);
     shape = null;
     positionUI();
     redraw();
@@ -664,7 +898,8 @@ document.querySelectorAll('#tools button').forEach(btn => {
     eraserHoverIdx = -1;
     document.querySelectorAll('#tools button').forEach(b => b.classList.toggle('active', b === btn));
     if (tool === 'eraser') view.style.cursor = 'cell';
-    else if (tool !== 'select') view.style.cursor = 'crosshair';
+    else if (tool === 'select') view.style.cursor = 'default';
+    else view.style.cursor = 'crosshair';
     redraw();
   });
 });
@@ -675,20 +910,44 @@ document.getElementById('color').addEventListener('input', e => {
 const sizeInput = document.getElementById('size');
 if (sizeInput) {
   sizeInput.addEventListener('input', e => {
-    size = Number(e.target.value) || 4;
-    updateSizePreview(true);
+    const v = Number(e.target.value) || 4;
+    const picked = selShape();
+    if (picked) {
+      // 选中标注：实时改选中元素大小（箭头粗细+头、文字字号、马赛克格子、
+      // 矩形边框、画笔线宽），不取消选中、不新建、不动新建默认值
+      if (!sizeEdit || sizeEdit.shape !== picked) {
+        sizeEdit = { shape: picked, before: snapshotShape(picked) };
+      }
+      Object.assign(picked, withShapeSize(picked, v));
+      updateSizePreview(true, v);
+      scheduleRedraw();
+    } else {
+      size = v; // 未选中：仍调新建标注默认大小
+      updateSizePreview(true, v);
+    }
   });
+  sizeInput.addEventListener('change', commitSizeEdit);
   sizeInput.addEventListener('pointerenter', () => updateSizePreview(true));
   sizeInput.addEventListener('pointerdown', () => { sizeDragging = true; updateSizePreview(true); });
   sizeInput.addEventListener('pointerleave', () => { if (!sizeDragging) updateSizePreview(false); });
-  sizeInput.addEventListener('blur', () => { sizeDragging = false; updateSizePreview(false); });
+  sizeInput.addEventListener('blur', () => { sizeDragging = false; commitSizeEdit(); updateSizePreview(false); });
   window.addEventListener('pointerup', () => {
-    if (sizeDragging) { sizeDragging = false; updateSizePreview(false); }
+    if (sizeDragging) { sizeDragging = false; commitSizeEdit(); updateSizePreview(false); }
   });
 }
 updateSizePreview(false);
 document.getElementById('undo').addEventListener('click', performUndo);
-document.getElementById('cancel').addEventListener('click', () => bridge.closeShot());
+const delShapeBtn = document.getElementById('delShape');
+if (delShapeBtn) delShapeBtn.addEventListener('click', deleteSelected);
+document.getElementById('cancel').addEventListener('click', () => bridge.closeShot(lastShotSeq));
+
+// 截图完成自动入暂存箱（Rust 侧按 stash_shot/暂停开关门控；与复制入箱哈希去重，只存一条）
+async function stashShot(out) {
+  try {
+    const d = out.getContext('2d').getImageData(0, 0, out.width, out.height);
+    await bridge.stashAddImage(out.width, out.height, new Uint8Array(d.data.buffer), 'shot');
+  } catch (_) { /* 入箱失败不影响截图本身 */ }
+}
 
 document.getElementById('save').addEventListener('click', async () => {
   if (!base || ioBusy) return;
@@ -701,9 +960,10 @@ document.getElementById('save').addEventListener('click', async () => {
     const path = await bridge.saveShotFile(bytes);
     logShot('saved ' + (path || 'null') + ' bytes=' + bytes.length);
     if (path) {
+      stashShot(out);
       toast('已保存：' + path);
       clearTimeout(closeTimer);
-      closeTimer = setTimeout(() => bridge.closeShot(), 900);
+      closeTimer = setTimeout(() => bridge.closeShot(lastShotSeq), 900);
     }
     // path === null 表示用户在文件对话框点了取消，保留当前编辑状态不退出
   } catch (e) {
@@ -722,9 +982,10 @@ document.getElementById('copy').addEventListener('click', async () => {
     const d = out.getContext('2d').getImageData(0, 0, out.width, out.height);
     const res = await bridge.copyImage(out.width, out.height, new Uint8Array(d.data.buffer));
     if (res && res.ok) {
+      stashShot(out);
       toast('已复制到剪贴板');
       clearTimeout(closeTimer);
-      closeTimer = setTimeout(() => bridge.closeShot(), 650);
+      closeTimer = setTimeout(() => bridge.closeShot(lastShotSeq), 650);
     } else {
       toast('复制失败：' + ((res && res.error) || ''), true);
     }
@@ -736,17 +997,56 @@ document.getElementById('copy').addEventListener('click', async () => {
   }
 });
 
+
+document.getElementById('pin').addEventListener('click', async () => {
+  if (!base || ioBusy) return;
+  ioBusy = true;
+  try {
+    const out = compose();
+    const r = normSel() || { x0: 0, y0: 0, x1: shot.w, y1: shot.h };
+    const d = out.getContext('2d').getImageData(0, 0, out.width, out.height);
+    // 钉在选区原位置（物理像素屏幕坐标）；钉图窗异步创建不抢焦点
+    const ok = await bridge.pinShot(out.width, out.height,
+      new Uint8Array(d.data.buffer), shot.x + Math.round(r.x0), shot.y + Math.round(r.y0));
+    if (ok) {
+      stashShot(out); // 入暂存一条（哈希去重，不重复计数）
+      toast('已钉在屏幕上，拖动可挪，双击关闭');
+      clearTimeout(closeTimer);
+      closeTimer = setTimeout(() => bridge.closeShot(lastShotSeq), 500);
+    } else {
+      toast('钉图失败', true);
+    }
+  } catch (e) {
+    logShot('pin error ' + e);
+    toast('钉图失败：' + e, true);
+  } finally {
+    ioBusy = false;
+  }
+});
+
 window.addEventListener('keydown', ev => {
   const t = ev.target;
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA'
     || t.tagName === 'SELECT' || t.isContentEditable)) return;
-  if (ev.key === 'Escape') bridge.closeShot();
-  else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
+  if (ev.key === 'Escape') bridge.closeShot(lastShotSeq);
+  else if ((ev.key === 'Delete' || ev.key === 'Backspace') && selShape()) {
+    ev.preventDefault();
+    deleteSelected();
+  } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
     ev.preventDefault();
     document.getElementById('save').click();
+  } else if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'z') {
+    ev.preventDefault();
+    performRedo();
+  } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'y') {
+    ev.preventDefault();
+    performRedo();
   } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
     ev.preventDefault();
     performUndo();
+  } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'p') {
+    ev.preventDefault();
+    document.getElementById('pin').click();
   } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'c') {
     ev.preventDefault();
     document.getElementById('copy').click();

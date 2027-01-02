@@ -2,10 +2,15 @@
 import { bridge } from '../bridge.js';
 import { buildNativeSockPayload } from './sock_native.js';
 import { resolveAssetUrls } from '../character.js';
-import { engine, IS_MAIN, KEY_COOLDOWN, TYPING_HOLD, REMIND_SHOW, CLIP_EXPIRE, MUSIC_STOP, S, wall, now } from './state.js';
+import { engine, IS_MAIN, KEY_COOLDOWN, REMIND_SHOW, CLIP_EXPIRE, MUSIC_STOP, S, wall, now, log } from './state.js';
+import { normalizeTypingHold, normalizeShotHold, normalizePowerHold } from '../config.js';
+import { shotReactEvent, shotReactExpired, shotReactAllowed, resolveShotAction } from '../shared/shot_react.js';
+import { createPowerState, stepPower } from '../shared/power_react.js';
+import { createFindmeState, stepFindme, normalizeFindmeGapMs } from '../shared/findme_logic.js';
 import { currentScale } from './geometry.js';
+import { interactCfg as reactCfg, baseInteractFlags, bumpStat, sayInteract, hardStateBusy, eventInteract } from './react_common.js';
 import { layoutNow } from './seat.js';
-import { pickUserLoopAction } from './main.js';
+import { pickUserLoopAction, wakeTick } from './main.js';
 import { remindStartGate, pickDueReminder, throwLaunchAllowed } from '../shared/remind_logic.js';
 
 // ---------- 键盘 / 音量 / 听歌 / 剪贴板 ----------
@@ -17,10 +22,12 @@ export function onKey(p) {
   S.lastKey = t;
   S.cfg.stat.keys = (S.cfg.stat.keys || 0) + 1;
   S.dirty = true;
+  if (S.react && S.react.active) return; // 截图/电源互动优先，打字不抢
   const typingAct = engine.resolveBinding('typing');
   // 角色未配置「敲键盘」动作时仅计按键统计，不触发飘动键盘按键动画或打断当前动作
   if (!typingAct || !engine.hasAction(typingAct)) return;
-  S.typingUntil = t + TYPING_HOLD;
+  // 停打保持时长用户可调（设置→交互与显示，默认 3 秒，旧写死 1.2 秒太快）
+  S.typingUntil = t + normalizeTypingHold(S.cfg && S.cfg.pet && S.cfg.pet.typing_hold);
   S.shyActive = false;
   if (!S.phys && !S.remind && !S.dragging && !S.peek && !S.show && !S.hoverPreview) {
     S.typingActive = true;
@@ -73,14 +80,210 @@ export function stopMusic(t) {
   S.musicOn = false;
   S.musicLoudT0 = 0;
   const musicAct = engine.resolveBinding('music');
-  if (musicAct && engine.act === musicAct && !S.hoverPreview) {
+  // 截图/电源保持期听歌停止不切走（截图动作与听歌动作同绑时也会误切，stash16）
+  if (musicAct && engine.act === musicAct && !S.hoverPreview && !(S.react && S.react.active)) {
     engine.setAction(pickUserLoopAction(), t, { dwell: 3 });
+  }
+}
+
+// ---------- 截图 / 电源互动（stash8，与打字/听歌同级） ----------
+// 优先级：提醒/拖拽/抛飞/演出/偷看/预览（硬状态）> 截图 > 电源事件 > 打字 > 听歌。
+// 未绑动作不切（只台词/特效/计数）；开关关不触发不计数；额外大壮不响应。
+const powerState = createPowerState();
+const REACT_SLOT = { shot: 'shot', power: 'power', unplug: 'power', lowbatt: 'lowbatt', findme: 'findme' };
+const REACT_FX = { shot: 'shot', power: 'power', unplug: 'unplug', lowbatt: 'lowbatt', findme: 'findme' };
+
+function reactFlags() {
+  return baseInteractFlags({
+    dragging: S.dragging, reloading: S.reloading,
+    editing: !!(S.react && S.react.editing),
+  });
+}
+const reactSay = kind => sayInteract(kind, 2.2, 0.5, 0.25, now());
+
+/** 触发一类互动：shot 进入编辑保持，power/unplug/lowbatt 计时保持。 */
+// stash17 诊断：截图互动全链落 dazhuang.log（带墙钟），复现一次即可定位
+// 是 start 没到、被拒、切了被谁切走、还是守护没跑。只在事件时写，不刷屏。
+function reactLog(msg) { log('[shot-react ' + new Date().toISOString() + '] ' + msg); }
+
+function triggerReact(kind, t) {
+  const cfg = reactCfg();
+  if (!cfg.enabled || !cfg[kind]) { reactLog(kind + ' reject switch-off enabled=' + cfg.enabled + ' kind=' + cfg[kind]); return false; }
+  // 截图编辑窗是全屏前台窗，可能已触发全屏自动隐藏：autoHidden 不挡截图
+  // 触发/保持（手动隐藏 hidden 且非 autoHidden 仍挡，stash16）
+  if ((S.hidden || S.autoHidden) && !(kind === 'shot' && S.autoHidden)) {
+    reactLog(kind + ' reject hidden=' + S.hidden + ' autoHidden=' + S.autoHidden); return false;
+  }
+  // 截图进行中电源事件不抢（编辑优先）；电源保持中截图可抢占
+  if (S.react.active && S.react.kind === 'shot' && kind !== 'shot') return false;
+  const slot = REACT_SLOT[kind];
+  let act = resolveShotAction(cfg.actions[slot], S.charSpec && S.charSpec.bindings,
+    id => engine.hasAction(id));
+  if (kind === 'findme' && !cfg.actions.findme) {
+    // 双击Ctrl找我默认动作：角色绑定 findme > 张望 > 惊讶，都没有只说话
+    const b = (S.charSpec && S.charSpec.bindings) || {};
+    act = [b.findme, 'glance', 'surprise'].find(id => id && engine.hasAction(id)) || null;
+  }
+  S.react.kind = kind;
+  S.react.actId = act || '';
+  if (kind === 'shot') {
+    shotReactEvent(S.react, 'start', t, 0);
+    bumpStat('shots');
+  } else {
+    S.react.active = true;
+    S.react.editing = false;
+    S.react.until = t + normalizePowerHold(S.cfg && S.cfg.pet && S.cfg.pet.power_hold);
+    bumpStat(kind === 'lowbatt' ? 'lowbatt' : kind === 'findme' ? 'findme' : 'power');
+    reactSay(kind);
+  }
+  engine.noteFxEvent(REACT_FX[kind], 2.2, t);
+  S.typingActive = false;
+  S.shyActive = false;
+  // stash17 瞬间切换：事件到达立刻切（dur:0 无淡化、不等 tick、不等
+  // blend），此前只置状态等主循环守护，编辑窗盖住桌宠时 rAF 停摆就
+  // 整个编辑期没切上身。硬状态（提醒/拖拽等）仍由 shotReactAllowed 挡，
+  // 解除后守护/看门狗补切。
+  if (act && engine.act !== act && shotReactAllowed(cfg, reactFlags(), kind) && !throwGuardActive(t)) {
+    engine.setAction(act, t, { dwell: 1e9, dur: 0 });
+    reactLog(kind + ' immediate-switch act=' + act);
+  } else {
+    reactLog(kind + ' trigger act=' + (act || '(unbound)') + ' cur=' + engine.act +
+      ' allowed=' + shotReactAllowed(cfg, reactFlags(), kind));
+  }
+  wakeTick();
+  startReactWatchdog();
+  return true;
+}
+
+// stash17 保持看门狗：updateReact 此前只挂在 tick（rAF）上，编辑窗全屏
+// 盖住桌宠时 rAF 可能停摆、守护不跑，事件驱动的切换（seat/apply/提醒
+// 恢复等）切走后无人拽回。独立 250ms 定时器与提醒看门狗同构，仅
+// react.active 期间存在，结束自停，不新增常驻轮询。
+let reactWatchdog = 0;
+function startReactWatchdog() {
+  if (reactWatchdog) return;
+  reactWatchdog = setInterval(() => {
+    if (!S.react || !S.react.active) {
+      clearInterval(reactWatchdog); reactWatchdog = 0; return;
+    }
+    const t = now();
+    updateReact(t, hardStateBusy());
+    // stash18: 编辑窗盖住/遮挡时 rAF 可能停摆，切了动作画布不重绘；
+    // 看门狗每轮唤醒 tick（仅保持期，结束自停，不常驻）
+    wakeTick();
+  }, 250);
+}
+
+/** Rust start_shot 成功/close_shot 统一发 shot-react（所有截图入口共用）。 */
+export function onShotReact(p) {
+  if (!IS_MAIN || !p) return;
+  const t = now();
+  if (p.phase === 'start') {
+    // stash30：编辑期活体桌宠已隐藏（只见冻结图单只），start 只标记
+    // editing 不切动作——切了也看不见，恢复时还会与冻结图错位双影。
+    // 拍照动作改关窗后切（stash8 口径），保持 shot_hold 秒再切回。
+    reactLog('start received cur=' + engine.act + ' (editing, no switch)');
+    const cfg = reactCfg();
+    S.react.kind = 'shot';
+    S.react.actId = resolveShotAction(cfg.actions.shot, S.charSpec && S.charSpec.bindings,
+      id => engine.hasAction(id)) || '';
+    shotReactEvent(S.react, 'start', t, 0);
+    if (cfg.enabled && cfg.shot) bumpStat('shots');
+    startReactWatchdog();
+  } else if (p.phase === 'end') {
+    reactLog('end received reason=' + (p.reason || '?') + ' active=' + S.react.active + ' editing=' + S.react.editing + ' cur=' + engine.act);
+    if (S.react.active && S.react.kind === 'shot' && S.react.editing) {
+      shotReactEvent(S.react, 'end', t, normalizeShotHold(S.cfg && S.cfg.pet && S.cfg.pet.shot_hold));
+      const cfg = reactCfg();
+      if (cfg.enabled && cfg.shot) {
+        // 关窗恢复活体后立刻切拍照动作（硬状态挡时守护在 hold 内补切）
+        const act = resolveShotAction(cfg.actions.shot, S.charSpec && S.charSpec.bindings,
+          id => engine.hasAction(id));
+        S.react.actId = act || '';
+        S.typingActive = false;
+        S.shyActive = false;
+        if (act && engine.act !== act && shotReactAllowed(cfg, reactFlags(), 'shot') && !throwGuardActive(t)) {
+          engine.setAction(act, t, { dwell: 1e9, dur: 0 });
+          reactLog('shot end-switch act=' + act);
+        }
+        reactSay('shot'); // 关窗后才看得见台词
+        engine.noteFxEvent('shot', 2.2, t);
+      }
+      wakeTick();
+      startReactWatchdog();
+    }
+  }
+}
+
+/** Rust 30 秒低频电源采样；跃迁判定在 shared/power_react，只触发一次。 */
+export function onPowerState(p) {
+  if (!IS_MAIN || !p) return;
+  const cfg = reactCfg();
+  const events = stepPower(powerState, p, {
+    threshold: S.cfg && S.cfg.pet && S.cfg.pet.lowbatt_pct,
+    unplugEnabled: !!(cfg.enabled && cfg.unplug),
+  });
+  for (const ev of events) triggerReact(ev, now());
+}
+
+// 双击 Ctrl 找我（stash31）：Rust 只报 Ctrl down/up/cancel（不记其他键），
+// 判定在 shared/findme_logic；与打字不冲突（Ctrl 单按不产生打字事件，
+// Ctrl+字母组合 cancel 不触发，触发后打字保持被 react 抑制）。
+const findmeState = createFindmeState();
+export function onCtrlTap(p) {
+  if (!IS_MAIN || !p || !p.phase) return;
+  const cfg = reactCfg();
+  if (!cfg.enabled || !cfg.findme) { stepFindme(findmeState, 'cancel', 400, 0); return; }
+  const gap = normalizeFindmeGapMs(S.cfg && S.cfg.pet && S.cfg.pet.findme_gap_ms);
+  if (stepFindme(findmeState, p.phase, gap, performance.now())) {
+    triggerReact('findme', now());
+  }
+}
+
+/**
+ * 主循环守护：互动保持期内切到绑定动作（硬状态解除后补切），
+ * 到期切回（听歌中回听歌动作，否则回日常轮换）；被用户戳走不拽回。
+ */
+export function updateReact(t, busy) {
+  const r = S.react;
+  if (!r || !r.active) return;
+  if (shotReactExpired(r, t)) {
+    if (!busy) {
+      reactLog(r.kind + ' hold-expire cur=' + engine.act + ' actId=' + r.actId);
+      const wasAct = r.actId;
+      r.active = false; r.editing = false; r.until = 0; r.kind = ''; r.actId = '';
+      if (wasAct && engine.act === wasAct) {
+        const musicAct = engine.resolveBinding('music');
+        if (S.musicOn && musicAct) engine.setAction(musicAct, t, { dwell: 1e9 });
+        else engine.setAction(pickUserLoopAction(), t, { dwell: 2.5 });
+      }
+    }
+    return;
+  }
+  if (r.editing) return; // stash30：截图编辑期活体隐藏，不切动作（关窗后切）
+  if (!shotReactAllowed(reactCfg(), reactFlags(), r.kind)) return; // 按本类开关判，电源/低电不被截图开关误挡
+  // 绑定可能在保持期内被面板改掉：跟随最新解析，未绑则不切
+  const slot = REACT_SLOT[r.kind];
+  const act = resolveShotAction(reactCfg().actions[slot], S.charSpec && S.charSpec.bindings,
+    id => engine.hasAction(id));
+  r.actId = act || '';
+  // blend 卡住自愈：隐藏期发生的带淡化切换 blend 只在 render 清除，
+  // render 被跳过时 blend 永不清、守护被 !engine.blend 永久挡（stash17）
+  if (engine.blend && t - engine.blend.t0 > 1) engine.blend = null;
+  if (act && engine.act !== act && !throwGuardActive(t)) {
+    reactLog(r.kind + ' guard-reassert from=' + engine.act + ' to=' + act + ' editing=' + r.editing);
+    engine.setAction(act, t, { dwell: 1e9, dur: 0 });
+  } else if (act && engine.act === act) {
+    engine.dwellUntil = Math.max(engine.dwellUntil, t + 60);
   }
 }
 
 export function onClip(p) {
   if (!S.cfg || !S.cfg.pet.clip || S.hidden) return;
   if (!p || !p.text) return;
+  // 暂存箱开启时：提示由 stash-changed 统一弹（已暂存），点大壮不再被吃掉，
+  // 加提醒挪到暂存条目上；暂存关闭时保留旧行为（点我加提醒）
+  if (S.cfg.pet.stash_enabled !== 0 && S.cfg.pet.stash_text !== 0 && !S.cfg.pet.stash_paused) return;
   S.clipText = String(p.text).slice(0, 2000);
   S.clipAt = now();
   engine.setOSD('clip', '已复制，点我加提醒', 0, CLIP_EXPIRE);
@@ -102,6 +305,7 @@ export function startRemind(r) {
   S.remind = { id: r.id, text: r.text, daily: r.daily, phase: 'board', t0: now(), cycleT0: 0, launched: false, consumed: false };
   engine.remind = true;
   engine.setBoard(r.text, REMIND_SHOW);
+  eventInteract('remind', now(), { fx: 'remind' }); // 默认台词空，只举牌；用户加了才弹气泡
   const boardAct = engine.resolveBinding('remindBoard');
   engine.setAction(boardAct || engine.act, now(), { dwell: 1e9 });
   // 不在展示开始就消费（M16）：举牌完整展示完或用户取消后才 mark，
@@ -139,7 +343,8 @@ export function endRemind(cancelled) {
   engine.remind = false;
   engine.clearBoard();
   engine.squashK = 1;
-  engine.setAction(pickUserLoopAction(), now(), { dwell: 2.5 });
+  // 截图/电源保持期提醒结束不切日常轮换，守护会把保持动作切回（stash16）
+  if (!(S.react && S.react.active)) engine.setAction(pickUserLoopAction(), now(), { dwell: 2.5 });
   bridge.sockHide(); // 结束投掷阶段（含绑定被取消）立即收掉在飞的袜子
 }
 

@@ -5,11 +5,10 @@
 // 等轮询刷新后第二次拖拽自愈，与「偶发、首拖」特征一致。
 // 修复：布局数据超过 30s 未刷新时，按下瞬间先向原生要一份新布局
 // （显示器/缩放/窗口真实位置），刷新落定（或 400ms 超时）前不起拖。
-import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 
-let n = 0;
-const ok = (cond, msg) => { assert.ok(cond, msg); n++; };
+import { harness } from './test_harness.mjs';
+const { ok, count } = harness();
 
 // 数值模拟：W=420 逻辑像素、fx=0.5，昨晚 scale=1.5、唤醒后真实 1.25
 const W = 420, fx = 0.5, cursor = 1000;
@@ -40,4 +39,4 @@ ok(pollFn.includes('S.dragLayoutWait'),
 ok(downFn.includes('sleep(400)'),
   '刷新等待有 400ms 超时兜底，IPC 卡住不拖死拖拽');
 
-console.log(`test_drag_stale_layout: ${n} assertions passed`);
+console.log(`test_drag_stale_layout: ${count()} assertions passed`);

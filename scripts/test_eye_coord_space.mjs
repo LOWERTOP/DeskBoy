@@ -2,13 +2,12 @@
 // 根因：ov 用户编辑眼框是编辑画布（已 letterbox 的 mf 画布）坐标，
 // 预览 synthClosed 直用；运行时又 normBoxes 变换一次，整体下移。
 // act/内置表眼框是 ref 坐标，运行时 norm 变换才对。按来源区分。
-import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { normBoxes, normPt } from '../src/js/shared/math.js';
 import { headBoxFromEyes } from '../src/js/shared/interact_logic.js';
 
-let n = 0;
-const ok = (cond, msg) => { assert.ok(cond, msg); n++; };
+import { harness } from './test_harness.mjs';
+const { ok, count } = harness();
 const near = (a, b, msg) => ok(Math.abs(a - b) <= 1, `${msg}: ${a} vs ${b}`);
 
 // 场景：原图 768x768，ref 412x525（music 口径）letterbox 到归一化画布
@@ -50,10 +49,10 @@ const engine = readFileSync(new URL('../src/js/engine/engine.js', import.meta.ur
 ok(engine.includes('ovBlink.userEdited'), 'effEyeBoxes 区分 ov userEdited 来源');
 ok(engine.includes('info.canvas ? info.boxes : normBoxes(src, info.boxes)'),
   'mapEyeBoxes 对编辑画布坐标直用、ref 坐标才变换');
-ok(engine.includes('mapEyeBoxes(fe && fe.source, headEyeBoxes(act, idx))'),
-  '头部判定眼框同口径');
+ok(engine.includes('headEyeBoxes(act, idx)'),
+  '头部判定眼框同口径（占位帧借首帧 source 归一化，补齐时重算）');
 ok(engine.includes('mapEyeBoxes(src, effEyeBoxes(act, idx))'), '眨眼合成眼框同口径');
 ok(engine.includes('grab.canvas'), '抓点按来源区分坐标系');
 ok(!engine.includes('normBoxes(src, effEyeBoxes'), '无眼框二次变换残留');
 
-console.log(`test_eye_coord_space: ${n} assertions passed`);
+console.log(`test_eye_coord_space: ${count()} assertions passed`);

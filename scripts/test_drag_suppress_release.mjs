@@ -1,13 +1,12 @@
 // 回归：按压/摸头抑制拖拽后，位移明显超过摸头上限（84px）必须释放抑制转拖拽，
 // 否则「能点击出气泡、拖动不了挪位置」——suppressDrag 在本次按下内永不释放，
 // activateDragMotion/pollDragCursor 全被 interactSuppressDrag() 挡住。
-import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { INTERACT, trackStats, classifyGesture } from '../src/js/shared/interact_logic.js';
 
 const interact = readFileSync(new URL('../src/js/pet/interact.js', import.meta.url), 'utf8');
-let n = 0;
-const ok = (cond, msg) => { assert.ok(cond, msg); n++; };
+import { harness } from './test_harness.mjs';
+const { ok, count } = harness();
 
 // 事件序列模拟：抓头按压 0.6s 触发抑制（或小幅往复摸头触发抑制）后，
 // 继续大幅拖动 200px。分类口径此时已是 drag，抑制必须释放。
@@ -44,4 +43,4 @@ ok(interact.includes('distCss <= INTERACT.petMaxDist'),
 ok(200 > INTERACT.petMaxDist && 40 <= INTERACT.petMaxDist,
   '轮询位移 200px 释放、40px 保持抑制（摸头手感不变）');
 
-console.log(`test_drag_suppress_release: ${n} assertions passed`);
+console.log(`test_drag_suppress_release: ${count()} assertions passed`);

@@ -1,10 +1,9 @@
 // interact.38: 开发者模式覆盖范围可视化（默认关/绘制=裁切/关闭不画/不吃点击）
-import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { devOverlayOn, devOverlayRects, drawDevOverlay } from '../src/js/shared/dev_overlay.js';
 import { DEFAULTS, loadConfig, serializeConfig } from '../src/js/config.js';
-let n = 0; const ok = (name, c) => { assert(c, name); n++; };
-const eq = (a, b, name) => { assert.deepStrictEqual(a, b, name); n++; };
+import { harness } from './test_harness.mjs';
+const { okName: ok, deepEq: eq, count } = harness();
 
 ok('默认关', DEFAULTS.pet.dev_overlay === 0 && !devOverlayOn(DEFAULTS.pet) && !devOverlayOn(null) && !devOverlayOn({}));
 ok('开', devOverlayOn({ dev_overlay: 1 }));
@@ -47,4 +46,4 @@ const setup = readFileSync(new URL('../src/js/panel/page_setup.js', import.meta.
 ok('设置开关双端', (setup.match(/dev_overlay/g) || []).length >= 2 && setup.includes('开发者模式：显示覆盖范围'));
 const help = readFileSync(new URL('../src/js/panel/page_help.js', import.meta.url), 'utf8');
 ok('帮助说明双端', (help.match(/开发者模式：显示覆盖范围/g) || []).length >= 2);
-console.log(`test_interact38_dev_overlay: ${n} passed`);
+console.log(`test_interact38_dev_overlay: ${count()} passed`);

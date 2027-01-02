@@ -1,0 +1,9 @@
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent}
+#pin-root{position:relative;width:100%;height:100%;cursor:move;box-sizing:border-box;
+  border:1px solid rgba(0,0,0,.35);box-shadow:0 4px 18px rgba(0,0,0,.35);background:#fff}
+#pin-img{display:block;width:100%;height:100%;object-fit:fill;pointer-events:none;user-select:none}
+#pin-close{position:absolute;top:4px;right:4px;width:24px;height:24px;border:0;border-radius:50%;
+  background:rgba(20,20,20,.55);color:#fff;font-size:13px;line-height:24px;cursor:pointer;
+  opacity:0;transition:opacity .15s;padding:0}
+#pin-root:hover #pin-close{opacity:1}
+#pin-close:hover{background:rgba(220,50,40,.9)}

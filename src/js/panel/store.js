@@ -16,10 +16,11 @@ export { esc };
 // 导航菜单（导入皮肤在「外观」页，氛围/多只在「互动」页）
 export const PAGES = [
   ['look', '外观'], ['actions', '动作'], ['interact', '互动'],
-  ['ring', '圆环'], ['remind', '提醒'], ['setup', '设置']
+  ['ring', '圆环'], ['remind', '提醒'], ['stash', '暂存'], ['setup', '设置']
 ];
-// 移动端不显示圆环页（kaiwen 2026-12-21：长按冲突且没必要配置）
-export const visiblePages = () => PAGES.filter(([k]) => k !== 'ring' || !bridge.isAndroid());
+// 移动端不显示圆环页（长按冲突）与暂存页（安卓无剪贴板监听权限，长按面板行为不变）
+export const visiblePages = () => PAGES.filter(([k]) =>
+  (k !== 'ring' && k !== 'stash') || !bridge.isAndroid());
 export const HOVER_PREVIEW_DELAY = 600;
 
 export const PS = {
@@ -109,7 +110,7 @@ export function cancelHotkeyCapture() {
     PS.hotkeyHandler = null;
   }
   PS.captureHotkey = false;
-  document.querySelectorAll('#hotkey-cap, #shotkey-cap').forEach(btn => {
+  document.querySelectorAll('#hotkey-cap, #shotkey-cap, #stashkey-cap').forEach(btn => {
     btn.textContent = '修改';
   });
 }
@@ -294,6 +295,43 @@ export function normalizeHotkey(e) {
   return { mods, name };
 }
 
+// 快捷键捕获统一入口（stash32：隐藏/截图/暂存三处曾各写一遍）。
+// conflictKeys: 不得与之相同的 pet 键；register(accel) 返回是否注册成功；
+// fallback: 注册失败时输入框回退值（null=回退捕获前原值）。
+export function bindHotkeyCapture({ cap, input, petKey, conflictKeys = [], conflictMsg, register, fallback = null, successLabel }) {
+  if (!cap || !input) return;
+  cap.addEventListener('click', () => {
+    cancelHotkeyCapture();
+    PS.captureHotkey = true;
+    cap.textContent = '请按组合键…';
+    const onKey = async e => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') { cancelHotkeyCapture(); cap.textContent = '修改'; return; }
+      const { mods, name } = normalizeHotkey(e);
+      if (!name) return;
+      if (!mods.length) { toast('请至少包含一个修饰键'); return; }
+      const accel = [...mods, name].join('+');
+      if (conflictKeys.some(k => accel === PS.cfg.pet[k])) { toast(conflictMsg); return; }
+      cancelHotkeyCapture();
+      cap.textContent = '修改';
+      const prev = PS.cfg.pet[petKey];
+      const ok = await register(accel);
+      if (!ok) {
+        input.value = fallback === null ? prev : (prev || fallback);
+        toast('快捷键注册失败，可能已被系统或其它软件占用');
+        return;
+      }
+      input.value = accel;
+      PS.cfg.pet[petKey] = accel;
+      save();
+      toast(successLabel + accel);
+    };
+    PS.hotkeyHandler = onKey;
+    document.addEventListener('keydown', onKey, true);
+  });
+}
+
 export function save(opts = {}) {
   clearTimeout(PS.saveTimer);
   mergeSaveOpts(opts);
@@ -446,7 +484,7 @@ export async function render() {
         `<button class="${k === PS.page ? 'active' : ''}" data-page="${k}"${k === PS.page ? ' aria-current="page"' : ''}>${n}</button>`).join('')}</div>
       <div class="content" id="content"></div>
       <div class="scroll-thumb" id="scroll-thumb"></div>
-      <div class="footer"><span class="chip">${PS.embedded ? 'Android' : (window.__TAURI__ ? 'Desktop' : 'Preview')}</span><span>${verText}</span>${PS.embedded ? '' : '<button type="button" class="chip footer-cal-btn" id="btn-footer-calibrator" title="打开角色助手">角色助手</button>'}</div>
+      <div class="footer"><span class="chip">${PS.embedded ? 'Android' : (bridge.isDesktop() ? 'Desktop' : 'Preview')}</span><span>${verText}</span>${PS.embedded ? '' : '<button type="button" class="chip footer-cal-btn" id="btn-footer-calibrator" title="打开角色助手">角色助手</button>'}</div>
     </div>`;
 
   const footerCalBtn = PS.rootEl.querySelector('#btn-footer-calibrator');

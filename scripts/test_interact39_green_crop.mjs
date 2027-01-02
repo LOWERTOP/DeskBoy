@@ -1,10 +1,9 @@
 // interact.39: 移动端按绿框（当前动作可见像素包围盒）裁切，红框≈绿框+边距
-import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { androidCropRect, visibleBoxRect, unionBoxes, cropExpandActive, CROP_MARGIN } from '../src/js/shared/android_crop.js';
 import { devOverlayRects } from '../src/js/shared/dev_overlay.js';
-let n = 0; const ok = (name, c) => { assert(c, name); n++; };
-const eq = (a, b, name) => { assert.deepStrictEqual(a, b, name); n++; };
+import { harness } from './test_harness.mjs';
+const { okName: ok, deepEq: eq, count } = harness();
 
 // 趴姿模拟：画布 300x400，headroom 60，可见盒偏下（红框旧版上下大片斜纹）
 const lay = { W: 300, H: 400, baseW: 300, petH: 340, padL: 0, padT: 0, headroom: 60 };
@@ -59,10 +58,9 @@ ok('混合并集prevAct', main.includes('unionBoxes(box, engine.actionContentBox
 ok('异常回退整窗重试', /computeAndroidCrop\(\) \{\s*try \{[\s\S]*?\} catch \(e\) \{\s*return null;/.test(main));
 ok('拖拽幂等裁切', main.includes('applyCrop(computeAndroidCrop())') && main.includes('updateAndroidCropNow'));
 ok('绿框同源currentVisibleBox', main.includes('try { _box = currentVisibleBox(); }'));
-const bridgeSrc = readFileSync(new URL('../src/js/bridge.js', import.meta.url), 'utf8');
-ok('桥接TouchableRegion能力查询', bridgeSrc.includes('isTouchRegionActive()'));
 const svc = readFileSync(new URL('../android/app/src/main/java/com/dazhuang/pet/PetOverlayService.kt', import.meta.url), 'utf8');
-ok('原生暴露TouchableRegion能力', svc.includes('fun isTouchRegionActive(): Boolean = touchRegionApi'));
+const petBridgeKt = readFileSync(new URL('../android/app/src/main/java/com/dazhuang/pet/PetBridge.kt', import.meta.url), 'utf8');
+ok('穿透能力查询死链已删（stash32）', !svc.includes('isTouchRegionActive') && !petBridgeKt.includes('isTouchRegionActive'));
 ok('原生同帧补偿位置', svc.includes('params.x = kotlin.math.round((canvasX + cropX) * d).toInt()')
   && svc.includes('web.translationX = -kotlin.math.round(cropX * d).toFloat()')
   && svc.includes('web.translationY = -kotlin.math.round(cropY * d).toFloat()'));
@@ -70,4 +68,4 @@ ok('视觉窗可见时可触摸(不透明优先)', svc.includes('if (petHidden) 
   && !svc.includes('if (petHidden || useTouchWindow())'));
 ok('不再挂透明触摸小窗', !svc.includes('setupTouchWindow') && !svc.includes('forwardTouchToWeb') && !svc.includes('maskBBox'));
 ok('隐藏API不可用不把窗口设成不可触摸', !svc.includes('if (!touchRegionApi)'));
-console.log(`test_interact39_green_crop: ${n} passed`);
+console.log(`test_interact39_green_crop: ${count()} passed`);

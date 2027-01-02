@@ -18,21 +18,25 @@ fn strip_bom(s: &str) -> &str {
 }
 
 fn fallback_path() -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(dir) = std::env::var("APPDATA") {
-            return PathBuf::from(dir).join("DaZhuang").join("pet.ini");
+    // 按 exe 文件夹哈希分子目录（instance::fallback_root）：两个不可写
+    // 文件夹的实例不再共用一份 pet.ini，characters/stash/vault 随配置
+    // 目录一并隔离。旧版共用位置有配置而新位置没有时迁一份过来，
+    // 升级后设置不丢；之后各实例写各的。
+    let path = crate::instance::fallback_root().join("pet.ini");
+    if !path.exists() {
+        let legacy = path
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .map(|root| root.join("pet.ini"));
+        if let Some(legacy) = legacy.filter(|l| l.exists()) {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::copy(&legacy, &path);
         }
     }
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home)
-                .join("Library/Application Support/DaZhuang")
-                .join("pet.ini");
-        }
-    }
-    PathBuf::from("pet.ini")
+    path
 }
 
 fn file_writable(path: &Path) -> bool {
@@ -201,6 +205,13 @@ pub fn write(path: &Path, text: &str) -> Result<(), String> {
     let old = std::fs::read_to_string(path)
         .map(|s| strip_bom(&s).to_string())
         .unwrap_or_default();
+    let merged = merge_unknown(&old, strip_bom(text));
+    // 合并后与旧内容完全相同：不写盘。pet.ini 在桌面/exe 同目录时，
+    // 每次 tmp+rename 都会触发 Explorer 刷新桌面、打断 Ctrl 多选，
+    // 内容没变的保存（统计节流、重复 persist）没必要惊动文件系统。
+    if merged == old {
+        return Ok(());
+    }
     // 保险：旧文件明明有内容却丢了 [pet] 段（被别的程序截断 / 写坏），
     // 先留一份备份再覆盖，避免用户设置被默认值无声抹掉
     if !old.is_empty() {
@@ -209,7 +220,12 @@ pub fn write(path: &Path, text: &str) -> Result<(), String> {
             let _ = std::fs::write(path.with_extension("ini.bak"), &old);
         }
     }
-    let merged = merge_unknown(&old, strip_bom(text));
+    // tmp 保留在 pet.ini 同目录：写到系统临时目录再 rename，跨卷时
+    // std::fs::rename 在 Windows 上直接失败（桌面被重定向到其他盘/OneDrive
+    // 时很常见）；且最终 rename 替换桌面上的 pet.ini 本身就会触发 Explorer
+    // 目录变更通知，挪走 tmp 只能少掉 tmp 的创建/删除通知、治不了绿条。
+    // 真正的杠杆是降频：前端 persist 合并节流到至少 2 秒一次批量落盘
+    // （persist_logic.js），内容没变上面已直接 return 不写。
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_extension(format!("ini.tmp.{}.{}", std::process::id(), seq));
     std::fs::write(&tmp, merged.as_bytes()).map_err(|e| format!("写入配置失败: {}", e))?;

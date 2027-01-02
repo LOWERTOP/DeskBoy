@@ -288,6 +288,11 @@ body.panel-page {
   margin-bottom: 8px;
 }
 
+/* 圆环列表图标（真图标 img 或矢量 svg 兜底） */
+.ring-ico { flex: none; width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; }
+.ring-ico img { width: 24px; height: 24px; }
+.ring-ico svg { width: 22px; height: 22px; }
+
 .row .grow { flex: 1; min-width: 0; }
 .row .label { font-size: 13px; font-weight: 600; }
 .row .desc { font-size: 12px; line-height: 1.5; color: rgb(var(--ink-2)); margin-top: 2px; }
@@ -1033,3 +1038,6 @@ dialog.modal-dialog.help-dialog .modal-body {
     inset: -11px -3px;
   }
 }
+
+/* 暂存行原生 img 拖拽只带单图，关掉走 OLE 多文件拖出（stash10） */
+.stash-row img { -webkit-user-drag: none; user-select: none; }

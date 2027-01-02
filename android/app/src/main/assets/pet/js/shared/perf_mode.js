@@ -16,7 +16,7 @@ export function perfBusy(s) {
   if (!s) return false;
   return !!(s.dragging || s.phys || s.slide || s.blend || s.holdStartAt
     || s.ring || s.ringOpening || s.remind || s.show || s.hoverPreview
-    || s.previewActive || s.interactActive || s.say || s.particlesActive);
+    || s.previewActive || s.interactActive || s.say || s.particlesActive || s.fxAmbient); // stash12: 常开特效（雪花等）活跃时提全帧，否则性能模式 14fps 雪花一跳一跳
 }
 
 // 下一 tick 延迟：关闭=原行为（隐藏250/高频0/待机32）；
@@ -51,4 +51,20 @@ export function perfMicroQuantSteps(on) {
 // 轮询间隔：开启且待机时翻倍，忙碌/关闭保持原值。
 export function perfPollInterval(on, busy, base) {
   return (on && !busy) ? base * 2 : base;
+}
+
+// 帧时间自适应特效密度（stash11）：单帧渲染耗时 EMA 超预算时自动降粒子，
+// 恢复后自动回升；性能模式基线减半再叠自适应。注意测渲染耗时不是帧
+// 间隔——待机 30fps 间隔 33ms 不是卡。纯函数便于断言。
+export function adaptiveFxDensity(emaMs, perfOn) {
+  const base = perfParticleDensity(perfOn);
+  const ema = Number(emaMs) || 0;
+  if (ema > 10) return base * 0.45;
+  if (ema > 6) return base * 0.7;
+  return base;
+}
+export function fxEmaNext(prev, dtMs) {
+  const dt = Math.min(100, Math.max(0, Number(dtMs) || 0));
+  if (!prev) return dt;
+  return prev * 0.85 + dt * 0.15;
 }

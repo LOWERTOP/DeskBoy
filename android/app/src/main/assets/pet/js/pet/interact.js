@@ -8,12 +8,14 @@
 // - 动作：用户在互动页选的覆盖 > 角色 bindings 槽位 > 默认动作
 // - 换角色/换皮肤时怒气清零、台词随角色包切换；哭状态中再戳不叠加、摸头可安抚
 import { bridge } from '../bridge.js';
-import { engine, S, now, IS_MAIN } from './state.js';
+import { engine, S, now, RING_DELAY } from './state.js';
+import { ringHoldPending, dragThresholdCss } from '../shared/ring_hold.js';
 import { moveWindow } from './seat.js';
+import { interactCfg, baseInteractFlags, bumpStat, sayInteract } from './react_common.js';
+export { interactCfg };
 import {
   INTERACT, createAngerState, angerPoke, angerRelieve,
-  trackStats, classifyGesture, hoverStrokePet, normalizeInteractConfig,
-  pickInteractLine, interactAllowed, planInteractReturn, interactReturnStep,
+  trackStats, classifyGesture, hoverStrokePet, interactAllowed, planInteractReturn, interactReturnStep,
   DEFAULT_INTERACT_LINES, normalizeLineList,
 } from '../shared/interact_logic.js';
 
@@ -54,7 +56,17 @@ export function interactHeadPressPending() {
   return !!(gesture && gesture.head && !gesture.pressed && !gesture.petting && allowed('press'));
 }
 export function interactPressDragThreshold() {
-  return interactHeadPressPending() ? (gestCfg().pressMaxDist + 2) : 6;
+  // 身体按住等圆环期间同样放宽（stash25）：6 CSS px 微抖就误判拖拽
+  // 会切拎起动作+扩窗闪缩并吞掉圆环，Surface 150% 下尤甚
+  return dragThresholdCss({
+    headPressPending: interactHeadPressPending(),
+    pressMaxDist: gestCfg().pressMaxDist,
+    ringPending: ringHoldPending({
+      desktop: bridge.isDesktop(),
+      ringMenu: !!(S.cfg && S.cfg.pet && S.cfg.pet.ring_menu),
+      holdStartAt: S.holdStartAt, t: now(), ringDelay: RING_DELAY,
+    }),
+  });
 }
 /** 互动进行中或停止互动后 3 秒内暂停自动动作切换计时 */
 export function isInteractPausingSwitch(t = now()) {
@@ -64,26 +76,12 @@ export function isInteractPausingSwitch(t = now()) {
   return t < lastInteractAt + INTERACT_RESUME_DELAY;
 }
 
-/** 当前生效互动配置（每次读 S.cfg，面板改完保存即时生效不用重启）。 */
-export function interactCfg() {
-  return normalizeInteractConfig(S.cfg && S.cfg.pet && S.cfg.pet.interact);
-}
-
 function flags(hover = false) {
-  return {
-    isMain: IS_MAIN,
-    ready: S.ready,
-    hidden: S.hidden,
-    autoHidden: S.autoHidden,
-    remind: !!S.remind,
-    show: !!S.show,
-    peek: !!S.peek,
-    phys: !!S.phys,
+  return baseInteractFlags({
     ring: !!(S.ring || S.ringOpening),
-    hoverPreview: !!S.hoverPreview,
     panelOpen: !!S.panelOpen,
     hover,
-  };
+  });
 }
 
 function allowed(kind, hover = false) {
@@ -121,21 +119,13 @@ function syncChar() {
   }
 }
 
-function bumpStat(key) {
-  if (!S.cfg || !S.cfg.stat) return;
-  S.cfg.stat[key] = (S.cfg.stat[key] || 0) + 1;
-  S.dirty = true;
-}
-
-function say(cat, dur, nx, ny, t = now()) {
-  const cfg = interactCfg();
-  if (!cfg.bubble) return;
-  const text = pickInteractLine(cfg.lines, S.charSpec && S.charSpec.interactLines, cat);
-  if (text) engine.sayBubble(text, dur, nx, ny, t);
-}
+const say = sayInteract;
 
 function particles(kind, nx, ny, count) {
   if (!interactCfg().particles) return;
+  // 自定义特效覆盖默认流泪：为警告/哭配了特效选区（含助手里编辑/关掉默认泪珠）
+  // 后，硬编码泪珠粒子不再叠加（fix3）
+  if (kind === 'tear' && engine.hasCustomWarnCryFx && engine.hasCustomWarnCryFx()) return;
   engine.addParticles(kind, nx, ny, count);
 }
 
@@ -395,7 +385,10 @@ export function updateInteract(t = now()) {
     // 面板预览挡住时延后重试不丢弃（旧逻辑先清后判，预览期摸头恢复被吞）；
     // 拖拽/提醒/打字等接管切走动作则丢弃，不拽回
     const step = interactReturnStep(back, engine.act, {
-      waitOnly: !!S.hoverPreview || !!(S.previewUntil && t < S.previewUntil),
+      // 截图/电源保持期延后恢复不丢弃：保持动作切走后 currentAct!=played，
+      // 不延后会被当外部接管丢弃；保持结束后再回原动作（stash16）
+      waitOnly: !!S.hoverPreview || !!(S.previewUntil && t < S.previewUntil)
+        || !!(S.react && S.react.active),
       blocked: !!(S.dragging || S.phys || S.remind || S.typingActive || S.musicOn),
     });
     if (step === 'wait') {

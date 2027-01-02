@@ -1,5 +1,4 @@
 // 抛飞卡帧回归：精确弹道积分帧率无关、位移平滑、IPC 去重、抛飞期跳过掩膜/无变化重绘
-import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 
 const phys = readFileSync(new URL('../src/js/pet/physics.js', import.meta.url), 'utf8');
@@ -7,8 +6,8 @@ const main = readFileSync(new URL('../src/js/pet/main.js', import.meta.url), 'ut
 const state = readFileSync(new URL('../src/js/pet/state.js', import.meta.url), 'utf8');
 const win = readFileSync(new URL('../src-tauri/src/win.rs', import.meta.url), 'utf8');
 
-let n = 0;
-const ok = (cond, msg) => { assert.ok(cond, msg); n++; };
+import { harness } from './test_harness.mjs';
+const { ok, count } = harness();
 
 // 1. 精确弹道积分公式在源码中，且顺序为先位移后速度
 ok(phys.includes('p.y += p.vy * dt + 0.5 * GRAVITY * s * dt * dt'), '精确弹道积分');
@@ -68,4 +67,4 @@ ok(state.includes('ref.x === rx && ref.y === ry'), '去重比较坐标');
 // 8. 纯移动异步 SetWindowPos，resize 仍同步
 ok(win.includes('SWP_NOSIZE | SWP_ASYNCWINDOWPOS'), '纯移动异步投递');
 
-console.log(`test_throw_smooth: ${n} assertions passed`);
+console.log(`test_throw_smooth: ${count()} assertions passed`);

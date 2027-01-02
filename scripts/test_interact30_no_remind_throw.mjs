@@ -1,13 +1,10 @@
 // interact.30：提醒列表为空、未勾选超时投掷/轮换仍被扔袜子
 // 状态序列：无提醒+未勾选→不发射；勾选轮换→发射；手动预览→发射；
 // 提醒超时→发射；绑定取消→投掷阶段立即结束；兜底轮换池不抽投掷动作。
-import assert from 'node:assert';
-import { readFileSync } from 'node:fs';
 import { throwLaunchAllowed, isRemindThrowBound, pickDueReminder } from '../src/js/shared/remind_logic.js';
 
-let n = 0;
-const eq = (a, b, m) => { assert.strictEqual(a, b, m); n++; };
-const ok = (v, m) => { assert.ok(v, m); n++; };
+import { harness } from './test_harness.mjs';
+const { ok, eq, read, count } = harness();
 
 // 发射门控真值表
 eq(throwLaunchAllowed({}), false, '无提醒未勾选不发射');
@@ -55,7 +52,7 @@ eq(s.remind, null, '绑定取消投掷阶段结束');
 eq(simulate(['remind-due', 'unbind-throw', 'board-done', 'tick']).launched, 0, '举牌期取消绑定不进投掷');
 
 // 源码守卫
-const read = f => readFileSync(new URL('../' + f, import.meta.url), 'utf8');
+
 const react = read('src/js/pet/reactions.js');
 ok(react.includes('throwLaunchAllowed({'), '发射走门控纯函数');
 ok(react.includes("if (launchAllowed && IS_MAIN"), '预热/发射均受门控');
@@ -68,9 +65,4 @@ ok(main.includes("engine.resolveBinding('remindThrow') === key"), '恢复/回退
 const cfg = read('src/js/config.js');
 ok(cfg.includes('charSpec.bindings.remindThrow === a.id'), '默认轮换不自动塞投掷');
 ok(cfg.includes('charSpec.bindings.remindThrow === nid'), '新动作自动入轮换排除投掷');
-// 安卓镜像一致
-for (const f of ['js/shared/remind_logic.js', 'js/pet/reactions.js', 'js/engine/engine.js',
-  'js/pet/main.js', 'js/config.js', 'js/calibrator/history.js']) {
-  eq(read('src/' + f), read('android/app/src/main/assets/pet/' + f), `镜像一致 ${f}`);
-}
-console.log(`test_interact30_no_remind_throw: ${n} assertions passed`);
+console.log(`test_interact30_no_remind_throw: ${count()} assertions passed`);

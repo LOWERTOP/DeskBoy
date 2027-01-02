@@ -19,7 +19,7 @@ export async function appendPickedImageFiles(fileList) {
   CS.blinkPreviewOn = true; // 新图/换图预览眨眼默认开启
   const files = Array.from(fileList || []).filter(f => IMAGE_EXT_RE.test(f.name));
   if (!files.length) return setToast('未识别到 PNG / GIF / WebP / JPG 图片', true);
-  if (CS.curSpec.builtin && !bridge.isDesktop()) {
+  if (CS.curSpec.builtin && !bridge.isDesktop() && !bridge.isAndroid()) {
     const spec = await buildSpecFromVirtualFiles(files.map(f => ({ path: f.name, file: f })), 'custom_pet');
     loadCharacterSpec(spec, `${spec.name}（本地图片）`, spec.id);
     const tip = spec._notice ? `已创建新角色「${spec.name}」· ${spec._notice}` : `已创建新角色「${spec.name}」并载入 ${files.length} 张素材`;
@@ -272,7 +272,8 @@ export async function applyPointClick(px, py, isDown, ev = null) {
       const coordIdx = resolveFrameCoordIdx(media, CS.curFrameIdx, act.frames.length);
       const f0 = effectiveFrameParams(act, coordIdx);
       const grab = effectiveGrabPoint(act);
-      const near = (pt) => pt && Math.hypot(px - pt.x, py - pt.y) <= 12 / editorK();
+      const nearR = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches ? 24 : 12) / editorK();
+      const near = (pt) => pt && Math.hypot(px - pt.x, py - pt.y) <= nearR;
       const anchorPt = (Number.isFinite(f0.ax) && Number.isFinite(f0.ay)) ? { x: f0.ax, y: f0.ay } : null;
       // 锚点/抓点十字优先于选框内部（手柄命中仍归选框）
       if (hit && hit.op !== 'move') {
@@ -343,6 +344,22 @@ window.addEventListener('keyup', ev => {
   }
 });
 
+// 触摸手势（feed8）：单指拖框/拖素材照常（移动超阈值或轻点才落点），
+// 长按静止 380ms 转平移画布，双指捏合以双指中点为锚缩放；桌面鼠标路径不变。
+const editorTouch = { pointers: new Map(), pending: null, pinch: null, suppress: new Set() };
+function beginEditPointer(ev) {
+  CS.draggingPt = true;
+  if (!['eyedropper', 'hole'].includes(CS.editMode)) {
+    try { $('editCanvas').setPointerCapture(ev.pointerId); } catch (_) {}
+  }
+  const [x, y] = eventToImgPt(ev);
+  CS.lastHoverPt = [x, y];
+  applyPointClick(x, y, true, ev);
+}
+function cancelPendingTouch() {
+  if (editorTouch.pending) clearTimeout(editorTouch.pending.timer);
+  editorTouch.pending = null;
+}
 $('editCanvas').addEventListener('pointerdown', ev => {
   if (ev.button === 1 || (ev.button === 0 && CS.spacePanKeyDown)) {
     ev.preventDefault();
@@ -352,14 +369,64 @@ $('editCanvas').addEventListener('pointerdown', ev => {
     return;
   }
   if (ev.button !== 0) return;
-  CS.draggingPt = true;
-  if (!['eyedropper', 'hole'].includes(CS.editMode)) $('editCanvas').setPointerCapture(ev.pointerId);
-  const [x, y] = eventToImgPt(ev);
-  CS.lastHoverPt = [x, y];
-  applyPointClick(x, y, true, ev);
+  if (ev.pointerType === 'touch') {
+    ev.preventDefault();
+    try { $('editCanvas').setPointerCapture(ev.pointerId); } catch (_) {}
+    editorTouch.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (editorTouch.pointers.size === 2) {
+      // 第二指落下：取消待定单指编辑/拖框，转捏合缩放，不误改锚点与选框
+      cancelPendingTouch();
+      CS.draggingPt = false;
+      CS.boxInteract = null;
+      CS.editorPanDrag = null;
+      $('editCanvas').classList.remove('panning');
+      const [a, b] = [...editorTouch.pointers.values()];
+      editorTouch.pinch = {
+        dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+        zoom: CS.zoom, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2,
+      };
+      return;
+    }
+    if (editorTouch.pointers.size > 2) return;
+    const startEv = { clientX: ev.clientX, clientY: ev.clientY, pointerId: ev.pointerId, button: 0, pointerType: 'touch' };
+    editorTouch.pending = {
+      id: ev.pointerId, sx: ev.clientX, sy: ev.clientY, ev: startEv,
+      timer: setTimeout(() => {
+        if (!editorTouch.pending || editorTouch.pending.id !== ev.pointerId) return;
+        editorTouch.pending = null;
+        CS.editorPanDrag = { id: ev.pointerId, sx: ev.clientX, sy: ev.clientY, px: CS.editorCam.panX, py: CS.editorCam.panY };
+        $('editCanvas').classList.add('panning');
+      }, 380),
+    };
+    return;
+  }
+  beginEditPointer(ev);
 });
 
 $('editCanvas').addEventListener('pointermove', async ev => {
+  if (ev.pointerType === 'touch' && editorTouch.pointers.has(ev.pointerId)) {
+    editorTouch.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (editorTouch.pinch && editorTouch.pointers.size >= 2) {
+      ev.preventDefault();
+      const [a, b] = [...editorTouch.pointers.values()];
+      const dist = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+      const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
+      // 中点移动即平移，距离比即缩放；setZoom 以中点为锚，坐标换算与滚轮同源不偏
+      CS.editorCam.panX += cx - editorTouch.pinch.cx;
+      CS.editorCam.panY += cy - editorTouch.pinch.cy;
+      editorTouch.pinch.cx = cx; editorTouch.pinch.cy = cy;
+      setZoom(editorTouch.pinch.zoom * dist / editorTouch.pinch.dist, { clientX: cx, clientY: cy });
+      drawEditor();
+      return;
+    }
+    if (editorTouch.suppress.has(ev.pointerId)) return;
+    if (editorTouch.pending && ev.pointerId === editorTouch.pending.id) {
+      if (Math.hypot(ev.clientX - editorTouch.pending.sx, ev.clientY - editorTouch.pending.sy) <= 10) return;
+      const startEv = editorTouch.pending.ev;
+      cancelPendingTouch();
+      beginEditPointer(startEv); // 单指拖动：先按落点起拖，再走下方正常 move
+    }
+  }
   if (CS.editorPanDrag && ev.pointerId === CS.editorPanDrag.id) {
     CS.editorCam.panX = CS.editorPanDrag.px + (ev.clientX - CS.editorPanDrag.sx);
     CS.editorCam.panY = CS.editorPanDrag.py + (ev.clientY - CS.editorPanDrag.sy);
@@ -401,6 +468,21 @@ let _pointerDownSeq = 0;
 
 function clearTransientPointerDrags(ev = null) {
   _pointerDownSeq++;
+  if (ev && ev.pointerId !== undefined) {
+    editorTouch.pointers.delete(ev.pointerId);
+    editorTouch.suppress.delete(ev.pointerId);
+    if (editorTouch.pending && editorTouch.pending.id === ev.pointerId) cancelPendingTouch();
+    if (editorTouch.pinch && editorTouch.pointers.size < 2) {
+      editorTouch.pinch = null;
+      // 捏合剩一指不接管编辑/平移，防松一指画面跳变，抬起后下次触摸恢复
+      for (const id of editorTouch.pointers.keys()) editorTouch.suppress.add(id);
+    }
+  } else {
+    cancelPendingTouch();
+    editorTouch.pointers.clear();
+    editorTouch.pinch = null;
+    editorTouch.suppress.clear();
+  }
   CS.draggingPt = false;
   CS.boxInteract = null;
   if (CS.editorPanDrag && (!ev || ev.pointerId === undefined || ev.pointerId === CS.editorPanDrag.id)) {
@@ -445,6 +527,12 @@ $('editCanvas').addEventListener('contextmenu', ev => {
 });
 
 export async function handleGlobalPointerUp(ev = null) {
+  // 触摸轻点（未达长按/拖动阈值）：抬起时补落点，与鼠标点击同口径
+  if (ev && editorTouch.pending && editorTouch.pending.id === ev.pointerId) {
+    const startEv = editorTouch.pending.ev;
+    cancelPendingTouch();
+    beginEditPointer(startEv);
+  }
   const wasDragging = CS.draggingPt;
   const hadStroke = !!CS.curStroke;
   const inter = CS.boxInteract;
@@ -526,6 +614,7 @@ export async function finishBoxCreate(drag) {
       period: clamp(Number($('microPeriod')?.value) || prevReg.period || slot.period || 3, 0.3, 30), angle: boxAngle,
       box: [Math.round((x0 / mf.w) * 1000) / 1000, Math.round((y0 / mf.h) * 1000) / 1000,
         Math.round((x1 / mf.w) * 1000) / 1000, Math.round((y1 / mf.h) * 1000) / 1000] });
+    if (newMode === 'board') delete slot.noDefaultBoard;
     slot.enabled = true;
     syncMicroCompat(slot);
     CS.selectedBox = { kind: 'micro', index: slot.regions.length - 1 };
@@ -1095,6 +1184,17 @@ try {
     applyCanvasBgClass();
   }
 } catch (_) {}
+// 安卓全屏角色助手返回键（feed7）：先自动保存再关 Activity 回面板，桌面不露出
+if ($('btnBackCal') && bridge.isAndroid()) {
+  $('btnBackCal').hidden = false;
+  $('btnBackCal').onclick = async () => {
+    flushPendingDirtyWork();
+    if (isDirty() && canAutoSaveNow()) {
+      try { await saveAllChanges({ manual: false, silent: true }); } catch (_) {}
+    }
+    await bridge.destroyCalibrator().catch(() => {});
+  };
+}
 if ($('btnThemeToggle')) {
   $('btnThemeToggle').onclick = () => {
     applyCalibratorTheme(CS.theme === 'light' ? 'dark' : 'light', true);
@@ -1880,7 +1980,8 @@ export function deleteSelectedBox() {
   if (CS.selectedBox.kind === 'micro') {
     const slot = ensureEditableMicroCfg(act, CS.curFrameIdx);
     const removed = slot.regions.splice(CS.selectedBox.index || 0, 1)[0];
-    if (!slot.regions.length) variantOverride(act, true).microMotion = { enabled: false };
+    if (removed && removed.mode === 'board') slot.noDefaultBoard = true;
+    if (!slot.regions.length) variantOverride(act, true).microMotion = { enabled: false, ...(slot.noDefaultBoard ? { noDefaultBoard: true } : {}) };
     else { slot.enabled = slot.regions.some(r => r.enabled !== false); syncMicroCompat(slot); }
     setToast(isMicroFxMode(removed && removed.mode) ? '已删除该特效选区' : '已删除该微动选区');
   } else if (CS.selectedBox.kind === 'eye') {
@@ -1958,7 +2059,7 @@ if ($('btnUndo')) $('btnUndo').onclick = () => performUndo();
 if ($('btnRedo')) $('btnRedo').onclick = () => performRedo();
 if ($('btnResetBuiltin')) {
   $('btnResetBuiltin').onclick = () => {
-    if (!CS.curSpec || !CS.curSpec.builtin || !bridge.isDesktop()) return;
+    if (!CS.curSpec || !CS.curSpec.builtin || !(bridge.isDesktop() || bridge.isAndroid())) return;
     openConfirmDialog({
       title: '恢复原装大壮默认',
       html: '确定清除已保存的原装大壮自定义覆盖（锚点、抠图与新增动作）并恢复为安装包默认版本吗？',
@@ -1983,7 +2084,8 @@ for (const id of ['chkMicroOn', 'microMode', 'microAmp', 'microPeriod', 'chkMicr
       if ($('chkMicroAlwaysOn').checked) $('fxTrigger').value = 'always';
       else if ($('fxTrigger').value === 'always') {
         const d = defaultFxTrigger($('microMode') ? $('microMode').value : '');
-        $('fxTrigger').value = d === 'always' ? 'pet' : d;
+        $('fxTrigger').value = d === 'always'
+          ? (($('microMode') && $('microMode').value === 'board') ? 'remind' : 'pet') : d;
       }
     }
     applyMicroInputs('micro');
@@ -2017,7 +2119,8 @@ $('btnClearMicro').onclick = () => {
     ? slot.regions[CS.selectedBox.index || 0] : null;
   const clearFx = selReg ? isMicroFxMode(selReg.mode) : (CS.editMode === 'fx');
   const kept = (slot.regions || []).filter(r => isMicroFxMode(r && r.mode) !== clearFx);
-  if (!kept.length) variantOverride(act, true).microMotion = { enabled: false };
+  if (clearFx) slot.noDefaultBoard = true;
+  if (!kept.length) variantOverride(act, true).microMotion = { enabled: false, ...(slot.noDefaultBoard ? { noDefaultBoard: true } : {}) };
   else {
     slot.regions = kept;
     slot.enabled = kept.some(r => r.enabled !== false);

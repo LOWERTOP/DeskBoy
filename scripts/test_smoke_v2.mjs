@@ -5,7 +5,8 @@ globalThis.window = {};
 const { loadConfig, getActiveCharState } = await import('../src/js/config.js');
 const { normalizeManifest } = await import('../src/js/character.js');
 const { buildActionEditSave, effectiveActionEditFields } = await import('../src/js/shared/action_edit.js');
-let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
+import { harness } from './test_harness.mjs';
+const { ok, bump, count } = harness();
 
 // B1 校准器重排 bump orderUpdatedAt 后取消勾选不被补回
 {
@@ -14,10 +15,10 @@ let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
     defaultAction: 'a', defaultLoop: ['a', 'b', 'c'], canvas: { width: 480, height: 525, anchorY: 470 } };
   const cfg = loadConfig('[pet]\ncharacter=ew\n[char:ew]\nloop=a\naction_order=a,b,c,drag\norder_synced_at=1000\n', []);
   const cs = getActiveCharState(cfg, spec);
-  assert.deepStrictEqual(cs.loop, ['a'], '重排后 loop 不补回'); n++;
+  assert.deepStrictEqual(cs.loop, ['a'], '重排后 loop 不补回'); bump();
   // 无 action_order 同样不全量补
   const cfg2 = loadConfig('[pet]\ncharacter=ew\n[char:ew]\nloop=a\n', []);
-  assert.deepStrictEqual(getActiveCharState(cfg2, spec).loop, ['a']); n++;
+  assert.deepStrictEqual(getActiveCharState(cfg2, spec).loop, ['a']); bump();
   // 真新动作（order 里没有）仍自动加入
   const spec2 = { ...spec, orderUpdatedAt: 500, actions: [...spec.actions, { id: 'new1', category: 'idle' }] };
   const cfg3 = loadConfig('[pet]\ncharacter=ew\n[char:ew]\nloop=a\naction_order=a,b,c,drag\norder_synced_at=1000\n', []);
@@ -30,9 +31,9 @@ let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
     actions: [
       { id: 'a', frames: [{ file: 'a.png' }], blink: { eyeFixed: [[1, 2, 3, 4]], gap: [2, 6] } },
       { id: 'b', frames: [{ file: 'b.png' }] }] });
-  assert.deepStrictEqual(spec.actions[0].blink.eyeFixed, [[1, 2, 3, 4]]); n++;
+  assert.deepStrictEqual(spec.actions[0].blink.eyeFixed, [[1, 2, 3, 4]]); bump();
   ok(spec.actions[0].blink.mode, 'blink 补 mode');
-  assert.strictEqual(spec.bindings.default, spec.defaultAction); n++;
+  assert.strictEqual(spec.bindings.default, spec.defaultAction); bump();
 }
 // action_edit 清空 ov + s/frameDur 钳制
 {
@@ -43,11 +44,11 @@ let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
     edits: { id: 'hug', label: 'hug', category: 'idle', playback: 'loop', frameDur: 999,
       ax: null, ay: null, s: null, frameSources: ['h.png'], closedSource: '', projectileSource: '' } });
   ok(!('ax' in cleared.skinOverrides.default) && !('s' in cleared.skinOverrides.default), '清空 ov 生效');
-  assert.strictEqual(cleared.frameDur, 5); n++;
+  assert.strictEqual(cleared.frameDur, 5); bump();
   const clamped = buildActionEditSave({ existingAct: act, rawAction: act, variant: 'default',
     edits: { id: 'hug', label: 'hug', category: 'idle', playback: 'loop', frameDur: 0.24,
       ax: eff.ax, ay: eff.ay, s: 999, frameSources: ['h.png'], closedSource: '', projectileSource: '' } });
-  assert.strictEqual(clamped.skinOverrides.default.s, 20); n++;
+  assert.strictEqual(clamped.skinOverrides.default.s, 20); bump();
 }
 // 静态守卫
 const read = p => fs.readFileSync(new URL('../' + p, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -73,4 +74,4 @@ ok(hist.includes('...rawAct,'), '校准器保留动作未知字段');
 const pa = read('src/js/panel/page_actions.js');
 ok(pa.includes('动作 ID 已存在'), '新动作重名拦截');
 ok(pa.includes("sel === '#g-frame-speed') el.addEventListener('input'"), '帧倍速输入即保存');
-console.log(`smoke v2 ok ${n}`);
+console.log(`smoke v2 ok ${count()}`);

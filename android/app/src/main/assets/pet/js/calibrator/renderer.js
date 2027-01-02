@@ -576,8 +576,8 @@ export async function drawSeatPreview() {
       }
     }
     const fs=Number.isFinite(f.s)?f.s:1;
-    const allRegs=CS.animOn?microRegionsOf(effectiveMicroMotionCfg(act,cur.idx)).filter(r=>r.enabled!==false):[];
-    const deformRegs=allRegs.filter(r=>!isMicroOverlayFxMode(r.mode));
+    const allRegs=microRegionsOf(effectiveMicroMotionCfg(act,cur.idx)).filter(r=>r.enabled!==false);
+    const deformRegs=CS.animOn?allRegs.filter(r=>!isMicroOverlayFxMode(r.mode)):[];
     const fxRegs=allRegs.filter(r=>isMicroOverlayFxMode(r.mode));
     const fax=Number.isFinite(f.ax)?f.ax:mf.w*0.5;
     const fay=Number.isFinite(f.ay)?f.ay:mf.h*0.85;

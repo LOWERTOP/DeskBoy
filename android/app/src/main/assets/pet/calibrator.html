@@ -1104,6 +1104,38 @@
   #editorSubbar #btnToggleSubbar { display: none; }
 
   .mode-tabs{flex-wrap:nowrap;min-width:0}.mode-tabs button{flex:1 1 auto;min-width:0;padding-left:6px;padding-right:6px;white-space:nowrap}
+
+  /* 移动端布局（feed7）：三栏改单列纵向滚动，编辑画布优先、动作列表与预览在下；
+     只在窄屏生效，桌面样式不动。五模式页签整行均分、按钮热区 ≥40px */
+  @media (max-width: 760px) {
+    body { height: 100dvh; }
+    header { padding: 6px 10px; }
+    .source-bar { padding: 6px 10px; }
+    .source-bar .field { flex: 1 1 100%; min-width: 0 !important; flex-wrap: wrap; }
+    .source-bar select, .source-bar input[type="url"] { flex: 1; min-width: 0 !important; }
+    button, select, input[type="number"], input[type="text"], input[type="url"] {
+      min-height: 40px; font-size: 16px;
+    }
+    main { display: flex; flex-direction: column; overflow-y: auto; }
+    .splitter, .h-splitter { display: none; }
+    .editor-pane { order: 1; flex: none; }
+    .canvas-wrap { flex: none; height: 52dvh; }
+    main > aside { order: 2; flex: none; border-top: 1px solid var(--border); }
+    .pose-list { flex: none; max-height: 240px; }
+    .pose-item { padding: 10px 8px; }
+    .pose-ord-btns { opacity: 1; }
+    .pose-ord-btns button { min-width: 32px; height: 28px; font-size: 13px; }
+    .preview-pane { order: 3; flex: none; border-top: 1px solid var(--border); }
+    .preview-body { flex: none; height: 340px; }
+    .prop-panel[open] { height: auto; max-height: none; }
+    .tb-group button, .tb-group select, .tb-group input[type="number"],
+    .preview-tabs button, .aside-head button, .prop-body button, .prop-body select {
+      height: 40px; min-height: 40px; font-size: 14px; padding: 4px 10px;
+    }
+    .mode-tabs { flex: 1 1 100%; }
+    .mode-tabs button { flex: 1 1 0; height: 44px; font-size: 15px; }
+    .statusbar > span:last-child { display: none; }
+  }
 </style>
 </head>
 <body>
@@ -1122,6 +1154,7 @@
     <input type="file" id="inImportFrameImgs" accept=".png,.gif,.webp,.jpg,.jpeg" multiple hidden>
     <input type="file" id="inClosedImg" accept=".png,.gif,.webp,.jpg,.jpeg" hidden>
     <input type="file" id="inProjectileImg" accept=".png,.gif,.webp,.jpg,.jpeg" hidden>
+    <button id="btnBackCal" hidden title="保存并返回设置面板">← 返回</button>
     <button id="btnThemeToggle" title="切换深色 / 浅色主题">浅色</button>
     <button id="btnGuide" title="查看导入/导出与校准操作引导">使用引导</button>
   </div>
@@ -1339,7 +1372,7 @@
     </div>
     <div class="statusbar">
       <span id="hoverInfo">鼠标坐标: -</span>
-      <span>点选锚点/抓点/微动框/特效框/眼睛框拖动 · 空格+拖动或中键拖动平移画布 · 滚轮缩放 · Ctrl+Z/Y 后退前进 · 方向键 ±1px (Shift ±5px) · 拖入图片</span>
+      <span>点选锚点/抓点/微动框/特效框/眼睛框拖动 · 空格+拖动或中键拖动平移画布 · 滚轮缩放 · 手机长按拖动平移 · 双指捏合缩放 · Ctrl+Z/Y 后退前进 · 方向键 ±1px (Shift ±5px) · 拖入图片</span>
     </div>
   </section>
 
@@ -1468,7 +1501,7 @@
             <span class="prop-label">周期</span><input type="number" id="microPeriod" class="num-xs" min="0.3" max="30" step="0.1" value="3"><span>s</span>
             <label class="field" title="开启后播放该动作时直接播放此特效，不受设备/触发状态限制"><input type="checkbox" id="chkMicroAlwaysOn"> 常开</label>
             <span class="prop-label" id="fxTriggerLabel">触发</span>
-            <select id="fxTrigger" title="特效何时显示：常开一直显示，或摸头/戳头/连戳警告/哭/点击/落地/拖拽/提醒/犯困/听歌/打字等情况下才显示">
+            <select id="fxTrigger" title="特效何时显示：常开一直显示，或摸头/戳头/连戳警告/哭/点击/落地/拖拽/提醒/犯困/听歌/打字/截图/接通电源/拔掉电源/电量低/双击Ctrl找我等情况下才显示">
               <option value="always">常开（一直显示）</option>
               <option value="pet">摸头时</option>
               <option value="poke">戳头时</option>
@@ -1483,6 +1516,18 @@
               <option value="doze">犯困时</option>
               <option value="music">听歌时</option>
               <option value="typing">打字时</option>
+              <option value="shot">截图时</option>
+              <option value="power">接通电源时</option>
+              <option value="unplug">拔掉电源时</option>
+              <option value="lowbatt">电量低时</option>
+              <option value="findme">双击Ctrl找我时</option>
+              <option value="feed">喂食喷洒时</option>
+              <option value="feedwin">喂食成功时</option>
+              <option value="feedlose">喂食超时时</option>
+              <option value="catch">拖图接住时</option>
+              <option value="grab">抓起时</option>
+              <option value="throw">抛飞时</option>
+              <option value="hover">悬停时</option>
             </select>
             <label class="field" title="开启后微动与特效仅作用于当前帧；默认关闭并作用于当前动作所有帧"><input type="checkbox" id="chkMicroPerFrame"> 仅当前帧</label>
             <button id="btnClearMicro" title="清除当前动作的微动区域">清除微动</button>

@@ -16,7 +16,7 @@ export const IS_MAIN = !INST;
 
 export const THROW_MIN = 620, THROW_MAX = 3200, GRAVITY = 2600;
 export const BOUNCE_K = 0.42, THROW_FRICTION = 0.72, TUMBLE_HOLD = 0.75;
-export const KEY_COOLDOWN = 0.035, TYPING_HOLD = 1.2;
+export const KEY_COOLDOWN = 0.035; // 打字保持时长已改用户可调 typing_hold（默认 3 秒，见 config.js）
 export const HOVER_DELAY = 2.0, HOVER_KEEP = 2.6, SHY_HOLD = 3.0;
 export const REMIND_SHOW = 6.0;
 export const CLIP_EXPIRE = 2.5;
@@ -44,6 +44,8 @@ export const S = {
   hoverInside: false, hoverT0: 0, shyUntil: 0, typingUntil: 0,
   typingActive: false, shyActive: false,
   musicOn: false, musicLoudT0: 0, musicLoudLast: 0, noteAt: 0, audioAt: 0,
+  // 截图/电源互动（stash8）：kind=shot|power|unplug|lowbatt，editing 仅截图编辑期
+  react: { kind: '', active: false, editing: false, until: 0, actId: '' },
   remind: null, lastKey: 0, hidden: false, autoHidden: false,
   clipText: '', clipAt: 0, followPausedUntil: 0,
   seat: null, seatDirty: false, skipNextSeatFall: false, attached: null, dropHoldId: 0, snapHold: null, seatApplied: null, statSaveAt: 0, maskAt: 0, lastMask: null,
@@ -129,13 +131,7 @@ export function pushWindowRect(x, y, w, h) {
   return rectPromise;
 }
 
-export function log(msg) {
-  try {
-    if (window.__TAURI__ && window.__TAURI__.core) {
-      window.__TAURI__.core.invoke('debug_log', { msg: String(msg) });
-    }
-  } catch (e) { /* 忽略 */ }
-}
+export function log(msg) { bridge.debugLog(msg); }
 
 window.addEventListener('error', e => log('ERROR ' + e.message + ' @' + e.filename + ':' + e.lineno));
 window.addEventListener('unhandledrejection', e => {

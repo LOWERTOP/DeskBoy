@@ -29,6 +29,8 @@ html, body {
   position: fixed;
   left: 16px;
   top: 12px;
+  /* 定位前隐藏，shot.js positionUI 首次定位后设 visible，防左上角闪烁 */
+  visibility: hidden;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -44,6 +46,8 @@ html, body {
 #bar.dragging-pass {
   pointer-events: none;
   opacity: 0.86;
+  /* 框选拖动中工具栏吸附选区下方跟随：left/top 不做过渡，免得拖尾跟不上选区 */
+  transition: opacity 0.12s ease;
 }
 
 #bar .tools { display: flex; gap: 4px; }
@@ -60,6 +64,8 @@ button {
   white-space: nowrap;
 }
 button:hover { border-color: #38bdf8; }
+button:disabled { opacity: 0.45; cursor: default; }
+button:disabled:hover { border-color: #343946; }
 button.active { background: rgba(56, 189, 248, 0.22); border-color: #38bdf8; color: #fff; }
 button.primary { background: #0284c7; border-color: #0ea5e9; color: #fff; font-weight: 600; }
 
@@ -148,8 +154,10 @@ input[type="range"] { width: 78px; accent-color: #38bdf8; cursor: pointer; }
 #tip {
   position: fixed;
   left: 50%;
-  bottom: 12px;
+  /* stash22：紧贴工具栏下方（shot.js computeTipPosition 定位），不再固定屏幕底部 */
+  top: 64px;
   transform: translateX(-50%);
+  transition: left 0.14s ease, top 0.14s ease, opacity 0.12s ease;
   padding: 5px 12px;
   border-radius: 999px;
   background: rgba(24, 29, 40, 0.86);
@@ -157,6 +165,10 @@ input[type="range"] { width: 78px; accent-color: #38bdf8; cursor: pointer; }
   font-size: 12px;
   z-index: 20;
   pointer-events: none;
+}
+#tip.dragging-pass {
+  /* 框选拖动中与工具栏同步跟随选区，不做过渡免拖尾 */
+  transition: opacity 0.12s ease;
 }
 
 #toast {

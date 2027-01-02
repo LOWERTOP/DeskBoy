@@ -1,5 +1,7 @@
 // 配置与动作定义：与旧版 pet.ini 完全兼容（单文件、可迁移）
 import { normalizeInteractConfig, defaultInteractConfig } from './shared/interact_logic.js';
+import { normalizeStashMax, resolveRightAction, resolveMiddleAction, STASH_TEXT_MAX_DEFAULT, STASH_IMAGE_MAX_DEFAULT } from './shared/stash_logic.js';
+import { unregisteredPetFields } from './shared/save_merge.js';
 // 统一动作画布与“着地/屁股”定位基准（所有动作切换、拖拽放手均以 (anchorX, anchorY) 落坐对齐）
 export const POSE_CANVAS = { W: 600, H: 712, anchorX: 284, anchorY: 496 };
 // 被拎起（struggle）时捏起尖端/抓点在原图中的精确坐标，拖拽时锁定跟随鼠标
@@ -453,9 +455,29 @@ export const DEFAULTS = {
     character: 'dazhuang',
     char_order: [],
     follow: 0, pin: 0, seq: 1, key_log: 1, pin_topmost: 1,
+    // 打字结束保持时长（秒）：停打后打字表情保持这么久再切回；默认 3 秒（旧写死 1.2 太快），上限用户自设不钳制
+    typing_hold: 3,
+    // 截图结束保持时长（秒）：截图关窗后截图表情保持这么久再切回；默认 3 秒，上限自设不钳制
+    shot_hold: 3,
+    // 电源事件保持时长（秒）：接通电源/电量低动作保持这么久再切回；上限自设不钳制
+    power_hold: 4,
+    // 低电量阈值（%）：跌破且未接电源提醒一次；默认 20，上限自设不钳制
+    lowbatt_pct: 20,
+    // 双击 Ctrl 找我：两次按下间隔上限（毫秒），默认 400，上限自设不钳制
+    findme_gap_ms: 400,
+    // 喂食喷洒（默认关，互动页开关开启）：间隔分钟/喷出个数/时限秒，上限自设不钳制
+    feed_interval_min: 10, feed_count: 8, feed_limit_sec: 60,
     loop: DEFAULT_LOOP.slice(),
     action_order: ACTIONS.map(a => a[0]),
     hide_key: 'Ctrl+Alt+H', clip: 1, music: 1, remember: 1, right_click: 1,
+    // 桌面右键动作三选一 panel/stash/off（与安卓长按面板 right_click 拆开，老配置迁移）
+    right_action: 'panel',
+    // 暂存箱：自动监听复制文字/图片、截图入箱；上限用户自设不钳制，默认文字 20 条/图片 10 张
+    stash_enabled: 1, stash_text: 1, stash_image: 1, stash_shot: 1, stash_paused: 0,
+    stash_text_max: STASH_TEXT_MAX_DEFAULT, stash_image_max: STASH_IMAGE_MAX_DEFAULT,
+    stash_key: 'Alt+V', stash_middle: 1, middle_action: 'stash', stash_ring: 0, stash_direct_paste: 1,
+    // 存储位置（stash15）：空 = 默认 pet.ini 同目录 stash/；填绝对路径则条目存那里
+    stash_dir: '',
     music_peak: 0.003, skin: DEFAULT_SKIN, sock_black: 1,
     action: 'glance', backlight: 30,
     autostart: 1, beta_update: 0,
@@ -482,22 +504,36 @@ export const DEFAULTS = {
     perf_mode: 0,
     // 开发者模式：显示覆盖范围（默认关，红框=窗口/裁切挡点击范围，绿框=可见像素盒）
     dev_overlay: 0,
+    // 悬停系统信息窗（默认开，静止悬停秒数可调，上限自设不钳制；仅 Windows）
+    hover_info: 1, hover_info_secs: 3,
+    // 密码本：自动锁分钟（0=免密进入，本机凭据自动解锁；>0=超时自动锁）/ 复制后清剪贴板秒数（0=不清）
+    vault_lock_mins: 5, vault_clip_secs: 20,
     // 网络代理设置（system: 跟随系统代理 / direct: 直连 / custom: 自定义代理）
     proxy_mode: 'system',
     proxy_url: '',
     // 头部互动（戳/按压/摸头/连戳）：开关、阈值、自定义台词、动作槽覆盖
     interact: defaultInteractConfig()
   },
-  stat: { date: '', touch: 0, keys: 0, secs: 0, total: 0, poke: 0, pet: 0, press: 0, cry: 0 },
+  stat: { date: '', touch: 0, keys: 0, secs: 0, total: 0, poke: 0, pet: 0, press: 0, cry: 0, shots: 0, power: 0, lowbatt: 0, findme: 0, feed: 0, feedwin: 0, catch: 0, grab: 0, throw: 0, land: 0 },
   chars: {},
   ring: [],
   inst: {}
 };
 
+// 全键登记校验（stash32）：DEFAULTS.pet 每键必须进 save_merge 的
+// PANEL_PET_FIELDS 或豁免表，否则面板改了不进保存 patch、不落盘
+// （stash_direct_paste/findme_gap_ms/stash_dir 曾漏）。只报错不抛，
+// 免得一个面板保存 bug 把桌宠整窗砖掉；测试断言此清单为空。
+export const UNREGISTERED_PET_FIELDS = unregisteredPetFields(Object.keys(DEFAULTS.pet));
+if (UNREGISTERED_PET_FIELDS.length) {
+  console.error('[config] 未登记面板保存字段:', UNREGISTERED_PET_FIELDS.join(','));
+}
+
 const BOOL_KEYS = new Set(['follow', 'pin', 'seq', 'clip', 'music', 'remember',
   'sock_black', 'autostart', 'right_click', 'key_log', 'pin_topmost', 'beta_update',
-  'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_enabled', 'summon_menu', 'inst_collide', 'perf_mode', 'dev_overlay']);
-const NUM_KEYS = new Set(['ver', 'x', 'y', 'scale', 'hip', 'music_peak',
+  'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_enabled', 'summon_menu', 'inst_collide', 'perf_mode', 'dev_overlay',
+  'stash_enabled', 'stash_text', 'stash_image', 'stash_shot', 'stash_paused', 'stash_middle', 'stash_ring', 'stash_direct_paste', 'hover_info']);
+const NUM_KEYS = new Set(['ver', 'x', 'y', 'scale', 'hip', 'music_peak', 'typing_hold', 'shot_hold', 'power_hold', 'lowbatt_pct', 'findme_gap_ms', 'hover_info_secs', 'vault_lock_mins', 'vault_clip_secs', 'stash_text_max', 'stash_image_max', 'feed_interval_min', 'feed_count', 'feed_limit_sec',
   'backlight', 'instances', 'panel_w', 'panel_h', 'panel_x', 'panel_y']);
 const LIST_KEYS = new Set(['loop', 'action_order', 'char_order']);
 
@@ -623,6 +659,28 @@ function boolOf(v, dflt) {
   return !['', '0', 'false', 'no', 'off'].includes(String(v).trim().toLowerCase());
 }
 
+/** 打字保持时长（秒）：只防无效值（非有限/<=0 回默认 3），上限不钳制，用户设多大保持多久。 */
+export const TYPING_HOLD_DEFAULT = 3;
+export function normalizeTypingHold(v) {
+  const n = Number(v);
+  return (Number.isFinite(n) && n > 0) ? n : TYPING_HOLD_DEFAULT;
+}
+/** 截图保持时长（秒）：同打字口径，只防无效值，上限不钳制。 */
+export function normalizeShotHold(v) {
+  const n = Number(v);
+  return (Number.isFinite(n) && n > 0) ? n : TYPING_HOLD_DEFAULT;
+}
+/** 电源事件保持时长（秒）：同口径，只防无效值，上限不钳制。 */
+export function normalizePowerHold(v) {
+  const n = Number(v);
+  return (Number.isFinite(n) && n > 0) ? n : 4;
+}
+/** 低电量阈值（%）：只防无效值，上限不钳制。 */
+export function normalizeLowbattPctCfg(v) {
+  const n = Number(v);
+  return (Number.isFinite(n) && n > 0) ? n : 20;
+}
+
 export function loadConfig(text, availableKeys) {
   const cfg = JSON.parse(JSON.stringify(DEFAULTS));
   const ini = parseIni(text);
@@ -709,6 +767,18 @@ export function loadConfig(text, availableKeys) {
   cfg.pet.switch_min = Number.isFinite(swMinRaw) ? Math.max(1, Math.min(120, swMinRaw)) : 8;
   cfg.pet.switch_max = Number.isFinite(swMaxRaw) ? Math.max(cfg.pet.switch_min, Math.min(180, swMaxRaw)) : Math.max(cfg.pet.switch_min, 20);
   cfg.pet.frame_speed = Number.isFinite(fSpdRaw) ? Math.max(0.2, Math.min(4.0, fSpdRaw)) : 1.0;
+  cfg.pet.typing_hold = normalizeTypingHold(pet.typing_hold);
+  cfg.pet.shot_hold = normalizeShotHold(pet.shot_hold);
+  cfg.pet.power_hold = normalizePowerHold(pet.power_hold);
+  cfg.pet.lowbatt_pct = normalizeLowbattPctCfg(pet.lowbatt_pct);
+  // 暂存箱上限只防无效值不钳制；右键动作老配置由 right_click 迁移（安卓长按仍读 right_click）
+  cfg.pet.stash_text_max = normalizeStashMax(pet.stash_text_max, STASH_TEXT_MAX_DEFAULT);
+  cfg.pet.stash_image_max = normalizeStashMax(pet.stash_image_max, STASH_IMAGE_MAX_DEFAULT);
+  cfg.pet.right_action = resolveRightAction({ right_action: pet.right_action, right_click: cfg.pet.right_click });
+  cfg.pet.middle_action = resolveMiddleAction({ middle_action: pet.middle_action, stash_middle: cfg.pet.stash_middle });
+  cfg.pet.stash_middle = cfg.pet.middle_action === 'off' ? 0 : 1;
+  cfg.pet.stash_key = pet.stash_key === undefined || pet.stash_key === null ? 'Alt+V' : String(pet.stash_key);
+  cfg.pet.stash_dir = pet.stash_dir ? decodeIniText(String(pet.stash_dir)).trim() : '';
   cfg.pet.sign_phrases = (typeof pet.sign_phrases === 'string' && pet.sign_phrases.length > 0)
     ? decodeIniText(pet.sign_phrases).split(/\r?\n/).map(s => s.trim()).filter(Boolean)
     : [];
@@ -728,7 +798,17 @@ export function loadConfig(text, availableKeys) {
     poke: parseInt(st.poke || '0', 10) || 0,
     pet: parseInt(st.pet || '0', 10) || 0,
     press: parseInt(st.press || '0', 10) || 0,
-    cry: parseInt(st.cry || '0', 10) || 0
+    cry: parseInt(st.cry || '0', 10) || 0,
+    shots: parseInt(st.shots || '0', 10) || 0,
+    power: parseInt(st.power || '0', 10) || 0,
+    lowbatt: parseInt(st.lowbatt || '0', 10) || 0,
+    findme: parseInt(st.findme || '0', 10) || 0,
+    feed: parseInt(st.feed || '0', 10) || 0,
+    feedwin: parseInt(st.feedwin || '0', 10) || 0,
+    catch: parseInt(st.catch || '0', 10) || 0,
+    grab: parseInt(st.grab || '0', 10) || 0,
+    throw: parseInt(st.throw || '0', 10) || 0,
+    land: parseInt(st.land || '0', 10) || 0
   };
 
   cfg.reminders = [];
@@ -806,16 +886,19 @@ export function loadConfig(text, availableKeys) {
       action_order: cfg.pet.action_order.slice()
     };
   }
-  // 圆环快捷菜单：[ringN] kind=file|dir|url path=... name=...
+  // 圆环快捷菜单：[ringN] kind=file|dir|url|command path=... name=... cmd=预设id
   cfg.ring = [];
   for (const name of ini.order) {
     if (!/^ring\d+$/.test(name)) continue;
     const s = ini.sections[name] || {};
-    if (!s.path) continue;
+    const kind = ['file', 'dir', 'url', 'command'].includes(s.kind) ? s.kind : 'file';
+    if (kind !== 'command' && !s.path) continue;
+    if (kind === 'command' && !s.cmd) continue;
     cfg.ring.push({
-      kind: ['file', 'dir', 'url'].includes(s.kind) ? s.kind : 'file',
-      path: decodeIniText(s.path),
-      name: decodeIniText(s.name || '')
+      kind,
+      path: decodeIniText(s.path || ''),
+      name: decodeIniText(s.name || ''),
+      cmd: kind === 'command' ? String(s.cmd || '').trim() : ''
     });
   }
   // 多只大壮：[inst:N] variant/action/scale/x/y
@@ -990,7 +1073,29 @@ export function serializeConfig(cfg) {
   push('music', p.music ? '1' : '0');
   push('remember', p.remember ? '1' : '0');
   push('right_click', p.right_click ? '1' : '0');
+  push('right_action', resolveRightAction(p));
+  push('stash_enabled', p.stash_enabled !== 0 ? '1' : '0');
+  push('stash_text', p.stash_text !== 0 ? '1' : '0');
+  push('stash_image', p.stash_image !== 0 ? '1' : '0');
+  push('stash_shot', p.stash_shot !== 0 ? '1' : '0');
+  push('stash_paused', p.stash_paused ? '1' : '0');
+  push('stash_text_max', normalizeStashMax(p.stash_text_max, STASH_TEXT_MAX_DEFAULT));
+  push('stash_image_max', normalizeStashMax(p.stash_image_max, STASH_IMAGE_MAX_DEFAULT));
+  push('stash_key', p.stash_key === undefined || p.stash_key === null ? 'Alt+V' : p.stash_key);
+  push('middle_action', resolveMiddleAction(p));
+  push('stash_middle', resolveMiddleAction(p) === 'off' ? '0' : '1');
+  push('stash_ring', p.stash_ring ? '1' : '0');
+  push('stash_direct_paste', p.stash_direct_paste !== 0 ? '1' : '0');
+  push('stash_dir', encodeIniText(p.stash_dir || ''));
   push('key_log', p.key_log ? '1' : '0');
+  push('typing_hold', String(normalizeTypingHold(p.typing_hold)));
+  push('shot_hold', String(normalizeShotHold(p.shot_hold)));
+  push('power_hold', String(normalizePowerHold(p.power_hold)));
+  push('lowbatt_pct', String(normalizeLowbattPctCfg(p.lowbatt_pct)));
+  push('findme_gap_ms', String(Number.isFinite(Number(p.findme_gap_ms)) && Number(p.findme_gap_ms) > 0 ? Number(p.findme_gap_ms) : 400));
+  push('feed_interval_min', String(Number.isFinite(Number(p.feed_interval_min)) && Number(p.feed_interval_min) > 0 ? Number(p.feed_interval_min) : 10));
+  push('feed_count', String(Number.isFinite(Number(p.feed_count)) && Number(p.feed_count) > 0 ? Math.round(Number(p.feed_count)) : 8));
+  push('feed_limit_sec', String(Number.isFinite(Number(p.feed_limit_sec)) && Number(p.feed_limit_sec) > 0 ? Number(p.feed_limit_sec) : 60));
   push('pin_topmost', p.pin_topmost ? '1' : '0');
   push('music_peak', (Number.isFinite(Number(p.music_peak)) ? Number(p.music_peak) : 0.003).toFixed(5));
   push('skin', p.skin || DEFAULT_SKIN);
@@ -1010,6 +1115,10 @@ export function serializeConfig(cfg) {
   push('inst_collide', p.inst_collide !== 0 ? '1' : '0');
   push('perf_mode', p.perf_mode ? '1' : '0');
   push('dev_overlay', p.dev_overlay ? '1' : '0');
+  push('hover_info', p.hover_info !== 0 ? '1' : '0');
+  push('vault_lock_mins', String(Number.isFinite(Number(p.vault_lock_mins)) && Number(p.vault_lock_mins) >= 0 ? Number(p.vault_lock_mins) : 5));
+  push('vault_clip_secs', String(Number.isFinite(Number(p.vault_clip_secs)) && Number(p.vault_clip_secs) >= 0 ? Number(p.vault_clip_secs) : 20));
+  push('hover_info_secs', String(Number.isFinite(Number(p.hover_info_secs)) && Number(p.hover_info_secs) > 0 ? Number(p.hover_info_secs) : 3));
   push('proxy_mode', ['system', 'direct', 'custom'].includes(p.proxy_mode) ? p.proxy_mode : 'system');
   push('proxy_url', p.proxy_url || '');
   lines.push(`interact = ${encodeIniText(JSON.stringify(normalizeInteractConfig(p.interact)))}`);
@@ -1026,6 +1135,16 @@ export function serializeConfig(cfg) {
   lines.push(`pet = ${cfg.stat.pet | 0}`);
   lines.push(`press = ${cfg.stat.press | 0}`);
   lines.push(`cry = ${cfg.stat.cry | 0}`);
+  lines.push(`shots = ${cfg.stat.shots | 0}`);
+  lines.push(`power = ${cfg.stat.power | 0}`);
+  lines.push(`lowbatt = ${cfg.stat.lowbatt | 0}`);
+  lines.push(`findme = ${cfg.stat.findme | 0}`);
+  lines.push(`feed = ${cfg.stat.feed | 0}`);
+  lines.push(`feedwin = ${cfg.stat.feedwin | 0}`);
+  lines.push(`catch = ${cfg.stat.catch | 0}`);
+  lines.push(`grab = ${cfg.stat.grab | 0}`);
+  lines.push(`throw = ${cfg.stat.throw | 0}`);
+  lines.push(`land = ${cfg.stat.land | 0}`);
   for (const cid of Object.keys(cfg.chars || {})) {
     const cs = cfg.chars[cid];
     if (!cs) continue;
@@ -1060,6 +1179,7 @@ export function serializeConfig(cfg) {
     ring.forEach((it, i) => {
       lines.push('', `[ring${i + 1}]`);
       lines.push(`kind = ${iniSingleLine(it.kind || 'file')}`);
+      if (it.kind === 'command') lines.push(`cmd = ${iniSingleLine(it.cmd || '')}`);
       lines.push(`path = ${encodeIniText(it.path || '')}`);
       if (it.name) lines.push(`name = ${encodeIniText(it.name)}`);
     });

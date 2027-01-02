@@ -7,12 +7,10 @@
 // 修复：未配槽位不切动作（pet 可借 hover 害羞绑定），恢复被预览挡住时
 // 延后重试不丢弃。数据：scripts/fixtures/ew_character_key_fields.json
 // （kaiwen ew.zip character.json 关键字段）。
-import assert from 'node:assert';
 import fs from 'node:fs';
 globalThis.window = globalThis.window || {};
-let n = 0;
-const ok = (c, m) => { assert.ok(c, m); n++; };
-const eq = (a, b, m) => { assert.strictEqual(a, b, m); n++; };
+import { harness } from './test_harness.mjs';
+const { ok, eq, count } = harness();
 
 // fixture 是 kaiwen 个人包数据，不进公开仓库；缺失时回退内置脱敏合成数据，确保公共 CI 仍全量执行回归
 const fixtureUrl = new URL('./fixtures/ew_character_key_fields.json', import.meta.url);
@@ -118,4 +116,4 @@ const interact = fs.readFileSync(new URL('../src/js/pet/interact.js', import.met
 ok(interact.includes('interactReturnStep'), 'updateInteract 用恢复决策');
 ok(interact.includes("step === 'wait'"), 'wait 时保留 returnTo 延后');
 
-console.log(`test_interact18_ew: ${n} assertions passed`);
+console.log(`test_interact18_ew: ${count()} assertions passed`);

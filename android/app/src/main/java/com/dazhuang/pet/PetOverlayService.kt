@@ -4,27 +4,41 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Region
+import android.graphics.drawable.GradientDrawable
+import android.util.Base64
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import androidx.webkit.WebViewAssetLoader
+import android.widget.TextView
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 class PetOverlayService : Service() {
@@ -35,12 +49,14 @@ class PetOverlayService : Service() {
     private lateinit var root: FrameLayout
     private lateinit var params: WindowManager.LayoutParams
     private lateinit var audio: AudioManager
-    private var fullscreenPanel = false
     private var petHidden = false
-    private var panelOverlayHidden = false
     private var lastAudioPlaying: Boolean? = null
     private var powerManager: PowerManager? = null
-    // 输入法（软键盘）当前高度；桌宠或面板据此避让
+    // 电源互动数据源（安卓补齐，与桌面 Rust power-state 同形状）：
+    // 动态注册插拔+电量广播，跃迁判定仍在前端 shared/power_react，不改 JS 逻辑
+    private var batteryReceiver: BroadcastReceiver? = null
+    private var lastPowerPayload: String? = null
+    // 输入法（软键盘）当前高度；桌宠据此避让
     private var imePx = 0
     private var imeAutoHidden = false
     private val main = Handler(Looper.getMainLooper())
@@ -85,45 +101,21 @@ class PetOverlayService : Service() {
     /** 主线程统一应用窗口矩形 + WebView 大小/平移（同一帧生效，避免画面跳动） */
     private fun applyGeometryOnMain() {
         if (!running) return
-        val d = resources.displayMetrics.density.let { if (it > 0f) it else 1f }
-        if (fullscreenPanel) {
-            val dm = resources.displayMetrics
-            params.width = WindowManager.LayoutParams.MATCH_PARENT
-            // 面板全屏时键盘弹出要把窗口底部收上去，输入框才不会被挡住
-            params.height = if (imePx > 0) {
-                (dm.heightPixels - imePx).coerceAtLeast(dm.heightPixels / 3)
-            } else {
-                WindowManager.LayoutParams.MATCH_PARENT
-            }
-            params.x = 0
-            params.y = 0
-            val lp = web.layoutParams
-            if (lp != null && (lp.width != WindowManager.LayoutParams.MATCH_PARENT
-                    || lp.height != WindowManager.LayoutParams.MATCH_PARENT)) {
-                lp.width = WindowManager.LayoutParams.MATCH_PARENT
-                lp.height = WindowManager.LayoutParams.MATCH_PARENT
-                web.layoutParams = lp
-            }
-            web.translationX = 0f
-            web.translationY = 0f
-        } else {
-            val cw = if (cropW > 0) cropW else canvasW.coerceAtLeast(1)
-            val ch = if (cropH > 0) cropH else canvasH.coerceAtLeast(1)
-            params.x = kotlin.math.round((canvasX + cropX) * d).toInt()
-            params.y = kotlin.math.round((canvasY + cropY) * d).toInt()
-            params.width = kotlin.math.round(cw * d).toInt()
-            params.height = kotlin.math.round(ch * d).toInt()
-            val wpx = kotlin.math.round(canvasW.coerceAtLeast(1) * d).toInt()
-            val hpx = kotlin.math.round(canvasH.coerceAtLeast(1) * d).toInt()
-            val lp = web.layoutParams
-            if (lp != null && (lp.width != wpx || lp.height != hpx)) {
-                lp.width = wpx
-                lp.height = hpx
-                web.layoutParams = lp
-            }
-            web.translationX = -kotlin.math.round(cropX * d).toFloat()
-            web.translationY = -kotlin.math.round(cropY * d).toFloat()
+        val d = density()
+        params.x = kotlin.math.round((canvasX + cropX) * d).toInt()
+        params.y = kotlin.math.round((canvasY + cropY) * d).toInt()
+        params.width = kotlin.math.round(cropW * d).toInt()
+        params.height = kotlin.math.round(cropH * d).toInt()
+        val wpx = kotlin.math.round(canvasW * d).toInt()
+        val hpx = kotlin.math.round(canvasH * d).toInt()
+        val lp0 = web.layoutParams
+        if (lp0 != null && (lp0.width != wpx || lp0.height != hpx)) {
+            lp0.width = wpx
+            lp0.height = hpx
+            web.layoutParams = lp0
         }
+        web.translationX = -kotlin.math.round(cropX * d).toFloat()
+        web.translationY = -kotlin.math.round(cropY * d).toFloat()
         val lp = web.layoutParams
         // flags 也要参与比较：隐藏/显示只改 flags 不改矩形，漏掉会导致窗口一直不可触摸
         val cur = intArrayOf(
@@ -149,14 +141,12 @@ class PetOverlayService : Service() {
         }
     }
 
-    /** 统一可见性/可触摸判定：面板打开时整屏可见；桌宠模式只在未隐藏/未被键盘收起时显示 */
+    /** 统一可见性/可触摸判定：只在未隐藏/未被键盘收起时显示（设置页是独立 Activity，不动悬浮窗） */
     private fun applyOverlayVisibility() {
         if (!running) return
-        if (fullscreenPanel) {
-            web.visibility = View.VISIBLE
-            return
-        }
-        web.visibility = if (petHidden || imeAutoHidden || panelOverlayHidden) View.GONE else View.VISIBLE
+        // 喂食中隐藏桌宠（feed6）：食物小窗立即清场，不留在最上层挡触摸/拖喂计数
+        if (petHidden || imeAutoHidden) clearFeedForHidden()
+        web.visibility = if (petHidden || imeAutoHidden) View.GONE else View.VISIBLE
         params.flags = petWindowFlags()
         applyParamsNow()
     }
@@ -171,7 +161,7 @@ class PetOverlayService : Service() {
             } catch (_: Exception) {
                 true
             }
-            if (!interactive || petHidden || panelOverlayHidden || fullscreenPanel) {
+            if (!interactive || petHidden) {
                 if (lastAudioPlaying == true) {
                     lastAudioPlaying = false
                     PetBridge.emit(web, "audio", "{\"peak\":0.0}")
@@ -201,10 +191,10 @@ class PetOverlayService : Service() {
         }
     }
 
-    /** 面板是整屏悬浮窗，用返回键兜底关闭，避免页面卡住时退不出来；同时采集屏幕原始触摸坐标防窗口跟随漂移 */
+    /** 采集屏幕原始触摸坐标防窗口跟随漂移 */
     private inner class PetWebView(ctx: android.content.Context) : WebView(ctx) {
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-            val d = resources.displayMetrics.density.let { if (it > 0f) it else 1f }
+            val d = density()
             rawTouchX = ev.rawX / d
             rawTouchY = ev.rawY / d
             rawTouchTs = System.currentTimeMillis()
@@ -221,16 +211,6 @@ class PetOverlayService : Service() {
             }
             return super.dispatchTouchEvent(ev)
         }
-
-        override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-            if (fullscreenPanel &&
-                event.keyCode == android.view.KeyEvent.KEYCODE_BACK &&
-                event.action == android.view.KeyEvent.ACTION_UP) {
-                setPanel(false, "home")
-                return true
-            }
-            return super.dispatchKeyEvent(event)
-        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -243,7 +223,6 @@ class PetOverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         running = true
-        captureContext(this)
         startForegroundNotification()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         // 部分机型/系统组件被禁用时 PetWebView 构造会抛异常，
@@ -255,13 +234,7 @@ class PetOverlayService : Service() {
             stopSelf()
             return
         }
-        web.setBackgroundColor(Color.TRANSPARENT)
-        web.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            allowFileAccess = true
-            mediaPlaybackRequiresUserGesture = false
-        }
+        web.configurePetWebView(Color.TRANSPARENT)
         val density = resources.displayMetrics.density
         val width = (220 * density).toInt()
         val height = (520 * density).toInt()
@@ -275,23 +248,7 @@ class PetOverlayService : Service() {
             x = (40 * density).toInt()
             y = (160 * density).toInt()
         }
-        val loader = WebViewAssetLoader.Builder()
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
-            .addPathHandler("/petchar/", WebViewAssetLoader.InternalStoragePathHandler(this, CharacterStore.charactersDir(this)))
-            .build()
-        web.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(
-                view: WebView,
-                request: android.webkit.WebResourceRequest
-            ): Boolean = request.url.host != "appassets.androidplatform.net"
-
-            override fun shouldInterceptRequest(
-                view: WebView,
-                request: android.webkit.WebResourceRequest
-            ): android.webkit.WebResourceResponse? {
-                return loader.shouldInterceptRequest(request.url)
-            }
-        }
+        web.webViewClient = petAssetWebViewClient(this)
         web.addJavascriptInterface(PetBridge(this, web, closeAction = null), "PetBridge")
         installImeWatcher()
         web.loadUrl("https://appassets.androidplatform.net/assets/pet/pet.html")
@@ -311,9 +268,72 @@ class PetOverlayService : Service() {
         }
         audio = getSystemService(AUDIO_SERVICE) as AudioManager
         powerManager = getSystemService(POWER_SERVICE) as? PowerManager
-        panelOverlayHidden = false
         lastAudioPlaying = null
         main.postDelayed(audioTick, AUDIO_POLL_MS)
+        registerBatteryWatcher()
+    }
+
+    /** 注册电池广播并延迟发一次基线（等 JS 监听就绪；前端首次采样不报插/拔，只低电量提醒一次） */
+    private fun registerBatteryWatcher() {
+        if (batteryReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                intent?.let { emitPowerState(it) }
+            }
+        }
+        batteryReceiver = receiver
+        try {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_POWER_CONNECTED)
+                addAction(Intent.ACTION_POWER_DISCONNECTED)
+                addAction(Intent.ACTION_BATTERY_CHANGED)
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                registerReceiver(receiver, filter)
+            }
+        } catch (_: Exception) {
+            batteryReceiver = null
+            return
+        }
+        main.postDelayed({
+            // 粘性广播取当前电量作基线；与注册时回调重复也无妨，前端去重跃迁
+            try {
+                registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                    ?.let { emitPowerState(it) }
+            } catch (_: Exception) {
+            }
+        }, 3000L)
+    }
+
+    private fun emitPowerState(intent: Intent) {
+        if (!::web.isInitialized) return
+        // 插拔广播不带电量 extras，回查粘性电量广播补 pct，ac 以本次动作为准
+        val batt = if (intent.action == Intent.ACTION_BATTERY_CHANGED) intent else try {
+            registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        } catch (_: Exception) {
+            null
+        }
+        val level = batt?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = batt?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val plugged = batt?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        val status = batt?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val present = level >= 0 && scale > 0
+        val ac = when (intent.action) {
+            Intent.ACTION_POWER_CONNECTED -> true
+            Intent.ACTION_POWER_DISCONNECTED -> false
+            else -> plugged != 0
+        }
+        val payload = JSONObject()
+            .put("present", present)
+            .put("ac", ac)
+            .put("charging", status == BatteryManager.BATTERY_STATUS_CHARGING)
+            .put("pct", if (present) level * 100.0 / scale else JSONObject.NULL)
+            .toString()
+        if (payload == lastPowerPayload) return
+        lastPowerPayload = payload
+        PetBridge.emit(web, "power-state", payload)
     }
 
     /** 监听软键盘：键盘弹出时面板上移、桌宠自动让开，不会被输入法压住 */
@@ -338,15 +358,11 @@ class PetOverlayService : Service() {
 
     private fun applyImeState() {
         val dm = resources.displayMetrics
-        if (fullscreenPanel) {
-            // 面板是全屏窗口，键盘弹出时把窗口底部收上去（高度在 applyGeometryOnMain 里按 imePx 算）
-            applyParamsNow()
-            return
-        }
-        // 桌宠模式下：人物被键盘盖住时先收起来，键盘收起再放出来
+        // 人物被键盘盖住时先收起来，键盘收起再放出来
         val covered = imePx > 0 && (params.y + params.height) > dm.heightPixels - imePx
         if (covered && !imeAutoHidden) {
             imeAutoHidden = true
+            clearFeedForHidden() // 键盘盖住人物同隐藏口径：食物窗清场（feed6）
             if (!petHidden) web.visibility = View.GONE
         } else if (!covered && imeAutoHidden) {
             imeAutoHidden = false
@@ -362,22 +378,11 @@ class PetOverlayService : Service() {
                 val pl = intent.getStringExtra("payload") ?: "{}"
                 if (ev.isNotEmpty()) PetBridge.emit(web, ev, pl)
             }
-            ACTION_OPEN_PANEL -> setPanel(true, intent.getStringExtra("page") ?: "look")
             ACTION_SHOW_PET -> {
                 getSharedPreferences("pet", Context.MODE_PRIVATE)
                     .edit().putBoolean("user_closed", false).apply()
                 showPet(true)
                 PetBridge.emit(web, "panel-cmd", "{\"cmd\":\"set-hidden\",\"hidden\":false}")
-            }
-            ACTION_HIDE_PANEL -> ui {
-                // 保持悬浮桌宠在设置页期间可见并可拖动，方便实时预览大小/角色/皮肤/动作效果
-                panelOverlayHidden = false
-                applyOverlayVisibility()
-            }
-            ACTION_SHOW_PANEL -> ui {
-                // 设置页 Activity 关闭时还原悬浮窗
-                panelOverlayHidden = false
-                applyOverlayVisibility()
             }
             ACTION_QUIT -> quit()
         }
@@ -410,10 +415,21 @@ class PetOverlayService : Service() {
     override fun onDestroy() {
         running = false
         main.removeCallbacks(audioTick)
+        batteryReceiver?.let {
+            try {
+                unregisterReceiver(it)
+            } catch (_: Exception) {
+            }
+        }
+        batteryReceiver = null
+        lastPowerPayload = null
         super.onDestroy()
         // onCreate 可能在创建 WebView / startForeground 阶段就失败（部分机型
         // WebView 被禁用/无悬浮窗权限），此时 web、wm 仍是未初始化的 lateinit，
         // 直接访问会抛 UninitializedPropertyAccessException，把"启动失败"变成闪退
+        feedGen++
+        if (::wm.isInitialized) clearFeedWindowsOnMain()
+        feedBitmaps.clear()
         if (::web.isInitialized) {
             if (::root.isInitialized) {
                 try {
@@ -443,6 +459,17 @@ class PetOverlayService : Service() {
         // 这里先按当前参数重新 apply 一次，随后前端会用新视口尺寸重新下发矩形。
         ui {
             applyParamsNow()
+            // 食物小窗按归一化落点随新屏幕尺寸重排（拖动中的不抢，判定中心前端低频补发）
+            val dm = resources.displayMetrics
+            for (w in feedWindows.values.toList()) {
+                if (w.dragging) continue
+                w.targetCx = w.item.normX * dm.widthPixels
+                w.targetCy = w.item.normY * dm.heightPixels
+                w.flightDone = true
+                w.place(w.targetCx, w.targetCy, w.item.sizeDp * density())
+                try { wm.updateViewLayout(w.view, w.params) } catch (_: Exception) {}
+            }
+            updateFeedHint()
             // 悬浮窗尺寸不随屏幕旋转变化，WebView 不会收到 resize，
             // 显式通知前端重新夹取坐标，避免旋转后人物卡在屏幕外
             try {
@@ -456,9 +483,6 @@ class PetOverlayService : Service() {
         }
     }
 
-    /** 原生像素级 TouchableRegion 是否可用；false 时前端改用紧缩窗口兜底防挡点击 */
-    fun isTouchRegionActive(): Boolean = touchRegionApi
-
     /** 前端命中掩膜（w×h 网格，字节值 0/1）→ 窗口可触摸区域；窗口本身尺寸位置不变 */
     fun setHitMask(w: Int, h: Int, cells: String) {
         if (w <= 0 || h <= 0 || cells.length < w * h) return
@@ -468,13 +492,8 @@ class PetOverlayService : Service() {
             hitMaskW = w
             hitMaskH = h
             hitMaskCells = bytes
-            if (!running || fullscreenPanel) return@synchronized null
-            val d = resources.displayMetrics.density.let { if (it > 0f) it else 1f }
-            val cwDp = if (canvasW > 0) canvasW else 1
-            val chDp = if (canvasH > 0) canvasH else 1
-            val cW = if (cropW > 0) cropW else cwDp
-            val cH = if (cropH > 0) cropH else chDp
-            Pair(intArrayOf(cwDp, chDp, cW, cH, cropX, cropY), d)
+            if (!running) return@synchronized null
+            Pair(currentTouchDims(), density())
         }
         val built = if (reg != null) buildTouchRegion(bytes, w, h, reg.first, reg.second) else null
         synchronized(this) {
@@ -488,6 +507,13 @@ class PetOverlayService : Service() {
             }
         }
     }
+
+    private fun density(): Float =
+        resources.displayMetrics.density.let { if (it > 0f) it else 1f }
+
+    /** 触摸区换算尺寸：画布/裁切恒 >0（初值与 setWindowRect/setCropRect 钳制保证），无 fallback */
+    private fun currentTouchDims(): IntArray =
+        intArrayOf(canvasW, canvasH, cropW, cropH, cropX, cropY)
 
     private fun buildTouchRegion(
         cells: ByteArray, w: Int, h: Int, dims: IntArray, d: Float
@@ -528,16 +554,11 @@ class PetOverlayService : Service() {
         val cells = hitMaskCells
         val w = hitMaskW
         val h = hitMaskH
-        if (cells == null || w <= 0 || h <= 0 || fullscreenPanel) {
+        if (cells == null || w <= 0 || h <= 0) {
             touchRegion = null
             return
         }
-        val d = resources.displayMetrics.density.let { if (it > 0f) it else 1f }
-        val cwDp = if (canvasW > 0) canvasW else 1
-        val chDp = if (canvasH > 0) canvasH else 1
-        val cW = if (cropW > 0) cropW else cwDp
-        val cH = if (cropH > 0) cropH else chDp
-        touchRegion = buildTouchRegion(cells, w, h, intArrayOf(cwDp, chDp, cW, cH, cropX, cropY), d)
+        touchRegion = buildTouchRegion(cells, w, h, currentTouchDims(), density())
     }
 
     /** 反射注册隐藏 API OnComputeInternalInsetsListener：把窗口可触摸区域收缩为人物像素范围，
@@ -568,7 +589,7 @@ class PetOverlayService : Service() {
         }
     }
 
-    private fun installTouchRegionListener() {
+    private fun installTouchRegionListener(): Boolean {
         exemptHiddenApi()
         try {
             val vtoCls = Class.forName("android.view.ViewTreeObserver")
@@ -590,7 +611,7 @@ class PetOverlayService : Service() {
                     try {
                         val info = args[0]
                         val reg = touchRegion
-                        if (!fullscreenPanel && reg != null && !reg.isEmpty) {
+                        if (reg != null && !reg.isEmpty) {
                             (regionField.get(info) as? Region)?.set(reg)
                             setInsetsM.invoke(info, 3) // TOUCHABLE_INSETS_REGION
                         } else {
@@ -605,10 +626,485 @@ class PetOverlayService : Service() {
                 listenerCls.classLoader, arrayOf(listenerCls), listener)
             addM.invoke(root.viewTreeObserver, proxy)
             touchRegionApi = true
+            return true
         } catch (_: Throwable) {
             // 部分系统/机型屏蔽隐藏 API：退回整窗可触摸（不影响其他功能）
             touchRegionApi = false
+            return false
         }
+    }
+
+    // ---------- 喂食散落（feed5）：每件食物一个独立小悬浮窗，窗口即食物大小 ----------
+    // 食物外没有窗口、天然穿透到下层应用/桌宠，不依赖隐藏 API TouchableRegion
+    // （feed4 全屏食物层靠它穿透，实机 touchRegionApi 不可用仍回退画布内散落，已删除）。
+    // 桌宠自身透明区穿透仍走上面的命中掩膜，不受影响。
+    private class FeedItem(
+        val id: Int, var kind: String,
+        var normX: Float, var normY: Float, // 屏幕归一化中心（落点，拖动后更新）
+        var sizeDp: Float
+    )
+    private class FeedSpec(val item: FeedItem, val ageMs: Long)
+
+    private inner class FeedWindow(val item: FeedItem) {
+        lateinit var view: FeedItemView
+        lateinit var params: WindowManager.LayoutParams
+        var targetCx = 0f // 落点中心 px
+        var targetCy = 0f
+        var startCx = 0f // 喷出起点（身体中心）px
+        var startCy = 0f
+        var bornMs = 0L
+        var flightDone = true
+        var dragging = false
+        fun centerX(): Float = params.x + params.width / 2f
+        fun centerY(): Float = params.y + params.height / 2f
+        fun place(cx: Float, cy: Float, sizePx: Float) {
+            val s = maxOf(1, kotlin.math.round(sizePx).toInt())
+            params.width = s
+            params.height = s
+            params.x = kotlin.math.round(cx - s / 2f).toInt()
+            params.y = kotlin.math.round(cy - s / 2f).toInt()
+        }
+    }
+
+    private val feedWindows = LinkedHashMap<Int, FeedWindow>()
+    private val feedBitmaps = ConcurrentHashMap<String, Bitmap>()
+    private var feedPetX = 0f // dp
+    private var feedPetY = 0f
+    private var feedPetR = 0f
+    private var feedHintText = ""
+    private var feedHintView: TextView? = null
+    private var feedHintParams: WindowManager.LayoutParams? = null
+    private var draggingFeed: FeedWindow? = null
+    @Volatile private var feedGen = 0
+    // 极端个数分批建窗（feed6）：>FEED_SYNC_MAX 件时每帧建一批，gen 变化即中止，
+    // 超时/隐藏/关开关的清场能打断建窗，主线程不冻结不 ANR；个数上限仍用户自设不钳
+    private val feedBuildQueue = ArrayDeque<FeedSpec>()
+    private var feedBuildGen = -1
+    private var feedBuildTotal = 0
+
+    private fun feedOverlayParams(w: Int, h: Int, touchable: Boolean = true) =
+        WindowManager.LayoutParams(
+            w, h,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                (if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE),
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+
+    private fun overPet(w: FeedWindow): Boolean {
+        if (feedPetR <= 0f) return false
+        val d = density()
+        return kotlin.math.hypot(w.centerX() - feedPetX * d, w.centerY() - feedPetY * d) <= feedPetR * d
+    }
+
+    private inner class FeedItemView(private val win: FeedWindow) : View(this@PetOverlayService) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private var downRawX = 0f
+        private var downRawY = 0f
+        private var downWinX = 0
+        private var downWinY = 0
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val bmp = feedBitmaps[win.item.kind]
+            if (bmp != null) {
+                canvas.drawBitmap(bmp, null, RectF(0f, 0f, width.toFloat(), height.toFloat()), paint)
+            } else {
+                paint.color = 0xFFF2A541.toInt()
+                canvas.drawCircle(width / 2f, height / 2f, minOf(width, height) / 2f, paint)
+            }
+        }
+
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    // 抓住即停喷出动画并恢复食物原大小，拖动直接移动本窗口
+                    win.dragging = true
+                    win.flightDone = true
+                    draggingFeed = win
+                    win.place(win.centerX(), win.centerY(), win.item.sizeDp * density())
+                    try { wm.updateViewLayout(this, win.params) } catch (_: Exception) {}
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    downWinX = win.params.x
+                    downWinY = win.params.y
+                    updateFeedHint()
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!win.dragging) return false
+                    val dm = resources.displayMetrics
+                    val halfW = win.params.width / 2f
+                    val halfH = win.params.height / 2f
+                    win.params.x = kotlin.math.round(downWinX + ev.rawX - downRawX).toInt()
+                        .coerceIn(
+                            kotlin.math.round(0.02f * dm.widthPixels - halfW).toInt(),
+                            kotlin.math.round(0.98f * dm.widthPixels - halfW).toInt()
+                        )
+                    win.params.y = kotlin.math.round(downWinY + ev.rawY - downRawY).toInt()
+                        .coerceIn(
+                            kotlin.math.round(0.02f * dm.heightPixels - halfH).toInt(),
+                            kotlin.math.round(0.98f * dm.heightPixels - halfH).toInt()
+                        )
+                    try { wm.updateViewLayout(this, win.params) } catch (_: Exception) {}
+                    if (dm.widthPixels > 0) win.item.normX = win.centerX() / dm.widthPixels
+                    if (dm.heightPixels > 0) win.item.normY = win.centerY() / dm.heightPixels
+                    win.targetCx = win.centerX()
+                    win.targetCy = win.centerY()
+                    updateFeedHint()
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val wasDragging = win.dragging
+                    win.dragging = false
+                    if (draggingFeed === win) {
+                        draggingFeed = null
+                        hideFeedHint()
+                    }
+                    if (wasDragging && ev.actionMasked == MotionEvent.ACTION_UP && overPet(win)) {
+                        // 喂到身体：先本地移除防重复触发，再回调前端结算计数/台词/清场
+                        removeFeedWindow(win)
+                        try {
+                            web.evaluateJavascript(
+                                "window.__petFeedDrop && window.__petFeedDrop(${win.item.id})", null)
+                        } catch (_: Exception) {}
+                    }
+                    // 没喂到：窗口停在松手处、其余不动，只有喂完/超时/关开关才清场
+                    if (draggingFeed != null) updateFeedHint()
+                    return wasDragging
+                }
+            }
+            return super.onTouchEvent(ev)
+        }
+    }
+
+    /** 喷出动画：食物窗从身体中心飞到落点 0.45 秒 ease-out，与桌面/画布版同口径 */
+    private val feedFlightTick = object : Runnable {
+        override fun run() {
+            if (!running) return
+            val nowMs = System.currentTimeMillis()
+            var animating = false
+            for (w in feedWindows.values.toList()) {
+                if (w.flightDone || w.dragging) continue
+                val k = ((nowMs - w.bornMs) / 450f).coerceIn(0f, 1f)
+                val e = 1 - (1 - k) * (1 - k)
+                w.place(
+                    w.startCx + (w.targetCx - w.startCx) * e,
+                    w.startCy + (w.targetCy - w.startCy) * e,
+                    w.item.sizeDp * density() * (0.5f + 0.5f * e)
+                )
+                try { wm.updateViewLayout(w.view, w.params) } catch (_: Exception) {}
+                if (k >= 1f) w.flightDone = true else animating = true
+            }
+            if (animating) main.postDelayed(this, 16L)
+        }
+    }
+
+    /** 「爸爸喂我」提示小窗：只在拖着食物到身上时显示，本身不吃触摸 */
+    private fun updateFeedHint() {
+        val w = draggingFeed
+        if (w == null || feedHintText.isEmpty() || !overPet(w)) {
+            hideFeedHint()
+            return
+        }
+        val d = density()
+        val dm = resources.displayMetrics
+        val view = feedHintView ?: TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setPadding(
+                kotlin.math.round(14 * d).toInt(), kotlin.math.round(7 * d).toInt(),
+                kotlin.math.round(14 * d).toInt(), kotlin.math.round(7 * d).toInt()
+            )
+            background = GradientDrawable().apply {
+                cornerRadius = 999f
+                setColor(0xE63A2C22.toInt())
+            }
+        }.also { feedHintView = it }
+        if (view.text.toString() != feedHintText) view.text = feedHintText
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val hw = maxOf(1, view.measuredWidth)
+        val hh = maxOf(1, view.measuredHeight)
+        val margin = kotlin.math.round(4 * d).toInt()
+        val params = feedHintParams ?: feedOverlayParams(hw, hh, touchable = false)
+            .also { feedHintParams = it }
+        params.width = hw
+        params.height = hh
+        params.x = kotlin.math.round(feedPetX * d - hw / 2f).toInt()
+            .coerceIn(margin, maxOf(margin, dm.widthPixels - hw - margin))
+        params.y = kotlin.math.round(feedPetY * d - feedPetR * d - hh - 8 * d).toInt()
+            .coerceAtLeast(margin)
+        try {
+            if (view.parent == null) wm.addView(view, params) else wm.updateViewLayout(view, params)
+        } catch (e: Exception) {
+            Log.w("DaZhuangFeed", "hint window failed: ${e.message}")
+            hideFeedHint()
+        }
+    }
+
+    private fun hideFeedHint() {
+        val view = feedHintView ?: return
+        if (view.parent != null) {
+            try { wm.removeView(view) } catch (_: Exception) {}
+        }
+    }
+
+    private fun removeFeedWindow(w: FeedWindow) {
+        feedWindows.remove(w.item.id)
+        if (draggingFeed === w) {
+            draggingFeed = null
+            hideFeedHint()
+        }
+        try { wm.removeView(w.view) } catch (_: Exception) {}
+    }
+
+    private fun clearFeedWindowsOnMain() {
+        main.removeCallbacks(feedFlightTick)
+        main.removeCallbacks(feedBuildTick)
+        feedBuildQueue.clear()
+        for (w in feedWindows.values.toList()) {
+            try { wm.removeView(w.view) } catch (_: Exception) {}
+        }
+        feedWindows.clear()
+        draggingFeed = null
+        hideFeedHint()
+    }
+
+    /** 隐藏/键盘收起时清食物窗并同步前端中止本局（feed6）：不结算不计数，
+     *  恢复不续局，间隔从中止重计（口径在 feed_logic）。主线程调用。 */
+    private fun clearFeedForHidden() {
+        if (feedWindows.isEmpty() && feedBuildQueue.isEmpty()) return
+        feedGen++
+        clearFeedWindowsOnMain()
+        notifyFeedAbort()
+    }
+
+    private fun notifyFeedAbort() {
+        if (!::web.isInitialized) return
+        try {
+            web.evaluateJavascript("window.__petFeedAbort && window.__petFeedAbort()", null)
+        } catch (_: Exception) {}
+    }
+
+    private fun feedFail(reason: String): Boolean {
+        lastFeedError = reason
+        Log.w("DaZhuangFeed", "feedScreenShow unavailable: $reason")
+        return false
+    }
+
+    /** 前端下发一局食物（JSON）：每件食物建/更新独立小窗。
+     *  仅服务未运行/无悬浮窗权限/数据无效/建窗失败等确不可用时返回 false，前端退回画布；
+     *  原因记 lastFeedError + 日志。不再因 TouchableRegion 隐藏 API 不可用回退。 */
+    fun feedScreenShow(json: String): Boolean {
+        if (!running) return feedFail("not-running")
+        if (!Settings.canDrawOverlays(this)) return feedFail("no-overlay-permission")
+        val obj = try { JSONObject(json) } catch (e: Exception) {
+            return feedFail("bad-json: ${e.message}")
+        }
+        val arr = obj.optJSONArray("items") ?: return feedFail("no-items")
+        if (arr.length() == 0) {
+            feedScreenClear()
+            lastFeedError = null
+            return true
+        }
+        val pet = obj.optJSONObject("pet")
+        val petX = pet?.optDouble("x", 0.0)?.toFloat() ?: feedPetX
+        val petY = pet?.optDouble("y", 0.0)?.toFloat() ?: feedPetY
+        val petR = pet?.optDouble("r", 0.0)?.toFloat() ?: feedPetR
+        val hint = obj.optString("hint", "")
+        val images = obj.optJSONObject("images")
+        if (images != null) {
+            val keys = images.keys()
+            while (keys.hasNext()) {
+                val kind = keys.next()
+                val b64 = images.optString(kind, "").substringAfter("base64,", "")
+                if (b64.isEmpty()) continue
+                try {
+                    val bytes = Base64.decode(b64, Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        ?.let { feedBitmaps[kind] = it }
+                } catch (_: Exception) {}
+            }
+        }
+        val specs = ArrayList<FeedSpec>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            specs.add(
+                FeedSpec(
+                    FeedItem(
+                        o.optInt("id", i), o.optString("kind", ""),
+                        o.optDouble("x", 0.5).toFloat().coerceIn(0.02f, 0.98f),
+                        o.optDouble("y", 0.5).toFloat().coerceIn(0.02f, 0.98f),
+                        o.optDouble("size", 64.0).toFloat().coerceIn(40f, 96f)
+                    ),
+                    // age 是食物已存在秒数（前端 performance 时钟），换算毫秒做喷出动画
+                    (o.optDouble("age", 1.0) * 1000).toLong().coerceIn(0, 450)
+                )
+            )
+        }
+        if (specs.isEmpty()) return feedFail("no-items")
+        val gen = ++feedGen
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return applyFeedShowOnMain(specs, petX, petY, petR, hint, gen)
+        }
+        // 桥线程同步等主线程建窗结果：建不成如实返回 false 让前端退回画布，
+        // 不像 feed4 异步 addView 失败也报成功、食物凭空消失。超时则作废本次并清窗防双份。
+        var ok = false
+        val latch = CountDownLatch(1)
+        main.post {
+            try {
+                ok = if (gen == feedGen && running) {
+                    applyFeedShowOnMain(specs, petX, petY, petR, hint, gen)
+                } else {
+                    feedFail("superseded")
+                }
+            } finally {
+                latch.countDown()
+            }
+        }
+        if (!latch.await(1000L, TimeUnit.MILLISECONDS)) {
+            feedGen++
+            main.post { clearFeedWindowsOnMain() }
+            return feedFail("show-timeout")
+        }
+        return ok
+    }
+
+    /** 单件食物建/更新窗：已存在的 id 保位置（拖过的不被重发打回原点），新 id 喷出。 */
+    private fun applyFeedSpec(spec: FeedSpec, dm: android.util.DisplayMetrics, d: Float, nowMs: Long) {
+        val existing = feedWindows[spec.item.id]
+        if (existing != null) {
+            existing.item.kind = spec.item.kind
+            existing.item.sizeDp = spec.item.sizeDp
+            if (existing.flightDone || existing.dragging) {
+                existing.targetCx = existing.centerX()
+                existing.targetCy = existing.centerY()
+                existing.place(existing.centerX(), existing.centerY(), existing.item.sizeDp * d)
+                wm.updateViewLayout(existing.view, existing.params)
+            }
+            existing.view.invalidate()
+        } else {
+            val w = FeedWindow(spec.item)
+            w.targetCx = spec.item.normX * dm.widthPixels
+            w.targetCy = spec.item.normY * dm.heightPixels
+            w.startCx = feedPetX * d
+            w.startCy = feedPetY * d
+            w.bornMs = nowMs - spec.ageMs
+            w.flightDone = spec.ageMs >= 450L
+            w.view = FeedItemView(w)
+            w.params = feedOverlayParams(1, 1)
+            val k = (spec.ageMs / 450f).coerceIn(0f, 1f)
+            val e = 1 - (1 - k) * (1 - k)
+            w.place(
+                w.startCx + (w.targetCx - w.startCx) * e,
+                w.startCy + (w.targetCy - w.startCy) * e,
+                w.item.sizeDp * d * (0.5f + 0.5f * e)
+            )
+            wm.addView(w.view, w.params)
+            feedWindows[w.item.id] = w
+        }
+    }
+
+    private fun finishFeedShow() {
+        lastFeedError = null
+        if (feedWindows.values.any { !it.flightDone && !it.dragging }) {
+            main.removeCallbacks(feedFlightTick)
+            main.post(feedFlightTick)
+        }
+        updateFeedHint()
+    }
+
+    /** 极端个数分批建窗（feed6）：每帧一批、批间查 gen，超时/隐藏/关开关清场
+     *  （feedGen++）即中止剩余建窗；建窗失败整局清掉并通知前端中止，不双份。 */
+    private val feedBuildTick = object : Runnable {
+        override fun run() {
+            if (feedBuildGen != feedGen || !running) {
+                feedBuildQueue.clear()
+                return
+            }
+            val dm = resources.displayMetrics
+            val d = density()
+            val nowMs = System.currentTimeMillis()
+            var n = 0
+            try {
+                while (feedBuildQueue.isNotEmpty() && n < FEED_BUILD_BATCH) {
+                    if (feedBuildGen != feedGen) { feedBuildQueue.clear(); return }
+                    applyFeedSpec(feedBuildQueue.removeFirst(), dm, d, nowMs)
+                    n++
+                }
+            } catch (e: Exception) {
+                feedBuildQueue.clear()
+                clearFeedWindowsOnMain()
+                feedFail("addView: ${e.javaClass.simpleName}: ${e.message}")
+                notifyFeedAbort()
+                return
+            }
+            if (feedBuildQueue.isNotEmpty()) {
+                Log.i("DaZhuangFeed", "feed build ${feedBuildTotal - feedBuildQueue.size}/$feedBuildTotal")
+                main.postDelayed(this, 16L)
+            } else {
+                Log.i("DaZhuangFeed", "feed build done $feedBuildTotal")
+                finishFeedShow()
+            }
+        }
+    }
+
+    /** 主线程建/更新食物窗：不在名单里的移除（已喂掉的）。常规个数同步建完、
+     *  失败返回 false 前端退回画布；极端个数（>FEED_SYNC_MAX）分批异步建、
+     *  先返回 true 受理，失败清场+通知前端中止本局（不退画布防 1000 件挤盒内）。 */
+    private fun applyFeedShowOnMain(
+        specs: List<FeedSpec>, petX: Float, petY: Float, petR: Float, hint: String, gen: Int
+    ): Boolean {
+        feedPetX = petX
+        feedPetY = petY
+        feedPetR = petR
+        feedHintText = hint
+        val dm = resources.displayMetrics
+        val d = density()
+        val keepIds = specs.mapTo(HashSet()) { it.item.id }
+        for (w in feedWindows.values.toList()) {
+            if (w.item.id !in keepIds) removeFeedWindow(w)
+        }
+        main.removeCallbacks(feedBuildTick)
+        feedBuildQueue.clear()
+        if (specs.size > FEED_SYNC_MAX) {
+            feedBuildGen = gen
+            feedBuildTotal = specs.size
+            feedBuildQueue.addAll(specs)
+            lastFeedError = null
+            feedBuildTick.run() // 首批立即建，其余每帧一批
+            return true
+        }
+        val nowMs = System.currentTimeMillis()
+        try {
+            for (spec in specs) applyFeedSpec(spec, dm, d, nowMs)
+        } catch (e: Exception) {
+            clearFeedWindowsOnMain()
+            return feedFail("addView: ${e.javaClass.simpleName}: ${e.message}")
+        }
+        finishFeedShow()
+        return true
+    }
+
+    /** 桌宠移动/旋转后更新喂食判定中心（dp，低频）；拖动中提示跟随 */
+    fun feedScreenPet(x: Int, y: Int, r: Int) {
+        feedPetX = x.toFloat()
+        feedPetY = y.toFloat()
+        feedPetR = r.toFloat()
+        if (draggingFeed != null) main.post { updateFeedHint() }
+    }
+
+    /** 清场：移除全部食物窗与提示窗，桌宠原悬浮窗全程未动、天然恢复 */
+    fun feedScreenClear() {
+        feedGen++
+        ui { clearFeedWindowsOnMain() }
     }
 
     /** 前端下发静态裁切矩形（相对画布左上角，逻辑 dp）：窗口收缩到该区域，透明留白不挡点击。
@@ -643,12 +1139,10 @@ class PetOverlayService : Service() {
         // 桥线程只更新几何字段并排一个 main post（scheduleLayoutUpdate），不再 ui{} 叠一层
         synchronized(this) {
             if (!running) return
-            // 面板打开期间前端算出来的仍是桌宠画布尺寸，先记下来，等面板关闭时按它还原
             canvasX = x
             canvasY = y
             canvasW = w
             canvasH = h
-            if (fullscreenPanel) return
             rebuildTouchRegionLocked()
             scheduleLayoutUpdate()
         }
@@ -660,45 +1154,6 @@ class PetOverlayService : Service() {
             petHidden = !show
             if (show) imeAutoHidden = false
             applyOverlayVisibility()
-        }
-    }
-
-    fun setPanel(open: Boolean, page: String) {
-        ui {
-            if (!running) return@ui
-            if (open == fullscreenPanel) {
-                // 状态没变化时只把页面发过去，避免重复改窗口尺寸
-                if (open) PetBridge.emit(web, "panel-open", "{\"page\":\"$page\"}")
-                return@ui
-            }
-            fullscreenPanel = open
-            panelOverlayHidden = false
-            if (open) {
-                // 面板需要可触摸、可聚焦（输入框、滚动），去掉 NOT_FOCUSABLE / NOT_TOUCH_MODAL；
-                // 同时去掉 LAYOUT_NO_LIMITS，让整页落在状态栏以下，标题栏不会被状态栏压住
-                params.flags = 0
-            } else {
-                // 关键修复：面板关闭必须还原成桌宠尺寸和常规标志，
-                // 否则整屏的不可见窗口会把所有触摸事件吃掉，导致无法滑动、无法切换应用
-                params.flags = petWindowFlags()
-            }
-            try {
-                applyGeometryOnMain()
-                applyOverlayVisibility()
-                web.requestApplyInsets()
-                applyImeState()
-                // 面板期间 touchRegion 被置空（整窗可触摸），关闭后立刻重建并
-                // 触发 insets 重算，否则要等下一次掩膜变化边缘才恢复穿透
-                if (!open) {
-                    synchronized(this@PetOverlayService) { rebuildTouchRegionLocked() }
-                    if (touchRegionApi && ::root.isInitialized) root.requestLayout()
-                }
-            } catch (e: Exception) {
-                // 忽略
-            }
-            val event = if (open) "panel-open" else "panel-close"
-            val payload = if (open) "{\"page\":\"$page\"}" else "{}"
-            PetBridge.emit(web, event, payload)
         }
     }
 
@@ -735,14 +1190,22 @@ class PetOverlayService : Service() {
     companion object {
         const val ACTION_RELOAD = "com.dazhuang.pet.RELOAD"
         const val ACTION_BROADCAST = "com.dazhuang.pet.BROADCAST"
-        const val ACTION_OPEN_PANEL = "com.dazhuang.pet.OPEN_PANEL"
         const val ACTION_SHOW_PET = "com.dazhuang.pet.SHOW_PET"
         const val ACTION_QUIT = "com.dazhuang.pet.QUIT"
 
         const val AUDIO_POLL_MS = 500L
 
+        // 喂食建窗（feed6）：常规个数同步建、极端个数分批异步建防主线程冻结/ANR
+        const val FEED_SYNC_MAX = 64
+        const val FEED_BUILD_BATCH = 24
+
         @Volatile
         var running = false
+            private set
+
+        /** feedScreenShow 最近一次不可用原因（成功清 null），供诊断回退画布的原因 */
+        @Volatile
+        var lastFeedError: String? = null
             private set
 
         @Volatile private var rawTouchX = Float.NaN
@@ -759,28 +1222,6 @@ class PetOverlayService : Service() {
             if (!x.isNaN() && !x.isInfinite()) o.put("x", x.toDouble())
             if (!y.isNaN() && !y.isInfinite()) o.put("y", y.toDouble())
             return o.toString()
-        }
-
-        /** 设置页（PanelActivity）打开时 Service 暂时把悬浮窗收起来，避免两层叠在一起；
-         *  Activity 关闭时再还原 */
-        fun onPanelOpen(open: Boolean) {
-            if (!running) return
-            try {
-                val ctx = appContext ?: return
-                ctx.startService(Intent(ctx, PetOverlayService::class.java)
-                    .setAction(if (open) ACTION_HIDE_PANEL else ACTION_SHOW_PANEL))
-            } catch (_: Exception) {}
-        }
-
-        // 上面两个 action：隐藏/还原悬浮窗（但不改 window 尺寸，只是设 NOT_TOUCHABLE + GONE/VISIBLE）
-        const val ACTION_HIDE_PANEL = "com.dazhuang.pet.HIDE_PANEL"
-        const val ACTION_SHOW_PANEL = "com.dazhuang.pet.SHOW_PANEL"
-
-        @Volatile
-        private var appContext: android.content.Context? = null
-
-        fun captureContext(ctx: android.content.Context) {
-            appContext = ctx.applicationContext
         }
 
         fun requestReload(ctx: Context) {
@@ -802,9 +1243,5 @@ class PetOverlayService : Service() {
             } catch (_: Exception) {}
         }
 
-        fun requestOpenPanel(ctx: Context, page: String) {
-            // 已改走独立 Activity：这里也直接启动 Activity，不再绕 Service 改窗口尺寸
-            PanelActivity.launch(ctx, page)
-        }
     }
 }

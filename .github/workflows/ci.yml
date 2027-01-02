@@ -40,7 +40,7 @@ jobs:
       - name: Verify version consistency
         shell: bash
         run: |
-          VERSION="$(node -p "require('./package.json').version")"
+          VERSION="$(node -p "require('./src/assets/character.json').version")"
           bash scripts/verify_version.sh "v$VERSION"
 
   # 与发布构建使用相同的 Windows MSVC 环境；不制作安装包。

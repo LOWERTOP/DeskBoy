@@ -35,12 +35,12 @@ export const MICRO_MODE_LABELS = {
 // 触发方式：常开或某状态/事件期间才显示。事件类由引擎 noteFxEvent 记截止时刻，
 // 状态类（拖拽/提醒/犯困/听歌/打字）由 pet 主循环同步到 engine.fxState。
 export const FX_TRIGGERS = ['always', 'pet', 'poke', 'press', 'warn', 'cry', 'body',
-  'click', 'land', 'drag', 'remind', 'doze', 'music', 'typing'];
+  'click', 'land', 'drag', 'remind', 'doze', 'music', 'typing', 'shot', 'power', 'unplug', 'lowbatt', 'findme', 'feed', 'feedwin', 'feedlose', 'catch', 'grab', 'throw', 'hover'];
 export const FX_TRIGGER_LABELS = {
   always: '常开（一直显示）', pet: '摸头时', poke: '戳头时', press: '按压时',
   warn: '连戳警告时', cry: '哭时', body: '戳身体时', click: '点击时',
   land: '落地时', drag: '拖拽时', remind: '提醒时', doze: '犯困时',
-  music: '听歌时', typing: '打字时',
+  music: '听歌时', typing: '打字时', shot: '截图时', power: '接通电源时', unplug: '拔掉电源时', lowbatt: '电量低时', findme: '双击Ctrl找我时', feed: '喂食喷洒时', feedwin: '喂食成功时', feedlose: '喂食超时时', catch: '拖图接住时', grab: '抓起时', throw: '抛飞时', hover: '悬停时',
 };
 // 新建选区默认触发（老包无 trigger 字段不走这里，按 legacy 现行为，见 fxRegionActive）
 export const FX_DEFAULT_TRIGGER = {
@@ -58,6 +58,147 @@ export function resolveFxTrigger(reg) {
   if (reg && isFxTrigger(reg.trigger)) return reg.trigger;
   if (reg && reg.alwaysOn === true) return 'always';
   return defaultFxTrigger(reg && reg.mode);
+}
+
+/**
+ * 默认流泪（fix3）：旧路径是 interact 硬编码泪珠粒子，角色助手里选不中、改不了。
+ * 现把默认流泪做成一个虚拟「泪珠」选区（触发=哭时）：助手特效页能选中改位置/
+ * 触发/开关，编辑保存后实化进 regions 随包导出导入；未编辑时运行时仍走旧粒子，
+ * 老包默认行为不变。用户为连戳警告/哭配置了任意自定义特效（或已有泪珠选区，
+ * 含关掉的）时，默认流泪粒子不再叠加——自定义覆盖默认，关掉即真关。
+ * 虚拟选区只出现在勾选「连戳哭泣」(cry binding) 的动作上（kaiwen 纠正）：
+ * 其他动作不出现、不实化进包；fix3 已实化到非 cry 动作且从未编辑的默认泪珠
+ * （带 defaultFx 标记且数值全为默认）按未编辑默认清理，真编辑过（改位置/触发/
+ * 开关/幅值等）或无标记的泪珠是用户真配置，保留不动。
+ */
+export function defaultTearsRegion() {
+  return {
+    enabled: true, mode: 'tears', trigger: 'cry',
+    amp: 6, period: 1.6, angle: 0, box: [0.28, 0.06, 0.72, 0.38], defaultFx: true,
+  };
+}
+/** 是否为实化后从未编辑的默认泪珠：有 defaultFx 标记且每项数值仍为默认。 */
+export function isUneditedDefaultTearsRegion(reg) {
+  if (!reg || reg.defaultFx !== true || reg.mode !== 'tears') return false;
+  const d = defaultTearsRegion();
+  return reg.enabled !== false && reg.alwaysOn !== true
+    && resolveFxTrigger(reg) === 'cry'
+    && Number(reg.amp) === d.amp && Number(reg.period) === d.period
+    && Number(reg.angle || 0) === 0
+    && Array.isArray(reg.box) && reg.box.length >= 4
+    && d.box.every((v, i) => Number(reg.box[i]) === v);
+}
+/**
+ * 该动作的选区是否已接管默认流泪（自定义覆盖默认）。
+ * cryBound 指该动作是否勾选连戳哭泣：非 cry 动作上未编辑的默认实化泪珠
+ * 不算接管（fix3 误实化残留），其余 warn/cry 自定义与真泪珠（含关掉的）照常算。
+ */
+export function defaultTearParticlesSuppressed(regions, cryBound = false) {
+  if (!Array.isArray(regions)) return false;
+  return regions.some(r => r && isMicroOverlayFxMode(r.mode)
+    && (cryBound || !isUneditedDefaultTearsRegion(r))
+    && (r.mode === 'tears' || resolveFxTrigger(r) === 'warn' || resolveFxTrigger(r) === 'cry'));
+}
+/**
+ * 助手选区列表：仅 cry 绑定动作在无自定义 warn/cry 特效时末尾补虚拟默认
+ * 泪珠选区供选中编辑；非 cry 动作不补，并剔除已实化未编辑的默认泪珠，
+ * 使其下次保存/导出不再进包（真编辑过的保留）。
+ */
+export function withDefaultTearsRegion(regions, cryBound = false) {
+  const regs = Array.isArray(regions) ? regions : [];
+  if (!cryBound) return regs.filter(r => !isUneditedDefaultTearsRegion(r));
+  if (regs.length >= 16 || defaultTearParticlesSuppressed(regs, true)) return regs;
+  return [...regs, defaultTearsRegion()];
+}
+/**
+ * 顶层 compat 单框残留是否为未编辑默认泪珠（regions 已空/缺失时按单框
+ * 复活的那份）：读入（calibrator）、保存清理（cleanUneditedDefaultTearsCfg）
+ * 共用同一判定，stash32 前两处各写一遍。
+ */
+export function isDefaultTearsCompatCfg(cfg) {
+  return !!(cfg && typeof cfg === 'object'
+    && (Array.isArray(cfg.regions) || cfg.defaultFx === true)
+    && isUneditedDefaultTearsRegion({ ...cfg, defaultFx: true }));
+}
+/** microMotion 配置的原始选区列表（regions 优先，旧包单框 compat 兜底）。 */
+export function rawFxRegions(cfg) {
+  if (!cfg || typeof cfg !== 'object') return [];
+  if (Array.isArray(cfg.regions) && cfg.regions.length) return cfg.regions;
+  return Array.isArray(cfg.box) ? [cfg] : [];
+}
+/**
+ * 运行时可渲染选区：整组关/单框关/非 overlay 模式/坏 box 不渲染；
+ * 非 cry 动作上未编辑的默认实化泪珠不渲染（真编辑过的照常）。
+ */
+export function renderableFxRegions(cfg, cryBound = false) {
+  if (!cfg || cfg.enabled === false) return [];
+  return rawFxRegions(cfg).filter(r => r && r.enabled !== false
+    && isMicroOverlayFxMode(r.mode) && Array.isArray(r.box) && r.box.length >= 4
+    && (cryBound || !isUneditedDefaultTearsRegion(r)));
+}
+/**
+ * 清理一个 microMotion 配置里未编辑的默认实化泪珠（非 cry 动作导出/保存时用，
+ * 含逐帧 list 与顶层 compat 单框残留）；无可清理时原样返回同一对象，
+ * 真编辑过的泪珠与无标记选区一律保留。
+ */
+export function cleanUneditedDefaultTearsCfg(cfg) {
+  if (!cfg || typeof cfg !== 'object') return cfg;
+  let out = cfg;
+  if (Array.isArray(cfg.regions) && cfg.regions.length) {
+    const stripped = cfg.regions.filter(r => !isUneditedDefaultTearsRegion(r));
+    if (stripped.length !== cfg.regions.length) {
+      out = { ...cfg, regions: stripped };
+      if (stripped.length) {
+        const r0 = stripped[0];
+        out.mode = r0.mode;
+        if (Array.isArray(r0.box)) out.box = r0.box.slice();
+        out.angle = Number(r0.angle) || 0;
+        if (Number.isFinite(Number(r0.amp))) out.amp = Number(r0.amp);
+        if (Number.isFinite(Number(r0.period))) out.period = Number(r0.period);
+      } else if (out.mode === 'tears') {
+        delete out.mode; delete out.box; delete out.trigger; delete out.alwaysOn;
+        if (!Array.isArray(out.list)) out.enabled = false;
+      }
+    }
+  } else if (isDefaultTearsCompatCfg(cfg)) {
+    // regions 已空但顶层 compat 字段仍是默认泪珠残留，不清会按单框复活
+    out = { ...cfg };
+    delete out.mode; delete out.box; delete out.trigger; delete out.alwaysOn;
+    if (!Array.isArray(out.list)) out.enabled = false;
+  }
+  if (Array.isArray(cfg.list)) {
+    const cleaned = cfg.list.map(slot => cleanUneditedDefaultTearsCfg(slot));
+    if (cleaned.some((slot, i) => slot !== cfg.list[i])) out = { ...out, list: cleaned };
+  }
+  return out;
+}
+/**
+ * 默认提醒牌（fix6）：remindBoard 绑定动作若没配 board 选区（如小黄人大笑只有
+ * 挠头），助手里看不到牌、运行时提醒切过去也无牌可举、提醒文字丢失。
+ * 与默认泪珠同口径：助手给该动作补虚拟提醒牌选区（触发=提醒时，头顶默认框，
+ * 预览常显例牌可拖调位置，编辑后实化进包）；运行时提醒有文字且动作无任何
+ * board 选区时按同一默认框兜底绘制。用户删牌/清特效写入 noDefaultBoard
+ * 或把牌关掉（enabled:false 的 board 选区仍在）即真关，不再补/兜底。
+ * 手动新增 board 选区的默认触发仍为 always（既有口径，不在此改）。
+ */
+export function defaultBoardRegion() {
+  return {
+    enabled: true, mode: 'board', trigger: 'remind', alwaysOn: false,
+    amp: 6, period: 3, angle: 0, box: [0.16, 0.02, 0.84, 0.24], defaultFx: true,
+  };
+}
+export function withDefaultBoardRegion(regions, remindBound = false, optOut = false) {
+  const regs = Array.isArray(regions) ? regions : [];
+  if (!remindBound || optOut || regs.length >= 16) return regs;
+  if (regs.some(r => r && r.mode === 'board')) return regs;
+  return [...regs, defaultBoardRegion()];
+}
+/** 运行时兜底牌：无 board 选区（含关掉的也算有，不兜底）且未 opt-out/整组关闭时返回默认选区。 */
+export function fallbackBoardRegion(rawRegions, cfg) {
+  if (cfg && (cfg.enabled === false || cfg.noDefaultBoard === true)) return null;
+  const regs = Array.isArray(rawRegions) ? rawRegions : [];
+  if (regs.some(r => r && r.mode === 'board')) return null;
+  return defaultBoardRegion();
 }
 /**
  * 特效选区此刻是否显示。state 为布尔信号表（事件未过期/状态进行中均为 true，
@@ -126,6 +267,15 @@ const NOTE_REL_SPOTS = [
   [0.24, -0.34], [0.44, -0.06], [0.36, 0.34],
 ];
 
+function starSubpath(ctx, cx, cy, s) {
+  const a = 0.34 * s;
+  ctx.moveTo(cx, cy - s); ctx.lineTo(cx + a, cy);
+  ctx.lineTo(cx, cy + s); ctx.lineTo(cx - a, cy);
+  ctx.closePath();
+  ctx.moveTo(cx - s, cy); ctx.lineTo(cx, cy + a);
+  ctx.lineTo(cx + s, cy); ctx.lineTo(cx, cy - a);
+  ctx.closePath();
+}
 function starPath(ctx, cx, cy, s) {
   const a = 0.34 * s;
   ctx.beginPath();
@@ -177,6 +327,23 @@ export function drawBoardTextMarquee(ctx, text, cx, cy, maxW, innerH, now = 0, o
   ctx.restore();
   return true;
 }
+
+// 渐变缓存（stash11）：halo/blush 每帧 createRadialGradient 是分配尖峰，
+// 按 ctx+几何分桶缓存，alpha 改走 globalAlpha（视觉等价）；上限 32 防泄漏。
+const _gradCache = new WeakMap();
+export function cachedRadialGradient(ctx, key, x0, y0, r0, x1, y1, r1, stops) {
+  if (!ctx.createRadialGradient) return null;
+  let m = _gradCache.get(ctx);
+  if (!m) { m = new Map(); _gradCache.set(ctx, m); }
+  const hit = m.get(key);
+  if (hit) return hit;
+  const g = ctx.createRadialGradient(x0, y0, r0, x1, y1, r1);
+  for (const [o, c] of stops) g.addColorStop(o, c);
+  if (m.size >= 32) m.delete(m.keys().next().value);
+  m.set(key, g);
+  return g;
+}
+const _bucket = v => Math.round(v / 8) * 8;
 
 export function drawMicroFxRegion(ctx, reg, rect, now, opts = {}) {
   if (!reg || reg.enabled === false || !rect) return false;
@@ -338,10 +505,12 @@ export function drawMicroFxRegion(ctx, reg, rect, now, opts = {}) {
     const rx = w * 0.30 * Math.min(ampMul, 3), ry = h * 0.26 * Math.min(ampMul, 3);
     const a = 0.38 + 0.14 * Math.sin(now / period * Math.PI * 2);
     for (const sx of [x + w * 0.24, x + w * 0.76]) {
-      const g = ctx.createRadialGradient ? ctx.createRadialGradient(sx, cy, 1, sx, cy, Math.max(rx, ry)) : null;
-      if (g) { g.addColorStop(0, `rgba(244,114,182,${a})`); g.addColorStop(1, 'rgba(244,114,182,0)'); ctx.fillStyle = g; }
-      else ctx.fillStyle = `rgba(244,114,182,${a})`;
-      ctx.globalAlpha = 1; ctx.beginPath(); ctx.ellipse(sx, cy, rx, ry, -0.25, 0, Math.PI * 2); ctx.fill();
+      const g = cachedRadialGradient(ctx, `blush|${_bucket(sx)}|${_bucket(cy)}|${_bucket(Math.max(rx, ry))}`,
+        sx, cy, 1, sx, cy, Math.max(rx, ry),
+        [[0, 'rgba(244,114,182,1)'], [1, 'rgba(244,114,182,0)']]);
+      if (g) ctx.fillStyle = g;
+      else ctx.fillStyle = 'rgba(244,114,182,1)';
+      ctx.globalAlpha = a; ctx.beginPath(); ctx.ellipse(sx, cy, rx, ry, -0.25, 0, Math.PI * 2); ctx.fill();
       ctx.strokeStyle = 'rgba(219,39,119,0.45)'; ctx.lineWidth = Math.max(1, ry * 0.16);
       for (let i = -1; i <= 1; i++) { ctx.beginPath(); ctx.moveTo(sx - rx * 0.4, cy + i * ry * 0.45); ctx.lineTo(sx + rx * 0.4, cy + i * ry * 0.45 - ry * 0.3); ctx.stroke(); }
     }
@@ -368,35 +537,81 @@ export function drawMicroFxRegion(ctx, reg, rect, now, opts = {}) {
       ctx.beginPath(); ctx.ellipse(sx, sy, r, r * 0.78, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     }
   } else if (mode === 'snow' || mode === 'leaves' || mode === 'sakura') {
+    // 批量路径（stash11）：旧版每粒子 save/translate/rotate + 雪花 3 次
+    // stroke，14 粒子约 140 次画布调用/帧；现手动算端点、按颜色合并
+    // 单路径一次 stroke/fill，alpha 分两档近似逐粒淡入淡出（视觉不变），
+    // 约 30 次调用/帧。粒子数上限不变，密度由性能/自适应控制。
     const _dens = (Number(opts.density) > 0 && Number(opts.density) < 1) ? Number(opts.density) : 1;
     const N = Math.max(1, Math.ceil((mode === 'snow' ? 14 : (mode === 'leaves' ? 10 : 12)) * _dens));
+    const parts = [];
     for (let i = 0; i < N; i++) {
       const p = (((now / period) + i / N) % 1 + 1) % 1;
-      const sx = x + w * (((i * 37) % 100) / 100) + Math.sin(p * 6.28 + i * 1.7) * w * 0.07;
-      const sy = y + h * p;
-      const r = Math.max(2.5, Math.min(w, h) * 0.07 * ampMul) * (0.7 + ((i * 13) % 5) / 8);
-      ctx.globalAlpha = clamp(Math.min(1, p / 0.08) * Math.min(1, (1 - p) / 0.08) * 0.95, 0, 1);
-      ctx.save(); ctx.translate(sx, sy); ctx.rotate(p * 6.28 + i);
-      if (mode === 'snow') {
-        ctx.strokeStyle = 'rgb(240,249,255)'; ctx.lineWidth = Math.max(1, r * 0.28);
-        for (let k = 0; k < 3; k++) { const a = k * Math.PI / 3; ctx.beginPath(); ctx.moveTo(-Math.cos(a) * r, -Math.sin(a) * r); ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r); ctx.stroke(); }
-      } else {
-        ctx.fillStyle = mode === 'leaves' ? (i % 2 ? 'rgb(217,119,6)' : 'rgb(101,163,13)') : 'rgb(249,168,212)';
-        ctx.beginPath(); ctx.ellipse(0, 0, r, r * 0.55, 0, 0, Math.PI * 2); ctx.fill();
+      parts.push({
+        p,
+        sx: x + w * (((i * 37) % 100) / 100) + Math.sin(p * 6.28 + i * 1.7) * w * 0.07,
+        sy: y + h * p,
+        r: Math.max(2.5, Math.min(w, h) * 0.07 * ampMul) * (0.7 + ((i * 13) % 5) / 8),
+        rot: p * 6.28 + i,
+        alpha: clamp(Math.min(1, p / 0.08) * Math.min(1, (1 - p) / 0.08) * 0.95, 0, 1),
+        i,
+      });
+    }
+    if (mode === 'snow') {
+      ctx.strokeStyle = 'rgb(240,249,255)';
+      for (const tier of [0.45, 0.95]) {
+        ctx.globalAlpha = tier;
+        ctx.beginPath();
+        for (const q of parts) {
+          if ((tier < 0.9) !== (q.alpha < 0.7)) continue;
+          ctx.lineWidth = Math.max(1, q.r * 0.28);
+          for (let k = 0; k < 3; k++) {
+            const a = q.rot + k * Math.PI / 3;
+            const dx = Math.cos(a) * q.r, dy = Math.sin(a) * q.r;
+            ctx.moveTo(q.sx - dx, q.sy - dy);
+            ctx.lineTo(q.sx + dx, q.sy + dy);
+          }
+        }
+        ctx.stroke();
       }
-      ctx.restore();
+    } else {
+      const colors = mode === 'leaves' ? ['rgb(217,119,6)', 'rgb(101,163,13)'] : ['rgb(249,168,212)'];
+      for (let c = 0; c < colors.length; c++) {
+        ctx.fillStyle = colors[c];
+        for (const tier of [0.45, 0.95]) {
+          ctx.globalAlpha = tier;
+          ctx.beginPath();
+          for (const q of parts) {
+            if (mode === 'leaves' && (q.i % 2) !== c) continue;
+            if ((tier < 0.9) !== (q.alpha < 0.7)) continue;
+            ctx.moveTo(q.sx + q.r, q.sy);
+            ctx.ellipse(q.sx, q.sy, q.r, q.r * 0.55, q.rot, 0, Math.PI * 2);
+          }
+          ctx.fill();
+        }
+      }
     }
   } else if (mode === 'sparkle') {
+    // 批量路径（stash11）：旧版每星 2 次 beginPath+fill，10 星约 140 调用；
+    // 现按 alpha 两档合并单路径 fill，约 60 调用，视觉不变
     ctx.fillStyle = 'rgb(253,224,71)';
     const _dens = (Number(opts.density) > 0 && Number(opts.density) < 1) ? Number(opts.density) : 1;
     const _n = Math.max(1, Math.ceil(10 * _dens));
+    const stars = [];
     for (let i = 0; i < _n; i++) {
       const p = (((now / period) + i / _n) % 1 + 1) % 1;
-      const sx = x + w * (((i * 41) % 100) / 100), sy = y + h * (((i * 67) % 100) / 100);
       const r = Math.max(3, Math.min(w, h) * 0.11 * ampMul) * Math.sin(p * Math.PI);
       if (r < 0.8) continue;
-      ctx.globalAlpha = clamp(Math.sin(p * Math.PI), 0, 1);
-      starPath(ctx, sx, sy, r);
+      stars.push({ sx: x + w * (((i * 41) % 100) / 100), sy: y + h * (((i * 67) % 100) / 100),
+        r, alpha: clamp(Math.sin(p * Math.PI), 0, 1) });
+    }
+    for (const tier of [0.4, 0.9]) {
+      ctx.globalAlpha = tier;
+      ctx.beginPath();
+      for (const q of stars) {
+        if ((tier < 0.9) !== (q.alpha < 0.65)) continue;
+        starSubpath(ctx, q.sx, q.sy, q.r);
+      }
+      ctx.fill();
     }
   } else if (mode === 'breathBubble') {
     const p = (((now / period) % 1) + 1) % 1;
@@ -411,10 +626,11 @@ export function drawMicroFxRegion(ctx, reg, rect, now, opts = {}) {
   } else if (mode === 'halo') {
     const a = 0.30 + 0.16 * Math.sin(now / period * Math.PI * 2);
     const R = Math.max(w, h) * 0.5 * Math.min(ampMul, 3);
-    const g = ctx.createRadialGradient ? ctx.createRadialGradient(cx, cy, R * 0.15, cx, cy, R) : null;
-    if (g) { g.addColorStop(0, `rgba(253,224,171,${a})`); g.addColorStop(1, 'rgba(253,224,171,0)'); ctx.fillStyle = g; }
-    else ctx.fillStyle = `rgba(253,224,171,${a * 0.6})`;
-    ctx.globalAlpha = 1; ctx.beginPath(); ctx.ellipse(cx, cy, R, R * (h / Math.max(1, w)) * 0.9 + R * 0.1, 0, 0, Math.PI * 2); ctx.fill();
+    const g = cachedRadialGradient(ctx, `halo|${_bucket(cx)}|${_bucket(cy)}|${_bucket(R)}`,
+      cx, cy, R * 0.15, cx, cy, R,
+      [[0, 'rgba(253,224,171,1)'], [1, 'rgba(253,224,171,0)']]);
+    if (g) { ctx.fillStyle = g; ctx.globalAlpha = a; }
+    else { ctx.fillStyle = 'rgba(253,224,171,1)'; ctx.globalAlpha = a * 0.6; } ctx.beginPath(); ctx.ellipse(cx, cy, R, R * (h / Math.max(1, w)) * 0.9 + R * 0.1, 0, 0, Math.PI * 2); ctx.fill();
   } else if (mode === 'ripple' || mode === 'landRing') {
     const t = (((now / period) % 1) + 1) % 1;
     const flat = mode === 'landRing' ? 0.30 : 0.72;

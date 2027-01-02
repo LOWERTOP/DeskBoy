@@ -8,6 +8,25 @@ import { CS, assetKey, clamp, editedAssets, effectiveFrameFile, effectiveFramePa
 import { buildExportManifest, updateSaveUI } from './history.js';
 import { drawEditor, drawPreviews } from './renderer.js';
 
+// 媒体缓存保留上限：助手与桌宠双份解码，缓存无上限时逛完多帧包保留
+// 数百 MiB 原图。封顶 96MiB 按 LRU 淘汰最旧条目，当前条目（keepKey）
+// 与最新一条不淘汰（单条本身超上限时保留它、淘汰其余）；淘汰只失效
+// 缓存、再访重解码，不丢编辑（编辑态在 editedAssets/rawSourceBackup）。
+const MEDIA_CACHE_CAP_BYTES = 96 * 1024 * 1024;
+function planFrameCacheEviction(entries, capBytes = MEDIA_CACHE_CAP_BYTES, keepKey = null) {
+  const list = Array.isArray(entries) ? entries : [];
+  let total = list.reduce((a, x) => a + Math.max(0, Number(x && x.bytes) || 0), 0);
+  if (total <= capBytes) return [];
+  const out = [];
+  for (let i = 0; i < list.length - 1 && total > capBytes; i++) {
+    const e = list[i];
+    if (!e || e.key === keepKey) continue;
+    out.push(e.key);
+    total -= Math.max(0, Number(e.bytes) || 0);
+  }
+  return out;
+}
+
 // ---------------- 媒体加载（原图不可变备份 + 已抠图缓存 + 实时预览） ----------------
 export function assetRootFor(spec) {
   if (spec.baseUrl) return spec.baseUrl;
@@ -52,12 +71,33 @@ export async function getRawActionMedia(spec, variantId, act) {
     });
     const key = `${spec.id}|${variantId}|${spec.rev || 0}|${urls[0] || f.file}`;
     let media = mediaCache.get(key);
-    if (!media) {
+    if (media) {
+      // LRU 触摸：最近用过的条目最后淘汰（Map 插入序即 LRU 序）
+      mediaCache.delete(key);
+      mediaCache.set(key, media);
+    } else {
       const firstUrl = String((urls && urls[0]) || '');
       const isBundledAsset = /^(?:\.\.\/src\/)?assets\//i.test(firstUrl);
       const frameStaticOnly = staticOnly && isBundledAsset;
       media = await loadMediaFrames(urls, effFile, { staticOnly: frameStaticOnly });
-      if (media) mediaCache.set(key, media);
+      if (media) {
+        mediaCache.set(key, media);
+        // 缓存封顶 96MiB（MEDIA_CACHE_CAP_BYTES）：
+        // 助手与桌宠双份解码，缓存无上限时逛完多帧包保留数百 MiB
+        // 原图。淘汰只失效缓存、再访重解码，当前条目不淘汰。
+        const entries = [...mediaCache.entries()].map(([k, m]) => ({
+          key: k,
+          bytes: (m && m.frames ? m.frames : []).reduce((sum, fr) => {
+            const src = fr && fr.source;
+            const w = (src && (src.naturalWidth || src.width)) || 0;
+            const h = (src && (src.naturalHeight || src.height)) || 0;
+            return sum + w * h * 4;
+          }, 0)
+        }));
+        for (const evictKey of planFrameCacheEviction(entries, undefined, key)) {
+          mediaCache.delete(evictKey);
+        }
+      }
     }
     if (!media) continue;
     const diskRelPath = resolveDiskRelPath(spec, variantId, effFile, media.url || urls[0] || '');

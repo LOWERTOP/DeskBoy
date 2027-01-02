@@ -5,12 +5,11 @@
 // 修复：身份字段 character/skin 每次保存都下发；switchToImported 等保存确认；
 // reload 等保存链稳定；点已选中卡片可重发自愈。
 // 另：圆环菜单只许长按身体呼出，头部命中记录与互动开关解耦。
-import assert from 'node:assert';
 import fs from 'node:fs';
 import { snapshotPanelState, diffPanelPatch, mergeBaselineWithPatch } from '../src/js/shared/save_merge.js';
 
-let n = 0;
-const ok = (cond, msg) => { assert.ok(cond, msg); n++; };
+import { harness } from './test_harness.mjs';
+const { ok, count } = harness();
 
 // ---- 状态序列模拟：默认 -> 导入文件夹 A -> 导入 zip B -> 切回默认 ----
 // 面板 cfg / 基线 / 桌宠运行时三方，桌宠只按 patch.pet.character 切换
@@ -67,4 +66,4 @@ ok(!downFn.includes("allowed('poke')"), '头部记录不被打字/听歌/额外�
 ok(main.includes('!interactHeadPress()'), '圆环展开仍以头部按下为门控（身体才呼出）');
 ok(help.includes('按住身体部分不动约 0.35 秒呼出'), '帮助文案同步按住身体 0.35 秒呼出圆环');
 
-console.log(`test_appearance_switch_sync: ${n} assertions passed`);
+console.log(`test_appearance_switch_sync: ${count()} assertions passed`);

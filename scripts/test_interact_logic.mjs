@@ -326,7 +326,7 @@ test('双时钟源竞态防护：_drawSayBubble 在 age < 0 时不清空 this.sa
   const interactSrc = fs.readFileSync(path.join(root, 'src/js/pet/interact.js'), 'utf8').replace(/\r\n/g, '\n');
   assert.ok(interactSrc.includes('doPressHead(gesture.nx, gesture.ny, t);'), 'updateInteract 应将 t 透传给 doPressHead');
   assert.ok(interactSrc.includes("say('press', 1.8, nx, ny, t);"), 'doPressHead 应将 t 透传给 say');
-  assert.ok(interactSrc.includes('engine.sayBubble(text, dur, nx, ny, t);'), 'say 应将 t 透传给 engine.sayBubble');
+  assert.ok(interactSrc.includes('const say = sayInteract;') && fs.readFileSync(path.join(root, 'src/js/pet/react_common.js'), 'utf8').includes('engine.sayBubble(text, dur, nx, ny, t);'), 'say=sayInteract 单源应将 t 透传给 engine.sayBubble');
   assert.ok(interactSrc.includes("engine.noteFxEvent('press', 1.8, t);"), 'doPressHead 应将 t 透传给 noteFxEvent');
 });
 

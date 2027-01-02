@@ -8,11 +8,26 @@ export const PANEL_PET_FIELDS = [
   'autostart', 'backlight', 'music_peak', 'right_click',
   'key_log', 'pin_topmost', 'beta_update',
   'taskbar_guard', 'zzz', 'snap_edge', 'peek_folder', 'ring_menu', 'shot_enabled', 'shot_key',
-  'summon_menu', 'instances', 'inst_collide', 'perf_mode', 'dev_overlay', 'proxy_mode', 'proxy_url', 'char_order',
+  'summon_menu', 'instances', 'inst_collide', 'perf_mode', 'dev_overlay', 'hover_info', 'hover_info_secs', 'vault_lock_mins', 'vault_clip_secs', 'proxy_mode', 'proxy_url', 'char_order',
+  'right_action', 'stash_enabled', 'stash_text', 'stash_image', 'stash_shot', 'stash_paused',
+  'stash_text_max', 'stash_image_max', 'stash_key', 'stash_middle', 'middle_action', 'stash_ring',
+  'stash_direct_paste', 'stash_dir', 'findme_gap_ms',
+  'typing_hold', 'shot_hold', 'power_hold', 'lowbatt_pct', 'feed_interval_min', 'feed_count', 'feed_limit_sec',
   'switch_min', 'switch_max', 'frame_speed', 'sign_phrases', 'interact',
   // 角色维度字段（此前未进 keep 清单，播放节奏保存实际丢失，一并纳入）
   'variant_order', 'hip', 'sock_black', 'action_dur', 'action_dwell', 'action_weight',
 ];
+
+// DEFAULTS.pet 里不走面板 patch 的键（桌宠侧自有：配置版本/窗口位置/当前动作），
+// 面板保存不得下发，否则旧快照会覆盖桌宠运行时状态。新键默认必须进
+// PANEL_PET_FIELDS；确属桌宠自有才往这里加并写明理由，防再漏登记（stash32）。
+export const PANEL_EXEMPT_PET_FIELDS = ['ver', 'x', 'y', 'action'];
+
+// 全键登记校验：返回既不在 PANEL_PET_FIELDS 也不在豁免表里的键（漏登记）。
+export function unregisteredPetFields(defaultPetKeys) {
+  const known = new Set([...PANEL_PET_FIELDS, ...PANEL_EXEMPT_PET_FIELDS]);
+  return (defaultPetKeys || []).filter(k => !known.has(k));
+}
 
 const cloneVal = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 const sameVal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -56,7 +71,7 @@ export function diffPanelPatch(baseline, cfg, charState, { reminders = false, ri
     patch.nextRemindId = cur.nextRemindId;
   }
   if (ring) {
-    patch.ring = cur.ring.map(it => ({ kind: it.kind, path: it.path, name: it.name || '' }));
+    patch.ring = cur.ring.map(it => ({ kind: it.kind, path: it.path, name: it.name || '', cmd: it.cmd || '' })); // stash12: cmd 曾被丢，系统命令扇区保存后变无效
   }
   return patch;
 }

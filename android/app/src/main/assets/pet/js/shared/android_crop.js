@@ -5,22 +5,37 @@
 const fin = v => Number.isFinite(v);
 export const CROP_MARGIN = 4;
 
-// box: actionContentBox 画布比例盒；lay: engine.layout()。
-// 映射与 dev_overlay 绿框完全一致：x=padL+box.x*baseW，y=padT+headroom+box.y*petH。
-export function visibleBoxRect(lay, box) {
+// 可见盒原始映射单源（stash32）：box 为 actionContentBox 画布比例盒，
+// lay 为 engine.layout()。只做比例->逻辑像素映射、不钳制；各调用方
+// （安卓裁切/dev 绿框/抽屉锚点/抛飞墙）钳制口径不同，保留各自钳制。
+// 坏数据返回 null，绝不抛错。
+export function mapVisibleBox(lay, box) {
   if (!lay || !fin(lay.W) || !fin(lay.H) || lay.W <= 0 || lay.H <= 0) return null;
   if (!box || ![box.x, box.y, box.w, box.h].every(fin) || box.w <= 0 || box.h <= 0) return null;
   const baseW = fin(lay.baseW) && lay.baseW > 0 ? lay.baseW : lay.W;
   const petH = fin(lay.petH) && lay.petH > 0 ? lay.petH : lay.H;
-  const x = (lay.padL || 0) + box.x * baseW;
-  const y = (lay.padT || 0) + (lay.headroom || 0) + box.y * petH;
-  const cx = Math.max(0, Math.min(lay.W, x));
-  const cy = Math.max(0, Math.min(lay.H, y));
-  // w/h 与 dev_overlay 绿框同式计算，保证逐值一致；越界再钳到画布内
-  let w = Math.max(1, Math.min(lay.W, box.w * baseW));
-  let h = Math.max(1, Math.min(lay.H, box.h * petH));
-  if (cx + w > lay.W) w = lay.W - cx;
-  if (cy + h > lay.H) h = lay.H - cy;
+  return {
+    x: (lay.padL || 0) + box.x * baseW,
+    y: (lay.padT || 0) + (lay.headroom || 0) + box.y * petH,
+    w: box.w * baseW, h: box.h * petH, W: lay.W, H: lay.H,
+  };
+}
+
+// 横向可见边缘原始映射（抛飞墙只有 padL/baseW、无完整 lay 时用）。
+export function visibleBoxSpanX(box, padL, baseW) {
+  if (!box || ![box.x, box.w, padL, baseW].every(fin) || !(baseW > 0) || !(box.w > 0)) return null;
+  return { left: padL + box.x * baseW, right: padL + (box.x + box.w) * baseW };
+}
+
+export function visibleBoxRect(lay, box) {
+  const m = mapVisibleBox(lay, box);
+  if (!m) return null;
+  const cx = Math.max(0, Math.min(m.W, m.x));
+  const cy = Math.max(0, Math.min(m.H, m.y));
+  let w = Math.max(1, Math.min(m.W, m.w));
+  let h = Math.max(1, Math.min(m.H, m.h));
+  if (cx + w > m.W) w = m.W - cx;
+  if (cy + h > m.H) h = m.H - cy;
   if (w < 1 || h < 1) return null;
   return { x: cx, y: cy, w, h };
 }
@@ -56,4 +71,18 @@ export function cropExpandActive(engine, remind) {
   const len = a => Array.isArray(a) && a.length > 0;
   return !!(remind || engine.say || engine.board || engine.osd || engine.portal
     || len(engine.bubbles) || len(engine.notes) || len(engine.particles) || len(engine.fx));
+}
+
+// 台词气泡可见横向边界（设备像素，气泡绘制坐标系）：安卓窗口是静态并集裁切，
+// 比全画布窄，气泡只钳制在 this.W 内会画进裁掉区被窗口切掉（侧卧头在右侧最明显）。
+// crop 为逻辑 dp（layoutNow 口径），乘 dpr 换到绘制坐标；padL 为外层 translate 的
+// 设备像素偏移。无裁切（桌面/整窗回退）返回全画布，行为与旧版一致。坏数据回退全画布。
+export function sayBubbleBounds({ W = 0, crop = null, dpr = 1, padL = 0 } = {}) {
+  const full = { left: 0, right: fin(W) && W > 0 ? W : 0 };
+  if (!crop || ![crop.x, crop.w].every(fin) || crop.w <= 0 || full.right <= 0) return full;
+  const k = fin(dpr) && dpr > 0 ? dpr : 1;
+  const pad = fin(padL) ? padL : 0;
+  const left = Math.max(0, Math.min(full.right, crop.x * k - pad));
+  const right = Math.max(left, Math.min(full.right, (crop.x + crop.w) * k - pad));
+  return right - left >= 1 ? { left, right } : full;
 }

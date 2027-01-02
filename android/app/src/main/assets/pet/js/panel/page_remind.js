@@ -1,6 +1,5 @@
 // 设置面板：提醒列表与定时规则
 import { bridge } from '../bridge.js';
-import { SIGN_PHRASES } from '../engine/constants.js';
 import { PS, esc, fmtDue, defaultTimeValue, toast, saveNow, render } from './store.js';
 import { remindTimeLabel } from '../shared/remind_time.js';
 
@@ -58,36 +57,10 @@ export function renderRemind() {
           }).join('') : '<div class="hint">暂无提醒。到点后大壮会举牌提醒，超时会扔投掷物品。</div>'}
         </div>
       </div>
-      <div class="section">
-        <div class="section-title">常驻标牌</div>
-        <div class="hint" style="margin-bottom:6px">举牌作为日常动作时轮换显示的文案，每行一条。</div>
-        <textarea class="input" id="sign-phrases-text" rows="5" placeholder="每行一条标牌文案">${esc((Array.isArray(PS.cfg.pet.sign_phrases) && PS.cfg.pet.sign_phrases.length ? PS.cfg.pet.sign_phrases : SIGN_PHRASES).join('\n'))}</textarea>
-        <div class="btn-row" style="margin-top:8px">
-          <button class="btn primary" id="sign-phrases-save">保存标牌文案</button>
-          <button class="btn ghost" id="sign-phrases-reset">恢复默认</button>
-        </div>
-      </div>`;
+`;
     },
     bind(scope) {
       briefly(scope, 'remind');
-      const spSave = scope.querySelector('#sign-phrases-save');
-      const spReset = scope.querySelector('#sign-phrases-reset');
-      const spText = scope.querySelector('#sign-phrases-text');
-      if (spSave && spText) {
-        spSave.addEventListener('click', () => {
-          const lines = spText.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-          PS.cfg.pet.sign_phrases = lines.length ? lines : SIGN_PHRASES.slice();
-          spText.value = PS.cfg.pet.sign_phrases.join('\n');
-          saveNow().then(() => toast('常驻标牌文案已保存'));
-        });
-      }
-      if (spReset && spText) {
-        spReset.addEventListener('click', () => {
-          PS.cfg.pet.sign_phrases = SIGN_PHRASES.slice();
-          spText.value = PS.cfg.pet.sign_phrases.join('\n');
-          saveNow().then(() => toast('已恢复默认常驻标牌文案'));
-        });
-      }
       if (mob) {
         scope.querySelectorAll('[data-quick]').forEach(el => {
           el.addEventListener('click', () => {

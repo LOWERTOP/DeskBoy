@@ -13,6 +13,7 @@ import { renderRing } from './page_ring.js';
 import { renderSetup } from './page_setup.js';
 import { renderHelp, openHelpModal } from './page_help.js';
 import { renderInteract } from './page_interact.js';
+import { renderStash } from './page_stash.js';
 
 registerHelpOpener(openHelpModal);
 registerPageRenderers({
@@ -24,6 +25,7 @@ registerPageRenderers({
   setup: renderSetup,
   help: renderHelp,
   interact: renderInteract,
+  stash: renderStash,
 });
 
 export async function initPanel(container, opts = {}) {
@@ -99,6 +101,13 @@ export async function initPanel(container, opts = {}) {
       switchPage('remind');
     }
   });
+  bridge.on('stash-changed', () => {
+    if (PS.page === 'stash' && PS._stashRefresh) PS._stashRefresh();
+  });
+  bridge.on('stash-paused', async p => {
+    if (PS.cfg && PS.cfg.pet && p) PS.cfg.pet.stash_paused = p.paused ? 1 : 0;
+    if (PS.page === 'stash') { await reload(); await render(); }
+  });
   bridge.on('update-progress', p => {
     if (!p) return;
     PS.updateProgressPct = p.total ? Math.min(100, p.received / p.total * 100) : 0;
@@ -129,8 +138,17 @@ export async function initPanel(container, opts = {}) {
     if (PS.endHoverPreview) PS.endHoverPreview();
     if (PS.captureHotkey) cancelHotkeyCapture();
   });
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && PS.endHoverPreview) PS.endHoverPreview();
+  document.addEventListener('visibilitychange', async () => {
+    if (document.hidden) {
+      if (PS.endHoverPreview) PS.endHoverPreview();
+      return;
+    }
+    // 安卓面板与角色助手是两个 Activity：助手保存的广播只到悬浮窗，
+    // 面板切回前台必须重读清单，否则助手新增动作在动作页找不到（feed8）
+    if (bridge.isAndroid() && !document.getElementById('panel-modal')) {
+      await reload();
+      await render();
+    }
   });
 }
 

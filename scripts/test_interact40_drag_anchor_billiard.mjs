@@ -3,8 +3,9 @@ import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { androidCropRect, unionBoxes } from '../src/js/shared/android_crop.js';
 import { visibleOffsets, stepBilliard } from '../src/js/shared/billiard.js';
-let n = 0; const ok = (name, c) => { assert(c, name); n++; };
-const near = (a, b, eps, name) => { assert(Math.abs(a - b) <= eps, `${name}: ${a} vs ${b}`); n++; };
+import { harness } from './test_harness.mjs';
+const { okName: ok, bump, count } = harness();
+const near = (a, b, eps, name) => { assert(Math.abs(a - b) <= eps, `${name}: ${a} vs ${b}`); bump(); };
 
 // ---- 1. 拖拽扩窗：趴姿绿框小，拎起动作盒大，并集裁切完整包住拎起动作 ----
 const lay = { W: 300, H: 400, baseW: 300, petH: 340, padL: 0, padT: 0, headroom: 60 };
@@ -91,4 +92,4 @@ ok('向下甩不抑制(移动端)', phys.includes('!bridge.isAndroid() && (S.y >
 ok('抓回清物理', phys.includes('clearPhysicsState();'));
 const help = readFileSync(new URL('../src/js/panel/page_help.js', import.meta.url), 'utf8');
 ok('帮助台球文案', help.includes('台球滑动') && help.includes('摩擦减速后停在原地'));
-console.log(`test_interact40_drag_anchor_billiard: ${n} passed`);
+console.log(`test_interact40_drag_anchor_billiard: ${count()} passed`);

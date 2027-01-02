@@ -1,10 +1,8 @@
 // 回归 interact.21：多只碰撞分离太慢（4 只同点奇偶同向永远叠）+
 // 开关不实时（额外实例收不到 inst_collide、打开不立即弹开）。
-import assert from 'node:assert';
 import fs from 'node:fs';
-let n = 0;
-const ok = (c, m) => { assert.ok(c, m); n++; };
-const eq = (a, b, m) => { assert.strictEqual(a, b, m); n++; };
+import { harness } from './test_harness.mjs';
+const { ok, eq, count } = harness();
 
 const { collideStep, applyInstCollidePatch, instCollideEnabled } = await import(
   new URL('../src/js/shared/inst_collide.js', import.meta.url));
@@ -140,4 +138,4 @@ eq((main.match(/updateCollide\(t\)/g) || []).length, 1, '仍只在现有帧循�
 const page = read('src/js/panel/page_interact.js');
 ok(page.includes("tag === 'inst_collide') saveNow()"), '面板开关不走防抖立即下发');
 
-console.log(`test_interact21_inst_collide_fast: ${n} assertions passed`);
+console.log(`test_interact21_inst_collide_fast: ${count()} assertions passed`);

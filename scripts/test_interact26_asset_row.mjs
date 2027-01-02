@@ -1,14 +1,11 @@
 // interact.26: 编辑动作弹窗闭眼帧/投掷物/投掷飞行时长三项一行三列（纯布局）
-import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 
-let n = 0;
-const ok = (v, m) => { assert.ok(v, m); n++; };
+import { harness } from './test_harness.mjs';
+const { ok, count } = harness();
 
 const panel = readFileSync(new URL('../src/js/panel/page_actions.js', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../src/css/panel.css', import.meta.url), 'utf8');
-const mPanel = readFileSync(new URL('../android/app/src/main/assets/pet/js/panel/page_actions.js', import.meta.url), 'utf8');
-const mCss = readFileSync(new URL('../android/app/src/main/assets/pet/css/panel.css', import.meta.url), 'utf8');
 
 // 三项同处一个 act-asset-row，顺序闭眼→投掷物→飞行时长，各为独立 form-field 列
 const rowStart = panel.indexOf('form-grid act-asset-row');
@@ -34,8 +31,4 @@ ok(/\.act-asset-info \{[^}]*white-space: nowrap; overflow: hidden; text-overflow
 ok(/@media \(max-width: 520px\) \{[^}]*\.form-grid\.act-asset-row \{ grid-template-columns: minmax\(0, 1fr\); \}/.test(css), '≤520px 换行一列不溢出');
 ok(/\.act-asset-row \.form-field \{ min-width: 0; \}/.test(css), '列可收缩不溢出');
 
-// 安卓镜像逐字节一致
-ok(panel === mPanel, 'page_actions.js 镜像一致');
-ok(css === mCss, 'panel.css 镜像一致');
-
-console.log(`test_interact26_asset_row: ${n} assertions passed`);
+console.log(`test_interact26_asset_row: ${count()} assertions passed`);

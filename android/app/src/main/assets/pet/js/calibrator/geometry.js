@@ -1,7 +1,7 @@
 // 角色助手：OBB 旋转框几何计算、命中测试与微动/眼眶覆盖层绘制
 import { EYE_FIXED, EYE_FIXED_BY_SKIN, MICRO_MOTION, MICRO_MOTION_BY_SKIN } from '../config.js';
 import { normDeg } from '../shared/math.js';
-import { ALL_MICRO_MODES, MICRO_DEFORM_MODES, MICRO_MODE_LABELS, defaultFxTrigger, drawMicroFxRegion, isFxTrigger, isMicroFxMode, isMicroOverlayFxMode, isMicroScratchMode, isMicroTriggeredFxMode, resolveFxTrigger } from '../shared/micro_fx.js';
+import { ALL_MICRO_MODES, MICRO_DEFORM_MODES, MICRO_MODE_LABELS, defaultFxTrigger, drawMicroFxRegion, isFxTrigger, isMicroFxMode, isMicroOverlayFxMode, isMicroScratchMode, isMicroTriggeredFxMode, resolveFxTrigger, withDefaultTearsRegion, isDefaultTearsCompatCfg, withDefaultBoardRegion } from '../shared/micro_fx.js';
 import { MAX_EYE_GROUPS, eyeBoxGroup, resolveBlinkGroupTiming } from '../eyes.js';
 import { CS, clamp, isBuiltinDazhuang, isFirstVariant, isLegacySharedEdit, legacySharedApplies, variantOverride , $ } from './state.js';
 import { markDirtyAndScheduleAutoSave, updateExportBox } from './history.js';
@@ -75,7 +75,25 @@ export function effectiveMicroMotionCfg(act, frameIdx = CS.curFrameIdx) {
   return mm;
 }
 
-export function microRegionsOf(cfg) {
+// 虚拟默认泪珠只属于勾选「连戳哭泣」(bindings.cry) 的动作；其余动作不出现、
+// 已实化未编辑的默认泪珠在读入时剔除，下次保存/导出不再进包（见 micro_fx）。
+export function isCryBoundAction(actId = CS.curActId) {
+  return !!(actId && CS.curSpec && CS.curSpec.bindings && CS.curSpec.bindings.cry === actId);
+}
+export function isRemindBoardBoundAction(actId = CS.curActId) {
+  return !!(actId && CS.curSpec && CS.curSpec.bindings && CS.curSpec.bindings.remindBoard === actId);
+}
+export function microRegionsOf(cfg, actId = CS.curActId) {
+  const cryBound = isCryBoundAction(actId);
+  // 非 cry 动作 regions 已空但顶层 compat 字段残留默认泪珠时不按单框复活
+  if (!cryBound && cfg && Array.isArray(cfg.regions) && !cfg.regions.length
+    && isDefaultTearsCompatCfg(cfg)) return [];
+  const regs = withDefaultTearsRegion(microRegionsOfRaw(cfg), cryBound);
+  // 提醒举牌绑定动作无 board 选区时补虚拟提醒牌，助手预览常显例牌可调位置
+  return withDefaultBoardRegion(regs, isRemindBoardBoundAction(actId),
+    !!(cfg && typeof cfg === 'object' && cfg.noDefaultBoard === true));
+}
+function microRegionsOfRaw(cfg) {
   if (!cfg || typeof cfg !== 'object') return [];
   const clampAmp = v => Math.min(200, Math.max(0.5, Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 6));
   const clampPeriod = v => Math.min(30, Math.max(0.3, Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 3));
@@ -89,7 +107,9 @@ export function microRegionsOf(cfg) {
           period: clampPeriod(Number.isFinite(r.period) ? r.period : cfg.period),
           angle: Number.isFinite(Number(r.angle)) ? Number(r.angle) : 0, box: r.box.slice() };
         if (isMicroFxMode(mode) && typeof r.alwaysOn === 'boolean') out.alwaysOn = r.alwaysOn;
-        if (isMicroFxMode(mode) && isFxTrigger(r.trigger)) out.trigger = r.trigger;
+        // 已知触发原样保留；未知触发值（新版/手改包）不清掉，往返保存不丢（stash16）
+        if (isMicroFxMode(mode) && typeof r.trigger === 'string' && r.trigger) out.trigger = r.trigger;
+        if (r.defaultFx === true) out.defaultFx = true; // 默认泪珠实化标记须往返保留，才能区分未编辑默认与用户真配置
         return out;
       });
   }
@@ -100,8 +120,8 @@ export function microRegionsOf(cfg) {
   }
   return [];
 }
-export function syncMicroCompat(slot) {
-  const regs = microRegionsOf(slot);
+export function syncMicroCompat(slot, actId = CS.curActId) {
+  const regs = microRegionsOf(slot, actId);
   if (regs.length) {
     slot.regions = regs;
     slot.box = regs[0].box.slice(); slot.angle = regs[0].angle;
@@ -135,7 +155,8 @@ export function ensureEditableMicroCfg(act, frameIdx = CS.curFrameIdx, forcePerF
     period: Number.isFinite(eff.period) ? eff.period : 3,
     angle: Number.isFinite(Number(eff.angle)) ? Number(eff.angle) : 0,
     box: Array.isArray(eff.box) ? eff.box.slice() : [0.30, 0.55, 0.70, 0.98],
-    regions: microRegionsOf(eff)
+    regions: microRegionsOf(eff, act && act.id),
+    ...(eff.noDefaultBoard === true ? { noDefaultBoard: true } : {})
   };
   const perFrame = (forcePerFrame === null)
     ? isMicroPerFrameMode(act)
@@ -152,7 +173,8 @@ export function ensureEditableMicroCfg(act, frameIdx = CS.curFrameIdx, forcePerF
         period: Number.isFinite(e.period) ? e.period : 3,
         angle: Number.isFinite(Number(e.angle)) ? Number(e.angle) : 0,
         box: Array.isArray(e.box) ? e.box.slice() : [0.30, 0.55, 0.70, 0.98],
-        regions: microRegionsOf(e)
+        regions: microRegionsOf(e, act && act.id),
+        ...(e.noDefaultBoard === true ? { noDefaultBoard: true } : {})
       };
     });
     ov.microMotion = { ...next, list };
@@ -199,7 +221,7 @@ export function getSelectedBoxOBB(act, mf, target = CS.selectedBox) {
   if (!act || !mf || !target) return null;
   if (target.kind === 'micro') {
     const mm = effectiveMicroMotionCfg(act, CS.curFrameIdx);
-    const regs = microRegionsOf(mm);
+    const regs = microRegionsOf(mm, act.id);
     const reg = regs[target.index || 0];
     if (!reg) return null;
     const x0 = reg.box[0] * mf.w, y0 = reg.box[1] * mf.h;
@@ -232,7 +254,7 @@ export function writeBoxOBB(act, mf, target, obb) {
   const x0 = cx - hw, y0 = cy - hh, x1 = cx + hw, y1 = cy + hh;
   if (target.kind === 'micro') {
     const slot = ensureEditableMicroCfg(act, CS.curFrameIdx);
-    if (!slot.regions.length) slot.regions = microRegionsOf(slot);
+    if (!slot.regions.length) slot.regions = microRegionsOf(slot, act.id);
     const idx = clamp(target.index || 0, 0, Math.max(0, slot.regions.length - 1));
     if (!slot.regions[idx]) slot.regions[idx] = { enabled: true, mode: slot.mode || 'sway', amp: slot.amp || 6, period: slot.period || 3, angle: 0, box: [0.3,0.55,0.7,0.98] };
     slot.regions[idx].angle = deg;
@@ -242,7 +264,7 @@ export function writeBoxOBB(act, mf, target, obb) {
       Math.round((clamp(x1, minX, maxX) / mf.w) * 1000) / 1000,
       Math.round((clamp(y1, minY, maxY) / mf.h) * 1000) / 1000
     ];
-    syncMicroCompat(slot);
+    syncMicroCompat(slot, act.id);
   } else if (target.kind === 'eye') {
     const list = ensureEditableEyeList(act, CS.curFrameIdx);
     if (target.index < 0 || target.index >= list.length) return;
@@ -276,7 +298,7 @@ export function listVisibleBoxes(act, mf) {
     });
   }
   const mm = effectiveMicroMotionCfg(act, CS.curFrameIdx);
-  microRegionsOf(mm).forEach((reg, idx) => {
+  microRegionsOf(mm, act.id).forEach((reg, idx) => {
     const target = { kind: 'micro', index: idx };
     const obb = getSelectedBoxOBB(act, mf, target);
     const mode = reg.mode || 'sway';
@@ -286,11 +308,12 @@ export function listVisibleBoxes(act, mf) {
   });
   // 把当前选中或当前模式的选区放后面优先绘制与命中
   out.sort((a, b) => {
-    const sa = CS.selectedBox && a.target.kind === CS.selectedBox.kind && a.target.index === CS.selectedBox.index ? 2
-      : (((CS.editMode === 'micro' || CS.editMode === 'fx') && a.target.kind === 'micro') || (CS.editMode === 'eyes' && a.target.kind === 'eye') ? 1 : 0);
-    const sb = CS.selectedBox && b.target.kind === CS.selectedBox.kind && b.target.index === CS.selectedBox.index ? 2
-      : (((CS.editMode === 'micro' || CS.editMode === 'fx') && b.target.kind === 'micro') || (CS.editMode === 'eyes' && b.target.kind === 'eye') ? 1 : 0);
-    return sa - sb;
+    // 虚拟默认泪珠选区（fix3）命中优先级最低：框盖头部区域，不能抢已有选区/眼框的点击；
+    // 被选中后按选中优先级正常拖动编辑
+    const score = it => (CS.selectedBox && it.target.kind === CS.selectedBox.kind && it.target.index === CS.selectedBox.index ? 2
+      : (it.reg && it.reg.defaultFx ? -1
+        : (((CS.editMode === 'micro' || CS.editMode === 'fx') && it.target.kind === 'micro') || (CS.editMode === 'eyes' && it.target.kind === 'eye') ? 1 : 0)));
+    return score(a) - score(b);
   });
   return out;
 }
@@ -316,7 +339,11 @@ export function toBoxLocal(obb, px, py) {
 
 export function hitTestBoxes(px, py, act, mf) {
   const items = listVisibleBoxes(act, mf);
-  const hr = 7 / editorK();
+  // 触摸热区放大（feed7）：粗指针手柄半径 7→16 屏幕 px，框内移动垫 3→10，桌面口径不变
+  const coarse = typeof window !== 'undefined' && window.matchMedia
+    && window.matchMedia('(pointer: coarse)').matches;
+  const hr = (coarse ? 16 : 7) / editorK();
+  const movePad = (coarse ? 10 : 3) / editorK();
   const rotDist = 22 / editorK();
   for (let i = items.length - 1; i >= 0; i--) {
     const { target, obb } = items[i];
@@ -333,7 +360,7 @@ export function hitTestBoxes(px, py, act, mf) {
         }
       }
     }
-    if (Math.abs(lx) <= hw + 3 / editorK() && Math.abs(ly) <= hh + 3 / editorK()) {
+    if (Math.abs(lx) <= hw + movePad && Math.abs(ly) <= hh + movePad) {
       return { target, obb, op: 'move', cursor: 'move' };
     }
   }
@@ -552,7 +579,7 @@ export function applyMicroInputs(scope = 'all') {
   act.userEdited = true;
   if (scope === 'all' || scope === 'micro') {
     const slot = ensureEditableMicroCfg(act, CS.curFrameIdx);
-    if (!slot.regions.length) slot.regions = microRegionsOf(slot);
+    if (!slot.regions.length) slot.regions = microRegionsOf(slot, act.id);
     const rIdx = (CS.selectedBox && CS.selectedBox.kind === 'micro') ? clamp(CS.selectedBox.index || 0, 0, Math.max(0, slot.regions.length - 1)) : 0;
     const reg = slot.regions[rIdx] || (slot.regions[rIdx] = { box: slot.box || [0.3,0.55,0.7,0.98], angle: 0 });
     reg.enabled = $('chkMicroOn').checked;
@@ -571,16 +598,20 @@ export function applyMicroInputs(scope = 'all') {
         // 触发下拉为正本；换特效类型时给新类型合理默认；常开勾选与下拉双向同步
         if (modeChanged) reg.trigger = defaultFxTrigger(reg.mode);
         else if ($('fxTrigger') && isFxTrigger($('fxTrigger').value)) reg.trigger = $('fxTrigger').value;
-        else if (!isFxTrigger(reg.trigger)) reg.trigger = resolveFxTrigger(reg);
+        // 未知触发值下拉无对应选项（value 为空）：改幅度/周期等不覆盖清掉（stash16）
+        else if (!isFxTrigger(reg.trigger) && !(typeof reg.trigger === 'string' && reg.trigger)) reg.trigger = resolveFxTrigger(reg);
         // 常开勾选与下拉不一致只可能来自勾选切换，以勾选为准
-        if (!modeChanged && $('chkMicroAlwaysOn').checked && reg.trigger !== 'always') reg.trigger = 'always';
+        // 未知触发不被常开勾选的回填值覆盖（勾选切换会先把下拉设为 always 走上一分支）
+        if (!modeChanged && $('chkMicroAlwaysOn').checked && reg.trigger !== 'always'
+          && isFxTrigger(reg.trigger)) reg.trigger = 'always';
         reg.alwaysOn = reg.trigger === 'always';
         if ($('fxTrigger')) $('fxTrigger').value = reg.trigger;
         $('chkMicroAlwaysOn').checked = reg.alwaysOn;
       } else { delete reg.alwaysOn; delete reg.trigger; }
     }
+    if (reg.mode === 'board') delete slot.noDefaultBoard;
     slot.enabled = slot.regions.some(r => r.enabled !== false);
-    syncMicroCompat(slot);
+    syncMicroCompat(slot, act.id);
   }
   if (scope === 'all' || scope === 'blink') {
     const fixed = effectiveEyeFixedList(act, CS.curFrameIdx);

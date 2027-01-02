@@ -1,6 +1,7 @@
 // 渲染引擎特效与 HUD 覆盖层模块（犯困 Z / 传送门 / 晕眩 / 汗滴 / 打字气泡 / 音符 / 提醒牌 / OSD）
 
 import { clamp } from '../shared/math.js';
+import { sayBubbleBounds } from '../shared/android_crop.js';
 import { FONT_STACK } from './constants.js';
 
 class EffectsMixin {
@@ -179,8 +180,17 @@ class EffectsMixin {
     ctx.globalAlpha = clamp(alpha, 0, 1);
     ctx.font = `600 ${px}px ${FONT_STACK}`;
     const padX = Math.max(10, Math.round(px * 0.7));
-    // 长台词自动换行（最多 3 行，超出省略），气泡不溢出画布
-    const maxTextW = Math.max(px * 4, this.W - padX * 2 - 8);
+    // 安卓窗口是静态并集裁切、比全画布窄：气泡钳制到裁切可见区内，
+    // 否则侧卧头在右侧时气泡画进裁掉区被窗口切（桌面无裁切=全画布，行为不变）
+    const bounds = sayBubbleBounds({
+      W: this.W, crop: this.androidCrop || null,
+      dpr: this.dpr || 1, padL: this.spinPadL || 0,
+    });
+    const availW = Math.max(1, bounds.right - bounds.left);
+    // 长台词自动换行（最多 3 行，超出省略），气泡不溢出可见区
+    const maxTextW = this.androidCrop
+      ? Math.max(16, availW - padX * 2 - 8)
+      : Math.max(px * 4, this.W - padX * 2 - 8);
     const lines = [];
     let cur = '';
     let truncated = false;
@@ -205,7 +215,7 @@ class EffectsMixin {
       lines[2] += '…';
     }
     const tw = Math.max(...lines.map(l => ctx.measureText(l).width), px);
-    const w = Math.min(this.W - 8, tw + padX * 2);
+    const w = Math.max(1, Math.min(availW - 8, tw + padX * 2));
     const lh = Math.round(px * 1.35);
     const h = Math.round(lh * lines.length + px * 0.55);
     // 锚点实时跟随当前动作眼框正上方像素边缘（无眼框回退可见像素顶中心），钳制在画布内防出屏
@@ -215,7 +225,7 @@ class EffectsMixin {
       : { nx: s.nx, ny: s.ny };
     const ax = clamp(anchor.nx, 0, 1) * this.W;
     const ay = this.headroom + clamp(anchor.ny, 0, 1) * this.petH;
-    const x = clamp(ax - w / 2, 4, Math.max(4, this.W - w - 4));
+    const x = clamp(ax - w / 2, bounds.left + 4, Math.max(bounds.left + 4, bounds.right - w - 4));
     const y = clamp(ay - h - tailDrop - 4, 4, Math.max(4, this.headroom + this.petH - h - tailDrop - 4));
     ctx.fillStyle = 'rgba(255,252,248,0.96)';
     ctx.strokeStyle = 'rgba(60,45,35,0.85)';
@@ -224,7 +234,8 @@ class EffectsMixin {
     // 框+尾巴单路径一体轮廓（interact.7）：旧画法框与三角分开描边，
     // 三角顶边在框底画出一道缝、描边断开。现把尾巴并入底边路径，
     // 一次 fill+stroke，底色描边无缝衔接。
-    const tailX = clamp(ax, x + px * 0.7, x + w - px * 0.7);
+    const tailInset = Math.min(px * 0.7, Math.max(0, w / 2 - 1));
+    const tailX = clamp(ax, x + tailInset, x + w - tailInset);
     const tailHalf = px * 0.32;
     const tailTipY = y + h + px * 0.42;
     const r = Math.min(h * 0.42, px * 0.8, w / 2, h / 2);
@@ -248,6 +259,33 @@ class EffectsMixin {
       ctx.fillText(line, x + w / 2, y + (h - lh * lines.length) / 2 + lh * (i + 0.5) + 1,
         Math.max(16, w - padX));
     });
+    ctx.restore();
+  }
+
+  // ---------- 喂食物件（喷洒散落，拖到身体喂食） ----------
+  _drawFeedItems(ctx, now) {
+    if (!this.feedItems || !this.feedItems.length) return;
+    const totalH = this.headroom + this.petH;
+    const size = clamp(this.W * 0.27, 36, 132);
+    ctx.save();
+    for (const it of this.feedItems) {
+      // 喷出动画：从身体中心飞到落点（0.45 秒 ease-out）
+      const k = clamp((now - (it.born || 0)) / 0.45, 0, 1);
+      const e = 1 - (1 - k) * (1 - k);
+      const x = (0.5 + (it.x - 0.5) * e) * this.W;
+      const y = (0.55 + (it.y - 0.55) * e) * totalH;
+      const s = size * (it.scale || 1) * (0.5 + 0.5 * e);
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(Math.sin((it.id || 0) * 2.3) * 0.25 * (1 - e));
+      if (it.img && it.img.complete && it.img.naturalWidth) {
+        ctx.drawImage(it.img, -s / 2, -s / 2, s, s);
+      } else {
+        ctx.fillStyle = '#f2a541';
+        ctx.beginPath(); ctx.arc(0, 0, s / 2, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
     ctx.restore();
   }
 

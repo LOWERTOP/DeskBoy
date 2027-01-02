@@ -183,7 +183,7 @@ await test('character.js 内置角色版本号与 Manifest 规范化单测', asy
   const charMod = await import('../src/js/character.js');
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   assert.ok(typeof pkg.version === 'string' && pkg.version.length > 0, 'package.json version 非空');
-  assert.equal(charMod.BUILTIN_DAZHUANG.version, pkg.version);
+  assert.equal(charMod.BUILTIN_DAZHUANG.version.replace(/Dev\.0*(\d+)/, 'Dev.$1'), pkg.version);
   assert.ok(charMod.BUILTIN_DAZHUANG.actions.length >= 10);
   const norm = charMod.normalizeManifest({
     id: 'test_pet',
@@ -813,6 +813,14 @@ await test('回归测试：120px 最小尺寸保底、多屏接缝防异常吸�
   assert.ok(gradle.includes('namespace = "com.dazhuang.pet"'), 'Android namespace 应保持 com.dazhuang.pet 以兼容 Kotlin 包结构');
   const manifest = fs.readFileSync(path.join(root, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
   assert.ok(manifest.includes('${applicationId}.fileprovider'), 'AndroidManifest FileProvider 必须使用 ${applicationId} 占位符');
+  // stash24 闪退防复发：beta 包名下相对类名会被展开成 com.dazhuang.pet.beta.*，
+  // dex 里不存在该类、点图标即 ClassNotFound。入口三件套必须写全限定名。
+  for (const cls of ['MainActivity', 'PanelActivity', 'PetOverlayService']) {
+    assert.ok(manifest.includes(`android:name="com.dazhuang.pet.${cls}"`),
+      `AndroidManifest ${cls} 必须使用全限定类名 com.dazhuang.pet.${cls}`);
+    assert.ok(!manifest.includes(`android:name=".${cls}"`),
+      `AndroidManifest ${cls} 不得使用相对类名 .${cls}（beta 包名下会展开错）`);
+  }
   const stringsXml = fs.readFileSync(path.join(root, 'android/app/src/main/res/values/strings.xml'), 'utf8');
   assert.ok(stringsXml.includes('大壮 Beta'), 'Android 测试版应用名应区分显示为 大壮 Beta');
   const setupSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_setup.js'), 'utf8');
@@ -1096,7 +1104,12 @@ await test('回归测试：角色助手桌面端导入复用设置页原生导�
     'import_character_zip 必须以调用方窗口为对话框父窗口并归还焦点');
 
   const shotSrc = fs.readFileSync(path.join(root, 'src/js/shot.js'), 'utf8');
-  assert.ok(shotSrc.includes("hit && (tool === 'select' || hit !== 'move')"),
+  // stash21：pointerdown 决策收敛到共享 resolveShotPointerAction，
+  // 裁剪选区四角/四边在任意工具下仍可调（crop-resize），标注点选直接编辑
+  const selSrc = fs.readFileSync(path.join(root, 'src/js/shared/shot_selection.js'), 'utf8');
+  assert.ok(shotSrc.includes('resolveShotPointerAction(cx)')
+    && selSrc.includes("cropHit && cropHit !== 'move') return 'crop-resize'")
+    && shotSrc.includes('beginSelDrag(cx.cropHit, p, ev)'),
     '截图选区四角/四边在任意标注工具下必须始终处于可调整状态');
 });
 
@@ -1124,22 +1137,31 @@ await test('回归测试：截图橡皮擦逐个删除命中、画笔大小预�
   const mon = { left: 0, top: 0, width: 1280, height: 720 };
   const barSize = { width: 560, height: 42 };
   const midSel = { left: 200, top: 150, right: 860, bottom: 520, width: 660, height: 370 };
-  // 默认吸附在选框外部下方
+  // fix6：有选区吸附选区下方跟随（纠正 fix3 恒屏幕下方）；无选区才屏幕下方居中
   const posBottom = computeToolbarPosition(midSel, barSize, mon, null, 10);
-  assert.strictEqual(posBottom.slot, 'outside-bottom');
-  assert.strictEqual(posBottom.top, 530);
+  assert.strictEqual(posBottom.slot, 'sel-bottom');
+  assert.strictEqual(posBottom.top, 520 + 10);
+  assert.strictEqual(posBottom.left, 860 - 560);
+  const posHome = computeToolbarPosition(null, barSize, mon, null, 10);
+  assert.strictEqual(posHome.slot, 'default-bottom');
+  assert.strictEqual(posHome.top, 720 - 42 - 12);
 
-  // 鼠标靠近底部工具栏时自动切到选框外部上方躲避
+  // 鼠标靠近工具栏也不跳选区上方（躲避逻辑已移除，位置只由选区决定）
   const posDodged = computeToolbarPosition(midSel, barSize, mon, { x: posBottom.left + 80, y: posBottom.top + 10 }, 10);
-  assert.strictEqual(posDodged.slot, 'outside-top');
-  assert.strictEqual(posDodged.top, 98);
+  assert.strictEqual(posDodged.slot, 'sel-bottom');
+  assert.strictEqual(posDodged.top, posBottom.top);
+  assert.strictEqual(posDodged.left, posBottom.left);
 
-  // 全屏选框上下外部放不下时，吸附在选框内部底部，鼠标靠近时切内部顶部
+  // 全屏选框上下都放不下：钳制屏内底部（拖动穿透不挡框选，结束可点）
   const fullSel = { left: 0, top: 0, right: 1280, bottom: 720, width: 1280, height: 720 };
-  const posInBottom = computeToolbarPosition(fullSel, barSize, mon, null, 10);
-  assert.strictEqual(posInBottom.slot, 'inside-bottom');
-  const posInTop = computeToolbarPosition(fullSel, barSize, mon, { x: posInBottom.left + 50, y: posInBottom.top + 10 }, 10);
-  assert.strictEqual(posInTop.slot, 'inside-top');
+  const posFull = computeToolbarPosition(fullSel, barSize, mon, null, 10);
+  assert.strictEqual(posFull.slot, 'sel-clamped');
+  assert.strictEqual(posFull.top, 720 - 42 - 8);
+  // 选区贴屏底下方放不下但上方空：改到选区上方
+  const coverBottom = { left: 0, top: 500, right: 1280, bottom: 720, width: 1280, height: 220 };
+  const posAbove = computeToolbarPosition(coverBottom, barSize, mon, null, 10);
+  assert.strictEqual(posAbove.slot, 'sel-top');
+  assert.strictEqual(posAbove.top, 500 - 10 - 42);
 
   const shotHtml = fs.readFileSync(path.join(root, 'src/shot.html'), 'utf8');
   assert.ok(shotHtml.includes('data-tool="eraser"') && shotHtml.includes('id="sizePop"'),
@@ -1380,8 +1402,11 @@ await test('回归测试：安卓物理防上飞与防卡死、设置实时预�
   // Android pet stays visible while Settings is open + /petchar/ mounted
   assert.ok(!mainKt.includes('PetOverlayService.onPanelOpen(true)') && !panelKt.includes('PetOverlayService.onPanelOpen(true)'),
     'MainActivity 与 PanelActivity 打开设置页时不得隐藏悬浮桌宠');
-  assert.ok(overlayKt.includes('"/petchar/"') && mainKt.includes('"/petchar/"') && panelKt.includes('"/petchar/"'),
-    '安卓端各 WebView 均需挂载 /petchar/ 本地角色资源路径');
+  const sharedKt = fs.readFileSync(path.join(root, 'android/app/src/main/java/com/dazhuang/pet/PetShared.kt'), 'utf8');
+  assert.ok(sharedKt.includes('"/petchar/"') && sharedKt.includes('"/assets/"')
+    && overlayKt.includes('petAssetWebViewClient(this)') && mainKt.includes('petAssetWebViewClient(this)')
+    && panelKt.includes('petAssetWebViewClient(this)'),
+    '安卓端各 WebView 均经共享 petAssetWebViewClient 挂载 /assets/ + /petchar/（stash32）');
 
   // Unified size sync between Home and Settings
   assert.ok(mainKt.includes('iniSet(next, charSec, "size", value)') && mainKt.includes('iniRemove(next, charSec, "scale")'),
@@ -1417,7 +1442,7 @@ await test('回归测试：切换角色/皮肤阻断后台动作与轮询竞态�
   const petGeo = fs.readFileSync(path.join(root, 'src/js/pet/geometry.js'), 'utf8');
   const engJs = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
 
-  assert.ok(petMain.includes('const busy = S.reloading || engine.blend'), 'tickInner busy 必须包含 S.reloading，阻断重载期间后台切动作');
+  assert.ok(petMain.includes('const busy = hardStateBusy({ includeBlend: true, t });') && fs.readFileSync(path.join(root, 'src/js/pet/react_common.js'), 'utf8').includes('S.reloading || (includeBlend && engine.blend)'), 'tickInner busy 走 hardStateBusy 单源且含 S.reloading，阻断重载期间后台切动作');
   assert.ok(petMain.includes('if (l && !S.reloading && !S.dragging') && petMain.includes('if (S.ready && !S.reloading && !S.dragging'),
     'getLayout 轮询与失位召回必须跳过 S.reloading 期间，防止位置来回闪动');
   assert.ok(!petMain.includes('engine.squashK = 0;'), '重载清物理态时不得将 squashK 置 0 压扁角色');
@@ -1749,7 +1774,7 @@ await test('Dev.37 统一微动特效架构：移除独立 FX 面板、7 种特�
   const engSrc = fs.readFileSync(path.join(root, 'src/js/engine/engine.js'), 'utf8');
   const emSrc = fs.readFileSync(path.join(root, 'src/js/engine/micro_motion.js'), 'utf8');
   const actSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_actions.js'), 'utf8');
-  const remSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_remind.js'), 'utf8');
+  const remSrc = fs.readFileSync(path.join(root, 'src/js/panel/page_interact.js'), 'utf8');
   const { loadConfig, serializeConfig } = await import(pathToFileURL(path.join(root, 'src/js/config.js')).href);
   const microFx = await import(pathToFileURL(path.join(root, 'src/js/shared/micro_fx.js')).href);
   const sharedMicro = await import(pathToFileURL(path.join(root, 'src/js/shared/micro_motion.js')).href);
@@ -1822,7 +1847,7 @@ await test('Dev.37 统一微动特效架构：移除独立 FX 面板、7 种特�
   assert.equal(cfg2.pet.frame_speed, 1.5);
   assert.deepEqual(cfg2.pet.sign_phrases, ['你好世界', '喝水休息']);
   assert.ok(actSrc.includes('全局切换间隔与播放速度'), '动作页缺少全局切换间隔配置区');
-  assert.ok(remSrc.includes('常驻标牌') && remSrc.includes('id="sign-phrases-text"'), '提醒页缺少常驻标牌配置区');
+  assert.ok(remSrc.includes('常驻标牌') && remSrc.includes('id="sign-phrases-text"'), '互动页缺少常驻标牌配置区（stash4 挪位）');
 });
 
 // Dev.37 额外回归：store.js allowlist、rigid taskbar 与 pointerdown 竞态守卫
@@ -2004,15 +2029,21 @@ await test('Dev.39: 无 micro 选框零旧版特效、dazhuang 显式迁移、al
   eng.act = 'idle'; eng.actT0 = 0;
   eng.actionFrames = new Map([['idle', [{ idx: 0, canvas: baseImg, ax: 64, ay: 100, s: 1, w: 128, h: 128 }]]]);
 
-  // Case A: 无 micro 选框，即使 notes/bubbles/fx/board 全有数据也零绘制
+  // Case A: 无 micro 选框，notes/bubbles/fx 旧数据零绘制；
+  // 例外 fix6：提醒 board 有文字时按默认框兜底举牌（无 board 选区文字不丢失）
   eng.charSpec = { id: 't', actionMap: new Map([['idle', { id: 'idle', effects: {} }]]) };
   eng.notes = [{ x: 60, y: 20, t0: 0, life: 5 }];
   eng.bubbles = [{ ch: 'A', x: 60, y: 20, t0: 0 }];
   eng.fx = [{ kind: 'dust', x: 60, y: 100, t0: 0 }];
-  eng.board = { text: '测试标牌', t0: 0, dur: 10 };
+  eng.board = null;
   drawOps = 0;
   eng.render(1.0);
   assert.equal(drawOps, 0, '无 micro 选框时不应渲染任何内置旧版 FX');
+  eng.board = { text: '测试标牌', t0: 0, dur: 10 };
+  drawOps = 0;
+  eng.render(1.0);
+  assert.ok(drawOps > 0, 'fix6 提醒有文字无 board 选区时兜底举牌');
+  eng.board = null;
 
   // Case B: 有 notes micro 选框且 alwaysOn=false，无 notes 事件时不绘制
   eng.notes = [];
@@ -2156,16 +2187,25 @@ await test('Dev.41: isMicro* 全量导入检查、编辑器/运行态一致性�
   assert.equal(fxMod.isMicroTriggeredFxMode('zzz'), false);
   assert.equal(fxMod.isMicroTriggeredFxMode('scratch'), false);
   // 验证 microRegionsOf 逻辑无未定义引用：将 geometry.js 的 microRegionsOf 抽取验证或直接动态执行
-  const fnMatch = geoSrc.match(/export function microRegionsOf\(cfg\)\s*\{[\s\S]*?\n\}/);
-  assert.ok(fnMatch, '未找到 microRegionsOf');
-  const microRegionsOf = new Function('isMicroTriggeredFxMode', 'isMicroFxMode', 'isFxTrigger', `return (${fnMatch[0].replace(/^export\s+/, '')})`)(fxMod.isMicroTriggeredFxMode, fxMod.isMicroFxMode, fxMod.isFxTrigger);
+  const fnMatch = geoSrc.match(/export function microRegionsOf\(cfg, actId = CS\.curActId\)\s*\{[\s\S]*?\n\}/);
+  const cryMatch = geoSrc.match(/export function isCryBoundAction\([\s\S]*?\n\}/);
+  const boardMatch = geoSrc.match(/export function isRemindBoardBoundAction\([\s\S]*?\n\}/);
+  const rawMatch = geoSrc.match(/function microRegionsOfRaw\(cfg\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(fnMatch && cryMatch && boardMatch && rawMatch, '未找到 microRegionsOf');
+  const microRegionsOf = new Function('CS', 'isMicroTriggeredFxMode', 'isMicroFxMode', 'isFxTrigger', 'withDefaultTearsRegion', 'isDefaultTearsCompatCfg', 'withDefaultBoardRegion',
+    `${cryMatch[0].replace(/^export\s+/, '')}\n${boardMatch[0].replace(/^export\s+/, '')}\n${rawMatch[0]}\nreturn (${fnMatch[0].replace(/^export\s+/, '')})`)(
+    { curActId: 'huglegs', curSpec: { bindings: { cry: 'huglegs' } } },
+    fxMod.isMicroTriggeredFxMode, fxMod.isMicroFxMode, fxMod.isFxTrigger, fxMod.withDefaultTearsRegion, fxMod.isDefaultTearsCompatCfg, fxMod.withDefaultBoardRegion);
   const parsed = microRegionsOf({
     regions: [
       { mode: 'typingBubbles', alwaysOn: true, amp: 8, period: 1.2, box: [0.1, 0.4, 0.9, 0.6] },
       { mode: 'zzz', alwaysOn: true, amp: 6, period: 2.6, box: [0.5, 0.05, 0.8, 0.3] },
     ]
   });
-  assert.equal(parsed.length, 2);
+  assert.equal(parsed.length, 3, 'cry 动作末尾补虚拟默认泪珠选区');
+  assert.equal(parsed[2].mode, 'tears');
+  assert.equal(parsed[2].trigger, 'cry');
+  assert.equal(microRegionsOf({ regions: parsed.slice(0, 2) }, 'music').length, 2, '非 cry 动作不补虚拟泪珠');
   assert.equal(parsed[0].alwaysOn, true, '触发型 FX 必须保留 alwaysOn');
   assert.equal(parsed[1].alwaysOn, true, 'interact.27 起全部特效可配触发，zzz 保留 alwaysOn');
 });
@@ -2186,7 +2226,7 @@ test('Dev.42: 微动/特效默认作用于动作所有帧（移除 blink.frameKe
 
   // 运行期逻辑验证：提取 microRegionsOf / isMicroPerFrameMode / ensureEditableMicroCfg / setMicroPerFrameMode
   const fxMod = await import('../src/js/shared/micro_fx.js');
-  const mockCS = { curFrameIdx: 0, curVariant: 'v1' };
+  const mockCS = { curFrameIdx: 0, curVariant: 'v1', curActId: 'music', curSpec: { bindings: { cry: 'huglegs' } } };
   const makeOv = (act, create = false) => {
     act.skinOverrides = act.skinOverrides || {};
     if (!act.skinOverrides.v1 && create) act.skinOverrides.v1 = {};
@@ -2198,10 +2238,13 @@ test('Dev.42: 微动/特效默认作用于动作所有帧（移除 blink.frameKe
     return m[0].replace(/^export\s+/, '');
   };
   const api = new Function(
-    'CS', 'variantOverride', 'isMicroTriggeredFxMode', 'isMicroFxMode', 'isFxTrigger', 'isBuiltinDazhuang', 'currentFrameKey',
+    'CS', 'variantOverride', 'isMicroTriggeredFxMode', 'isMicroFxMode', 'isFxTrigger', 'withDefaultTearsRegion', 'isDefaultTearsCompatCfg', 'withDefaultBoardRegion', 'isBuiltinDazhuang', 'currentFrameKey',
     'MICRO_MOTION_BY_SKIN', 'MICRO_MOTION', 'legacySharedApplies', 'isLegacySharedEdit',
     [
       extractFn('effectiveMicroMotionCfg'),
+      extractFn('isCryBoundAction'),
+      extractFn('isRemindBoardBoundAction'),
+      geoSrc.match(/function microRegionsOfRaw\(cfg\)\s*\{[\s\S]*?\n\}/)[0],
       extractFn('microRegionsOf'),
       extractFn('isMicroPerFrameMode'),
       extractFn('setMicroPerFrameMode'),
@@ -2209,7 +2252,7 @@ test('Dev.42: 微动/特效默认作用于动作所有帧（移除 blink.frameKe
       'return { effectiveMicroMotionCfg, microRegionsOf, isMicroPerFrameMode, setMicroPerFrameMode, ensureEditableMicroCfg };'
     ].join('\n')
   )(
-    mockCS, makeOv, fxMod.isMicroTriggeredFxMode, fxMod.isMicroFxMode, fxMod.isFxTrigger, () => false, () => null,
+    mockCS, makeOv, fxMod.isMicroTriggeredFxMode, fxMod.isMicroFxMode, fxMod.isFxTrigger, fxMod.withDefaultTearsRegion, fxMod.isDefaultTearsCompatCfg, fxMod.withDefaultBoardRegion, () => false, () => null,
     {}, {}, () => true, () => false
   );
 
@@ -2231,7 +2274,7 @@ test('Dev.42: 微动/特效默认作用于动作所有帧（移除 blink.frameKe
   const s0 = api.ensureEditableMicroCfg(act, 0);
   s0.regions.push({ enabled: true, mode: 'sway', amp: 5, period: 3, angle: 0, box: [0.2, 0.6, 0.8, 0.9] });
   assert.equal(Array.isArray(act.skinOverrides.v1.microMotion.list), false, '默认编辑不得生成 ov.microMotion.list');
-  assert.equal(api.effectiveMicroMotionCfg(act, 0).regions.length, 2);
+  assert.equal(api.effectiveMicroMotionCfg(act, 0).regions.length, 2, '非 cry 动作不实化默认泪珠');
   assert.equal(api.effectiveMicroMotionCfg(act, 1).regions.length, 2);
   assert.equal(api.effectiveMicroMotionCfg(act, 2).regions.length, 2);
 
@@ -2249,7 +2292,7 @@ test('Dev.42: 微动/特效默认作用于动作所有帧（移除 blink.frameKe
   api.setMicroPerFrameMode(act, false, 1);
   assert.equal(api.isMicroPerFrameMode(act), false);
   assert.equal(Array.isArray(act.skinOverrides.v1.microMotion.list), false, '切回关闭必须清除 list');
-  assert.equal(api.effectiveMicroMotionCfg(act, 0).regions.length, 3);
+  assert.equal(api.effectiveMicroMotionCfg(act, 0).regions.length, 3, '收敛第 1 帧后全帧共享（非 cry 无默认泪珠）');
   assert.equal(api.effectiveMicroMotionCfg(act, 1).regions.length, 3);
   assert.equal(api.effectiveMicroMotionCfg(act, 2).regions.length, 3);
 

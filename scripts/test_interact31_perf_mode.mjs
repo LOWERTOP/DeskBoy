@@ -1,5 +1,4 @@
 // interact.31 性能模式：待机降帧上限、无变化零重绘、忙碌全帧、关闭逐值恢复
-import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import {
   perfModeOn, perfBusy, perfTickDelayMs, perfRenderInterval,
@@ -9,9 +8,8 @@ import {
 import { loadConfig, serializeConfig, DEFAULTS } from '../src/js/config.js';
 import { diffPanelPatch, snapshotPanelState } from '../src/js/shared/save_merge.js';
 
-let n = 0;
-const eq = (a, b, m) => { assert.strictEqual(a, b, m); n++; };
-const ok = (v, m) => { assert.ok(v, m); n++; };
+import { harness } from './test_harness.mjs';
+const { ok, eq, count } = harness();
 
 // 默认关 / 老配置兼容
 eq(perfModeOn(null), false, '无配置关');
@@ -112,4 +110,4 @@ ok((setup.match(/perf_mode/g) || []).length >= 2, '设置页双端开关');
 const help = readFileSync(new URL('../src/js/panel/page_help.js', import.meta.url), 'utf8');
 ok((help.match(/性能模式/g) || []).length >= 2, '帮助双端同步');
 
-console.log(`test_interact31_perf_mode: ${n} assertions passed`);
+console.log(`test_interact31_perf_mode: ${count()} assertions passed`);

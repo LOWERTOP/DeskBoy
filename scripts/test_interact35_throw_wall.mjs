@@ -1,8 +1,8 @@
 // interact.35：抛飞左右墙按可见像素边缘反弹，不按透明整窗包围盒
-import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { visibleThrowEdges, resolveThrowWallX } from '../src/js/shared/throw_wall.js';
-let n = 0; const ok = (name, c) => { assert(c, name); n++; };
+import { harness } from './test_harness.mjs';
+const { okName: ok, count } = harness();
 const near = (a, b, e = 0.6) => Math.abs(a - b) < e;
 
 // 真实素材：fall.webp（297×520，可见 x 2..296）锚点 ax=160、s=1.26、
@@ -50,4 +50,4 @@ ok('physics 接线可见边缘', phys.includes('visibleThrowEdges') && phys.incl
 ok('旧整窗左右判定已去', !phys.includes('p.x + pw > mon.work_x + mon.work_w'));
 ok('天花板/地板判定保留', phys.includes('const ceiling = mon.work_y - headLine(lay, s)')
   && phys.includes('if (p.y >= floor && !canFallThrough)'));
-console.log(`test_interact35_throw_wall: ${n} passed`);
+console.log(`test_interact35_throw_wall: ${count()} passed`);
