@@ -1,11 +1,13 @@
-// Windows 原生分层窗飞袜辅助：在主宠进程复用已解码贴图，导出紧凑 RGBA + 「啪!」字形一次缓存，
-// 避免为扔袜子单独拉起 25MB+ 的 WebView2 进程；多帧动图道具自动返回 null 回退到 sock.js。
+// Windows 原生分层窗飞袜辅助：在主宠进程复用已解码贴图，并用与 sock.js 完全一致的 Canvas 2D
+// 烘焙星爆帧表（WebP 压缩一次上传、后续仅传 key 零传输），彻底不拉起 25MB+ WebView2 进程；
+// 多帧动图道具自动返回 null 回退到 sock.js。
 import { SKIN_DIRS, DEFAULT_SKIN } from '../config.js';
 import { loadMediaFrames } from '../anim_decoder.js';
+import { SOCK_BOX, impactBucket, renderImpactLayerTo } from '../shared/sock_impact.js';
 
-const BOX = 180;
+const BOX = SOCK_BOX;
 const spritePayloadCache = new Map();
-let paGlyphCache = null;
+const uploadedImpactKeys = new Set();
 
 function uint8ToBase64(bytes) {
   let bin = '';
@@ -16,32 +18,73 @@ function uint8ToBase64(bytes) {
   return btoa(bin);
 }
 
-function renderPaGlyph(dpr) {
-  const d = Math.max(1, Math.min(2, Math.round((dpr || 1) * 4) / 4));
-  if (paGlyphCache && paGlyphCache.dpr === d) return paGlyphCache.payload;
-  const w = Math.round(96 * d);
-  const h = Math.round(72 * d);
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  const ctx = c.getContext('2d');
-  ctx.scale(d, d);
-  ctx.font = '900 44px "Microsoft YaHei","PingFang SC",sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = 8;
-  ctx.strokeStyle = '#c22e00';
-  ctx.strokeText('啪!', 48, 36);
-  ctx.fillStyle = '#fff3b0';
-  ctx.fillText('啪!', 48, 36);
-  const imgData = ctx.getImageData(0, 0, w, h);
-  const payload = { w, h, rgbaBase64: uint8ToBase64(imgData.data) };
-  paGlyphCache = { dpr: d, payload };
-  return payload;
+export function markNativeImpactUploaded(key) {
+  if (!key) return;
+  if (uploadedImpactKeys.size >= 4) {
+    const oldest = uploadedImpactKeys.values().next().value;
+    uploadedImpactKeys.delete(oldest);
+  }
+  uploadedImpactKeys.add(key);
 }
 
-export async function buildNativeSockPayload(skin, spriteOrUrls, scale) {
+export function buildNativeImpactSheet(scale, perfMode = false) {
+  if (typeof document === 'undefined') return null;
+  const dpr = Math.max(1, Math.min(2, Math.round((window.devicePixelRatio || 1) * 4) / 4));
+  const kBucket = impactBucket(scale);
+  const steps = perfMode ? 18 : 28;
+  const cellPx = Math.round(BOX * dpr);
+  const key = `${kBucket.toFixed(2)}|${cellPx}|${steps}`;
+  if (uploadedImpactKeys.has(key)) {
+    return { key, sheet: null };
+  }
+  const cols = 6;
+  const rows = Math.ceil(steps / cols);
+  const c = document.createElement('canvas');
+  c.width = cols * cellPx;
+  c.height = rows * cellPx;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  for (let i = 0; i < steps; i++) {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    ctx.save();
+    ctx.translate(col * cellPx, row * cellPx);
+    ctx.scale(dpr, dpr);
+    renderImpactLayerTo(ctx, i / steps, kBucket);
+    ctx.restore();
+  }
+  let dataUrl = '';
+  try {
+    dataUrl = c.toDataURL('image/webp', 0.92);
+  } catch (_) {
+    dataUrl = '';
+  }
+  if (!dataUrl || !dataUrl.startsWith('data:image/webp;base64,')) {
+    try {
+      dataUrl = c.toDataURL('image/png');
+    } catch (_) {
+      dataUrl = '';
+    }
+  }
+  c.width = 0;
+  c.height = 0;
+  const comma = dataUrl.indexOf(',');
+  if (comma < 0) return null;
+  const imageBase64 = dataUrl.slice(comma + 1);
+  if (!imageBase64) return null;
+  return {
+    key,
+    sheet: {
+      key,
+      cols,
+      frames: steps,
+      cellPx,
+      imageBase64,
+    },
+  };
+}
+
+export async function buildNativeSockPayload(skin, spriteOrUrls, scale, perfMode = false) {
   if (typeof document === 'undefined' || typeof btoa !== 'function') return null;
   const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
   const dir = SKIN_DIRS[skin] || SKIN_DIRS[DEFAULT_SKIN];
@@ -76,6 +119,8 @@ export async function buildNativeSockPayload(skin, spriteOrUrls, scale) {
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(src, 0, 0, dw, dh);
     const imgData = ctx.getImageData(0, 0, dw, dh);
+    c.width = 0;
+    c.height = 0;
     sprite = { w: dw, h: dh, rgbaBase64: uint8ToBase64(imgData.data), key };
     if (spritePayloadCache.size >= 8) {
       const oldest = spritePayloadCache.keys().next().value;
@@ -83,8 +128,11 @@ export async function buildNativeSockPayload(skin, spriteOrUrls, scale) {
     }
     spritePayloadCache.set(key, sprite);
   }
+  const impact = buildNativeImpactSheet(scale, perfMode);
+  if (!impact) return null;
   return {
     sprite,
-    paGlyph: renderPaGlyph(dpr),
+    impactKey: impact.key,
+    impactSheet: impact.sheet,
   };
 }

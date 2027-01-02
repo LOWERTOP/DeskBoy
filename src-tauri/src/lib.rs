@@ -70,11 +70,14 @@ mod platform {
     pub fn unregister_pet_hwnd(_hwnd: isize) {}
     pub fn native_sock_available() -> bool { false }
     pub fn native_sock_stop(_gen: Option<u64>) {}
+    pub fn native_sock_cache_impact(
+        _key: &str, _cols: u32, _frames: u32, _cell_px: u32, _image_b64: &str,
+    ) -> bool { false }
     #[allow(clippy::too_many_arguments)]
     pub fn native_sock_start(
         _gen: u64, _x0: f64, _y0: f64, _tx: f64, _ty: f64, _scale: f64, _mon_scale: f64,
         _fly_dur: f64, _perf_mode: bool, _sprite_w: u32, _sprite_h: u32, _sprite_rgba_b64: &str,
-        _pa_w: u32, _pa_h: u32, _pa_rgba_b64: Option<&str>,
+        _impact_key: Option<&str>,
     ) -> bool { false }
     pub fn local_timestamp() -> Option<String> { None }
     pub fn known_folder_path(_kind: &str) -> Option<std::path::PathBuf> { None }
@@ -125,6 +128,7 @@ pub struct AppState {
     pub fx_hide_gen: AtomicU64,
     pub fx_last_active_ms: AtomicU64,
     pub fx_ring_active: AtomicBool,
+    pub fx_feed_active: AtomicBool,
     pub sock_hide_gen: AtomicU64,
     pub shot_hide_gen: AtomicU64,
     pub panel_hide_gen: AtomicU64,
@@ -203,6 +207,7 @@ impl AppState {
             fx_hide_gen: AtomicU64::new(0),
             fx_last_active_ms: AtomicU64::new(0),
             fx_ring_active: AtomicBool::new(false),
+            fx_feed_active: AtomicBool::new(false),
             sock_hide_gen: AtomicU64::new(0),
             shot_hide_gen: AtomicU64::new(0),
             panel_hide_gen: AtomicU64::new(0),
@@ -1375,6 +1380,16 @@ struct NativeSockBitmap {
     rgba_base64: String,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeSockImpactSheet {
+    key: String,
+    cols: u32,
+    frames: u32,
+    cell_px: u32,
+    image_base64: String,
+}
+
 #[tauri::command]
 async fn sock_prepare(
     app: AppHandle,
@@ -1385,13 +1400,23 @@ async fn sock_prepare(
     scale: Option<f64>,
     perf_mode: Option<bool>,
     native_ready: Option<bool>,
+    native_impact: Option<NativeSockImpactSheet>,
 ) -> Result<(), String> {
     let _g = async_lock(&SOCK_BUILD_LOCK).lock().await;
     // 先递增代次让旧回收计时立刻失效；建窗/预热完成后立即安排新的回收，
     // 防止用户刚预热就切走动作、未进入 sock_start/sock_hide 导致隐藏 sock 窗口永久常驻
     state.sock_hide_gen.fetch_add(1, Ordering::SeqCst);
-    // Windows 原生分层窗可用且前端已就绪静态贴图时，不拉起 sock WebView2 进程（省 ~25.7MB 内存与冷启 CPU）
+    // Windows 原生分层窗可用且前端已就绪静态贴图时，预缓存 Canvas 2D 星爆帧表且不拉起 sock WebView2 进程
     if platform::native_sock_available() && native_ready.unwrap_or(false) {
+        if let Some(ref imp) = native_impact {
+            platform::native_sock_cache_impact(
+                &imp.key,
+                imp.cols,
+                imp.frames,
+                imp.cell_px,
+                &imp.image_base64,
+            );
+        }
         if app.get_webview_window("sock").is_some() {
             schedule_sock_destroy(&app, &state);
         }
@@ -1436,7 +1461,8 @@ async fn sock_start(
     fly_dur: Option<f64>,
     perf_mode: Option<bool>,
     native_sprite: Option<NativeSockBitmap>,
-    native_pa: Option<NativeSockBitmap>,
+    native_impact: Option<NativeSockImpactSheet>,
+    native_impact_key: Option<String>,
 ) -> Result<u64, String> {
     // 先取建窗锁，避免重叠调用之间交错写 owner / pending_sock
     let _g = async_lock(&SOCK_BUILD_LOCK).lock().await;
@@ -1452,7 +1478,27 @@ async fn sock_start(
     }
     // Windows 原生分层窗直出：彻底跳过 WebView2 建窗与跨窗 IPC
     if platform::native_sock_available() {
+        if let Some(ref imp) = native_impact {
+            platform::native_sock_cache_impact(
+                &imp.key,
+                imp.cols,
+                imp.frames,
+                imp.cell_px,
+                &imp.image_base64,
+            );
+        }
         if let Some(ref sp) = native_sprite {
+            // 先回收遗留 WebView2 sock 窗再启动原生窗，避免 destroy_sock_window 内部 set_sock_hwnd(0)
+            // 与新原生线程的 set_sock_hwnd(hwnd) 产生竞态清零
+            if app.get_webview_window("sock").is_some() {
+                destroy_sock_window(&app, &state, "native-takeover");
+                if let Ok(mut owner) = state.sock_owner.lock() {
+                    *owner = Some((source.clone(), gen));
+                }
+            }
+            let eff_impact_key = native_impact_key
+                .as_deref()
+                .or_else(|| native_impact.as_ref().map(|i| i.key.as_str()));
             let mons = collect_monitors_cached(&window, Some(&state));
             let mon_scale = monitor_for_point(&mons, x0, y0)
                 .map(|m| m.scale)
@@ -1470,17 +1516,9 @@ async fn sock_start(
                 sp.w,
                 sp.h,
                 &sp.rgba_base64,
-                native_pa.as_ref().map_or(0, |p| p.w),
-                native_pa.as_ref().map_or(0, |p| p.h),
-                native_pa.as_ref().map(|p| p.rgba_base64.as_str()),
+                eff_impact_key,
             );
             if started {
-                if app.get_webview_window("sock").is_some() {
-                    destroy_sock_window(&app, &state, "native-takeover");
-                    if let Ok(mut owner) = state.sock_owner.lock() {
-                        *owner = Some((source, gen));
-                    }
-                }
                 return Ok(gen);
             }
         }
@@ -2797,6 +2835,7 @@ fn reset_fx_state(state: &AppState) {
     }
     state.fx_last_active_ms.store(0, Ordering::SeqCst);
     state.fx_ring_active.store(false, Ordering::SeqCst);
+    state.fx_feed_active.store(false, Ordering::SeqCst);
 }
 
 fn should_keep_fx_alive(
@@ -2863,7 +2902,8 @@ fn spawn_fx_watchdog(app: &AppHandle, active_gen: u64) {
                     (
                         true,
                         should_keep_fx_alive(
-                            st.fx_ring_active.load(Ordering::SeqCst),
+                            st.fx_ring_active.load(Ordering::SeqCst)
+                                || st.fx_feed_active.load(Ordering::SeqCst),
                             platform::lbutton_down(),
                             st.fx_last_active_ms.load(Ordering::SeqCst),
                             epoch_ms(),
@@ -2885,7 +2925,8 @@ fn spawn_fx_watchdog(app: &AppHandle, active_gen: u64) {
                     return None;
                 }
                 if let Some(next_wait) = should_keep_fx_alive(
-                    st.fx_ring_active.load(Ordering::SeqCst),
+                    st.fx_ring_active.load(Ordering::SeqCst)
+                        || st.fx_feed_active.load(Ordering::SeqCst),
                     platform::lbutton_down(),
                     st.fx_last_active_ms.load(Ordering::SeqCst),
                     epoch_ms(),
@@ -2994,8 +3035,11 @@ fn fx_set_ignore(app: AppHandle, ignore: bool) {
 
 #[tauri::command]
 fn fx_hide(app: AppHandle, state: State<AppState>) {
-    // 分层共存（圆环/特效/喂食全屏层）：还有其他层场景时不藏窗，
-    // 否则关圆环会把进行中的喂食食物一起藏掉（feed2）
+    // 分层共存（圆环/特效/喂食全屏层）：还有其他层场景时不藏窗（含活跃层与待消费队列），
+    // 否则 pending_fx 被 fx_take_pending 清空后，关圆环会把进行中的喂食食物一起藏掉（feed2）
+    if state.fx_ring_active.load(Ordering::SeqCst) || state.fx_feed_active.load(Ordering::SeqCst) {
+        return;
+    }
     if let Ok(pending) = state.pending_fx.lock() {
         if !pending.is_empty() {
             return;
@@ -3021,9 +3065,15 @@ fn fx_send(app: AppHandle, state: State<AppState>, payload: serde_json::Value) {
     if typ == "ring" {
         state.fx_ring_active.store(true, Ordering::SeqCst);
         state.fx_last_active_ms.store(epoch_ms(), Ordering::SeqCst);
+    } else if typ == "feed" {
+        state.fx_feed_active.store(true, Ordering::SeqCst);
+        state.fx_last_active_ms.store(epoch_ms(), Ordering::SeqCst);
     } else if typ == "clear" {
         if layer == "ring" || layer.is_empty() {
             state.fx_ring_active.store(false, Ordering::SeqCst);
+        }
+        if layer == "feed" || layer.is_empty() {
+            state.fx_feed_active.store(false, Ordering::SeqCst);
         }
     } else {
         state.fx_last_active_ms.store(epoch_ms(), Ordering::SeqCst);

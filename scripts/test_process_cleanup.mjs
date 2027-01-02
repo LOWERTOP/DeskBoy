@@ -16,7 +16,7 @@ const macRs = read('src-tauri/src/mac.rs');
 
 // 1. unregister_pet_hwnd 存在并接通三端 + set_instances + Destroyed
 assert.match(winRs, /pub fn unregister_pet_hwnd\(hwnd:\s*isize\)/, 'win.rs 应实现 unregister_pet_hwnd');
-assert.match(winRs, /PET_HWNDS\.get\(\)[\s\S]*?IsWindow\(h\)[\s\S]*?(?:DOCK_TARGETS\.get\(\)|set_dock_target\(hwnd,\s*0\))/, 'win.rs unregister_pet_hwnd 应同时清理 PET_HWNDS 与 DOCK_TARGETS');
+assert.match(winRs, /PET_HWNDS\.get\(\)[\s\S]*?IsWindow\(h\)\s*\}\s*!=\s*0\s*&&\s*ours\(h\)[\s\S]*?(?:DOCK_TARGETS\.get\(\)|set_dock_target\(hwnd,\s*0\))/, 'win.rs unregister_pet_hwnd 应同时清理 PET_HWNDS（含 ours 校验）与 DOCK_TARGETS');
 assert.match(macRs, /pub fn unregister_pet_hwnd\(_hwnd:\s*isize\)\s*\{\}/, 'mac.rs 应提供 unregister_pet_hwnd stub');
 assert.match(libRs, /pub fn unregister_pet_hwnd\(_hwnd:\s*isize\)\s*\{\}/, 'lib.rs 非 win/mac 平台 stub 应提供 unregister_pet_hwnd');
 
@@ -48,6 +48,11 @@ const fxSendMatch = libRs.match(/fn fx_send[\s\S]*?\n\}/);
 assert.ok(fxSendMatch, 'fx_send 应存在');
 assert.match(fxSendMatch[0], /if typ == "ring"[\s\S]*?fx_ring_active\.store\(true/, 'fx_send(ring) 应标记圆环活跃');
 assert.match(fxSendMatch[0], /layer == "ring" \|\| layer\.is_empty\(\)[\s\S]*?fx_ring_active\.store\(false/, 'fx_send(clear ring/all) 应清除圆环活跃标记');
+assert.match(fxSendMatch[0], /else if typ == "feed"[\s\S]*?fx_feed_active\.store\(true/, 'fx_send(feed) 应标记喂食层活跃');
+assert.match(fxSendMatch[0], /layer == "feed" \|\| layer\.is_empty\(\)[\s\S]*?fx_feed_active\.store\(false/, 'fx_send(clear feed/all) 应清除喂食层活跃标记');
+const fxHideMatch = libRs.match(/fn fx_hide[\s\S]*?\n\}/);
+assert.ok(fxHideMatch, 'fx_hide 应存在');
+assert.match(fxHideMatch[0], /fx_ring_active\.load\(Ordering::SeqCst\)\s*\|\|\s*state\.fx_feed_active\.load\(Ordering::SeqCst\)/, 'fx_hide 在圆环或喂食层活跃时不得误关 fx 窗');
 
 // 纯逻辑仿真（对应 should_keep_fx_alive）
 function shouldKeepFxAlive(ringActive, buttonDown, lastActiveMs, nowMs) {

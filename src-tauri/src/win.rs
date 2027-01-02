@@ -937,7 +937,7 @@ pub fn register_pet_hwnd(hwnd: isize) {
 pub fn unregister_pet_hwnd(hwnd: isize) {
     if let Some(list) = PET_HWNDS.get() {
         if let Ok(mut v) = list.lock() {
-            v.retain(|&h| (hwnd == 0 || h != hwnd) && unsafe { IsWindow(h) } != 0);
+            v.retain(|&h| (hwnd == 0 || h != hwnd) && unsafe { IsWindow(h) } != 0 && ours(h));
         }
     }
     if hwnd == 0 {
@@ -3474,14 +3474,11 @@ const NATIVE_SOCK_SHAKE_DUR: f64 = 0.30;
 
 static NATIVE_SOCK_GEN: AtomicU64 = AtomicU64::new(0);
 static NATIVE_SOCK_CLASS_REG: OnceLock<std::sync::Mutex<bool>> = OnceLock::new();
-static NATIVE_PA_CACHE: OnceLock<std::sync::Mutex<Option<(u32, u32, Vec<u8>)>>> = OnceLock::new();
 static NATIVE_IMPACT_CACHE: OnceLock<std::sync::Mutex<Option<BakedImpactSet>>> = OnceLock::new();
 
 struct BakedImpactSet {
-    box_px: i32,
-    k_bucket: i32,
-    perf_mode: bool,
-    has_pa: bool,
+    key: String,
+    cell_px: i32,
     frames: std::sync::Arc<Vec<Vec<u8>>>,
 }
 
@@ -3535,22 +3532,6 @@ fn rgba_to_premul_bgra(rgba: &[u8]) -> Vec<u8> {
         dst[3] = src[3];
     }
     out
-}
-
-#[inline]
-fn blend_premul_px(dst: &mut [u8], sr: u8, sg: u8, sb: u8, sa: u8) {
-    if sa == 0 {
-        return;
-    }
-    let a = sa as u32;
-    let inv = 255 - a;
-    let psb = (sb as u32 * a + 127) / 255;
-    let psg = (sg as u32 * a + 127) / 255;
-    let psr = (sr as u32 * a + 127) / 255;
-    dst[0] = (psb + (dst[0] as u32 * inv + 127) / 255).min(255) as u8;
-    dst[1] = (psg + (dst[1] as u32 * inv + 127) / 255).min(255) as u8;
-    dst[2] = (psr + (dst[2] as u32 * inv + 127) / 255).min(255) as u8;
-    dst[3] = (a + (dst[3] as u32 * inv + 127) / 255).min(255) as u8;
 }
 
 #[inline]
@@ -3622,263 +3603,91 @@ fn blit_scaled_bgra(
     }
 }
 
-#[inline]
-fn ease_out_cubic(t: f32) -> f32 {
-    let inv = 1.0 - t.clamp(0.0, 1.0);
-    1.0 - inv * inv * inv
-}
-
-fn rasterize_impact_frame(
-    box_px: i32,
-    t: f32,
-    k: f32,
-    pa_glyph: Option<&(u32, u32, Vec<u8>)>,
-) -> Vec<u8> {
-    let mut buf = vec![0u8; (box_px * box_px * 4) as usize];
-    let dpr = box_px as f32 / 180.0;
-    let ks = k * dpr;
-    let cx = box_px as f32 * 0.5;
-    let cy = box_px as f32 * 0.5;
-
-    // 1) 中心闪光（前 18%）
-    if t < 0.18 {
-        let ft = t / 0.18;
-        let r = (30.0 + 120.0 * ease_out_cubic(ft)) * ks;
-        let x0 = ((cx - r).floor() as i32).max(0);
-        let y0 = ((cy - r).floor() as i32).max(0);
-        let x1 = ((cx + r).ceil() as i32).min(box_px);
-        let y1 = ((cy + r).ceil() as i32).min(box_px);
-        for y in y0..y1 {
-            let dy = y as f32 + 0.5 - cy;
-            for x in x0..x1 {
-                let dx = x as f32 + 0.5 - cx;
-                let dist = (dx * dx + dy * dy).sqrt();
-                if dist >= r {
-                    continue;
-                }
-                let u = dist / r;
-                let (cr, cg, cb, ca) = if u < 0.5 {
-                    let p = u / 0.5;
-                    (
-                        255.0,
-                        255.0 - 45.0 * p,
-                        240.0 - 160.0 * p,
-                        (0.95 - 0.40 * p) * (1.0 - ft),
-                    )
-                } else {
-                    let p = (u - 0.5) / 0.5;
-                    (255.0, 210.0 - 50.0 * p, 80.0 - 40.0 * p, 0.55 * (1.0 - p) * (1.0 - ft))
-                };
-                let di = ((y * box_px + x) * 4) as usize;
-                blend_premul_px(
-                    &mut buf[di..di + 4],
-                    cr as u8,
-                    cg as u8,
-                    cb as u8,
-                    (ca.clamp(0.0, 1.0) * 255.0) as u8,
-                );
-            }
-        }
+/// 解码并缓存前端 Canvas 2D 烘焙的星爆帧表（WebP/PNG），保证原生分层窗星爆 100% 与原版一致。
+pub fn native_sock_cache_impact(
+    key: &str,
+    cols: u32,
+    frames: u32,
+    cell_px: u32,
+    image_b64: &str,
+) -> bool {
+    if key.is_empty()
+        || cols == 0
+        || cols > 16
+        || frames == 0
+        || frames > 60
+        || !(90..=420).contains(&cell_px)
+    {
+        return false;
     }
-
-    // 2) 漫画爆裂 14 尖角
-    let burst_t = (t / 0.22).min(1.0);
-    let burst_r = (40.0 + 95.0 * ease_out_cubic(burst_t)) * ks;
-    let burst_a = if t < 0.45 {
-        0.95
-    } else {
-        (0.95 * (1.0 - (t - 0.45) / 0.35)).max(0.0)
-    };
-    if burst_a > 0.01 {
-        let rot = -0.12 + 0.25 * ease_out_cubic(burst_t);
-        let stroke_w = 5.0 * ks;
-        let bound = burst_r + stroke_w;
-        let x0 = ((cx - bound).floor() as i32).max(0);
-        let y0 = ((cy - bound).floor() as i32).max(0);
-        let x1 = ((cx + bound).ceil() as i32).min(box_px);
-        let y1 = ((cy + bound).ceil() as i32).min(box_px);
-        let seg = std::f32::consts::TAU / 14.0;
-        let ba = (burst_a * 255.0) as u8;
-        for y in y0..y1 {
-            let dy = y as f32 + 0.5 - cy;
-            for x in x0..x1 {
-                let dx = x as f32 + 0.5 - cx;
-                let dist = (dx * dx + dy * dy).sqrt();
-                if dist > bound {
-                    continue;
-                }
-                let mut ang = dy.atan2(dx) - rot;
-                if ang < 0.0 {
-                    ang += std::f32::consts::TAU;
-                }
-                let frac = (ang % seg) / seg;
-                let tri = if frac < 0.5 { 1.0 - frac * 2.0 } else { (frac - 0.5) * 2.0 };
-                let edge_r = burst_r * (0.38 + 0.62 * tri);
-                let di = ((y * box_px + x) * 4) as usize;
-                if dist <= edge_r - stroke_w * 0.5 {
-                    blend_premul_px(&mut buf[di..di + 4], 255, 201, 40, ba);
-                } else if dist <= edge_r + stroke_w * 0.5 {
-                    blend_premul_px(&mut buf[di..di + 4], 230, 90, 20, ba);
-                }
-            }
-        }
-    }
-
-    // 3) 双冲击波圆环
-    for ring in 0..2 {
-        let rt = (t - ring as f32 * 0.14) / 0.75;
-        if rt <= 0.0 || rt >= 1.0 {
-            continue;
-        }
-        let rad = (18.0 + 150.0 * ease_out_cubic(rt)) * ks;
-        let lw = ((9.0 - 8.0 * rt) * ks).max(1.0);
-        let half_w = lw * 0.5;
-        let a = ((0.85 * (1.0 - rt)).clamp(0.0, 1.0) * 255.0) as u8;
-        let cg = if ring == 1 { 150u8 } else { 220u8 };
-        let bound = rad + half_w + 1.0;
-        let x0 = ((cx - bound).floor() as i32).max(0);
-        let y0 = ((cy - bound).floor() as i32).max(0);
-        let x1 = ((cx + bound).ceil() as i32).min(box_px);
-        let y1 = ((cy + bound).ceil() as i32).min(box_px);
-        for y in y0..y1 {
-            let dy = y as f32 + 0.5 - cy;
-            for x in x0..x1 {
-                let dx = x as f32 + 0.5 - cx;
-                let dist = (dx * dx + dy * dy).sqrt();
-                let diff = (dist - rad).abs();
-                if diff <= half_w {
-                    let di = ((y * box_px + x) * 4) as usize;
-                    blend_premul_px(&mut buf[di..di + 4], 255, cg, 60, a);
-                }
-            }
-        }
-    }
-
-    // 5) 星爆粒子：24 颗四角星，重力下坠
-    const COLORS: [(u8, u8, u8); 6] = [
-        (255, 217, 59),
-        (255, 138, 59),
-        (255, 77, 109),
-        (77, 201, 255),
-        (138, 255, 90),
-        (255, 255, 255),
-    ];
-    let fade = (1.0 - t).max(0.0).powf(1.2);
-    let pa = (fade * 255.0) as u8;
-    if pa > 2 {
-        for i in 0..24 {
-            let ang = (i as f32 / 24.0) * std::f32::consts::TAU + (i % 3) as f32 * 0.13;
-            let dist = (24.0 + (95.0 + (i % 5) as f32 * 18.0) * ease_out_cubic(t)) * ks;
-            let px = cx + ang.cos() * dist;
-            let py = cy + ang.sin() * dist + 55.0 * t * t * ks;
-            let s = ((11.0 - 7.0 * t) * ks * (0.7 + (i % 4) as f32 * 0.18)).max(1.5 * dpr);
-            let rot = ang + t * 5.0;
-            let (sr, sc) = rot.sin_cos();
-            let (cr, cg, cb) = COLORS[i % COLORS.len()];
-            let x0 = ((px - s).floor() as i32).max(0);
-            let y0 = ((py - s).floor() as i32).max(0);
-            let x1 = ((px + s).ceil() as i32).min(box_px);
-            let y1 = ((py + s).ceil() as i32).min(box_px);
-            for y in y0..y1 {
-                let dy = y as f32 + 0.5 - py;
-                for x in x0..x1 {
-                    let dx = x as f32 + 0.5 - px;
-                    let lx = (dx * sc + dy * sr).abs();
-                    let ly = (-dx * sr + dy * sc).abs();
-                    let in_v = lx / (s * 0.32) + ly / s <= 1.0;
-                    let in_h = lx / s + ly / (s * 0.32) <= 1.0;
-                    if in_v || in_h {
-                        let di = ((y * box_px + x) * 4) as usize;
-                        blend_premul_px(&mut buf[di..di + 4], cr, cg, cb, pa);
-                    }
-                }
-            }
-        }
-    }
-
-    // 6) 「啪!」弹字：复用心缓存字形贴图，过冲放大后上浮淡出
-    if let Some((pw, ph, pbuf)) = pa_glyph {
-        let pop_t = (t / 0.28).min(1.0);
-        let pop = if pop_t < 0.7 {
-            ease_out_cubic(pop_t / 0.7) * 1.35
-        } else {
-            1.35 - 0.35 * ease_out_cubic((pop_t - 0.7) / 0.3)
-        };
-        let text_a = if t < 0.65 {
-            1.0
-        } else {
-            (1.0 - (t - 0.65) / 0.35).max(0.0)
-        };
-        if text_a > 0.01 && pop > 0.05 {
-            let tw = 96.0 * ks * pop * 1.15;
-            let th = 72.0 * ks * pop * 1.15;
-            let half_w = tw * 0.5;
-            let half_h = th * 0.5;
-            let tx = (cx + 62.0 * ks).clamp(half_w, (box_px as f32 - half_w).max(half_w));
-            let ty = (cy - 68.0 * ks - 26.0 * t * ks)
-                .clamp(half_h, (box_px as f32 - half_h).max(half_h));
-            blit_scaled_bgra(
-                &mut buf,
-                box_px,
-                box_px,
-                pbuf,
-                *pw as i32,
-                *ph as i32,
-                tx,
-                ty,
-                tw,
-                th,
-                text_a,
-            );
-        }
-    }
-
-    buf
-}
-
-fn get_or_bake_impact_frames(
-    box_px: i32,
-    scale: f64,
-    perf_mode: bool,
-    pa_glyph: Option<&(u32, u32, Vec<u8>)>,
-) -> std::sync::Arc<Vec<Vec<u8>>> {
-    let k = (scale * 1.2).clamp(0.425, 0.8) as f32;
-    let k_bucket = (k * 20.0).round() as i32;
-    let has_pa = pa_glyph.is_some();
     let cache = NATIVE_IMPACT_CACHE.get_or_init(|| std::sync::Mutex::new(None));
     if let Ok(guard) = cache.lock() {
         if let Some(ref set) = *guard {
-            if set.box_px == box_px
-                && set.k_bucket == k_bucket
-                && set.perf_mode == perf_mode
-                && set.has_pa == has_pa
+            if set.key == key
+                && set.cell_px == cell_px as i32
+                && set.frames.len() == frames as usize
             {
-                return std::sync::Arc::clone(&set.frames);
+                return true;
             }
         }
     }
-    let steps = if perf_mode { 18usize } else { 28usize };
-    let k_val = k_bucket as f32 / 20.0;
-    let mut frames = Vec::with_capacity(steps);
-    for i in 0..steps {
-        frames.push(rasterize_impact_frame(
-            box_px,
-            i as f32 / steps as f32,
-            k_val,
-            pa_glyph,
-        ));
+    let Some(bytes) = decode_base64_bytes(image_b64) else {
+        return false;
+    };
+    let Ok(dyn_img) = image::load_from_memory(&bytes) else {
+        return false;
+    };
+    let img = dyn_img.to_rgba8();
+    let rows = (frames + cols - 1) / cols;
+    if img.width() < cols * cell_px || img.height() < rows * cell_px {
+        return false;
     }
-    let frames = std::sync::Arc::new(frames);
+    let raw = img.as_raw();
+    let stride = img.width() as usize;
+    let cell_us = cell_px as usize;
+    let mut out_frames = Vec::with_capacity(frames as usize);
+    for i in 0..frames {
+        let col = (i % cols) as usize;
+        let row = (i / cols) as usize;
+        let ox = col * cell_us;
+        let oy = row * cell_us;
+        let mut frame = vec![0u8; cell_us * cell_us * 4];
+        for y in 0..cell_us {
+            let srow = (oy + y) * stride + ox;
+            let drow = y * cell_us;
+            for x in 0..cell_us {
+                let si = (srow + x) * 4;
+                let di = (drow + x) * 4;
+                let a = raw[si + 3] as u32;
+                frame[di] = ((raw[si + 2] as u32 * a + 127) / 255) as u8;
+                frame[di + 1] = ((raw[si + 1] as u32 * a + 127) / 255) as u8;
+                frame[di + 2] = ((raw[si] as u32 * a + 127) / 255) as u8;
+                frame[di + 3] = raw[si + 3];
+            }
+        }
+        out_frames.push(frame);
+    }
+    let frames_arc = std::sync::Arc::new(out_frames);
     if let Ok(mut guard) = cache.lock() {
         *guard = Some(BakedImpactSet {
-            box_px,
-            k_bucket,
-            perf_mode,
-            has_pa,
-            frames: std::sync::Arc::clone(&frames),
+            key: key.to_string(),
+            cell_px: cell_px as i32,
+            frames: frames_arc,
         });
     }
-    frames
+    true
+}
+
+fn get_cached_impact_frames(key: Option<&str>) -> Option<(i32, std::sync::Arc<Vec<Vec<u8>>>)> {
+    let k = key?;
+    let cache = NATIVE_IMPACT_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    let guard = cache.lock().ok()?;
+    let set = guard.as_ref()?;
+    if set.key == k && !set.frames.is_empty() {
+        Some((set.cell_px, std::sync::Arc::clone(&set.frames)))
+    } else {
+        None
+    }
 }
 
 unsafe extern "system" fn native_sock_wnd_proc(
@@ -3890,6 +3699,7 @@ unsafe extern "system" fn native_sock_wnd_proc(
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn native_sock_start(
     gen: u64,
     x0: f64,
@@ -3903,13 +3713,14 @@ pub fn native_sock_start(
     sprite_w: u32,
     sprite_h: u32,
     sprite_rgba_b64: &str,
-    pa_w: u32,
-    pa_h: u32,
-    pa_rgba_b64: Option<&str>,
+    impact_key: Option<&str>,
 ) -> bool {
     if sprite_w == 0 || sprite_h == 0 || sprite_w > 512 || sprite_h > 512 {
         return false;
     }
+    let Some((box_px, baked)) = get_cached_impact_frames(impact_key) else {
+        return false;
+    };
     let expected = (sprite_w as usize) * (sprite_h as usize) * 4;
     let Some(sprite_rgba) = decode_base64_bytes(sprite_rgba_b64) else {
         return false;
@@ -3919,21 +3730,6 @@ pub fn native_sock_start(
     }
     let sprite_bgra = rgba_to_premul_bgra(&sprite_rgba);
 
-    // 缓存「啪!」字形，后续扔袜子免重复传输/转换
-    let pa_cache = NATIVE_PA_CACHE.get_or_init(|| std::sync::Mutex::new(None));
-    if let Some(b64) = pa_rgba_b64 {
-        if pa_w > 0 && pa_h > 0 && pa_w <= 256 && pa_h <= 256 {
-            if let Some(pa_rgba) = decode_base64_bytes(b64) {
-                if pa_rgba.len() == (pa_w as usize) * (pa_h as usize) * 4 {
-                    if let Ok(mut g) = pa_cache.lock() {
-                        *g = Some((pa_w, pa_h, rgba_to_premul_bgra(&pa_rgba)));
-                    }
-                }
-            }
-        }
-    }
-    let pa_glyph = pa_cache.lock().ok().and_then(|g| g.clone());
-
     NATIVE_SOCK_GEN.store(gen, Ordering::SeqCst);
     let dur = fly_dur.clamp(0.15, 10.0);
     let mscale = if mon_scale.is_finite() && mon_scale > 0.25 {
@@ -3941,7 +3737,6 @@ pub fn native_sock_start(
     } else {
         1.0
     };
-    let box_px = (180.0 * mscale).round().clamp(90.0, 420.0) as i32;
     let half = box_px as f64 * 0.5;
     let arc = (90.0 * scale).max(40.0) * mscale;
 
@@ -4133,9 +3928,8 @@ pub fn native_sock_start(
             std::thread::sleep(fly_sleep);
         }
 
-        // 2) 命中阶段：播放预烘焙星爆/闪光/冲击波/弹字，震屏结束后停止位置更新
+        // 2) 命中阶段：播放前端 Canvas 2D 预烘焙星爆/闪光/冲击波/弹字，直接写入 DIB 零多余拷贝
         if NATIVE_SOCK_GEN.load(Ordering::SeqCst) == gen {
-            let baked = get_or_bake_impact_frames(box_px, scale, perf_mode, pa_glyph.as_ref());
             let itx = (tx - half).round() as i32;
             let ity = (ty - half).round() as i32;
             let fx_t0 = Instant::now();
@@ -4143,7 +3937,6 @@ pub fn native_sock_start(
             let mut settled = false;
             let mut last_idx: Option<usize> = None;
             let mut seed: u32 = (gen as u32).wrapping_mul(1664525).wrapping_add(1013904223);
-            let mut work = vec![0u8; dib_len];
 
             while NATIVE_SOCK_GEN.load(Ordering::SeqCst) == gen {
                 while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE_SOCK) != 0 {
@@ -4185,7 +3978,7 @@ pub fn native_sock_start(
                 let need_draw = t < 0.45 || last_idx != Some(idx);
                 if need_draw {
                     last_idx = Some(idx);
-                    work.copy_from_slice(&baked[idx]);
+                    dib.copy_from_slice(&baked[idx]);
                     if t < 0.45 {
                         let sq = ((t / 0.45).min(1.0) * std::f32::consts::PI).sin();
                         let fit = ((box_px as f32 * 0.6)
@@ -4195,7 +3988,7 @@ pub fn native_sock_start(
                         let th = sprite_h as f32 * 0.8 * fit * (1.0 - 0.40 * sq);
                         let alpha = 1.0 - ((t - 0.30) / 0.15).max(0.0);
                         blit_scaled_bgra(
-                            &mut work,
+                            dib,
                             box_px,
                             box_px,
                             &sprite_bgra,
@@ -4208,7 +4001,6 @@ pub fn native_sock_start(
                             alpha,
                         );
                     }
-                    dib.copy_from_slice(&work);
                     UpdateLayeredWindow(
                         hwnd,
                         screen_dc,

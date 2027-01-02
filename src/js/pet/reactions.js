@@ -1,6 +1,6 @@
 // 键盘打字、音量/音频听歌、剪贴板监听、提醒调度与投掷物发射
 import { bridge } from '../bridge.js';
-import { buildNativeSockPayload } from './sock_native.js';
+import { buildNativeSockPayload, markNativeImpactUploaded } from './sock_native.js';
 import { resolveAssetUrls } from '../character.js';
 import { engine, IS_MAIN, KEY_COOLDOWN, REMIND_SHOW, CLIP_EXPIRE, MUSIC_STOP, S, wall, now, log } from './state.js';
 import { normalizeTypingHold, normalizeShotHold, normalizePowerHold } from '../config.js';
@@ -407,11 +407,14 @@ export function updateThrowMirror(t) {
     const projFile = engine.getEffectiveProjectile(meta)?.file;
     const spriteUrl = projFile ? resolveAssetUrls(S.charSpec, engine.variantId, projFile) : '';
     const sockSkin = engine.variantId || S.cfg.pet.skin;
-    buildNativeSockPayload(sockSkin, spriteUrl, engine.scale)
+    buildNativeSockPayload(sockSkin, spriteUrl, engine.scale, !!engine.perfMode)
       .then(nativePayload => bridge.sockPrepare(sockSkin, spriteUrl, {
         scale: engine.scale,
         perfMode: !!engine.perfMode,
         nativeReady: !!nativePayload,
+        nativeImpact: nativePayload && nativePayload.impactSheet,
+      }).then(ok => {
+        if (ok && nativePayload && nativePayload.impactSheet) markNativeImpactUploaded(nativePayload.impactKey);
       }))
       .catch(() => bridge.sockPrepare(sockSkin, spriteUrl, {
         scale: engine.scale,
@@ -541,7 +544,7 @@ export async function launchProjectile(throwMeta, opts = {}) {
   const fdRaw = Number(proj && proj.flyDur);
   const flyDur = Number.isFinite(fdRaw) && fdRaw > 0 ? fdRaw : 0.5;
   const sockSkin = engine.variantId || S.cfg.pet.skin;
-  const nativePayload = await buildNativeSockPayload(sockSkin, spriteUrl, engine.scale).catch(() => null);
+  const nativePayload = await buildNativeSockPayload(sockSkin, spriteUrl, engine.scale, !!engine.perfMode).catch(() => null);
   // 异步构建原生贴图期间提醒可能被取消或预览动作被切走，再校验一次避免误发
   if (!opts.preview && (!S.remind || S.remind.id !== rid)) return false;
   if (opts.preview && engine.act !== opts.action) return false;
@@ -550,8 +553,12 @@ export async function launchProjectile(throwMeta, opts = {}) {
     sockSkin, spriteUrl, '', flyDur, {
       perfMode: !!engine.perfMode,
       nativeSprite: nativePayload && nativePayload.sprite,
-      nativePa: nativePayload && nativePayload.paGlyph,
+      nativeImpact: nativePayload && nativePayload.impactSheet,
+      nativeImpactKey: nativePayload && nativePayload.impactKey,
     });
+  if (typeof gen === 'number' && nativePayload && nativePayload.impactSheet) {
+    markNativeImpactUploaded(nativePayload.impactKey);
+  }
   return typeof gen === 'number';
 }
 

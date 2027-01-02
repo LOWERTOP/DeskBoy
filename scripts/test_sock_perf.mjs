@@ -23,8 +23,11 @@ ok(winRs.includes('UpdateLayeredWindow(') && winRs.includes('SetWindowPos('),
 // 2. 命中阶段：提前烘焙星爆、闪光、冲击波和弹字动画
 ok(sockJs.includes('function getBakedImpactFrames(') && sockJs.includes('impactBakeCache'),
   'sock.js 应提前烘焙命中特效帧并缓存复用');
-ok(winRs.includes('fn get_or_bake_impact_frames(') && winRs.includes('NATIVE_IMPACT_CACHE'),
-  'win.rs 原生渲染应提前烘焙并缓存命中特效帧');
+const sockImpactJs = read('src/js/shared/sock_impact.js');
+ok(sockImpactJs.includes('export function renderImpactLayerTo(') && sockJs.includes("from './shared/sock_impact.js'"),
+  'sock.js 与原生渲染应共享 shared/sock_impact.js 的 Canvas 2D 星爆绘制公式');
+ok(winRs.includes('pub fn native_sock_cache_impact(') && winRs.includes('NATIVE_IMPACT_CACHE') && winRs.includes('image::load_from_memory('),
+  'win.rs 原生渲染应解码并缓存前端 Canvas 2D 烘焙的星爆帧表');
 
 // 3. 窗口通信：取消无效位置更新（整数像素相同跳过 + 震屏结束后仅归位一次）
 ok(sockJs.includes('if (!force && rx === lastMoveX && ry === lastMoveY) return;'),
@@ -42,24 +45,32 @@ ok(winRs.includes('if perf_mode { 66 } else { 33 }') && winRs.includes('let p = 
   'win.rs 性能模式应限制特效帧率并按真实经过时间保持飞行速度不变');
 
 // 5. 原生渲染：Windows 彻底跳过 sock WebView2，macOS/非Win 补齐 stub
-ok(sockNativeJs.includes('export async function buildNativeSockPayload('),
-  'pet 侧应提供 buildNativeSockPayload 复用静态贴图与「啪!」字形');
-ok(bridgeJs.includes('nativeReady:') && bridgeJs.includes('nativeSprite:') && bridgeJs.includes('nativePa:'),
-  'bridge.js 应透传 nativeReady / nativeSprite / nativePa / perfMode');
+ok(sockNativeJs.includes('export async function buildNativeSockPayload(') && sockNativeJs.includes('buildNativeImpactSheet('),
+  'pet 侧应提供 buildNativeSockPayload 复用静态贴图与 Canvas 2D WebP 星爆帧表');
+ok(bridgeJs.includes('nativeReady:') && bridgeJs.includes('nativeSprite:') && bridgeJs.includes('nativeImpact:') && bridgeJs.includes('nativeImpactKey:'),
+  'bridge.js 应透传 nativeReady / nativeSprite / nativeImpact / nativeImpactKey / perfMode');
 ok(libRs.includes('if platform::native_sock_available() && native_ready.unwrap_or(false)'),
   'sock_prepare 在 Windows 原生可用时应跳过创建 sock WebView2');
 ok(libRs.includes('platform::native_sock_start(') && libRs.includes('platform::native_sock_stop('),
   'sock_start 与 sock_hide 应接入原生分层窗渲染与停止');
-ok(macRs.includes('pub fn native_sock_start(') && macRs.includes('pub fn native_sock_available() -> bool { false }'),
+ok(macRs.includes('pub fn native_sock_start(') && macRs.includes('pub fn native_sock_cache_impact(') && macRs.includes('pub fn native_sock_available() -> bool { false }'),
   'mac.rs 应补齐 native_sock_* stub');
-ok(libRs.includes('pub fn native_sock_available() -> bool { false }'),
+ok(libRs.includes('pub fn native_sock_cache_impact(') && libRs.includes('pub fn native_sock_available() -> bool { false }'),
   'lib.rs 非 win/mac 占位 platform 模块应补齐 native_sock_* stub');
 
 // 6. 审查加固项：Arc 零拷贝复用、Win32 DC 判零与类注册重试、launchProjectile 异步后取消校验
 ok(
   winRs.includes('frames: std::sync::Arc<Vec<Vec<u8>>>')
-  && winRs.includes('std::sync::Arc::clone(&set.frames)'),
-  'win.rs 命中缓存应使用 Arc<Vec<Vec<u8>>> 零拷贝复用'
+  && winRs.includes('std::sync::Arc::clone(&set.frames)')
+  && !winRs.includes('let mut work = vec![0u8; dib_len];')
+  && winRs.includes('dib.copy_from_slice(&baked[idx]);'),
+  'win.rs 命中缓存应使用 Arc<Vec<Vec<u8>>> 零拷贝复用且直接写入 DIB 无多余整帧拷贝'
+);
+const sockStartFn = libRs.slice(libRs.indexOf('async fn sock_start('), libRs.indexOf('fn sock_take_pending('));
+ok(
+  sockStartFn.indexOf('destroy_sock_window(&app, &state, "native-takeover");') >= 0
+  && sockStartFn.indexOf('destroy_sock_window(&app, &state, "native-takeover");') < sockStartFn.indexOf('platform::native_sock_start('),
+  'sock_start 原生接管前应先销毁遗留 WebView2 sock 窗再启动原生窗，避免 set_sock_hwnd(0) 竞态清零'
 );
 ok(
   winRs.includes('static NATIVE_SOCK_CLASS_REG: OnceLock<std::sync::Mutex<bool>>')

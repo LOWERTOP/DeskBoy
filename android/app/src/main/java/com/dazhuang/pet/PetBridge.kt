@@ -32,7 +32,7 @@ class PetBridge(
 ) {
 
     companion object {
-        const val VERSION = "3.3.1-77-Dev.01"
+        const val VERSION = "3.3.2-85-Dev.02"
         // 更新源统计用 UA：DaZhuang/<版本> (android; <架构>)，便于服务端按平台/版本拆分存量
         val USER_AGENT: String by lazy {
             val arch = when (Build.SUPPORTED_ABIS.firstOrNull()) {

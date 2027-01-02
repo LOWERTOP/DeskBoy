@@ -226,11 +226,14 @@ pub fn register_pet_hwnd(_hwnd: isize) {}
 pub fn unregister_pet_hwnd(_hwnd: isize) {}
 pub fn native_sock_available() -> bool { false }
 pub fn native_sock_stop(_gen: Option<u64>) {}
+pub fn native_sock_cache_impact(
+    _key: &str, _cols: u32, _frames: u32, _cell_px: u32, _image_b64: &str,
+) -> bool { false }
 #[allow(clippy::too_many_arguments)]
 pub fn native_sock_start(
     _gen: u64, _x0: f64, _y0: f64, _tx: f64, _ty: f64, _scale: f64, _mon_scale: f64,
     _fly_dur: f64, _perf_mode: bool, _sprite_w: u32, _sprite_h: u32, _sprite_rgba_b64: &str,
-    _pa_w: u32, _pa_h: u32, _pa_rgba_b64: Option<&str>,
+    _impact_key: Option<&str>,
 ) -> bool { false }
 
 pub fn known_folder_path(_kind: &str) -> Option<std::path::PathBuf> { None }

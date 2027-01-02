@@ -13,7 +13,7 @@ export function harness() {
   let n = 0;
   const read = p => fs.readFileSync(
     p.startsWith('../') || p.startsWith('./') ? path.join(scriptsDir, p) : path.join(root, p),
-    'utf8');
+    'utf8').replace(/\r\n/g, '\n');
   return {
     ok: (c, m) => { assert.ok(c, m); n++; },
     okName: (name, c) => { assert.ok(c, name); n++; },

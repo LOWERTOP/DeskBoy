@@ -542,7 +542,7 @@ export const bridge = {
   async cursorPos() { return tryInvoke('cursor_pos', undefined, null); },
 
   async sockPrepare(skin, spriteOrUrls = '', opts = null) {
-    if (!hasTauri) return;
+    if (!hasTauri) return false;
     const spriteUrls = (Array.isArray(spriteOrUrls) ? spriteOrUrls
       : (typeof spriteOrUrls === 'string' && spriteOrUrls ? [spriteOrUrls] : []))
       .filter(u => typeof u === 'string' && u);
@@ -554,8 +554,10 @@ export const bridge = {
         scale: opts && Number.isFinite(Number(opts.scale)) ? Number(opts.scale) : null,
         perfMode: !!(opts && opts.perfMode),
         nativeReady: !!(opts && opts.nativeReady),
+        nativeImpact: (opts && opts.nativeImpact) || null,
       });
-    } catch (e) { /* 忽略 */ }
+      return true;
+    } catch (e) { return false; }
   },
 
   // 飞袜窗口来源仲裁（M17）：sock_start 由 Rust 按调用窗口 label 记录
@@ -576,7 +578,8 @@ export const bridge = {
       flyDur: Number.isFinite(Number(flyDur)) && Number(flyDur) > 0 ? Number(flyDur) : null,
       perfMode: !!(opts && opts.perfMode),
       nativeSprite: (opts && opts.nativeSprite) || null,
-      nativePa: (opts && opts.nativePa) || null,
+      nativeImpact: (opts && opts.nativeImpact) || null,
+      nativeImpactKey: (opts && opts.nativeImpactKey) || null,
     });
     this._sockStartReq = req; // sockHide 先等它落定，拿到本轮 gen 再 hide
     try {

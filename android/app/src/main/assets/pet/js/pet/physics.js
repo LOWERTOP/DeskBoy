@@ -1,6 +1,6 @@
 // 拖拽吸附、抛飞物理引擎、屏幕边缘偷看、多实例碰撞与传送演出
 import { bridge } from '../bridge.js';
-import { buildNativeSockPayload } from './sock_native.js';
+import { buildNativeSockPayload, markNativeImpactUploaded } from './sock_native.js';
 import { resolveAssetUrls } from '../character.js';
 import { canvas, engine, IS_MAIN, THROW_MIN, THROW_MAX, GRAVITY, BOUNCE_K, THROW_FRICTION, TUMBLE_HOLD, CLIP_EXPIRE, S, now, clamp, pushWindowRect, log , BODY_X0, BODY_X1, sleep, syncDockTarget } from './state.js';
 import { updateLayoutMeta, monitorAt, currentScale, headLine, footLine, clampToVisibleMonitors, mySlot, seatAnchorY, seatBottomY } from './geometry.js';
@@ -220,11 +220,14 @@ export async function onSummon(p) {
       const spriteUrl = (proj && proj.file)
         ? resolveAssetUrls(S.charSpec, engine.variantId, proj.file) : '';
       const sockSkin = engine.variantId || S.cfg.pet.skin;
-      const nativePayload = await buildNativeSockPayload(sockSkin, spriteUrl, engine.scale).catch(() => null);
+      const nativePayload = await buildNativeSockPayload(sockSkin, spriteUrl, engine.scale, !!engine.perfMode).catch(() => null);
       bridge.sockPrepare(sockSkin, spriteUrl, {
         scale: engine.scale,
         perfMode: !!engine.perfMode,
         nativeReady: !!nativePayload,
+        nativeImpact: nativePayload && nativePayload.impactSheet,
+      }).then(ok => {
+        if (ok && nativePayload && nativePayload.impactSheet) markNativeImpactUploaded(nativePayload.impactKey);
       });
       await sleep(950);
       const hx = S.x + ((lay.padL || 0) + (lay.baseW || lay.W) * 0.26) * s;
@@ -235,8 +238,13 @@ export async function onSummon(p) {
         sockSkin, spriteUrl, '', proj && proj.flyDur, {
           perfMode: !!engine.perfMode,
           nativeSprite: nativePayload && nativePayload.sprite,
-          nativePa: nativePayload && nativePayload.paGlyph,
-        });
+          nativeImpact: nativePayload && nativePayload.impactSheet,
+          nativeImpactKey: nativePayload && nativePayload.impactKey,
+        }).then(gen => {
+        if (typeof gen === 'number' && nativePayload && nativePayload.impactSheet) {
+          markNativeImpactUploaded(nativePayload.impactKey);
+        }
+      });
       if (info) {
         bridge.fxSend({
           type: 'ball-fly', id: 'ball' + Date.now(), ox: info.x, oy: info.y, w: info.w, h: info.h,

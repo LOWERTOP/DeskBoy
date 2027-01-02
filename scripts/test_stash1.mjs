@@ -102,38 +102,38 @@ assert.equal(round.pet.stash_image_max, 0); bump();
 ok(!serializeConfig(cfgSmoke).includes('stash_items'), '暂存内容不进 ini');
 
 // 三端门控静态检查
-const main = readFileSync(new URL('../src/js/pet/main.js', import.meta.url), 'utf8');
+const main = readFileSync(new URL('../src/js/pet/main.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 ok(main.includes("bridge.isAndroid() && S.cfg && S.cfg.pet && S.cfg.pet.right_click"),
   '安卓长按仍读 right_click');
 ok(main.includes("if (!bridge.isDesktop() || !S.cfg) return;"), '桌面右键动作门控');
-const store = readFileSync(new URL('../src/js/panel/store.js', import.meta.url), 'utf8');
+const store = readFileSync(new URL('../src/js/panel/store.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 ok(store.includes("k !== 'stash'"), '安卓隐藏暂存页');
-const bridge = readFileSync(new URL('../src/js/bridge.js', import.meta.url), 'utf8');
+const bridge = readFileSync(new URL('../src/js/bridge.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 ok((bridge.match(/async stash\w+\([^)]*\) \{[^\n]*(tryInvoke|voidInvoke)/g) || []).length >= 8
   && bridge.includes('async function tryInvoke(cmd, args, fallback) {\n  if (!hasTauri) return fallback;')
   && bridge.includes('async function voidInvoke(cmd, args) {\n  if (!hasTauri) return;'),
   '暂存 bridge 命令走 tryInvoke/voidInvoke 单源、安卓 no-op');
-const lib = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+const lib = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 ok(lib.includes('#[cfg(not(windows))]\nfn spawn_clipboard'), 'mac 剪贴板轮询路径存在');
 ok(lib.includes('open-stash') && lib.includes('stash-pause'), '托盘暂存项');
-const win = readFileSync(new URL('../src-tauri/src/win.rs', import.meta.url), 'utf8');
+const win = readFileSync(new URL('../src-tauri/src/win.rs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 ok(win.includes('ExcludeClipboardContentFromMonitorProcessing'), '敏感内容跳过');
 ok(win.includes('CF_DIB'), 'Windows 图片剪贴板');
 
 console.log(`test_stash1: ${count()} assertions passed`);
 
 // stash2 冒烟：死锁防回归 + hover 零污染 + 暂停提醒 + 索引回退（静态路径断言）
-const libRs = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+const libRs = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 ok(/async fn stash_toggle_drawer/.test(libRs), '抽屉 toggle 必须 async 防主线程建窗死锁');
 ok(/async fn stash_open_drawer/.test(libRs), '抽屉 open 必须 async');
 ok(!/(?<!async )fn stash_toggle_drawer/.test(libRs), '不得存在同步抽屉命令');
 ok(libRs.includes('STASH_DRAWER_LOCK'), '抽屉连开去重锁');
 ok(libRs.includes('async_runtime::spawn'), '托盘开抽屉派异步任务');
-const mainJs = readFileSync(new URL('../src/js/pet/main.js', import.meta.url), 'utf8');
+const mainJs = readFileSync(new URL('../src/js/pet/main.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 ok(!/stash[^\n]*interactHoverMove|interactHoverMove[^\n]*stash/.test(mainJs), 'stash 不得污染 hover 路径');
-const reactJs = readFileSync(new URL('../src/js/pet/reactions.js', import.meta.url), 'utf8');
+const reactJs = readFileSync(new URL('../src/js/pet/reactions.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 ok(reactJs.includes('stash_text !== 0 && !S.cfg.pet.stash_paused'), '暂停/关文字时旧复制加提醒恢复');
-const stashRs = readFileSync(new URL('../src-tauri/src/stash.rs', import.meta.url), 'utf8');
+const stashRs = readFileSync(new URL('../src-tauri/src/stash.rs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 ok(stashRs.includes('index.json.bak') && stashRs.includes('index.json.tmp'), '索引崩溃回退 bak/tmp');
 // 配置往返：interact 关闭状态不被 stash 键冲掉（滑过台词回归防线）
 const ini = '[pet]\nright_click = 1\ninteract = ' + JSON.stringify({ enabled: 0 }) + '\n';
@@ -168,11 +168,11 @@ assert.equal(drawerBlurShouldClose({}), true); bump();
 // 静态：锚点上报/拖拽/预取/Rust 缓存/失焦守卫
 ok(mainJs.includes('stashAnchorRect()') && mainJs.includes('reportStashAnchor'), 'pet 上报可见盒锚点');
 ok(mainJs.includes('prefetchRingIcons') && mainJs.includes('S.fullscreen'), '图标预取限流且全屏延后');
-const stashJs = readFileSync(new URL('../src/js/stash.js', import.meta.url), 'utf8');
+const stashJs = readFileSync(new URL('../src/js/stash.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 ok(stashJs.includes('bridge.startWindowDrag()') && stashJs.includes('drag-head') && bridge.includes('win.startDragging'), '抽屉标题栏可拖（bridge.startWindowDrag 单源）');
 ok(libRs.includes('path_icon_cache') && libRs.includes('stash_anchor'), 'Rust 图标缓存+锚点存储');
 ok(libRs.includes('stash_drawer_dragging'), '拖动失焦守卫');
-const fxJs = readFileSync(new URL('../src/js/fx.js', import.meta.url), 'utf8');
+const fxJs = readFileSync(new URL('../src/js/fx.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 ok(fxJs.includes('setTimeout(() => { if (scenes.ring) frame(); }, 60)'), '图标到达兜底重绘');
 console.log(`test_stash3 smoke ok (${count()})`);
 
@@ -194,6 +194,6 @@ cfgMid.pet.middle_action = 'panel';
 const cfgMidRound = loadConfig(serializeConfig(cfgMid), []);
 assert.equal(cfgMidRound.pet.middle_action, 'panel'); bump();
 assert.equal(cfgMidRound.pet.stash_middle, 1); bump();
-const setupJs = readFileSync(new URL('../src/js/panel/page_setup.js', import.meta.url), 'utf8');
+const setupJs = readFileSync(new URL('../src/js/panel/page_setup.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 ok(setupJs.includes('id="middle-action"') && setupJs.includes('id="right-action"'), '中键与右键动作设置页并排');
 console.log(`test_stash3 middle ok (${count()})`);
